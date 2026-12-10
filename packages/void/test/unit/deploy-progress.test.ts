@@ -10,7 +10,7 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => home.dir };
 });
 
-const { DeployProgress } = await import('../../src/cli/deploy-progress.ts');
+const { DeployProgress, withDeployEstimate } = await import('../../src/cli/deploy-progress.ts');
 const { DEPLOY_RUNS_KEPT, deployTimingsPath, readDeployHistory, recordDeployRun, usualDuration } =
   await import('../../src/cli/deploy-timings.ts');
 
@@ -64,12 +64,22 @@ describe('DeployProgress', () => {
     const progress = new DeployProgress(phases, [], time.now);
 
     progress.start('upload');
-    progress.uploadProgress(0, 4 * 1024 * 1024);
+    progress.startUploadBatch(4 * 1024 * 1024);
     time.advance(2000);
-    progress.uploadProgress(1024 * 1024, 4 * 1024 * 1024);
+    progress.uploaded(1024 * 1024);
 
     // 1 MB in 2 seconds leaves 3 MB, about 6 seconds.
     expect(progress.suffix()).toBe(' · 1.0 MB of 4.0 MB · about 6s left');
+  });
+
+  it('shows nothing between phases', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, history, time.now);
+    progress.start('platform');
+    time.advance(1000);
+    progress.end();
+
+    expect(progress.suffix()).toBe('');
   });
 
   it('shows nothing before it can estimate', () => {
@@ -79,16 +89,19 @@ describe('DeployProgress', () => {
     expect(progress.suffix()).toBe('');
   });
 
-  it('records each phase and the upload speed', () => {
+  it('records each phase and the speed across upload batches', () => {
     const time = clock();
     const progress = new DeployProgress(phases, [], time.now);
 
     progress.start('build');
     time.advance(3000);
     progress.start('upload');
-    progress.uploadProgress(0, 2_000_000);
-    time.advance(2000);
-    progress.uploadProgress(2_000_000, 2_000_000);
+    progress.startUploadBatch(500_000);
+    time.advance(500);
+    progress.uploaded(500_000);
+    progress.startUploadBatch(1_500_000);
+    time.advance(1500);
+    progress.uploaded(1_500_000);
     progress.start('platform');
     time.advance(5000);
 
@@ -132,5 +145,61 @@ describe('deploy timing history', () => {
       version: 1,
       projects: { p: { runs: [{ at: 2 }] } },
     });
+  });
+
+  it('saves a project deploy under its platform and leaves out a skipped build', () => {
+    const first = DeployProgress.forProject('https://api.test', 'proj_1', { build: false });
+    for (const phase of ['check', 'package', 'upload', 'platform'] as const) {
+      first.start(phase);
+    }
+    first.save();
+
+    const runs = readDeployHistory('https://api.test#proj_1');
+    expect(runs).toHaveLength(1);
+    expect(Object.keys(runs[0].phases)).toEqual(['check', 'package', 'upload', 'platform']);
+    expect(readDeployHistory('https://other.test#proj_1')).toEqual([]);
+
+    // Without a build phase, a history that never built still gives an estimate.
+    const second = DeployProgress.forProject('https://api.test', 'proj_1', { build: false });
+    second.start('check');
+    expect(second.estimate().remainingMs).toBeDefined();
+  });
+});
+
+describe('withDeployEstimate', () => {
+  function fakeSpinner() {
+    return {
+      start: vi.fn(),
+      stop: vi.fn(),
+      message: vi.fn(),
+      cancel: vi.fn(),
+      error: vi.fn(),
+      clear: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      isCancelled: false,
+    };
+  }
+
+  it('adds the estimate to messages without their trailing dots', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, history, time.now);
+    progress.start('build');
+    time.advance(6000);
+    const spinner = fakeSpinner();
+
+    const s = withDeployEstimate(spinner, progress, true);
+    s.start('Checking for changes...');
+    s.stop('Checked for changes');
+
+    expect(spinner.start).toHaveBeenCalledWith('Checking for changes · 15% · about 34s left');
+    expect(spinner.stop).toHaveBeenCalledWith('Checked for changes');
+  });
+
+  it('leaves a spinner that prints each message as a line alone', () => {
+    const spinner = fakeSpinner();
+    const progress = new DeployProgress(phases, history);
+
+    expect(withDeployEstimate(spinner, progress, false)).toBe(spinner);
   });
 });

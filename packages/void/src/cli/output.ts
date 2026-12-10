@@ -177,13 +177,21 @@ function trackActiveSpinner(inner: SpinnerResult): SpinnerResult {
 }
 
 /** Keep phase updates visible in static progress output, including redirected terminals. */
+/**
+ * Whether `createSpinner` draws an animated spinner that redraws its line. Otherwise each new
+ * message is printed as its own line, so a message that changes every second would flood the log.
+ */
+export function spinnerAnimates(isTerminal: boolean = process.stdout.isTTY === true): boolean {
+  const accessible =
+    settings?.accessible ?? ![undefined, '', '0', 'false'].includes(process.env.ACCESSIBLE);
+  return !isCI() && isTerminal && !accessible;
+}
+
 export function createSpinner(
   options?: Pick<SpinnerOptions, 'onCancel' | 'indicator' | 'cancelMessage'>,
   isTerminal: boolean = process.stdout.isTTY === true,
 ): SpinnerResult {
-  const accessible =
-    settings?.accessible ?? ![undefined, '', '0', 'false'].includes(process.env.ACCESSIBLE);
-  if (!isCI() && isTerminal && !accessible) {
+  if (spinnerAnimates(isTerminal)) {
     return trackActiveSpinner(spinner(options));
   }
 

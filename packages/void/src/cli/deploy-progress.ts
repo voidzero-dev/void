@@ -1,7 +1,13 @@
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { DeployPhase, DeployRun } from './deploy-timings.ts';
-import { usualDuration, usualUploadSpeed } from './deploy-timings.ts';
-import { formatAge } from './output.ts';
+import {
+  DEPLOY_PHASES,
+  readDeployHistory,
+  recordDeployRun,
+  usualDuration,
+  usualUploadSpeed,
+} from './deploy-timings.ts';
+import { formatAge, spinnerAnimates } from './output.ts';
 
 /**
  * How much of the upload must be measured before its own speed replaces the
@@ -38,6 +44,7 @@ export class DeployProgress {
   private upload: { doneBytes: number; totalBytes: number; startedAt: number } | undefined;
   private uploadedBytes = 0;
   private uploadMs = 0;
+  private historyKey: string | undefined;
 
   constructor(
     /** The phases this deploy runs, in order. */
@@ -45,6 +52,29 @@ export class DeployProgress {
     private readonly history: Array<DeployRun>,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /**
+   * Track a managed deploy of `projectId` on the platform at `apiUrl`, estimated from that
+   * project's recent deploys. Without a build, the build phase is left out.
+   */
+  static forProject(
+    apiUrl: string,
+    projectId: string,
+    { build }: { build: boolean },
+  ): DeployProgress {
+    const key = `${apiUrl}#${projectId}`;
+    const phases = DEPLOY_PHASES.filter((phase) => build || phase !== 'build');
+    const progress = new DeployProgress(phases, readDeployHistory(key));
+    progress.historyKey = key;
+    return progress;
+  }
+
+  /** Add this finished deploy to the project's history. Never throws. */
+  save(): void {
+    if (this.historyKey) {
+      recordDeployRun(this.historyKey, this.run());
+    }
+  }
 
   /** How long `phase` usually takes for this project. */
   usual(phase: DeployPhase): number | undefined {
@@ -65,6 +95,10 @@ export class DeployProgress {
     const { phase, startedAt } = this.current;
     this.measured[phase] = (this.measured[phase] ?? 0) + (this.now() - startedAt);
     this.current = undefined;
+    this.endUploadBatch();
+  }
+
+  private endUploadBatch(): void {
     if (this.upload) {
       this.uploadedBytes += this.upload.doneBytes;
       this.uploadMs += this.now() - this.upload.startedAt;
@@ -72,20 +106,20 @@ export class DeployProgress {
     }
   }
 
-  /** Report bytes sent so far out of `totalBytes` for one batch of uploads. */
-  uploadProgress(doneBytes: number, totalBytes: number): void {
+  /** Start sending one batch of `totalBytes`, e.g. the Worker modules, then the assets. */
+  startUploadBatch(totalBytes: number): void {
     if (this.current?.phase !== 'upload') {
       return;
     }
-    if (!this.upload || totalBytes !== this.upload.totalBytes) {
-      // A new batch, e.g. assets after Worker modules: count the last one.
-      if (this.upload) {
-        this.uploadedBytes += this.upload.doneBytes;
-        this.uploadMs += this.now() - this.upload.startedAt;
-      }
-      this.upload = { doneBytes: 0, totalBytes, startedAt: this.now() };
+    this.endUploadBatch();
+    this.upload = { doneBytes: 0, totalBytes, startedAt: this.now() };
+  }
+
+  /** Count `bytes` more of the current batch as sent. */
+  uploaded(bytes: number): void {
+    if (this.upload) {
+      this.upload.doneBytes += bytes;
     }
-    this.upload.doneBytes = doneBytes;
   }
 
   /** The finished deploy, for the history. */
@@ -153,6 +187,10 @@ export class DeployProgress {
 
   /** What the spinner adds to its message, e.g. ` · 38% · about 50s left`. */
   suffix(): string {
+    // Between phases, e.g. while waiting out another deploy, there is nothing to estimate.
+    if (!this.current) {
+      return '';
+    }
     const { elapsedMs, remainingMs, overdue, upload } = this.estimate();
     const parts: Array<string> = [];
     if (upload && upload.totalBytes > 0) {
@@ -176,9 +214,17 @@ export class DeployProgress {
 
 /**
  * Wrap a spinner so every message carries the deploy's estimate, redrawn each
- * second while it spins.
+ * second while it spins. A spinner that prints each message as a line, as in
+ * CI, is returned as it is.
  */
-export function withDeployEstimate(s: SpinnerResult, progress: DeployProgress): SpinnerResult {
+export function withDeployEstimate(
+  s: SpinnerResult,
+  progress: DeployProgress,
+  animated: boolean = spinnerAnimates(),
+): SpinnerResult {
+  if (!animated) {
+    return s;
+  }
   let base = '';
   let timer: ReturnType<typeof setInterval> | undefined;
   // Trailing dots would sit before the estimate; the spinner animates its own.
