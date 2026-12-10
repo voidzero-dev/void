@@ -9,7 +9,6 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
-import { readPackageJson } from './package-json.ts';
 
 /** Stands for the Vite+ core spec in a `ConfigEdit`; `void init` knows the version. */
 export const VITE_PLUS_CORE: unique symbol = Symbol('vite-plus-core');
@@ -53,7 +52,8 @@ export type PackageManagerDefinition = {
 };
 
 /**
- * When several lockfiles (or several workspace files) exist, the first manager wins.
+ * In detection order: when a directory has markers for several managers, the
+ * first one listed here wins.
  */
 export const PACKAGE_MANAGER_NAMES = ['aube', 'pnpm', 'yarn', 'bun', 'npm'] as const;
 
@@ -174,20 +174,9 @@ export function workspaceFilePackageManager(dir: string): PackageManager | undef
   return findByFile(dir, workspaceFiles);
 }
 
-/** A pin or workspace file for a manager that reads foreign lockfiles takes precedence. */
-export function readLocalPackageManager(
-  dir: string,
-  pkg: unknown = readPackageJson(dir),
-): PackageManager | undefined {
-  const pin = parsePackageManagerField(pkg);
-  if (pin && PACKAGE_MANAGERS[pin].readsOtherLockfiles) {
-    return pin;
-  }
-  const workspace = workspaceFilePackageManager(dir);
-  if (workspace && PACKAGE_MANAGERS[workspace].readsOtherLockfiles) {
-    return workspace;
-  }
-  return lockfilePackageManager(dir) ?? workspace ?? pin;
+/** The manager with a lockfile or workspace file in `dir`. */
+export function markerPackageManager(dir: string): PackageManager | undefined {
+  return findByFile(dir, (definition) => [...definition.lockfiles, ...workspaceFiles(definition)]);
 }
 
 /**
@@ -223,6 +212,15 @@ export function parsePackageManagerField(pkg: unknown): PackageManager | undefin
     return parsePackageManagerName((devEnginesPackageManager as { name?: unknown }).name);
   }
   return undefined;
+}
+
+/**
+ * The manager a package.json pins, when it installs from other managers'
+ * lockfiles. Check it before the lockfile, which then does not say who installs.
+ */
+export function lockfileSharingPin(pkg: unknown): PackageManager | undefined {
+  const pinned = parsePackageManagerField(pkg);
+  return pinned !== undefined && PACKAGE_MANAGERS[pinned].readsOtherLockfiles ? pinned : undefined;
 }
 
 function parsePackageManagerName(raw: unknown): PackageManager | undefined {

@@ -12,7 +12,6 @@ import { isAbsolute, join, normalize, relative } from 'pathslash';
 import { searchForWorkspaceRoot } from 'vite';
 import { findInstalledPackage } from '../installed-packages.ts';
 import { LOCKFILE_NAMES, WORKSPACE_FILE_NAMES } from '../shared/package-managers.ts';
-import { findWorkspaceMemberRoot } from '../shared/workspace.ts';
 
 /** Directories never part of the app source, whatever their position. */
 const alwaysSkipped = new Set(['node_modules']);
@@ -93,11 +92,7 @@ export function computePagesBuildId(
   if (current !== undefined) {
     return current;
   }
-  // Vite recognizes pnpm and package.json workspaces, but not aube-workspace.yaml.
-  // Keep its nearest workspace boundary (including a nested workspace at root).
-  const viteWorkspace = searchForWorkspaceRoot(root, '');
-  const workspace =
-    findWorkspaceMemberRoot(root, viteWorkspace) ?? (viteWorkspace || searchForWorkspaceRoot(root));
+  const workspace = searchForWorkspaceRoot(root);
   const excluded = new Set(
     excludeDirs.map((dir) => (isAbsolute(dir) ? normalize(dir) : join(root, dir))),
   );

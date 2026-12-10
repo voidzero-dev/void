@@ -34,14 +34,14 @@ bun add -D void
 bunx void init
 ```
 
-```sh [vp]
-vp add -D void
-vpx void init
-```
-
 ```sh [aube]
 aube add -D void
 aube exec void init
+```
+
+```sh [vp]
+vp add -D void
+vpx void init
 ```
 
 :::

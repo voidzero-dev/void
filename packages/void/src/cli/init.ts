@@ -40,18 +40,15 @@ import {
   hasLocalLockfile,
   isPackageManager,
   LOCKFILE_NAMES,
+  lockfilePackageManager,
+  lockfileSharingPin,
   PACKAGE_MANAGER_NAMES,
   PACKAGE_MANAGERS,
   parsePackageManagerField,
-  readLocalPackageManager,
+  workspaceFilePackageManager,
 } from '../shared/package-managers.ts';
 import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
-import {
-  findProjectPackageManager,
-  findWorkspaceMemberRoot,
-  stripYamlLineComment,
-} from '../shared/workspace.ts';
 import { detectAgents, getOwnVersion, getPackageDir } from './agents.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
@@ -83,6 +80,7 @@ import {
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
 import { patchViteConfigWithVoidPlugin } from './vite-config-patch.ts';
+import { findWorkspaceMemberRoot, findWorkspaceRoot, stripYamlLineComment } from './workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
 import { buildDrizzleKitSpawnEnv, drizzleKitBin, findInstalledYarnPnpRuntime } from './yarn-pnp.ts';
 
@@ -718,6 +716,62 @@ type ProjectState = {
 };
 
 /**
+ * Whether pnpm manages `root`. pnpm keeps the lockfile and Corepack pin at the
+ * workspace root, so a member without local markers inherits them, but a local
+ * lockfile or pin for another manager always wins.
+ */
+function isPnpmProject(root: string, pkg: JsonObject): boolean {
+  if (existsSync(join(root, 'pnpm-lock.yaml'))) {
+    return true;
+  }
+  if (existsSync(join(root, 'pnpm-workspace.yaml'))) {
+    return true;
+  }
+  const localPm = parsePackageManagerField(pkg);
+  if (localPm === 'pnpm') {
+    return true;
+  }
+
+  if (localPm !== undefined) {
+    return false;
+  }
+  if (hasLocalLockfile(root)) {
+    return false;
+  }
+
+  return hasAncestorPnpmMarkers(root);
+}
+
+/**
+ * Whether `start` is a declared member of a pnpm-managed ancestor workspace.
+ * A scratch app outside the workspace globs is a separate project.
+ */
+function hasAncestorPnpmMarkers(start: string): boolean {
+  const workspaceRoot = findWorkspaceMemberRoot(start);
+  if (workspaceRoot === undefined) {
+    return false;
+  }
+  if (existsSync(join(workspaceRoot, 'pnpm-workspace.yaml'))) {
+    return true;
+  }
+  if (existsSync(join(workspaceRoot, 'pnpm-lock.yaml'))) {
+    return true;
+  }
+  const pkgPath = join(workspaceRoot, 'package.json');
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg: unknown = JSON.parse(readFileSync(pkgPath, 'utf8'));
+      if (parsePackageManagerField(pkg) === 'pnpm') {
+        return true;
+      }
+    } catch {
+      // An unreadable root package.json is not a pnpm pin.
+    }
+  }
+  return false;
+}
+
+/**
  * Whether `void` resolves from `start`, through an ancestor `node_modules`
  * (hoisted workspace installs) or an installed Yarn PnP runtime.
  */
@@ -758,7 +812,7 @@ function isInsideWorkspaceSubpackage(root: string): boolean {
 
 /**
  * The workspace root that should install for `root`: set when `root` is a
- * member without its own lockfile or non-pnpm Corepack pin.
+ * member without its own lockfile or non-pnpm Corepack pin, as in `isPnpmProject`.
  */
 function resolveWorkspaceDeferral(
   root: string,
@@ -782,14 +836,34 @@ export function detectProjectState(
   root: string,
   fallbackPackageManager?: PackageManager,
 ): ProjectState {
-  const pkg = readPackageJson(root);
-  const hasTypescript =
-    pkg !== null && hasPackageDependency(pkg, 'typescript', ['dependencies', 'devDependencies']);
-  const detected = findProjectPackageManager(root, pkg);
+  let hasTypescript = false;
+  let pkg: unknown;
+  try {
+    pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const pkgRecord = (pkg ?? {}) as { dependencies?: unknown; devDependencies?: unknown };
+    const allDeps = {
+      ...(asRecord(pkgRecord.dependencies) ?? {}),
+      ...(asRecord(pkgRecord.devDependencies) ?? {}),
+    };
+    hasTypescript = 'typescript' in allDeps;
+  } catch {
+    // no package.json
+  }
+
+  // A lockfile wins over a workspace file, which wins over a package.json pin,
+  // except a pin for a manager that installs from other managers' lockfiles.
+  // A fresh pnpm workspace has no lockfile yet; npm would reject its
+  // `workspace:` specs. A marker for the default manager counts as no marker,
+  // so the manager that started init decides.
   const packageManager =
-    detected && detected !== DEFAULT_PACKAGE_MANAGER
-      ? detected
-      : (fallbackPackageManager ?? DEFAULT_PACKAGE_MANAGER);
+    [
+      lockfileSharingPin(pkg),
+      lockfilePackageManager(root),
+      workspaceFilePackageManager(root),
+      parsePackageManagerField(pkg),
+    ].find((found) => found !== undefined && found !== DEFAULT_PACKAGE_MANAGER) ??
+    fallbackPackageManager ??
+    DEFAULT_PACKAGE_MANAGER;
 
   const paths = readProjectPaths(root);
   return {
@@ -1776,8 +1850,9 @@ function resolvePnpmConfigRoot(root: string, pkg: JsonObject): string {
     return root;
   }
 
-  const workspaceRoot = findWorkspaceMemberRoot(root);
-  if (workspaceRoot !== undefined && readLocalPackageManager(workspaceRoot) === 'pnpm') {
+  // `hasAncestorPnpmMarkers` also verifies `root` is a declared member.
+  const workspaceRoot = findWorkspaceRoot(root);
+  if (workspaceRoot !== undefined && hasAncestorPnpmMarkers(root)) {
     return workspaceRoot;
   }
 
@@ -2135,7 +2210,9 @@ function scaffoldPagesApp(
     ensureDependency('devDependencies', name, version);
   }
 
-  if (packageManager === 'pnpm') {
+  // `detectProjectState` reads only local markers; `isPnpmProject` also covers
+  // pnpm workspace members, which need the root `allowBuilds`.
+  if (packageManager === 'pnpm' || isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
   }
 
@@ -2248,7 +2325,7 @@ function ensureExistingProjectPackage(
     addedPackages.push('vite');
   }
 
-  if (findProjectPackageManager(root, pkg) === 'pnpm') {
+  if (isPnpmProject(root, pkg)) {
     ensurePnpmAllowBuilds(root, pkg, report);
   }
 
@@ -2691,7 +2768,9 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     deploymentPlatform ??= await askDeploymentPlatform(root, initArgs?.deploy);
     const existingPackageJson = readPackageJson(root);
     const hasPackageManager =
-      readLocalPackageManager(root, existingPackageJson) !== undefined ||
+      hasLocalLockfile(root) ||
+      existsSync(join(root, 'pnpm-workspace.yaml')) ||
+      parsePackageManagerField(existingPackageJson) !== undefined ||
       resolveWorkspaceDeferral(root, existingPackageJson) !== undefined;
     const scaffoldPackageManager =
       scaffoldToolchain === 'vite-plus' && !hasPackageManager && !delegatedPackageManager

@@ -7,12 +7,19 @@ import {
   hasPackageDependency,
   readPackageJson,
 } from '../shared/package-json.ts';
-import { DEFAULT_PACKAGE_MANAGER, PACKAGE_MANAGERS } from '../shared/package-managers.ts';
+import {
+  DEFAULT_PACKAGE_MANAGER,
+  lockfileSharingPin,
+  markerPackageManager,
+  PACKAGE_MANAGERS,
+  parsePackageManagerField,
+} from '../shared/package-managers.ts';
+import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
-import { findProjectPackageManager, findWorkspaceMemberRoot } from '../shared/workspace.ts';
 import { getSsrServerEntryPath } from '../ssr/entry.ts';
 import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
+import { findWorkspaceMemberRoot } from './workspace.ts';
 
 /** Build output conventions for a known SSG (static site generator). */
 export type SsgPreset = {
@@ -382,6 +389,23 @@ function localBin(root: string, name: string): string {
   return existsSync(bin) ? bin : name;
 }
 
+function readProjectPackageManager(root: string): PackageManager | undefined {
+  const pkg = readPackageJson(root);
+  return lockfileSharingPin(pkg) ?? markerPackageManager(root) ?? parsePackageManagerField(pkg);
+}
+
+function detectPackageManager(root: string): PackageManager {
+  const local = readProjectPackageManager(root);
+  if (local !== undefined) {
+    return local;
+  }
+  const workspaceRoot = findWorkspaceMemberRoot(root);
+  return (
+    (workspaceRoot === undefined ? undefined : readProjectPackageManager(workspaceRoot)) ??
+    DEFAULT_PACKAGE_MANAGER
+  );
+}
+
 function resolveProjectScriptCommand(root: string, scriptName: string): string | null {
   const pkg = readPackageJson(root);
   const script = pkg?.scripts;
@@ -392,9 +416,7 @@ function resolveProjectScriptCommand(root: string, scriptName: string): string |
     return null;
   }
 
-  return PACKAGE_MANAGERS[findProjectPackageManager(root) ?? DEFAULT_PACKAGE_MANAGER].runScript(
-    scriptName,
-  );
+  return PACKAGE_MANAGERS[detectPackageManager(root)].runScript(scriptName);
 }
 
 /**

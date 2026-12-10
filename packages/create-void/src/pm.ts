@@ -1,17 +1,8 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'pathslash';
 
 export type PM = 'npm' | 'pnpm' | 'yarn' | 'bun' | 'aube';
 
-export function detectPM(installDir = import.meta.dirname): PM {
-  // aube create installs the scaffolder with dlx but doesn't set a user agent.
-  // Its installed lockfile stays next to the modules for both linker layouts.
-  for (let dir = installDir; dir !== dirname(dir); dir = dirname(dir)) {
-    if (existsSync(join(dir, '.aube-lock.yaml'))) {
-      return 'aube';
-    }
-  }
+export function detectPM(): PM {
   const agent = process.env.npm_config_user_agent;
   if (agent) {
     if (agent.startsWith('pnpm/')) {
@@ -37,7 +28,7 @@ function isYarnClassic(userAgent = process.env.npm_config_user_agent): boolean {
 /** Run the matching Void CLI without adding it to the generated project. */
 export function pmDlx(pm: PM, version: string): ReadonlyArray<string> {
   const pkg = `void@${version}`;
-  switch (pm === 'yarn' && isYarnClassic() ? 'npm' : pm) {
+  switch (isYarnClassic() ? 'npm' : pm) {
     case 'npm':
       return ['npm', 'exec', '--yes', `--package=${pkg}`, '--', 'void'];
     case 'pnpm': {
