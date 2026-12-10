@@ -61,7 +61,7 @@ it('applies 0065 on top of 0064 without touching existing columns', async () => 
 }, 30_000);
 
 // 0070 only widens the CHECK on `policy_mode_at_enqueue`: rows the older runtime writes still pass.
-it('applies 0070 so a scan can record Selected projects only, and keeps rollback to 1.14.0', async () => {
+it('applies 0070 so a scan can record Selected projects only, and keeps the upgrade path from 1.14.0', async () => {
   const journal = (
     JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<JournalEntry & { when: number }>;
