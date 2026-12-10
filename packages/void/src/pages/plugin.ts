@@ -143,10 +143,9 @@ function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): 
 }
 
 /**
- * The `routing.rewrites` in `void.config.ts` for the client router, so links to a
- * rewritten URL resolve to the destination page. The server applies
- * `routing.redirects` ahead of them, so those come first and stop the lookup.
- * Fallbacks depend on what else matched and `c.rewrite()` on the request, so
+ * The rules the client router applies before it looks up a page: `routing.rewrites`,
+ * behind the `routing.redirects` the server checks first. Without rewrites there is
+ * nothing to apply. Fallbacks and middleware rewrites depend on the request, so
  * only the server applies them.
  */
 export function clientRoutingRules(routing: RoutingConfig | undefined): Array<ClientRoutingRule> {
@@ -156,12 +155,8 @@ export function clientRoutingRules(routing: RoutingConfig | undefined): Array<Cl
   }
   const redirects = convertRedirectsConfig(routing?.redirects) ?? [];
   return [
-    ...redirects.map(({ source, host }) => ({ source, destination: null, ...(host && { host }) })),
-    ...rewrites.map(({ source, destination, host }) => ({
-      source,
-      destination,
-      ...(host && { host }),
-    })),
+    ...redirects.map(({ source, host }) => ({ source, destination: null, host })),
+    ...rewrites.map(({ source, destination, host }) => ({ source, destination, host })),
   ];
 }
 

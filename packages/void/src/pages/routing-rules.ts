@@ -21,7 +21,7 @@ export function resolveRoutingRules(
   rules: ReadonlyArray<ClientRoutingRule>,
 ): string | null {
   for (const rule of rules) {
-    if (rule.host !== undefined && rule.host !== url.hostname) {
+    if (rule.host && rule.host !== url.hostname) {
       continue;
     }
     const params = matchPatternCaptures(rule.source, url.pathname);

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import { pageActionTargetId } from '../../src/pages/action-key.ts';
 import {
   createActionClient,
@@ -22,8 +23,10 @@ import {
 import type { VoidRouterConfig } from '../../src/pages/client.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
+import { clientRoutingRules } from '../../src/pages/plugin.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
+import { resolveRoutingRules } from '../../src/pages/routing-rules.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
@@ -2696,6 +2699,142 @@ describe('createVoidRouter', () => {
     await slowVisit;
 
     expect(resolveDeferred).not.toHaveBeenCalled();
+  });
+});
+
+describe('static routing rules in the client router', () => {
+  const page = (componentId: string, pattern: string): PageDefinition => ({
+    componentId,
+    componentPath: `${componentId}.tsx`,
+    pattern,
+    params: [],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+  });
+  const source = generateComponentManifest(
+    { pages: [page('people/[username]', '/people/:username')], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const matchRoute = new Function(`${source}\nreturn matchRoute;`)() as (
+    path: string,
+  ) => string | null;
+  const profiles = { rewrites: { '/~:username': '/people/:username' } };
+
+  async function createRouter(routing: Parameters<typeof clientRoutingRules>[0], origin?: string) {
+    stubClientGlobals(origin);
+    const fetch = vi.fn(async (url: string) =>
+      pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const loadPerson = vi.fn(loadComponent);
+    const { router } = await createTestRouter({
+      components: { home: loadComponent, 'people/[username]': loadPerson },
+      matchRoute,
+      routingRules: clientRoutingRules(routing),
+    });
+    return { router, fetch, loadPerson };
+  }
+
+  it('prefetches the destination page and reuses it on the visit', async () => {
+    const { router, fetch, loadPerson } = await createRouter(profiles);
+
+    await router.prefetch('/~ada');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe('/~ada');
+    expect(loadPerson).toHaveBeenCalled();
+    await router.visit('/~ada');
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/~ada');
+  });
+
+  it('starts loading the destination page alongside the data on a visit', async () => {
+    const { router, fetch, loadPerson } = await createRouter(profiles);
+    let loadedBeforeData = false;
+    fetch.mockImplementationOnce(async (url: string) => {
+      loadedBeforeData = loadPerson.mock.calls.length > 0;
+      return pageJson({ component: 'people/[username]', props: {}, url, query: {} });
+    });
+
+    await router.visit('/~ada');
+
+    expect(loadedBeforeData).toBe(true);
+  });
+
+  it.each([
+    ['a rewrite to an asset', { rewrites: { '/logo': '/logo.svg' } }, '/logo'],
+    ['a rewrite to an API route', { rewrites: { '/~:id': '/api/users/:id' } }, '/~ada'],
+    ['a redirect ahead of a rewrite', { ...profiles, redirects: { '/~admin': '/' } }, '/~admin'],
+  ])('does not prefetch %s', async (_case, routing, url) => {
+    const { router, fetch } = await createRouter(routing);
+
+    await router.prefetch(url);
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['http://localhost', 0],
+    ['https://people.example.com', 1],
+  ])('matches a host-specific rewrite against the page origin (%s)', async (origin, requests) => {
+    const { router, fetch } = await createRouter(
+      { rewrites: { 'https://people.example.com/~:username': '/people/:username' } },
+      origin,
+    );
+
+    await router.prefetch('/~ada');
+
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  });
+
+  const routing = {
+    redirects: { '/~admin': '/about', 'https://other.test/*': '/' },
+    rewrites: {
+      '/~:username': '/people/:username',
+      '/+:team': '/teams/:team',
+      '/docs/*': '/guide/:splat',
+      '/chain': '/~ada',
+      '/café': '/people/café',
+      '/about': '/people/about',
+      'https://app.test/host-only': '/people/host',
+    },
+  };
+
+  // [URL, the pathname the server routes it to, or null when it redirects]
+  it.each([
+    ['https://app.test/~ada', '/people/ada'],
+    ['https://app.test/~ada%20lovelace', '/people/ada%20lovelace'],
+    ['https://app.test/%7Eada', '/%7Eada'],
+    ['https://app.test/~a%2Fb', '/people/a%2Fb'],
+    ['https://app.test/~', '/~'],
+    ['https://app.test/+core', '/teams/core'],
+    ['https://app.test/docs/a/b', '/guide/a/b'],
+    ['https://app.test/docs/', '/guide/'],
+    ['https://app.test/chain', '/~ada'],
+    ['https://app.test/café', '/caf%C3%A9'],
+    ['https://app.test/about', '/people/about'],
+    ['https://app.test/~admin', null],
+    ['https://app.test/host-only', '/people/host'],
+    ['https://other.test/host-only', null],
+    ['https://other.test/~ada', null],
+    ['https://app.test/people/ada', '/people/ada'],
+  ])('resolves %s to %s, as the server does', async (url, expected) => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    app.use(runtime.routingMiddleware(mergeRoutingRules({ dir: null, routing }).redirectRules));
+    app.get('*', (c) => c.text(new URL(c.req.url).pathname));
+
+    const response = await app.fetch(new Request(url));
+
+    expect(response.status === 200 ? await response.text() : null).toBe(expected);
+    expect(resolveRoutingRules(new URL(url), clientRoutingRules(routing))).toBe(expected);
   });
 });
 

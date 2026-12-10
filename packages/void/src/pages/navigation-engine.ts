@@ -398,6 +398,7 @@ export async function createPageNavigationEngine<Component>(
     components,
     layoutTree,
     routeMeta,
+    routingRules = [],
     staticPageData: STATIC_PAGE_DATA_ENABLED = false,
     staticPageDataFastPath: STATIC_PAGE_DATA_FAST_PATH = STATIC_PAGE_DATA_ENABLED,
     prefetchHoverDelay: PREFETCH_HOVER_DELAY,
@@ -407,11 +408,9 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const routingRules = config.routingRules ?? [];
-  // Host-specific rules compare the page's own hostname, as the server sees it.
-  const urlBase = typeof window === 'undefined' ? 'http://x' : window.location.origin;
   const matchRoute = (url: string) => {
-    const pathname = resolveRoutingRules(new URL(url, urlBase), routingRules);
+    // Host-specific rules compare the page's hostname, as the server does.
+    const pathname = resolveRoutingRules(new URL(url, window.location.origin), routingRules);
     return pathname === null ? null : config.matchRoute(decodePagePath(pathname));
   };
 
