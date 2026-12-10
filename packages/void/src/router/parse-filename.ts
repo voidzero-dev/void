@@ -15,6 +15,8 @@ export type RouteDefinition = {
   env: RouteEnvironment | null;
   /** Original relative file path */
   filePath: string;
+  /** A GET route explicitly opted in to build-time prerendering. */
+  prerender?: true;
 };
 
 const ENV_SUFFIXES: Array<RouteEnvironment> = ['dev', 'prod'];

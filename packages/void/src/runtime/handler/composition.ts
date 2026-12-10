@@ -8,8 +8,10 @@ type Middleware = (c: CloudContext, next: () => Promise<void>) => unknown;
 export type LoaderValidationOptions = {
   queryUrl?: string;
   onQuery?: (schema: StandardSchemaV1, value: unknown) => void;
+  respond?: (live: HandlerContinuation) => Promise<Response>;
 };
 export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions) => unknown;
+export type HandlerContinuation = () => ReturnType<HandlerLeaf>;
 
 export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
 
@@ -27,9 +29,14 @@ export function setHandlerComposition<T extends object>(
   options?: { withValidation: true },
 ): T {
   const nested = getHandlerComposition(leaf);
-  const composition = nested
+  const composition: HandlerComposition = nested
     ? { middlewares: [...middlewares, ...nested.middlewares], leaf: nested.leaf }
-    : { middlewares, leaf: options?.withValidation ? leaf : (c: CloudContext) => leaf(c) };
+    : {
+        middlewares,
+        leaf: options?.withValidation
+          ? leaf
+          : (c, validation) => (validation?.respond ? validation.respond(() => leaf(c)) : leaf(c)),
+      };
   Object.defineProperty(handler, compositionKey, { value: composition });
   return handler;
 }

@@ -45,6 +45,7 @@ Use `void deploy --skip-migrations` when database migrations run separately; it 
 | Initial setup, onboarding, first app                    | `docs/guide/quickstart.md`, `docs/reference/cli/setup.md`                                 |
 | App type detection and mode behavior                    | `docs/guide/app-types.md`, `docs/reference/config.md`                                     |
 | Server/API routing and middleware                       | `docs/guide/server-routing.md`, `docs/integrations/hono.md`                               |
+| Prerender GET routes or pages                           | `docs/guide/edge/prerendering.md`                                                         |
 | HTML templates (`void/html`)                            | `docs/reference/api/html.md`                                                              |
 | JSX route handlers (`void/jsx`)                         | `docs/guide/server-routing.md#jsx-handlers`                                               |
 | Pages mode, loader/action, forms, layouts               | `docs/guide/pages-routing/*.md`, `docs/guide/type-safety.md`                              |

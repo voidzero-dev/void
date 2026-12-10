@@ -8,21 +8,29 @@ import type {
   AstFunctionDeclaration,
   AstVariableDeclaration,
 } from '../shared/ast.ts';
+import { staticExports, staticLiteral } from '../shared/static-exports.ts';
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']);
+const ROUTE_SETTINGS = new Set(['prerender', 'getPrerenderPaths']);
+
+type RouteExports = {
+  methods: Array<string>;
+  prerender?: true;
+  hasGetPrerenderPaths?: true;
+};
 
 /**
  * Detect which HTTP method names are exported from a route file.
  * Scans top-level named exports for identifiers matching HTTP methods.
  */
-export function detectHttpExports(absPath: string): Array<string> {
+export function detectRouteExports(absPath: string): RouteExports {
   const code = readFileSync(absPath, 'utf8');
   const filename = basename(absPath);
   let parsed: ReturnType<typeof parseSync>;
   try {
     parsed = parseSync(filename, code);
   } catch {
-    return [];
+    return { methods: [] };
   }
 
   const methods: Array<string> = [];
@@ -65,5 +73,12 @@ export function detectHttpExports(absPath: string): Array<string> {
     }
   }
 
-  return methods;
+  const { initializers, unreadable } = staticExports(program, ROUTE_SETTINGS);
+  return {
+    methods,
+    ...(staticLiteral(initializers.get('prerender')) === true && { prerender: true }),
+    ...((initializers.has('getPrerenderPaths') || unreadable.has('getPrerenderPaths')) && {
+      hasGetPrerenderPaths: true,
+    }),
+  };
 }

@@ -14,6 +14,11 @@ export type {
 /** Known URL patterns and their parameter names, augmented by .void/routes.d.ts. */
 export interface RoutePathMap {}
 
+/** Params for a route pattern, such as `{ slug: string }` for `/og/[slug]`. */
+export type RouteParams<P extends keyof RoutePathMap & string> = P extends keyof RoutePathMap
+  ? { [K in Exclude<RoutePathMap[P], '*'> & string]: string }
+  : never;
+
 /** Page URL patterns and their parameter names, augmented by .void/routes.d.ts. */
 export interface PagePathMap {}
 
