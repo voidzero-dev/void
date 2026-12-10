@@ -1,11 +1,18 @@
 import { mkdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'pathslash';
+import { join } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
 import { voidHomeDirectory } from './void-home.ts';
 
-/** The parts of a deploy whose durations predict the next one, in order. */
-export const DEPLOY_PHASES = ['build', 'check', 'package', 'upload', 'platform'] as const;
-export type DeployPhase = (typeof DEPLOY_PHASES)[number];
+/** The parts of a deploy to a Void platform whose durations predict the next one, in order. */
+export const PLATFORM_DEPLOY_PHASES = ['build', 'check', 'package', 'upload', 'platform'] as const;
+/**
+ * The same for a native Cloudflare deploy. "prepare" checks the build and its migrations;
+ * "publish" uploads the Worker, applies migrations and waits for the new version to answer.
+ */
+export const CLOUDFLARE_DEPLOY_PHASES = ['build', 'prepare', 'publish'] as const;
+export type DeployPhase =
+  | (typeof PLATFORM_DEPLOY_PHASES)[number]
+  | (typeof CLOUDFLARE_DEPLOY_PHASES)[number];
 
 /** One successful deploy: how long each part took, and the upload's speed. */
 export type DeployRun = {
@@ -30,14 +37,6 @@ export const ESTIMATE_RUNS = 5;
  * Arbitrary: it bounds the file, at about 750 bytes a project, to about 75 KB.
  */
 export const ESTIMATE_PROJECTS = 100;
-
-/**
- * The history key for a project folder's builds, for deploys that time only their build,
- * as native Cloudflare deploys do. A build's time depends on the checkout, not the account.
- */
-export function buildHistoryKey(root: string): string {
-  return `build:${resolve(root)}`;
-}
 
 export function deployTimingsPath(): string {
   return join(voidHomeDirectory(), 'deploy-timings.json');

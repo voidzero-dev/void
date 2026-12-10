@@ -1,7 +1,9 @@
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
+import { resolve } from 'pathslash';
 import type { DeployPhase, DeployRun } from './deploy-timings.ts';
 import {
-  DEPLOY_PHASES,
+  CLOUDFLARE_DEPLOY_PHASES,
+  PLATFORM_DEPLOY_PHASES,
   readDeployHistory,
   recordDeployRun,
   usualDuration,
@@ -63,9 +65,30 @@ export class DeployProgress {
     projectId: string,
     { build }: { build: boolean },
   ): DeployProgress {
-    const key = `${apiUrl}#${projectId}`;
-    const phases = DEPLOY_PHASES.filter((phase) => build || phase !== 'build');
-    const progress = new DeployProgress(phases, readDeployHistory(key));
+    return DeployProgress.withHistory(`${apiUrl}#${projectId}`, PLATFORM_DEPLOY_PHASES, build);
+  }
+
+  /**
+   * Track a native Cloudflare deploy of the project in `root`. Its time depends on the
+   * checkout, so the folder keys its history rather than the account or Worker.
+   */
+  static forCloudflare(root: string, { build }: { build: boolean }): DeployProgress {
+    return DeployProgress.withHistory(
+      `cloudflare:${resolve(root)}`,
+      CLOUDFLARE_DEPLOY_PHASES,
+      build,
+    );
+  }
+
+  private static withHistory(
+    key: string,
+    phases: ReadonlyArray<DeployPhase>,
+    build: boolean,
+  ): DeployProgress {
+    const progress = new DeployProgress(
+      phases.filter((phase) => build || phase !== 'build'),
+      readDeployHistory(key),
+    );
     progress.historyKey = key;
     return progress;
   }

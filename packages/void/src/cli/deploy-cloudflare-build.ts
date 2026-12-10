@@ -43,7 +43,7 @@ import {
   assertRemoteMigrationsDeployable,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
-import { buildHistoryKey } from './deploy-timings.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -73,6 +73,8 @@ export async function buildCloudflareWorker(input: {
   readonly source: CloudflareDeploySource;
   readonly preflight: CloudflarePreflight;
   readonly cliLog?: CliLogger;
+  /** Times the build and the checks after it for the deploy's estimate. */
+  readonly progress?: DeployProgress;
 }): Promise<{
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
@@ -143,7 +145,7 @@ export async function buildCloudflareWorker(input: {
         env,
         cliLog: input.cliLog,
         showOutput: input.cliLog?.verbose,
-        history: buildHistoryKey(root),
+        usualMs: input.progress?.usual('build'),
       });
     });
   // The build runs project code without credentials, but it can edit files, including the
@@ -163,6 +165,7 @@ export async function buildCloudflareWorker(input: {
       }
       await cleanBuildOutputDir(root);
     }
+    input.progress?.start('build');
     await runBuild(buildChildEnv);
   } catch (err) {
     // runDeployBuild has already shown the failure and the end of the build output.
@@ -171,6 +174,7 @@ export async function buildCloudflareWorker(input: {
     }
     return exit(getExitCode(err));
   }
+  input.progress?.start('prepare');
   log.step('Preparing deployment...');
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
   // adapter's runtime defaults from this build before it does so.

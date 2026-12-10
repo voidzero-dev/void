@@ -18,6 +18,7 @@ import {
 import type { CloudflareMigration } from './deploy-cloudflare-migrate.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { log } from './deploy-helpers.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
 import { formatDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
@@ -40,6 +41,8 @@ export async function publishCloudflareWorker(input: {
   readonly preflight: CloudflarePreflight;
   readonly build: CloudflareBuild;
   readonly migration: CloudflareMigration;
+  /** Times the publish for the deploy's estimate. */
+  readonly progress?: DeployProgress;
 }): Promise<void> {
   const { root, deps, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
@@ -148,6 +151,7 @@ export async function publishCloudflareWorker(input: {
         ? { candidateSecrets: { [BETTER_AUTH_SECRET_NAME]: initialAuthSecret } }
         : {}),
     },
+    input.progress,
   );
   if (!execution.ok) {
     if (

@@ -6,10 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { DeployBuildError, runDeployBuild } from '../../src/cli/deploy-build.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
-import { isolateVoidHome } from '../helpers/temp-void-home.ts';
-
-vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
-isolateVoidHome();
 
 let dir: string;
 let output: ReturnType<typeof captureOutput>;
@@ -81,22 +77,6 @@ it("says how long the project's build usually takes", async () => {
   });
 
   expect(stripVTControlCharacters(output.output())).toContain('Building (vp build) · usually 12s');
-});
-
-it('saves the build time under a history key and shows it next time', async () => {
-  const build = () =>
-    runDeployBuild({
-      command: nodeCommand(''),
-      label: 'vp build',
-      cwd: dir,
-      env: process.env,
-      history: 'build:/app',
-    });
-
-  await build();
-  expect(stripVTControlCharacters(output.output())).not.toContain('usually');
-  await build();
-  expect(stripVTControlCharacters(output.output())).toMatch(/Building \(vp build\) · usually \d+s/);
 });
 
 it('prints the output of a failed build and exits with its code', async () => {
