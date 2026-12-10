@@ -13,12 +13,14 @@ Use revalidation with [Void SSR](../ssr.md), [Pages mode](../pages-routing/overv
 
 To keep a rendered page fresh for one minute, set `routing.revalidate` to `60` in `void.config.ts`. The value is in seconds.
 
-```json
-{
-  "routing": {
-    "revalidate": 60
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    revalidate: 60,
+  },
+});
 ```
 
 Set the TTL to `0` to render on each request. To turn off ISR and edge prerendering across the app, set `routing.isr: false`. You can still generate [static HTML at build time](../ssg.md).
@@ -27,17 +29,19 @@ Set the TTL to `0` to render on each request. To turn off ISR and edge prerender
 
 You can set different TTLs for different URL patterns using an object:
 
-```json
-{
-  "routing": {
-    "revalidate": {
-      "/": 60,
-      "/docs/*": 31536000,
-      "/user/*": 0,
-      "*": 30
-    }
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    revalidate: {
+      '/': 60,
+      '/docs/*': 31536000,
+      '/user/*': 0,
+      '*': 30,
+    },
+  },
+});
 ```
 
 Rules are matched in order, and the first match wins. The `*` glob matches any characters including `/`.

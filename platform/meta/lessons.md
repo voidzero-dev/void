@@ -94,7 +94,7 @@
 - Cancellation remains blocking until cleanup completes. Synchronize crons
   only after routing cutover so a failed candidate preserves the live schedule.
 - Verify uploaded bytes against client-declared asset hashes. Preserve the
-  cache-buster, early hash persistence and KV/R2 mirror fallback described in
+  cache-buster, early hash persistence and project-scoped R2 mirror fallback described in
   [the asset fallback record](./design-docs/0066-wfp-asset-r2-fallback.md).
 - API changes tolerate both the currently deployed dashboard and its next
   version. Use staged rollouts for incompatible changes.

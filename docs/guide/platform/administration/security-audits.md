@@ -108,6 +108,8 @@ Void tests the key before saving it encrypted. Calls still go through AI Gateway
 
 ## Findings
 
+The administrator dashboard lists findings across projects. To read a finding and its discussion or record a resolution as a platform administrator, use `void platform security show` or `void platform security resolve`. See [Findings and scans](/reference/cli/platform-security#findings-scans) for the arguments.
+
 Resolve a finding as fixed, false positive, or accepted risk, with a comment of up to 4,000 characters. Subsequent scans can confirm or reopen findings. Project owners, project admins, and platform admins can close a finding after reviewing it.
 
 An **urgent** finding is open, confirmed, and rated critical or high.
@@ -148,6 +150,8 @@ Export findings as SARIF with `void project security list --format sarif` (or `v
 After a failed scan, the next scan includes the unreviewed changes.
 
 ## Scan live apps again {#scan-live-apps}
+
+A deployment can go live even if Void fails to schedule its scan. If an eligible live deployment is missing from **Scans**, use a rescan or backfill below.
 
 These scans review more than a deploy scan. Each costs money and counts toward the [spending caps](#spending-caps):
 

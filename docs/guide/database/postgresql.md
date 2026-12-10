@@ -19,10 +19,12 @@ Void can provision the Hyperdrive configuration from your connection string. Dir
 
 Add to your `void.config.ts`:
 
-```json
-{
-  "database": "pg"
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  database: 'pg',
+});
 ```
 
 ### 2. Add your connection string

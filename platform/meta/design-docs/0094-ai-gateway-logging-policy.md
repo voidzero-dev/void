@@ -306,19 +306,7 @@ plan settings fail the command before any upload.
 
 ## Live checks A and B
 
-Status: **pending**. Run them by hand on a scratch Cloudflare account before the
-release that ships the promise, then record the results here.
-
-- A: binding `run` and `toMarkdown` with `collectLog: true` and
-  `extraHeaders['cf-aig-collect-log-payload'] = 'false'` store a log entry without
-  bodies.
-- B: a binding call with `collectLog: false` still appears in
-  `aiGatewayRequestsAdaptiveGroups` with its metadata and cost, which metering reads.
-- Provider calls through the gateway are also checked for each mode: `full` has a
-  body, `metadata` an entry without body, `off` no entry.
-
-Use a scratch gateway with logging turned on. Check gateway logs (entries can take
-up to 5 minutes) and `aiGatewayRequestsAdaptiveGroups` (up to 15 minutes).
+The [release acceptance checks](../release-acceptance.md#ai-gateway-logging) cover two provider behaviors that local tests cannot establish. Check A verifies body suppression on Workers AI binding calls in `metadata` mode. Check B verifies that binding calls in `off` mode remain visible to usage metering. Interpret those results as follows.
 
 | A    | B    | Binding `metadata`                                | Follow-up                                                                       |
 | ---- | ---- | ------------------------------------------------- | ------------------------------------------------------------------------------- |
@@ -326,8 +314,6 @@ up to 5 minutes) and `aiGatewayRequestsAdaptiveGroups` (up to 15 minutes).
 | pass | fail | keep                                              | `off` escapes `aiNeuronsPerMonth`; decide whether to refuse it on metered plans |
 | fail | pass | change to `{ collectLog: false, payload: false }` | docs: Workers AI and Markdown calls in `metadata` are not logged                |
 | fail | fail | change as above                                   | `off` and `metadata` escape metering on Workers AI; decide as above             |
-
-Results: not run yet.
 
 ## Decisions
 

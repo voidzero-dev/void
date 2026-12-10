@@ -63,10 +63,4 @@ WebSocket name reservations and a resource-free app. Consumer regressions call
 the production plugin configuration, native planner and both managed manifest
 builders, including migration-only SQLite and PostgreSQL applications.
 
-Repository verification includes affected builds/server/browser tests, all
-playground builds and artifact checks, typechecking, lint and the full suite.
-
-The complete gate passed 632 files: 11,785 tests passed and 25 were skipped.
-The rebuilt CLI also built and deployed a Void Worker app to the existing e2e
-platform with a partial binding override. Its public route returned HTTP 200
-with the new body, and rollback restored the previous test deployment and body.
+See the [analysis tests](../../../packages/void/test/unit/application-analysis.test.ts) and [deployment consumer tests](../../../packages/void/test/unit/application-analysis-consumers.test.ts).

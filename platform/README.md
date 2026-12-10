@@ -2,7 +2,7 @@
 
 The Void platform runs in your Cloudflare account and lets developers deploy
 applications through the Void CLI. This repository contains its control plane,
-routing, proxy, log ingestion, and optional dashboard and build services.
+routing, proxy, log ingestion, and optional user dashboard and managed build services.
 
 The API, dispatch, proxy, tail, and email gateway Workers are packaged into
 [`@void/platform`](../packages/platform/README.md). A released or source-built
@@ -13,8 +13,7 @@ across upgrades.
 Start with [Self-host a Void Platform](../docs/guide/self-hosted-platform.md) to
 install it, [Platform Administration](../docs/guide/platform-administration.md) to
 operate it, or [Platform Development](meta/development/README.md) to
-work on a fork. The dashboard and managed builds are optional source components;
-they are not provisioned by the core installer.
+work on a fork. The API serves the administrator dashboard at `/admin/`. The separate user dashboard and managed builds require a custom installation.
 
 Commands below run from the repository root. Package paths in the tables are
 relative to `platform/` unless they begin with `../`.
@@ -44,14 +43,14 @@ relative to `platform/` unless they begin with `../`.
 | -------------------------------------------- | --------------------------------------------------------- |
 | `vp run build:core`                          | Build shared packages, CLI, and packaged platform runtime |
 | `vp run build:platform`                      | Build the platform source apps                            |
-| `vp run --filter @voidcloud/platform dev`    | Start the dashboard development server                    |
+| `vp run --filter @voidcloud/platform dev`    | Start the user dashboard development server               |
 | `vp run build:all`                           | Build all packages, platform apps, and playgrounds        |
 | `vp test run --project 'platform-*'`         | Run platform tests                                        |
 | `vp check`                                   | Format, lint, and typecheck the workspace                 |
 | `vp run --filter @voidcloud/platform health` | Check the selected platform using operator authentication |
 
 The workspace `dev` and `build` scripts in `platform/package.json` apply to the
-dashboard. They do not start the API or install a platform. Deployment scripts
+user dashboard. They do not start the API or install a platform. Deployment scripts
 in that file serve the existing Void Cloud deployment; see [operations](#operations).
 
 ## Operator CLI
@@ -65,10 +64,10 @@ With a local PostgreSQL server running, build the shared packages and set up the
 ```sh
 vp run build:core
 vp run --filter @voidcloud/api setup --admin-email dev@example.com
-vp run --filter @voidcloud/api dev --local --enable-containers=false --host localhost --port 8787
+vp run --filter @voidcloud/api dev:admin
 ```
 
-Open `http://localhost:8787/admin/`. To work on the dashboard, start it separately:
+Open `http://localhost:8787/admin/` to work on the administrator dashboard with live reload. For the separate user dashboard, run:
 
 ```sh
 vp run --filter @voidcloud/dashboard dev
@@ -108,7 +107,7 @@ Forks build their own runtime and use `void platform install` or
 - Deploy protocol and database changes must tolerate the previous Worker version
   during rollout. Use additive migrations and verified compatibility edges.
 - Static applications are served from platform assets. Worker applications also
-  mirror assets in KV/R2 so dispatch can recover from the Cloudflare missing-asset
+  mirror assets in project-scoped R2 so dispatch can recover from the Cloudflare missing-asset
   response; see the [fallback design](./meta/design-docs/0066-wfp-asset-r2-fallback.md).
 - Managed ISR bodies use the existing assets R2 bucket under `isr-cache/` so a
   deleted KV value cannot repopulate the edge cache during propagation. Reads

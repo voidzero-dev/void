@@ -19,4 +19,4 @@ share the application's deployment migration workflow instead of running
 request-time migrations. See [auth code generation](../../../packages/void/src/auth/drizzle.ts)
 and [plugin integration](../../../packages/void/src/plugin-routing.ts).
 
-The framework implementation lives in [auth source](../../../packages/void/src/auth) and [runtime integration](../../../packages/void/src/runtime/better-auth-shared.ts). See the [authentication guide](../../../docs/guide/auth.md) for the supported API and setup.
+The framework implementation lives in [auth source](../../../packages/void/src/auth) and [runtime integration](../../../packages/void/src/runtime/auth/better-auth-shared.ts). See the [authentication guide](../../../docs/guide/auth.md) for the supported API and setup.

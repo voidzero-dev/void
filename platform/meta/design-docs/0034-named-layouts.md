@@ -14,4 +14,6 @@ Layout resolution happens during page scanning and is shared by the framework
 adapters. A missing named layout is a build error, which prevents a deployment
 from silently rendering without its selected wrapper. See the
 [layouts guide](../../../docs/guide/pages-routing/layouts.md) for syntax
-and inheritance behavior.
+and inheritance behavior. The [scanner](../../../packages/void/src/pages/scan.ts)
+currently names a `.vue` file in the missing-layout diagnostic for every adapter,
+including React, Svelte, and Solid.

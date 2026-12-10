@@ -48,32 +48,10 @@ contexts use the callback. Without it, no-parameter routes use `default` and
 parameter routes use ordered `name=value` pairs. Pinning a class alone cannot
 preserve instances after parameter names change.
 
-Custom Durable State still supports native Cloudflare only. WebSockets retain
-native and managed platform support. This feature emits no new bindings and
-requires no paid product or entitlement probe.
+Native Void apps can use named Durable State on both direct Cloudflare and
+[Void platform deployments](../../../docs/guide/durable-state.md). WebSocket
+names and keys are supported on both targets. Pinning an existing name needs
+no additional binding.
 
-## Verification
-
-Run focused scanner, runtime, compiler and CLI tests first, then affected tests
-and package typechecking. Verify actual generated Workers with persisted
-Miniflare state across unnamed → pinned → moved → parameter-renamed stages,
-including unchanged config/lock bytes, hosted class lists, independent instances
-and old-route retirement. Exercise the public plugin build and built CLI.
-
-Update the public guides, API/CLI references and bundled skill; build docs to
-check references. Run `vpr test:all` once for final repository verification.
-Commit coherent work directly on main without pushing.
-
-Focused scanner, runtime and CLI regressions passed. The generated Worker test
-retained actual Durable RPC and WebSocket storage through all four stages, with
-byte-identical native configuration and lock history, unchanged hosted class
-lists and independent instances. A separate public `voidPlugin()` build ran its
-complete production artifact in Miniflare and served RPC and the custom room key.
-Built CLI subprocess tests exercised offline discovery, pinning and moving.
-
-`vp run test --list` selected the full conservative fallback for maintainer
-metadata; `vp run test` passed all 637 files. `vp run check` and the docs build
-passed. Final `vpr test:all` passed formatting, lint, package/platform/playground
-builds, artifact checks, platform lint, typechecking and the full suite:
-11,862 tests passed, 25 skipped. Provider tests were not enabled; no remote
-platform deployment or mutation was needed for this SDK change.
+The [resource migration test](../../../packages/void/test/integration/resource-name-migration.test.ts)
+builds Workers before and after a source move and exercises persisted state.

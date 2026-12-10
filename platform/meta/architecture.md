@@ -25,6 +25,7 @@ The framework, CLI, and platform share one workspace:
 | `platform/packages/proxy`                            | Workers AI, remote bindings and ISR revalidation                |
 | `platform/packages/email-gateway`                    | Email ingress, route checks and bounded tenant delivery         |
 | `platform/packages/tail`                             | Runtime log ingestion into Analytics Engine                     |
+| `platform/packages/security-scanner`                 | Optional deployment security audits                             |
 | `platform/packages/dashboard`                        | User dashboard and its local UI components, styles and assets   |
 
 The installer consumes integrity-checked runtime artifacts from
@@ -32,17 +33,16 @@ The installer consumes integrity-checked runtime artifacts from
 names, bindings and hostnames for the selected installation. A fork can build
 that same runtime from its own source and supply it to `void platform upgrade`.
 
-The user dashboard and integrations such as managed GitHub builds remain in
-the repository, but are not included in the core installation. Their presence
-in the source tree does not imply that an installation supports them. The
-platform's discovery document advertises its capabilities.
+Every installation includes the administrator dashboard at `/admin/` on the API
+Worker. The separate user dashboard and managed GitHub builds require additional
+services. The discovery document advertises the installation's capabilities.
 
 ## Request and deployment flow
 
 ```text
 Developer                       Installed platform
 ---------                       ------------------
-void connect <url>       ------> Discovery document
+void connect <hostname> ------> Discovery document
 void auth login         ------> API + enabled login provider
 void deploy             ------> API
                                  | validate manifest and provision resources
@@ -51,7 +51,7 @@ void deploy             ------> API
                                  v
 Browser ---------------------> Dispatch
                                  |----> Worker in dispatch namespace
-                                 |----> Static assets in KV/R2
+                                 |----> Static assets in project-scoped R2
                                  `----> Request metering
 
 Application worker ----------> Proxy (AI, remote bindings, revalidation)
@@ -65,7 +65,7 @@ deployments apply migrations before traffic moves. Static deployments publish
 an asset manifest without creating an application Worker. Retained deployments
 allow rollback within the installation's configured limits.
 
-Worker assets use Cloudflare's asset binding, with a platform-owned KV/R2 mirror
+Worker assets use Cloudflare's asset binding, with a project-scoped R2 mirror
 for the known missing-asset response described in
 [the asset fallback design](./design-docs/0066-wfp-asset-r2-fallback.md).
 The same mirror serves a hashed asset that belongs to another recent deployment
@@ -76,7 +76,9 @@ while a cutover propagates; see
 
 PostgreSQL, reached through Hyperdrive, stores users, projects, deployments,
 resource ownership, administrator sessions and audit records. Routing KV points
-application hostnames to active deployments. KV/R2 store static assets;
+application hostnames to active deployments and holds their serving manifests.
+New static assets live in project-scoped R2. Dispatch still reads older placements
+for [retained deployments](./design-docs/0084-scoped-r2-asset-migration.md).
 Analytics Engine stores usage and runtime logs. Durable Objects coordinate
 stateful work such as cron scheduling and usage counters. The optional managed
 build subsystem keeps build logs in Durable Object SQLite storage, separately

@@ -12,7 +12,7 @@ It owns platform auth, projects, deployments, domains, secrets, provisioning, ro
 - **Application D1 replication**: provisioning applies explicit `database.readReplication` values from the deploy manifest: true enables replicas and false disables them. Omitted leaves existing replication unchanged; new databases default to off.
 - **Admin UI**: React pages under `/admin/*`, server-rendered for first load and backed by a private Fate endpoint
 - **Lifecycle status**: `/admin/status` and its GET JSON endpoint project display fields from the installer-owned PostgreSQL checkpoint. Maintenance admits these routes and administrator sign-in through normal Access and admin authentication. Keep the exception narrow, retain existing Sandbox drain operator access, and keep the Fate POST endpoint and administrator writes gated.
-- **Self-hosted owner setup**: dashboard OAuth and normal signup share the first-user transaction and configured GitHub identity check. Dashboard login can create the first owner without a CLI login; it never promotes existing users. Void Cloud keeps its existing admin-only login behavior.
+- New installations use a single-use setup code and the identity provider selected during installation to confirm the first platform administrator. Installations still using deployment-time authentication retain the GitHub bootstrap path. See [platform login methods](../../meta/design-docs/0080-platform-login-methods.md).
 - **Background work**:
   - `scheduled()` for periodic usage enforcement and rollover checks
   - `queue()` for usage-event ingestion
@@ -237,7 +237,7 @@ A successful login signs a JWT and redirects back:
 
 - dashboard redirects receive a short-lived `?code=...` for `POST /auth/exchange`
 - new CLI redirects with `code_challenge_method=S256` receive a short-lived `?code=...` for `POST /auth/cli/token`
-- legacy localhost CLI redirects still receive `?token=...`
+- the legacy deployment-time auth path also accepts localhost redirects without PKCE and returns `?token=...`. Configurable login requires PKCE
 
 The CLI entrypoint is `void auth login`, not `void login`.
 
@@ -263,8 +263,8 @@ older `receipt` markers. No additional R2 write or analytics binding is needed.
 
 1. validate the actor's deploy capability and the owner's deploy limits
 2. provision bindings and queues from the manifest
-3. upload worker modules and assets to CF via `assets-upload-session`
-4. also mirror assets to platform `STATIC_ASSETS`/`STATIC_ASSETS_R2` and write a serving manifest to `ROUTING` (safety net for CF asset dedupe poisoning — see `meta/design-docs/0066`)
+3. upload the Worker’s static assets through the Cloudflare asset upload session
+4. verify the project-scoped R2 mirror and write the serving manifest to `ROUTING` for the [dispatch fallback](../../meta/design-docs/0066-wfp-asset-r2-fallback.md)
 5. upload a versioned worker: `user-{slug}-{deploymentId}`
 6. call `POST /__void/migrate` on that new worker
 7. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
@@ -273,7 +273,7 @@ older `receipt` markers. No additional R2 write or analytics binding is needed.
 ### Static/SPA deploys
 
 1. content-address assets by hash
-2. issue presigned uploads that store every new asset directly in `STATIC_ASSETS_R2` (`STATIC_ASSETS` KV is retained for carry-forward assets from legacy multipart deploys)
+2. issue presigned uploads for missing project-scoped R2 objects and verify placement before publication
 3. write a manifest to `ROUTING`
 4. point routing at `staticDeploymentId` instead of a worker
 

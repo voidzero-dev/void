@@ -298,6 +298,11 @@ also checked against current project access on each proxy request;
 build-derived and durable-CI-derived credentials additionally retain their
 build-state or parent-credential check.
 
+Removing a member with deploy access, or reducing their role to reader, also
+starts rotation of the project Workers’ proxy credentials. See the
+[collaboration guide](../../../docs/guide/project-collaboration.md#change-or-remove-access)
+for the effect on running Workers and retained deployments.
+
 ## Invitation flow
 
 1. An owner or project administrator submits an existing user's registered
@@ -355,20 +360,7 @@ with role `owner`, but owner mutations return 409.
 
 ### CLI
 
-Add a `void project team` group:
-
-```text
-void project team list [--project <slug>]
-void project team invite <email> --role <role> [--project <slug>]
-void project team invitations [--project <slug>]
-void project team role <user-id> <role> [--project <slug>]
-void project team remove <user-id> [--project <slug>]
-void project team revoke <invitation-id> [--project <slug>]
-void project team leave [--project <slug>]
-void project team pending
-void project team accept <invitation-id>
-void project team decline <invitation-id>
-```
+The [team CLI reference](../../../docs/reference/cli/project.md#void-project-team) lists the commands for managing roles and invitations.
 
 The existing project selector and saved project link identify the project when
 `--project` is absent. Project-scoped commands require a connected Void Platform
@@ -390,8 +382,11 @@ commands, so self-hosted installations do not require the optional dashboard.
 
 ### Installation administrator API
 
-Add the shared operator service and expose it through both administrator
-interfaces:
+An installation administrator can add a registered user directly from the project
+team section in the admin dashboard. Project administrators use the invitation
+flow. See [project administration](../../../docs/guide/platform/administration/projects.md).
+
+Both installation administrator interfaces use the same service for ownership transfers:
 
 ```text
 POST /operator/v1/projects/:id/owner

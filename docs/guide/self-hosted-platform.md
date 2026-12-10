@@ -19,6 +19,8 @@ Both targets use the same application APIs. A core platform adds shared access a
 | Routing rules, WebSockets, queues, cron, and ISR | Supported                        | Supported                                                                                         |
 | D1, KV, R2, and external SQL through Hyperdrive  | Supported                        | Supported                                                                                         |
 | Workers AI and provider requests                 | Your account and gateway         | Installation gateway and proxy                                                                    |
+| [Feature flags](./flags.md)                      | Configure a Flagship app         | Disabled on installer-managed platforms                                                           |
+| [Workflows](./workflows.md)                      | Supported                        | Supported, subject to project plan limits                                                         |
 | Browser Run for `void/image`                     | Your account's binding           | Platform account through the proxy; Quick Actions only, metered by plan                           |
 | Runtime logs                                     | Live Cloudflare tail             | Retained platform logs                                                                            |
 | Application rollback                             | Worker versions                  | Retained platform deployments                                                                     |
@@ -28,6 +30,8 @@ Both targets use the same application APIs. A core platform adds shared access a
 | Custom application domains                       | Supported                        | Enable with `--custom-domains`                                                                    |
 | Generated GitHub deployment workflow             | Supported                        | Use your CI with a scoped developer token                                                         |
 | User dashboard and managed GitHub builds         | Not required                     | Requires a custom installation                                                                    |
+
+Open `/admin/` on your platform API to use the included administrator dashboard.
 
 A team platform requires Workers for Platforms and the [documented infrastructure](/guide/platform/installation/domains#cloudflare-footprint). Features depend on the installation's configuration.
 

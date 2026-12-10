@@ -1,6 +1,10 @@
+---
+title: Pages not-found and error boundaries
+status: implemented
+---
+
 # Pages not-found and error boundaries
 
-Status: implemented.
 Related: [#752](https://github.com/voidzero-dev/void/issues/752).
 
 ## Goal and scope
@@ -286,8 +290,3 @@ navigation, independent island hydration and static documents. React additionall
 builds a boundary-only static app through native Cloudflare prerendering. Unit
 regressions cover scanning, named layout slots, JSON decoding, exhausted fallbacks,
 import recovery, version mismatch, cache retention and the private build endpoint.
-
-The spec received two GPT-6 Astra High reviews; the second approved the design.
-Implementation review tightened outward recovery, cache retention, hydration
-identity, redirected navigation and development asset handling. Regression tests
-exercise those cases through the production runtime and generated applications.
