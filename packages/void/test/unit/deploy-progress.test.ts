@@ -1,18 +1,18 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { DeployProgress, withDeployEstimate } from '../../src/cli/deploy-progress.ts';
+import {
+  ESTIMATE_RUNS,
+  deployTimingsPath,
+  readDeployHistory,
+  recordDeployRun,
+  usualDuration,
+} from '../../src/cli/deploy-timings.ts';
+import { isolateVoidHome, voidHomeDirectory } from '../helpers/temp-void-home.ts';
 
-const home = vi.hoisted(() => ({ dir: '' }));
-
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: () => home.dir };
-});
-
-const { DeployProgress, withDeployEstimate } = await import('../../src/cli/deploy-progress.ts');
-const { ESTIMATE_RUNS, deployTimingsPath, readDeployHistory, recordDeployRun, usualDuration } =
-  await import('../../src/cli/deploy-timings.ts');
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 /** A clock the test moves by hand. */
 function clock() {
@@ -114,21 +114,13 @@ describe('DeployProgress', () => {
 });
 
 describe('deploy timing history', () => {
-  beforeEach(() => {
-    home.dir = mkdtempSync(join(tmpdir(), 'void-deploy-timings-'));
-  });
-
-  afterEach(() => {
-    rmSync(home.dir, { recursive: true, force: true });
-  });
-
   it('keeps the newest runs of each project in ~/.void', () => {
     for (let at = 1; at <= ESTIMATE_RUNS + 2; at++) {
       recordDeployRun('https://api.test#proj_1', { at, phases: { build: at * 1000 } });
     }
     recordDeployRun('https://api.test#proj_2', { at: 100, phases: { build: 1 } });
 
-    expect(deployTimingsPath()).toBe(join(home.dir, '.void', 'deploy-timings.json'));
+    expect(deployTimingsPath()).toBe(join(voidHomeDirectory(), 'deploy-timings.json'));
     const runs = readDeployHistory('https://api.test#proj_1');
     expect(runs.map((run) => run.at)).toEqual([3, 4, 5, 6, 7]);
     expect(usualDuration(runs, 'build')).toBe(5000);

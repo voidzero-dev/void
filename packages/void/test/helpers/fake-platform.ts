@@ -33,14 +33,8 @@ export type FakePlatformScenario = {
   timeline: Array<FakeTimelineEntry>;
   /** Another deployment is running: the deploy request gets 409 until it finishes. */
   conflict?: FakeRunningDeployment;
-  /** How often the receipt stream checks for events. Defaults to the platform's interval. */
-  heartbeatIntervalMs?: number;
   /** Delay for each direct-to-R2 upload. */
   uploadDelayMs?: number;
-  /** Close the deploy stream after this long without a terminal event. */
-  dropStreamAfterMs?: number;
-  /** Leave `quietMs` out of heartbeats, like a platform from before it was added. */
-  legacyHeartbeats?: boolean;
   /**
    * The API stops answering this long after the deploy stream opens: the stream sends
    * nothing and event polling gets 503, until `durationMs` later.
@@ -61,10 +55,7 @@ export type FakeRunningDeployment = {
 
 export type FakePlatformOptions = {
   scenario: FakePlatformScenario;
-  projectId?: string;
-  projectSlug?: string;
   port?: number;
-  platformVersion?: string;
   /**
    * Multiplies every scenario delay and interval. Tests pass a small value to replay a scenario
    * quickly; recordings use 1 for real-time pacing.
@@ -78,7 +69,6 @@ export type FakePlatform = {
   url: string;
   projectId: string;
   projectSlug: string;
-  deploymentId: string;
   /** Method and path of every request, in arrival order. */
   requests: Array<string>;
   close: () => Promise<void>;
@@ -92,7 +82,7 @@ const DEFAULT_PLATFORM_VERSION = '99.0.0';
  * found no new events. See `deploymentReceiptResponse` in
  * `platform/packages/api/src/deployment-execution.ts`.
  */
-export const RECEIPT_POLL_INTERVAL_MS = 1000;
+const RECEIPT_POLL_INTERVAL_MS = 1000;
 
 /**
  * Copied from `DEPLOYMENT_EXECUTION_LEASE_MS` in the same file: the platform may start recovery
@@ -260,8 +250,8 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
   const scenario = options.scenario;
   const timeScale = options.timeScale ?? 1;
   const scaled = (ms: number): number => ms * timeScale;
-  const projectId = options.projectId ?? 'proj_fake00000001';
-  const projectSlug = options.projectSlug ?? 'react-pages';
+  const projectId = 'proj_fake00000001';
+  const projectSlug = 'react-pages';
   const deploymentId = 'dpl_fake0000001';
   const requests: Array<string> = [];
   const openResponses = new Set<ServerResponse>();
@@ -336,12 +326,11 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     return {
       event: 'heartbeat',
       deploymentId,
-      // Older platforms name the last recorded event instead of the executor's step.
-      step: scenario.legacyHeartbeats ? (played.at(-1)?.event.event ?? 'queued') : executorStep,
+      step: executorStep,
       status: 'running',
       recoveryAt: new Date(claimedAt + EXECUTION_LEASE_MS).toISOString(),
       // In scenario time, which is what the CLI's thresholds measure.
-      ...(!scenario.legacyHeartbeats && { quietMs: Math.round(quietMs / timeScale) }),
+      quietMs: Math.round(quietMs / timeScale),
     };
   }
 
@@ -369,20 +358,13 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     executorReportedAt = claimedAt;
     let recordedSinceLastPoll = false;
     // Like the platform's receipt stream: a poll that found no new events sends a heartbeat.
-    const heartbeat = setInterval(
-      () => {
-        if (recordedSinceLastPoll) {
-          recordedSinceLastPoll = false;
-          return;
-        }
-        write(receiptHeartbeat());
-      },
-      scaled(scenario.heartbeatIntervalMs ?? RECEIPT_POLL_INTERVAL_MS),
-    );
-    const dropTimer =
-      scenario.dropStreamAfterMs === undefined
-        ? undefined
-        : setTimeout(() => res.destroy(), scaled(scenario.dropStreamAfterMs));
+    const heartbeat = setInterval(() => {
+      if (recordedSinceLastPoll) {
+        recordedSinceLastPoll = false;
+        return;
+      }
+      write(receiptHeartbeat());
+    }, scaled(RECEIPT_POLL_INTERVAL_MS));
     try {
       for (const entry of scenario.timeline) {
         await sleep(scaled(entry.afterMs));
@@ -405,7 +387,6 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       }
     } finally {
       clearInterval(heartbeat);
-      clearTimeout(dropTimer);
       res.end();
     }
   }
@@ -434,7 +415,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         },
         displayName: 'Fake platform',
         installationId: null,
-        platformVersion: options.platformVersion ?? DEFAULT_PLATFORM_VERSION,
+        platformVersion: DEFAULT_PLATFORM_VERSION,
         proxyUrl: origin,
         schemaVersion: 1,
       });
@@ -575,7 +556,6 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     url: origin,
     projectId,
     projectSlug,
-    deploymentId,
     requests,
     close: () =>
       new Promise<void>((resolve) => {

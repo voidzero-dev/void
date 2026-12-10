@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { readDeployHistory } from '../../src/cli/deploy-timings.ts';
+import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
@@ -15,18 +15,17 @@ import {
   successScenario,
 } from '../helpers/fake-platform.ts';
 import type { FakePlatform, FakePlatformScenario } from '../helpers/fake-platform.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 let root: string;
-let home: string;
 let platform: FakePlatform | undefined;
 let output: ReturnType<typeof captureOutput>;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'void-fake-platform-app-'));
-  home = mkdtempSync(join(tmpdir(), 'void-fake-platform-home-'));
-  vi.stubEnv('HOME', home);
-  vi.stubEnv('USERPROFILE', home);
-  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(home, 'registry'));
   vi.stubEnv('VOID_TOKEN', 'fake-token');
   output = captureOutput();
 });
@@ -37,7 +36,6 @@ afterEach(async () => {
   platform = undefined;
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
-  rmSync(home, { recursive: true, force: true });
 });
 
 /** Start the fake platform, link the app to it and return it with the site folder to deploy. */
@@ -127,7 +125,7 @@ it('warns when the executor goes quiet and names the step that failed', async ()
   );
   expect(shown).toContain('Deploy failed while running migrations');
   // A failed deploy says nothing about how long the next one takes.
-  expect(existsSync(join(home, '.void', 'deploy-timings.json'))).toBe(false);
+  expect(existsSync(deployTimingsPath())).toBe(false);
 });
 
 it('does not warn about a long step while the executor reports', async () => {
