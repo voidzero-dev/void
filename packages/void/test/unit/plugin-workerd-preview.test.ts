@@ -3,12 +3,13 @@ import { stripVTControlCharacters } from 'node:util';
 import type { ConfigEnv } from 'vite';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
+  addBehindViteProxy,
   closeLostPreview,
   endBySignal,
   forwardedRequestHeaders,
   forwardedResponseHeaders,
   localServerEnvVariables,
-  matchesProxyRule,
+  matchesWebSocketProxyRule,
   readBoundServerEnvKeys,
   readListenPort,
   responseHead,
@@ -120,26 +121,91 @@ describe('forwardedRequestHeaders', () => {
   });
 });
 
-describe('matchesProxyRule', () => {
-  // The keys of `preview.proxy`, as in Vite's documentation.
-  const contexts = ['/foo', '/api', '^/fallback/.*', '/socket.io'];
+describe('matchesWebSocketProxyRule', () => {
+  // Rules of `preview.proxy` with the keys of Vite's documentation.
+  const rules = {
+    // These proxy WebSockets: with `ws`, or with a target for `ws:` or `wss:`.
+    '/socket.io': { target: 'http://localhost:5174', ws: true },
+    '/foo': 'ws://localhost:4567',
+    '^/fallback/.*': { target: new URL('wss://jsonplaceholder.typicode.com') },
+    // These proxy HTTP alone.
+    '/api': { target: 'http://jsonplaceholder.typicode.com', changeOrigin: true },
+    '/bar': 'http://localhost:4567',
+    // This one proxies WebSockets, below the rule for `/api`.
+    '/api/live': { target: 'http://localhost:5174', ws: true },
+    // Vite skips a rule without a value.
+    '/off': undefined,
+  };
 
-  it.each(['/foo', '/foo/bar?x=1', '/foobar', '/api/users', '/fallback/', '/fallback/a/b'])(
-    'leaves %s to the proxy of Vite',
+  it.each(['/socket.io', '/socket.io/?EIO=4', '/foo', '/foobar', '/fallback/', '/fallback/a/b'])(
+    'leaves a WebSocket for %s to the proxy of Vite',
     (url) => {
-      expect(matchesProxyRule(contexts, url)).toBe(true);
+      expect(matchesWebSocketProxyRule(rules, url)).toBe(true);
     },
   );
 
-  it.each(['/', '/fo', '/app/foo', '/API/users', '/fallback', '/x/fallback/a', ''])(
-    'passes %j on to workerd',
+  it.each(['/api/users', '/bar/baz', '/off/x', '/', '/app/foo', '/SOCKET.IO', '/fallback', ''])(
+    'passes a WebSocket for %j on to workerd',
     (url) => {
-      expect(matchesProxyRule(contexts, url)).toBe(false);
+      expect(matchesWebSocketProxyRule(rules, url)).toBe(false);
     },
   );
 
-  it('passes every request on to workerd without a proxy', () => {
-    expect(matchesProxyRule([], '/api/users')).toBe(false);
+  it('leaves a WebSocket to Vite when the second rule for its URL proxies WebSockets', () => {
+    // Vite goes on to the next rule when the first one for a URL proxies HTTP alone.
+    expect(matchesWebSocketProxyRule(rules, '/api/live/updates')).toBe(true);
+  });
+
+  it('passes every WebSocket on to workerd without a proxy', () => {
+    expect(matchesWebSocketProxyRule({}, '/socket.io')).toBe(false);
+  });
+});
+
+describe('addBehindViteProxy', () => {
+  type Stack = Parameters<typeof addBehindViteProxy>[0];
+  const handle = () => {};
+  const names = (stack: Stack) =>
+    stack.map((layer) => (typeof layer.handle === 'function' ? layer.handle.name : 'server'));
+
+  /** The middleware of Vite's preview server, as it is once Vite has added its own. */
+  function previewStack(proxy = 'viteProxyMiddleware'): Stack {
+    const layer = (name: string) => ({
+      route: '',
+      handle: Object.defineProperty(() => {}, 'name', { value: name }),
+    });
+    return [
+      layer('hostValidationMiddleware'),
+      layer('ofAnotherPlugin'),
+      layer(proxy),
+      layer('compression'),
+      layer('viteAssetMiddleware'),
+      layer('viteHtmlFallbackMiddleware'),
+    ];
+  }
+
+  it('gets what the proxy passes on before any other middleware of Vite', () => {
+    const stack = previewStack();
+    addBehindViteProxy(stack, handle);
+    expect(names(stack)).toEqual([
+      'hostValidationMiddleware',
+      'ofAnotherPlugin',
+      'viteProxyMiddleware',
+      'handle',
+      'compression',
+      'viteAssetMiddleware',
+      'viteHtmlFallbackMiddleware',
+    ]);
+    // On every path, as `use()` adds a middleware without a route.
+    expect(stack[3]).toEqual({ route: '', handle });
+  });
+
+  it('fails the preview when Vite has no proxy under that name', () => {
+    // Behind all of Vite's middleware, its static files would answer ahead of workerd.
+    const stack = previewStack('proxyOfALaterVite');
+    expect(() => addBehindViteProxy(stack, handle)).toThrow(
+      'workerd: the preview cannot serve an app with preview.proxy on this version of Vite: its preview server has no middleware named viteProxyMiddleware.',
+    );
+    expect(names(stack)).toHaveLength(6);
   });
 });
 

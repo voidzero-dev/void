@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '@void/deploy-core';
 import { join } from 'pathslash';
-import type { Plugin, PreviewServer } from 'vite';
+import type { Connect, Plugin, PreviewServer, ProxyOptions } from 'vite';
 import { voidError, voidLog, voidWarn } from './log.ts';
 import { envValidationIssues } from './plugin-env-schema.ts';
 import { loadLocalEnv } from './shared/env.ts';
@@ -98,16 +98,28 @@ export function forwardedRequestHeaders(
   return forwarded;
 }
 
+/** The rules of `preview.proxy`, by their keys. Vite skips a rule without a value. */
+type ProxyRules = Readonly<Record<string, string | ProxyOptions | undefined>>;
+
 /**
- * True when a request for `url` is one for Vite's proxy: `url` matches one of `contexts`, the
- * keys of `preview.proxy`, as Vite matches them. A key that starts with `^` is a regular
- * expression, and any other key the start of the URL.
+ * True when Vite's proxy answers a request to upgrade the connection for `url`: a rule of
+ * `preview.proxy` that proxies WebSockets has a key that `url` matches, as Vite matches it. A
+ * key that starts with `^` is a regular expression, and any other key the start of the URL. A
+ * rule proxies WebSockets with `ws`, or with a target for `ws:` or `wss:`. Vite's proxy gives a
+ * request for any other rule no answer, so that request is one for workerd.
  */
-export function matchesProxyRule(contexts: ReadonlyArray<string>, url: string): boolean {
-  return contexts.some(
-    (context) =>
-      (context.startsWith('^') && new RegExp(context).test(url)) || url.startsWith(context),
-  );
+export function matchesWebSocketProxyRule(rules: ProxyRules, url: string): boolean {
+  return Object.entries(rules).some(([context, rule]) => {
+    if (!rule) {
+      return false;
+    }
+    const { target, ws = false } = typeof rule === 'string' ? { target: rule } : rule;
+    const address = typeof target === 'string' ? target : target instanceof URL ? target.href : '';
+    return (
+      (ws || address.startsWith('ws:') || address.startsWith('wss:')) &&
+      (context.startsWith('^') ? new RegExp(context).test(url) : url.startsWith(context))
+    );
+  });
 }
 
 /**
@@ -246,6 +258,26 @@ export function endBySignal(
 }
 
 /**
+ * Begins to close the preview `server`, and reports a close that fails: a rejection left behind
+ * would end the process.
+ */
+function closePreview(server: Pick<PreviewServer, 'close'>): void {
+  void server
+    .close()
+    // A `closePreviewServer` hook of another plugin can reject with anything, also with nothing.
+    .catch((error: unknown) => {
+      voidError(
+        `workerd: the preview could not close: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    })
+    // Some values have no text, such as an object without a prototype, for which `String()`
+    // throws.
+    .catch(() => {
+      voidError('workerd: the preview could not close.');
+    });
+}
+
+/**
  * Closes the preview `server` whose workerd ended on its own, and marks this process as failed.
  *
  * The process itself goes on. A program that starts the preview through Vite's API may do other
@@ -263,25 +295,10 @@ export function closeLostPreview(
   self: Pick<NodeJS.Process, 'exitCode'> = process,
 ): void {
   self.exitCode ??= 1;
-  const close = (): void => {
-    void server
-      .close()
-      // A `closePreviewServer` hook of another plugin can reject with anything, also with nothing.
-      .catch((error: unknown) => {
-        voidError(
-          `workerd: the preview could not close: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      })
-      // Whatever the reason is, a rejection left behind would end the process. Some values have
-      // no text, such as an object without a prototype, for which `String()` throws.
-      .catch(() => {
-        voidError('workerd: the preview could not close.');
-      });
-  };
   if (server.httpServer.listening) {
-    close();
+    closePreview(server);
   } else {
-    server.httpServer.once('listening', close);
+    server.httpServer.once('listening', () => closePreview(server));
   }
 }
 
@@ -458,9 +475,39 @@ function badGateway(res: ServerResponse, message: string): void {
   res.end(`502 Bad Gateway\n\n${message}\n`);
 }
 
-/** Passes a request on to workerd, and workerd's response back as it is sent. */
+/** The name of the function with which Vite answers the rules of `preview.proxy`. */
+const VITE_PROXY_MIDDLEWARE = 'viteProxyMiddleware';
+
+/**
+ * Adds `handle` to the middleware of the preview server right behind Vite's proxy, so it gets
+ * each request that the proxy passes on before any other middleware of Vite does.
+ *
+ * Vite offers a plugin a place ahead of all of its own middleware, or behind its static files.
+ * Behind them Vite has compressed the answer, served a file of `dist/`, and rewritten the URL
+ * of a `GET` to `/index.html`. So the proxy is found in the stack, by the name that Vite gives
+ * its function. Throws when no middleware has that name.
+ */
+export function addBehindViteProxy(
+  stack: Connect.Server['stack'],
+  handle: Connect.SimpleHandleFunction,
+): void {
+  const proxy = stack.findIndex(
+    (layer) => typeof layer.handle === 'function' && layer.handle.name === VITE_PROXY_MIDDLEWARE,
+  );
+  if (proxy === -1) {
+    throw new Error(
+      `workerd: the preview cannot serve an app with preview.proxy on this version of Vite: its preview server has no middleware named ${VITE_PROXY_MIDDLEWARE}.`,
+    );
+  }
+  stack.splice(proxy + 1, 0, { route: '', handle });
+}
+
+/**
+ * Passes a request on to workerd under the URL `path`, and workerd's response back as it is
+ * sent.
+ */
 function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
-  return (req: IncomingMessage & { originalUrl?: string }, res: ServerResponse): void => {
+  return (req: IncomingMessage, res: ServerResponse, path: string | undefined): void => {
     const workerd = getWorkerd();
     if (!workerd) {
       badGateway(res, 'workerd is not running.');
@@ -484,7 +531,7 @@ function forwardToWorkerd(getWorkerd: () => RunningWorkerd | undefined) {
       port: workerd.port,
       agent: workerd.agent,
       method: req.method,
-      path: req.originalUrl ?? req.url,
+      path,
       headers,
     });
     upstream.on('response', (response) => {
@@ -603,8 +650,11 @@ function upgradeThroughWorkerd(workerd: RunningWorkerd) {
  * `.void/workerd/`, as `workerd serve --experimental .void/workerd/` runs it, with its state in
  * `.void/workerd/.wrangler/`. Vite's preview server stays in front, so its options and URLs work
  * as for any app, and passes every request on to workerd, also one to upgrade its connection to
- * a WebSocket, apart from those for a rule of `preview.proxy`. With `preview.https` it ends TLS,
- * and names the scheme for the Worker.
+ * a WebSocket, apart from those that Vite's proxy answers for a rule of `preview.proxy`. An HTTP
+ * request that such a rule hands back to the app (`bypass`) goes on to workerd, under the URL
+ * that the rule returns. A request to upgrade its connection that a rule hands back gets no
+ * answer, as in any Vite preview. With `preview.https` it ends TLS, and names the scheme for the
+ * Worker.
  *
  * The server env values that the build reads come from the shell and the local `.env` file, as
  * in the dev server, through the variables that workerd reads them from.
@@ -644,25 +694,42 @@ export function workerdPreviewPlugin(
       workerd = started;
       server.httpServer.once('close', () => void started.stop());
       voidLog(`Serving ${WORKERD_OUTPUT_DIR}/ with workerd ${started.version}.`);
-      const forward = forwardToWorkerd(() => workerd);
-      const proxied = Object.keys(server.config.preview.proxy ?? {});
-      // Ahead of Vite's own middleware, which would serve the client build from `dist/`. Vite's
-      // proxy is among it, so a request for a rule of `preview.proxy` goes on to it.
-      server.middlewares.use((req, res, next) => {
-        if (matchesProxyRule(proxied, req.url ?? '')) {
-          next();
-        } else {
-          forward(req, res);
-        }
-      });
+      const rules: ProxyRules = server.config.preview.proxy ?? {};
       // A request to upgrade its connection reaches no middleware. Vite's proxy listens for
-      // those of its own rules, so each connection has one listener that answers it.
+      // those of the rules that proxy WebSockets, so each connection has one listener that
+      // answers it. This listener is added before Vite's, and so reads the URL of a request
+      // before a rule rewrites it.
       const upgrade = upgradeThroughWorkerd(started);
       server.httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        if (!matchesProxyRule(proxied, req.url ?? '')) {
+        if (!matchesWebSocketProxyRule(rules, req.url ?? '')) {
           upgrade(req, socket, head);
         }
       });
+      const forward = forwardToWorkerd(() => workerd);
+      if (!Object.values(rules).some(Boolean)) {
+        // Ahead of Vite's own middleware, which would serve the client build from `dist/`. A
+        // request goes on under the URL that the client sent, whatever a middleware ahead made
+        // of `req.url`, as in the Cloudflare preview.
+        server.middlewares.use((req, res) => forward(req, res, req.originalUrl ?? req.url));
+        return;
+      }
+      // Vite's proxy answers the HTTP requests for its rules and passes every other one on, also
+      // one that a rule hands back to the app (`bypass`). Each of them is one for workerd, under
+      // the URL that the proxy left in `req.url`, which is the one that `bypass` returned. Vite
+      // adds its proxy after this hook, and calls the function that the hook returns once its
+      // own middleware is in place.
+      return () => {
+        try {
+          addBehindViteProxy(server.middlewares.stack, (req, res) => forward(req, res, req.url));
+        } catch (error) {
+          // The preview does not start. Nothing else would stop workerd, and only `close()`
+          // takes away what Vite has added to the process for this server, such as its listener
+          // for SIGTERM.
+          void started.stop();
+          closePreview(server);
+          throw error;
+        }
+      };
     },
     async closePreviewServer() {
       await workerd?.stop();

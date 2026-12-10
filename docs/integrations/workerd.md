@@ -159,6 +159,8 @@ Some code that works in `vite dev` behaves differently on workerd:
 
 `vite preview` runs your app on workerd, so use it to check code that depends on one of these.
 
+One option of Vite differs too: when the `bypass` function of a [`preview.proxy`](https://vite.dev/config/preview-options#preview-proxy) rule returns a path for an HTTP request, `vite preview` sends the request to your app under that path, but in `vite dev` only a static file answers under it, not a route.
+
 ## Run in a Container
 
 To run your app on a server, put the build and workerd into a container image. Your app needs `workerd` in its `devDependencies`, as in [Getting Started](#_2-install-workerd).

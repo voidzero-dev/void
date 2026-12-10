@@ -136,9 +136,10 @@ const UPGRADE = {
 
 /**
  * A second Vite config for the same build: the preview serves HTTPS itself, and leaves one path
- * to another server, WebSockets included. TLS uses a pre-shared key, so the test needs no
- * certificate: Node.js has no API to create one. `__PROXY_TARGET__` stands for the address of
- * the other server.
+ * to another server, WebSockets included. A second rule proxies HTTP alone, on the path of a
+ * WebSocket route of the app, and two more hand each request back to the app under another URL
+ * (`bypass`). TLS uses a pre-shared key, so the test needs no certificate: Node.js has no API to
+ * create one. `__PROXY_TARGET__` stands for the address of the other server.
  */
 const HTTPS_CONFIG = 'vite.https.config.ts';
 const PRE_SHARED_KEY = '6b9d1f4e2a7c8053b1e4d7a90c3f5e62';
@@ -160,14 +161,55 @@ export default defineConfig({
     },
     proxy: {
       '/elsewhere': { target: '__PROXY_TARGET__', changeOrigin: true, ws: true },
+      '/ws': { target: '__PROXY_TARGET__' },
+      '/handed-back': {
+        target: '__PROXY_TARGET__',
+        bypass: () => '/api/request/handed-back?by=bypass',
+      },
+      '/in-dist': { target: '__PROXY_TARGET__', bypass: () => '/client/hello.txt' },
     },
   },
 });
 `;
 
 /**
- * A program that starts the preview through Vite's API, next to an HTTP server of its own. It
- * prints the ports of the two servers, and says when the preview has closed.
+ * A third Vite config, with a rule of `preview.proxy` and no proxy under the name by which Void
+ * finds it. Every Vite 8 has that name, so a plugin ahead of Void's stands for a Vite without
+ * it: once Vite has added its middleware, the plugin gives the proxy another name.
+ */
+const UNNAMED_PROXY_CONFIG = 'vite.unnamed-proxy.config.ts';
+const UNNAMED_PROXY_CONFIG_SOURCE = `import { voidReact } from '@void/react/plugin';
+import { defineConfig } from 'vite-plus';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [
+    {
+      name: 'test:rename-proxy',
+      configurePreviewServer: (server) => () => {
+        for (const layer of server.middlewares.stack) {
+          const { handle } = layer;
+          if (typeof handle === 'function' && handle.name === 'viteProxyMiddleware') {
+            layer.handle = function proxyOfALaterVite(...args: Array<unknown>) {
+              return (handle as (...args: Array<unknown>) => void)(...args);
+            };
+          }
+        }
+      },
+    },
+    voidPlugin(),
+    voidReact(),
+  ],
+  preview: { proxy: { '/elsewhere': 'http://127.0.0.1:9' } },
+});
+`;
+
+/**
+ * A program that starts the preview through Vite's API, next to an HTTP server of its own, with
+ * the config of the app or the one that its argument names. A plugin of the program, ahead of
+ * Void's, gives one path another URL. It prints the ports of the two servers and says when the
+ * preview has closed. When the preview does not start, it says so, and how many listeners for
+ * SIGTERM that left in the process.
  */
 const HOST = 'preview-host.mjs';
 const HOST_SOURCE = `import { createServer } from 'node:http';
@@ -175,9 +217,32 @@ import { preview } from 'vite';
 
 const other = createServer((request, response) => response.end('answered by the program'));
 await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));
-const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
-server.httpServer.once('close', () => console.log('host: the preview closed'));
-console.log(\`host: preview \${server.httpServer.address().port}, other \${other.address().port}\`);
+const listeners = process.listenerCount('SIGTERM');
+const rewrite = {
+  name: 'host:rewrite',
+  enforce: 'pre',
+  configurePreviewServer(server) {
+    server.middlewares.use((request, response, next) => {
+      if (request.url === '/api/request/as-sent') {
+        request.url = '/api/request/rewritten';
+      }
+      next();
+    });
+  },
+};
+try {
+  const server = await preview({
+    configFile: process.argv[2],
+    plugins: [rewrite],
+    preview: { host: '127.0.0.1', port: 0 },
+  });
+  server.httpServer.once('close', () => console.log('host: the preview closed'));
+  console.log(\`host: preview \${server.httpServer.address().port}, other \${other.address().port}\`);
+} catch (error) {
+  console.log(\`host: the preview did not start: \${error.message}\`);
+  const left = process.listenerCount('SIGTERM') - listeners;
+  console.log(\`host: other \${other.address().port}, listeners left for SIGTERM \${left}\`);
+}
 `;
 
 type Answer = { status: number; rawHeaders: Array<string>; body: Buffer };
@@ -325,6 +390,7 @@ describe('vp preview of target workerd', () => {
     }
     // Before the build, whose files the tests below compare with those after the previews.
     write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE);
+    write(playground.root, UNNAMED_PROXY_CONFIG, UNNAMED_PROXY_CONFIG_SOURCE);
     write(playground.root, HOST, HOST_SOURCE);
     const built = build(playground.root);
     expect(built.status, built.output).toBe(0);
@@ -567,15 +633,24 @@ describe('vp preview of target workerd', () => {
       preview = undefined;
     });
 
-    it('closes the preview alone when workerd exits on its own in a program with another server', async () => {
-      // One preview at a time serves the build. The tests above have stopped theirs, and a run
-      // of this test alone still has the one that every test starts with.
+    /**
+     * Starts the program `HOST`, with the Vite config `config` when one is named. One preview at
+     * a time serves the build: the tests above have stopped theirs, and a run of one test alone
+     * still has the one that every test starts with.
+     */
+    async function startHost(config?: string) {
       if (preview) {
         await killChild(preview.child);
         preview = undefined;
       }
-      const host = spawnTestServer('node', [HOST], { cwd: playground.root });
-      const output = collectServerOutput(host);
+      const child = spawnTestServer('node', config === undefined ? [HOST] : [HOST, config], {
+        cwd: playground.root,
+      });
+      return { child, output: collectServerOutput(child) };
+    }
+
+    it('closes the preview alone when workerd exits on its own in a program with another server', async () => {
+      const { child: host, output } = await startHost();
       try {
         const ports = await eventually(
           async () => /host: preview (\d+), other (\d+)/.exec(output()),
@@ -602,6 +677,45 @@ describe('vp preview of target workerd', () => {
         // The program decides itself whether to exit: it runs on, and its server answers.
         const other = await fetch(otherBase);
         expect(other.status).toBe(200);
+        expect(await other.text()).toBe('answered by the program');
+        expect(host.exitCode, output()).toBeNull();
+      } finally {
+        await killChild(host);
+      }
+    });
+
+    it('passes on the URL that the client sent when a plugin ahead has changed it', async () => {
+      // Without a rule of `preview.proxy`. Behind Vite's proxy the Worker gets the URL that
+      // the middleware ahead left, where the `bypass` of a rule puts the one that it returns.
+      const { child: host, output } = await startHost();
+      try {
+        const ports = await eventually(
+          async () => /host: preview (\d+), other (\d+)/.exec(output()),
+          (printed) => printed !== null || host.exitCode !== null,
+        );
+        expect(ports, output()).not.toBeNull();
+        const url = `http://127.0.0.1:${ports![1]}/api/request/as-sent`;
+        expect(await (await fetch(url)).json()).toMatchObject({ url });
+      } finally {
+        await killChild(host);
+      }
+    });
+
+    it('stops workerd and closes a preview that cannot start, in a program that runs on', async () => {
+      const { child: host, output } = await startHost(UNNAMED_PROXY_CONFIG);
+      try {
+        const printed = await eventually(
+          async () => output(),
+          (text) => text.includes('listeners left for SIGTERM') || host.exitCode !== null,
+        );
+        expect(printed).toContain(
+          'host: the preview did not start: workerd: the preview cannot serve an app with preview.proxy on this version of Vite: its preview server has no middleware named viteProxyMiddleware.',
+        );
+        // Vite listens for SIGTERM for each preview, and stops that in `close()` alone.
+        expect(printed).toContain('listeners left for SIGTERM 0');
+        await expectNoWorkerd();
+
+        const other = await fetch(`http://127.0.0.1:${/other (\d+)/.exec(printed)![1]}`);
         expect(await other.text()).toBe('answered by the program');
         expect(host.exitCode, output()).toBeNull();
       } finally {
@@ -657,7 +771,11 @@ describe('vp preview of target workerd', () => {
         elsewhere.listen(0, '127.0.0.1', resolve);
       });
       const target = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
-      write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE.replace('__PROXY_TARGET__', target));
+      write(
+        playground.root,
+        HTTPS_CONFIG,
+        HTTPS_CONFIG_SOURCE.replaceAll('__PROXY_TARGET__', target),
+      );
 
       // On a port that the OS chooses, which Vite prints. `startServer` would wait for an
       // answer over plain HTTP.
@@ -723,16 +841,12 @@ describe('vp preview of target workerd', () => {
       ]);
     });
 
-    it('leaves a WebSocket for a proxy rule to Vite, and opens every other one on workerd', async () => {
-      // Vite listens for the WebSockets of its rules itself. A connection that the preview
+    it('leaves a WebSocket to Vite for a rule that proxies WebSockets, and opens every other one on workerd', async () => {
+      // Vite listens for the WebSockets of such a rule itself. A connection that the preview
       // passed on to workerd as well would get two answers.
+      const host = `localhost:${secure.port}`;
       const upgrade = (path: string) =>
-        send(secure.port, {
-          method: 'GET',
-          path,
-          headers: { host: `localhost:${secure.port}`, ...UPGRADE },
-          tls: true,
-        });
+        send(secure.port, { method: 'GET', path, headers: { host, ...UPGRADE }, tls: true });
       const proxied = await upgrade('/elsewhere/socket');
       expect(proxied.status).toBe(101);
       expect(headerValues(proxied.rawHeaders, 'x-answered')).toEqual(['elsewhere']);
@@ -742,10 +856,57 @@ describe('vp preview of target workerd', () => {
         body: 'upgrade',
       });
 
+      // The rule for `/ws` proxies HTTP alone. Vite gives a WebSocket below it no answer, so
+      // the WebSocket route of the app opens it.
       const opened = await upgrade('/ws/echo');
       expect(opened.status).toBe(101);
       expect(headerValues(opened.rawHeaders, 'x-answered')).toEqual([]);
       expect(headerValues(opened.rawHeaders, 'sec-websocket-accept')).toHaveLength(1);
+      // A request on the same path that asks for no WebSocket is one for the rule.
+      const overHttp = await send(secure.port, {
+        method: 'GET',
+        path: '/ws/echo',
+        headers: { host },
+        tls: true,
+      });
+      expect(overHttp.body.toString()).toBe('answered elsewhere');
+    });
+
+    // A rule can hand a request back to the app, under the URL that its `bypass` returns.
+    it('passes a request that a proxy rule hands back on to workerd, under the URL from the rule', async () => {
+      const body = new TextEncoder().encode('handed back');
+      const answer = await send(
+        secure.port,
+        {
+          method: 'PUT',
+          path: '/handed-back/item?q=1',
+          headers: { host: `localhost:${secure.port}`, 'content-length': String(body.length) },
+          tls: true,
+        },
+        [body],
+      );
+      expect(answer.status, answer.body.toString()).toBe(201);
+      expect(headerValues(answer.rawHeaders, 'x-from-worker')).toEqual(['yes']);
+      expect(JSON.parse(answer.body.toString())).toMatchObject({
+        method: 'PUT',
+        url: `https://localhost:${secure.port}/api/request/handed-back?by=bypass`,
+        bodyLength: body.length,
+        bodySha256: sha256(body),
+      });
+      expect(elsewhereRequests.filter(({ url }) => url?.startsWith('/handed-back'))).toEqual([]);
+    });
+
+    it('gives workerd such a request ahead of the files in dist/, which are not the app', async () => {
+      // Vite's own preview serves `dist/`, where this file is. The app has no such URL.
+      expect(existsSync(join(playground.root, 'dist/client/hello.txt'))).toBe(true);
+      const answer = await send(secure.port, {
+        method: 'GET',
+        path: '/in-dist',
+        headers: { host: `localhost:${secure.port}` },
+        tls: true,
+      });
+      expect(answer.status).toBe(404);
+      expect(answer.body.toString()).not.toContain('Hello from a static file');
     });
 
     it('still passes every other request on to workerd', async () => {

@@ -72,9 +72,9 @@ export const integrationTimings: Readonly<Record<string, number>> = {
   // Twice its local macOS duration: one build, a dev server and a preview, a queue that
   // delivers a message again after a second, and one whose three batches take a second in dev.
   'packages/void/test/integration/workerd-target-parity.test.ts': 14_000,
-  // Twice its local macOS duration: one build, a preview and one over HTTPS, and two more
+  // Twice its local macOS duration: one build, a preview and one over HTTPS, and five more
   // previews and a workerd run outside Windows.
-  'packages/void/test/integration/workerd-target-preview.test.ts': 9000,
+  'packages/void/test/integration/workerd-target-preview.test.ts': 13_000,
   // Twice its local macOS duration: one build, a preview, and a workerd run outside Windows.
   'packages/void/test/integration/workerd-target-realtime.test.ts': 6000,
   // Twice its local macOS duration: one build and a preview, which serves a page until it is
