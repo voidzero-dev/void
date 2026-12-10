@@ -2,12 +2,7 @@
 
 Core Vite plugin — routing, inference, migrations, CLI.
 
-When a change affects what the Void package bundles, update its lists in
-`packages/void/package.json`. Use `inlinedDependencies` for packages whose code ships,
-including transitive packages. Use `manifestOnlyDependencies` for packages that contribute
-only their `package.json`, such as `vite-plus`. Move the entry when a package switches
-between those two cases, and remove it when the build stops bundling it. Run `vp pack` from
-`packages/void` and address missing or unused `deps.onlyBundle` entries.
+When a change affects what the Void package bundles, update its lists in `packages/void/package.json`. Use `inlinedDependencies` for packages whose code ships, including transitive packages. Use `manifestOnlyDependencies` for packages that contribute only their `package.json`, such as `vite-plus`. Move the entry when a package switches between those two cases, and remove it when the build stops bundling it. Run `vp pack` from `packages/void` and address missing or unused `deps.onlyBundle` entries.
 
 User-facing CLI output and documentation describe Cloudflare operations through Void. Never ask users to install, authenticate, or invoke Wrangler directly. Keep `wrangler.jsonc` / `wrangler.json` and `WRANGLER_*` names only where users must recognize an actual file or environment variable; implementation details may remain in source comments, tests, and debug logs.
 
