@@ -1,0 +1,229 @@
+import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
+import type { DeployPhase, DeployRun } from './deploy-timings.ts';
+import { usualDuration, usualUploadSpeed } from './deploy-timings.ts';
+import { formatAge } from './output.ts';
+
+/**
+ * How much of the upload must be measured before its own speed replaces the
+ * usual one. A guess: a second smooths over the first requests' setup.
+ */
+const MEASURED_SPEED_MIN_MS = 1000;
+/** How often the spinner's estimate is redrawn. Matches the spinner's own timer. */
+const REDRAW_INTERVAL_MS = 1000;
+
+export type DeployEstimate = {
+  /** Time spent in this deploy's phases so far. */
+  elapsedMs: number;
+  /** Time left, when every remaining phase has a usual duration. */
+  remainingMs?: number;
+  /** The current phase has run longer than it usually takes. */
+  overdue?: boolean;
+  upload?: { doneBytes: number; totalBytes: number; remainingMs?: number };
+};
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Tracks which phase of a deploy is running and estimates the time left from
+ * the project's recent deploys and the upload's measured speed.
+ */
+export class DeployProgress {
+  private readonly measured: Partial<Record<DeployPhase, number>> = {};
+  private current: { phase: DeployPhase; startedAt: number } | undefined;
+  private upload: { doneBytes: number; totalBytes: number; startedAt: number } | undefined;
+  private uploadedBytes = 0;
+  private uploadMs = 0;
+
+  constructor(
+    /** The phases this deploy runs, in order. */
+    private readonly phases: ReadonlyArray<DeployPhase>,
+    private readonly history: Array<DeployRun>,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** How long `phase` usually takes for this project. */
+  usual(phase: DeployPhase): number | undefined {
+    return usualDuration(this.history, phase);
+  }
+
+  /** End the current phase, if any, and start `phase`. */
+  start(phase: DeployPhase): void {
+    this.end();
+    this.current = { phase, startedAt: this.now() };
+  }
+
+  /** End the current phase. */
+  end(): void {
+    if (!this.current) {
+      return;
+    }
+    const { phase, startedAt } = this.current;
+    this.measured[phase] = (this.measured[phase] ?? 0) + (this.now() - startedAt);
+    this.current = undefined;
+    if (this.upload) {
+      this.uploadedBytes += this.upload.doneBytes;
+      this.uploadMs += this.now() - this.upload.startedAt;
+      this.upload = undefined;
+    }
+  }
+
+  /** Report bytes sent so far out of `totalBytes` for one batch of uploads. */
+  uploadProgress(doneBytes: number, totalBytes: number): void {
+    if (this.current?.phase !== 'upload') {
+      return;
+    }
+    if (!this.upload || totalBytes !== this.upload.totalBytes) {
+      // A new batch, e.g. assets after Worker modules: count the last one.
+      if (this.upload) {
+        this.uploadedBytes += this.upload.doneBytes;
+        this.uploadMs += this.now() - this.upload.startedAt;
+      }
+      this.upload = { doneBytes: 0, totalBytes, startedAt: this.now() };
+    }
+    this.upload.doneBytes = doneBytes;
+  }
+
+  /** The finished deploy, for the history. */
+  run(): DeployRun {
+    this.end();
+    const speed =
+      this.uploadMs >= MEASURED_SPEED_MIN_MS ? (this.uploadedBytes * 1000) / this.uploadMs : 0;
+    return {
+      at: this.now(),
+      phases: { ...this.measured },
+      ...(speed > 0 && { uploadBytesPerSecond: Math.round(speed) }),
+    };
+  }
+
+  private uploadEstimate(): DeployEstimate['upload'] {
+    if (!this.upload) {
+      return undefined;
+    }
+    const { doneBytes, totalBytes, startedAt } = this.upload;
+    const spentMs = this.now() - startedAt;
+    const speed =
+      spentMs >= MEASURED_SPEED_MIN_MS && doneBytes > 0
+        ? (doneBytes * 1000) / spentMs
+        : usualUploadSpeed(this.history);
+    return {
+      doneBytes,
+      totalBytes,
+      ...(speed && { remainingMs: ((totalBytes - doneBytes) * 1000) / speed }),
+    };
+  }
+
+  estimate(): DeployEstimate {
+    const now = this.now();
+    const currentMs = this.current ? now - this.current.startedAt : 0;
+    const elapsedMs = Object.values(this.measured).reduce((total, ms) => total + ms, 0) + currentMs;
+    const upload = this.uploadEstimate();
+    let remainingMs = 0;
+    for (const phase of this.phases) {
+      if (this.measured[phase] !== undefined && phase !== this.current?.phase) {
+        continue;
+      }
+      if (phase === this.current?.phase) {
+        if (phase === 'upload' && upload?.remainingMs !== undefined) {
+          remainingMs += upload.remainingMs;
+          continue;
+        }
+        const usual = this.usual(phase);
+        if (usual === undefined) {
+          return { elapsedMs, upload };
+        }
+        if (currentMs > usual) {
+          return { elapsedMs, overdue: true, upload };
+        }
+        remainingMs += usual - currentMs;
+        continue;
+      }
+      const usual = this.usual(phase);
+      if (usual === undefined) {
+        return { elapsedMs, upload };
+      }
+      remainingMs += usual;
+    }
+    return { elapsedMs, remainingMs, upload };
+  }
+
+  /** What the spinner adds to its message, e.g. ` · 38% · about 50s left`. */
+  suffix(): string {
+    const { elapsedMs, remainingMs, overdue, upload } = this.estimate();
+    const parts: Array<string> = [];
+    if (upload && upload.totalBytes > 0) {
+      parts.push(`${formatBytes(upload.doneBytes)} of ${formatBytes(upload.totalBytes)}`);
+    }
+    if (overdue) {
+      parts.push('taking longer than usual');
+    } else if (remainingMs !== undefined) {
+      // Never 0% or 100% while the deploy is still running.
+      const percent = Math.min(
+        99,
+        Math.max(1, Math.round((elapsedMs * 100) / (elapsedMs + remainingMs))),
+      );
+      parts.push(`${percent}%`, `about ${formatAge(remainingMs)} left`);
+    } else if (upload?.remainingMs !== undefined) {
+      parts.push(`about ${formatAge(upload.remainingMs)} left`);
+    }
+    return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
+  }
+}
+
+/**
+ * Wrap a spinner so every message carries the deploy's estimate, redrawn each
+ * second while it spins.
+ */
+export function withDeployEstimate(s: SpinnerResult, progress: DeployProgress): SpinnerResult {
+  let base = '';
+  let timer: ReturnType<typeof setInterval> | undefined;
+  // Trailing dots would sit before the estimate; the spinner animates its own.
+  const show = (msg: string | undefined): string => {
+    base = (msg ?? base).replace(/\.+$/, '');
+    return `${base}${progress.suffix()}`;
+  };
+  const stopRedraw = () => {
+    clearInterval(timer);
+    timer = undefined;
+  };
+  return {
+    start(msg) {
+      s.start(show(msg));
+      stopRedraw();
+      timer = setInterval(() => s.message(show(undefined)), REDRAW_INTERVAL_MS);
+      timer.unref();
+    },
+    message(msg) {
+      s.message(show(msg));
+    },
+    stop(msg) {
+      stopRedraw();
+      s.stop(msg);
+    },
+    cancel(msg) {
+      stopRedraw();
+      s.cancel(msg);
+    },
+    error(msg) {
+      stopRedraw();
+      s.error(msg);
+    },
+    clear() {
+      stopRedraw();
+      s.clear();
+    },
+    pause() {
+      s.pause();
+    },
+    resume(msg) {
+      s.resume(msg === undefined ? undefined : show(msg));
+    },
+    get isCancelled() {
+      return s.isCancelled;
+    },
+  };
+}
