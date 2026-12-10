@@ -81,7 +81,7 @@ describe('formatDeployLogSummary', () => {
         line({
           elapsedMs: 8952,
           lvl: 'error',
-          msg: 'deploy_server_error',
+          msg: 'stream_deploy_caught',
           deploymentId: 'dpl_abc',
           err: {
             name: 'PlatformApiError',
@@ -94,7 +94,7 @@ describe('formatDeployLogSummary', () => {
     );
 
     expect(out).toContain('Errors');
-    expect(out).toContain('deploy_server_error');
+    expect(out).toContain('stream_deploy_caught');
     expect(out).toContain('deploymentId=dpl_abc');
     expect(out).toContain('PlatformApiError: Deploy failed (code=409) -> TypeError: fetch failed');
   });
@@ -112,7 +112,7 @@ describe('formatDeployLogSummary', () => {
   it('omits the terminal deploy_end record from the error list', () => {
     const out = plain(
       formatDeployLogSummary([
-        line({ elapsedMs: 10, lvl: 'error', msg: 'deploy_server_error', reason: 'in progress' }),
+        line({ elapsedMs: 10, lvl: 'error', msg: 'r2_put_failed', path: '/index.html' }),
         line({
           elapsedMs: 11,
           lvl: 'error',
@@ -124,10 +124,39 @@ describe('formatDeployLogSummary', () => {
     );
 
     const errorBlock = out.slice(out.indexOf('Errors'), out.indexOf('Log ('));
-    expect(errorBlock).toContain('deploy_server_error');
+    expect(errorBlock).toContain('r2_put_failed');
     expect(errorBlock).not.toContain('deploy_end');
     // Still visible in the tail, where it is a single truncated line.
     expect(out).toContain('deploy_end');
+  });
+
+  it('leaves the platform error, which the failure message shows, out of the error list', () => {
+    const out = plain(
+      formatDeployLogSummary([
+        line({ elapsedMs: 10, lvl: 'info', msg: 'deploy_start' }),
+        line({ elapsedMs: 20, lvl: 'error', msg: 'deploy_server_error', message: 'rollback' }),
+      ]),
+    );
+
+    expect(out).not.toContain('Errors');
+    expect(out).toContain('deploy_server_error');
+  });
+
+  it('collapses a run of repeated records into one line', () => {
+    const heartbeat = (elapsedMs: number) =>
+      line({ elapsedMs, lvl: 'info', msg: 'deploy_event', event: 'heartbeat' });
+    const out = plain(
+      formatDeployLogSummary([
+        line({ elapsedMs: 0, lvl: 'info', msg: 'deploy_event', event: 'worker_upload' }),
+        ...Array.from({ length: 30 }, (_, index) => heartbeat(1000 + index * 1000)),
+        line({ elapsedMs: 40_000, lvl: 'error', msg: 'deploy_server_error' }),
+      ]),
+    );
+
+    expect(out).toContain('Log (32 entries)');
+    expect(out.match(/event=heartbeat/g)).toHaveLength(1);
+    expect(out).toContain('×30 until 30.0s');
+    expect(out).toContain('event=worker_upload');
   });
 
   it('returns only the tail when no record has error level', () => {
@@ -294,7 +323,7 @@ describe('buildDeployLogSummary', () => {
 
     try {
       cliLog.info('deploy_start', { dir: 'dist' });
-      cliLog.error('deploy_server_error', new Error('boom'), { deploymentId: 'dpl_1' });
+      cliLog.error('stream_deploy_caught', new Error('boom'), { deploymentId: 'dpl_1' });
       await cliLog.close();
 
       const out = plain(buildDeployLogSummary(path));
