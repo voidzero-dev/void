@@ -25,11 +25,11 @@ import {
 } from './deploy-managed-events.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
-import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
+import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCount, note } from './output.ts';
+import { createSpinner, formatCountBold, printDone } from './output.ts';
 import {
   collectAndHashAssets,
   buildFrameworkManifest,
@@ -208,7 +208,8 @@ export async function runFrameworkDeploy(
     ignorePatterns: frameworkAssetIgnorePatterns,
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
-  s.stop('Checked for changes');
+  s.clear();
+  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
@@ -216,7 +217,7 @@ export async function runFrameworkDeploy(
   });
 
   if (skipped > 0) {
-    log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
+    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
   }
 
   progress.start('package');
@@ -287,8 +288,8 @@ export async function runFrameworkDeploy(
   });
   progress.save();
 
-  note(
-    formatDeploySummary({
+  printDeploySummary(
+    {
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
@@ -298,7 +299,7 @@ export async function runFrameworkDeploy(
       prerenderedPages: prerender?.length,
       revalidate,
       framework: detected.name,
-    }),
+    },
     result.url,
   );
 

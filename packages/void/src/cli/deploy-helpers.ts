@@ -22,7 +22,7 @@ import type {
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatCount, getErrorMessage, pc } from './output.ts';
+import { formatCountBold, getErrorMessage, pc } from './output.ts';
 import {
   isStaticAppType,
   defaultViteClientDir,
@@ -464,7 +464,7 @@ export function validateDeployMigrations(
   }
   try {
     const validated = validateMigrations(rawMigrations);
-    log.info(`Found ${formatCount(validated.length, 'migration')}`);
+    log.info(`Found ${formatCountBold(validated.length, 'migration')}`);
     return validated;
   } catch (err: unknown) {
     log.error(getErrorMessage(err));

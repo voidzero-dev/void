@@ -1,5 +1,5 @@
 import { intro } from '@voidzero-dev/vite-plus-prompts';
-import { formatCount, pc, printSuccess, sanitizeTerminalText } from './output.ts';
+import { formatCountBold, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 
 export function printDeployContext(project: string, destination: string): void {
   intro(
@@ -13,8 +13,7 @@ export function printDeploySuccess(published = true): void {
   }
 }
 
-/** Only include counts confirmed by the deployment target. */
-export function formatDeploySummary(details: {
+type DeploySummaryDetails = {
   workerName?: string;
   workers?: number;
   assets?: number;
@@ -28,7 +27,15 @@ export function formatDeploySummary(details: {
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   framework?: string | true;
-}): string {
+};
+
+/** The box that closes a deploy, titled with the deployed URL when there is one. */
+export function printDeploySummary(details: DeploySummaryDetails, url?: string): void {
+  note(formatDeploySummary(details), url);
+}
+
+/** Only include counts confirmed by the deployment target. */
+export function formatDeploySummary(details: DeploySummaryDetails): string {
   const lines: Array<string> = [];
   if (details.workerName) {
     lines.push(`Worker: ${details.workerName}`);
@@ -36,12 +43,14 @@ export function formatDeploySummary(details: {
 
   const output: Array<string> = [];
   if (details.workers !== undefined) {
-    output.push(formatCount(details.workers, 'worker module'));
+    output.push(formatCountBold(details.workers, 'worker module'));
   }
   if (details.assets !== undefined) {
-    let assets = formatCount(details.assets, 'static asset');
+    let assets = formatCountBold(details.assets, 'static asset');
     if (details.unchangedAssets) {
-      assets += ` (${details.unchangedAssets} unchanged, ${details.assets - details.unchangedAssets} uploaded)`;
+      assets += pc.dim(
+        ` (${details.unchangedAssets} unchanged, ${details.assets - details.unchangedAssets} uploaded)`,
+      );
     }
     output.push(assets);
   }
@@ -52,19 +61,19 @@ export function formatDeploySummary(details: {
   }
 
   if (details.migrations) {
-    lines.push(`${formatCount(details.migrations, 'migration')} applied`);
+    lines.push(`${formatCountBold(details.migrations, 'migration')} applied`);
   }
   if (details.d1MigrationsCurrent) {
     lines.push('D1 migrations up to date');
   }
   if (details.cronJobs) {
-    lines.push(`${formatCount(details.cronJobs, 'cron job')} scheduled`);
+    lines.push(`${formatCountBold(details.cronJobs, 'cron job')} scheduled`);
   }
   if (details.queues) {
-    lines.push(`${formatCount(details.queues, 'queue')} configured`);
+    lines.push(`${formatCountBold(details.queues, 'queue')} configured`);
   }
   if (details.prerenderedPages) {
-    lines.push(`${formatCount(details.prerenderedPages, 'page')} prerendered`);
+    lines.push(`${formatCountBold(details.prerenderedPages, 'page')} prerendered`);
   }
   if (details.ssr) {
     lines.push('SSR enabled');
@@ -73,7 +82,7 @@ export function formatDeploySummary(details: {
     lines.push(
       typeof details.revalidate === 'number'
         ? `ISR revalidate: ${details.revalidate}s`
-        : `ISR revalidate: ${formatCount(Object.keys(details.revalidate).length, 'path rule')}`,
+        : `ISR revalidate: ${formatCountBold(Object.keys(details.revalidate).length, 'path rule')}`,
     );
   }
   if (details.framework) {

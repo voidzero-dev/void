@@ -1,7 +1,15 @@
 import { execSync } from 'node:child_process';
 import { getExitCode } from './deploy-helpers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatDuration, formatWait, getErrorMessage, log, pc, unwrappedOutput } from './output.ts';
+import {
+  formatDuration,
+  formatWait,
+  getErrorMessage,
+  log,
+  pc,
+  printDone,
+  unwrappedOutput,
+} from './output.ts';
 import { runBehindSpinner } from './subprocess.ts';
 
 export type DeployBuildOptions = {
@@ -62,7 +70,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
     }
     const durationMs = performance.now() - startedAt;
     cliLog?.info('build_end', { durationMs });
-    log.step(`Built in ${formatDuration(durationMs)}`);
+    printDone(`Built in ${pc.dim(formatDuration(durationMs))}`);
     return;
   }
 
@@ -76,7 +84,7 @@ export async function runDeployBuild(options: DeployBuildOptions): Promise<void>
   });
   if (status === 0) {
     cliLog?.info('build_end', { durationMs, outputPath });
-    log.step(`Built in ${formatDuration(durationMs)}`);
+    printDone(`Built in ${pc.dim(formatDuration(durationMs))}`);
     return;
   }
   cliLog?.error('build_failed', undefined, { durationMs, exitCode: status, outputPath });

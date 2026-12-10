@@ -20,10 +20,9 @@ import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloud
 import { log } from './deploy-helpers.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
-import { formatDeploySummary } from './deploy-summary.ts';
+import { printDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
-import { note } from './output.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
@@ -180,8 +179,8 @@ export async function publishCloudflareWorker(input: {
     execution,
     cliLog,
   });
-  note(
-    formatDeploySummary({
+  printDeploySummary(
+    {
       workerName,
       migrations: appliedMigrations,
       d1MigrationsCurrent: applyMigrations !== undefined && d1MigrateToken !== undefined,
@@ -189,7 +188,7 @@ export async function publishCloudflareWorker(input: {
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
       framework: detectedFramework?.name,
-    }),
+    },
     execution.previewUrl,
   );
 }

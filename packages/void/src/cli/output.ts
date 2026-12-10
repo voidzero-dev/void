@@ -49,11 +49,21 @@ export function printSuccess(message: string): void {
 }
 
 /**
- * Something a multi-step command finished, listed in its closing summary before
- * `printSuccess`. Lines after the first are indented under it.
+ * Something a command finished, with a green check: a step as it completes, or a line of
+ * the closing summary before `printSuccess`. Lines after the first are indented under it.
  */
 export function printDone(message: string | Array<string>): void {
   log.message(message, { symbol: pc.green('✓') });
+}
+
+/**
+ * Show each `command` in backticks in blue, as commands appear elsewhere in the CLI. Without
+ * color the backticks stay, so the command still stands out from the sentence around it.
+ */
+export function highlightCommands(text: string): string {
+  return pc.isColorSupported
+    ? text.replaceAll(/`([^`\n]+)`/g, (_, command: string) => pc.blue(command))
+    : text;
 }
 
 /**
@@ -81,6 +91,11 @@ export function printNextStep(message: string, { wrap = true }: { wrap?: boolean
 
 export function formatCount(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** `formatCount` with the number in bold, for a count the reader scans for. */
+export function formatCountBold(count: number, singular: string, plural = `${singular}s`): string {
+  return `${pc.bold(String(count))} ${count === 1 ? singular : plural}`;
 }
 
 /** How long a step took, in the form `vp create` prints: "215ms", "2.4s" or "12s". */
@@ -286,7 +301,9 @@ export function note(...args: Parameters<typeof promptsNote>): void {
       if (header && urlTitle) {
         const label = shownUrl(chunk, urlTitle);
         if (label) {
-          chunk = chunk.replace(label, () => terminalLink(label, urlTitle, { fallback: false }));
+          chunk = chunk.replace(label, () =>
+            pc.blue(terminalLink(label, urlTitle, { fallback: false })),
+          );
         }
       }
       header = false;

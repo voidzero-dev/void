@@ -44,6 +44,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async () => {
       error: vi.fn(),
       step: vi.fn(),
       success: vi.fn(),
+      message: vi.fn(),
     },
     spinner: () => noopSpinner,
   };

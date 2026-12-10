@@ -13,11 +13,11 @@ import {
 } from './deploy-managed-events.ts';
 import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
-import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
+import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCount, note } from './output.ts';
+import { createSpinner, formatCountBold, printDone } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
@@ -137,7 +137,8 @@ export async function runStaticDeploy(
   cliLog?.info('preflight_start', { dir: preset.outputDir });
   const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
-  s.stop('Checked for changes');
+  s.clear();
+  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
@@ -145,7 +146,7 @@ export async function runStaticDeploy(
   });
 
   if (skipped > 0) {
-    log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
+    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
   }
 
   progress.start('package');
@@ -181,10 +182,7 @@ export async function runStaticDeploy(
   });
   progress.save();
 
-  note(
-    formatDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }),
-    result.url,
-  );
+  printDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }, result.url);
 
   warnUnpublishedRouting(result);
   printDeploySuccess(result.published !== false);

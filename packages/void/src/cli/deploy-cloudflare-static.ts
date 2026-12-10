@@ -63,7 +63,7 @@ import {
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
 import { DeployProgress } from './deploy-progress.ts';
 import { deriveWorkerName } from './deploy-resources.ts';
-import { formatDeploySummary, printDeployContext, printDeploySuccess } from './deploy-summary.ts';
+import { printDeployContext, printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -72,7 +72,7 @@ import {
 import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedAssetHeadersFile } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { getErrorMessage, note } from './output.ts';
+import { getErrorMessage } from './output.ts';
 import { buildStaticManifest, readWranglerHtmlHandling } from './package.ts';
 import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
@@ -697,6 +697,6 @@ export async function runCloudflareStaticDeploy(
     cliLog,
   });
   progress.save();
-  note(formatDeploySummary({ workerName, typeLabel }), execution.previewUrl);
+  printDeploySummary({ workerName, typeLabel }, execution.previewUrl);
   printDeploySuccess();
 }
