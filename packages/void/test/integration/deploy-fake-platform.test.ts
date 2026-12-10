@@ -6,7 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
-import { conflictScenario, startFakePlatform, successScenario } from '../helpers/fake-platform.ts';
+import {
+  conflictScenario,
+  slowStepScenario,
+  stallScenario,
+  startFakePlatform,
+  successScenario,
+} from '../helpers/fake-platform.ts';
 import type { FakePlatform, FakePlatformScenario } from '../helpers/fake-platform.ts';
 
 let root: string;
@@ -92,4 +98,30 @@ it('explains which deployment is in the way when it cannot ask', async () => {
     /Another deployment of this project is running: dpl_fakerunning1 \(4f9c2e1\), uploading, started 3 min ago\./,
   );
   await expect(failure).rejects.toThrow('`void project cancel dpl_fakerunning1`');
+});
+
+it('warns when the executor goes quiet and names the step that failed', async () => {
+  const { site } = await linkFakePlatform(stallScenario());
+
+  await expect(runDeploy(root, { dir: site, skipBuild: true })).rejects.toThrow(
+    /The database connection closed during a transaction, so it was rolled back\nCaused by: Connection terminated unexpectedly/,
+  );
+
+  // Without a terminal, long lines wrap at 80 columns.
+  const shown = stripVTControlCharacters(output.output()).replaceAll(/\s+/g, ' ');
+  expect(shown).toMatch(
+    /has not heard from the platform's executor for \d+s \(last step: uploading the Worker\)/,
+  );
+  expect(shown).toContain('Deploy failed while running migrations');
+});
+
+it('does not warn about a long step while the executor reports', async () => {
+  const { site } = await linkFakePlatform(slowStepScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const shown = stripVTControlCharacters(output.output());
+  expect(shown).toContain('Successfully deployed');
+  expect(shown).not.toContain('has not heard');
+  expect(shown).not.toContain('has not reported');
 });

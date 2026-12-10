@@ -16,8 +16,17 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 /** A deploy event as the platform streams it. The CLI validates the shape. */
 export type FakeDeployEvent = { event: string; [key: string]: unknown };
 
-/** One scripted deploy event, emitted `afterMs` after the previous one. */
-export type FakeTimelineEntry = { afterMs: number; event: FakeDeployEvent };
+/**
+ * One scripted deploy event, emitted `afterMs` after the previous one. `step` is the
+ * executor's step from then on, as its heartbeats report it; it defaults to the event's
+ * name. With `executorSilent`, the executor stops reporting until the next entry.
+ */
+export type FakeTimelineEntry = {
+  afterMs: number;
+  event: FakeDeployEvent;
+  step?: string;
+  executorSilent?: boolean;
+};
 
 export type FakePlatformScenario = {
   /** Events after `start`, in order. End with a `done` or `error` event. */
@@ -30,6 +39,13 @@ export type FakePlatformScenario = {
   uploadDelayMs?: number;
   /** Close the deploy stream after this long without a terminal event. */
   dropStreamAfterMs?: number;
+  /** Leave `quietMs` out of heartbeats, like a platform from before it was added. */
+  legacyHeartbeats?: boolean;
+  /**
+   * The API stops answering this long after the deploy stream opens: the stream sends
+   * nothing and event polling gets 503, until `durationMs` later.
+   */
+  apiOutage?: { afterMs: number; durationMs: number };
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
@@ -84,6 +100,9 @@ export const RECEIPT_POLL_INTERVAL_MS = 1000;
  */
 const EXECUTION_LEASE_MS = 18 * 60_000;
 
+/** Copied from the platform's deploy pipeline: a running executor reports this often. */
+const EXECUTOR_HEARTBEAT_MS = 15_000;
+
 /**
  * Arbitrary: makes the upload phase visible without slowing tests. With the CLI's 10 parallel
  * uploads, the playground app's ~115 files take about half a second.
@@ -91,10 +110,10 @@ const EXECUTION_LEASE_MS = 18 * 60_000;
 const DEFAULT_UPLOAD_DELAY_MS = 40;
 
 /**
- * The CLI warns after 90 seconds without a progress event (`streamDeployEvents`). The stall
- * scenario waits 10 seconds longer so the warning appears before the next event.
+ * The CLI warns once the executor has been quiet for 45 seconds (`EXECUTOR_QUIET_MS`). The
+ * stall scenario stays quiet 15 seconds longer so the warning appears before the next event.
  */
-const DEFAULT_STALL_MS = 100_000;
+const DEFAULT_STALL_MS = 60_000;
 
 // Scenario delays below are arbitrary demo pacing, not measured platform timings.
 
@@ -131,28 +150,66 @@ export function successScenario(): FakePlatformScenario {
 }
 
 /**
- * The server stops reporting progress after the Worker upload, keeps sending heartbeats, then
- * fails. `stallMs` should exceed the CLI's stall notice threshold to show it.
+ * The executor stops reporting during the Worker upload, comes back, then fails.
+ * `stallMs` should exceed the CLI's quiet-executor threshold to show its warning.
  */
 export function stallScenario(stallMs: number = DEFAULT_STALL_MS): FakePlatformScenario {
   return {
     uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
     timeline: [
       { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
-      { afterMs: 300, event: { event: 'worker_upload', modules: 120 } },
-      { afterMs: stallMs, event: { event: 'migration_start', pending: 4 } },
+      { afterMs: 300, event: { event: 'worker_upload', modules: 120 }, executorSilent: true },
+      { afterMs: stallMs, event: { event: 'migration_start', pending: 4 }, step: 'migration' },
       {
         afterMs: 3000,
         // The message and causes the platform sends when the database connection
         // drops in the middle of a deploy transaction.
         event: {
           event: 'error',
-          step: 'prerender',
+          step: 'migration',
           message: 'The database connection closed during a transaction, so it was rolled back',
           causes: ['Connection terminated unexpectedly'],
         },
       },
     ],
+  };
+}
+
+/**
+ * A deploy with a long prerender while the executor keeps reporting, then a page cache
+ * clear with no event of its own. The CLI should show both steps and warn about neither.
+ */
+export function slowStepScenario(): FakePlatformScenario {
+  const success = successScenario();
+  const done = success.timeline.filter((entry) => entry.event.event === 'done');
+  return {
+    ...success,
+    timeline: [
+      ...success.timeline.filter((entry) => entry.event.event !== 'done'),
+      // Arbitrary: longer than the CLI's 45-second quiet threshold.
+      { afterMs: 300, event: { event: 'prerender', pages: 412 } },
+      // A recorded event the CLI does not show, so the next step comes from heartbeats only.
+      { afterMs: 70_000, event: { event: 'prerender_done' }, step: 'cache_clear' },
+      // Arbitrary: long enough to read the cache clear step.
+      ...done.map((entry) => ({ ...entry, afterMs: 4000 })),
+    ],
+  };
+}
+
+/**
+ * The platform API stops answering for 40 seconds during a long Worker upload. Longer than
+ * the CLI's 30-second silence threshold and its 30-second stream read timeout, so the CLI
+ * warns and then follows the deploy by polling.
+ */
+export function apiOutageScenario(): FakePlatformScenario {
+  const success = successScenario();
+  return {
+    ...success,
+    apiOutage: { afterMs: 2000, durationMs: 40_000 },
+    timeline: success.timeline.map((entry) =>
+      // Arbitrary: the upload outlasts the outage, so the deploy is still running after it.
+      entry.event.event === 'worker_upload_done' ? { ...entry, afterMs: 50_000 } : entry,
+    ),
   };
 }
 
@@ -180,7 +237,9 @@ export function conflictScenario(
 export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
   success: successScenario,
   stall: () => stallScenario(),
-  conflict: conflictScenario,
+  slow: slowStepScenario,
+  'api-outage': apiOutageScenario,
+  conflict: () => conflictScenario(),
 };
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
@@ -251,6 +310,41 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     };
   }
 
+  /** The executor's step, when it last reported, and whether it has stopped reporting. */
+  let executorStep = 'queued';
+  let executorReportedAt = Date.now();
+  let executorSilent = false;
+  let claimedAt = Date.now();
+  let streamOpenedAt: number | undefined;
+
+  function inApiOutage(): boolean {
+    const outage = scenario.apiOutage;
+    if (!outage || streamOpenedAt === undefined) {
+      return false;
+    }
+    const elapsed = Date.now() - streamOpenedAt;
+    return (
+      elapsed >= scaled(outage.afterMs) && elapsed < scaled(outage.afterMs + outage.durationMs)
+    );
+  }
+
+  /** A receipt heartbeat, like the platform builds from the executor's last report. */
+  function receiptHeartbeat(): FakeDeployEvent {
+    const sinceReport = Date.now() - executorReportedAt;
+    // A reporting executor sends a heartbeat every 15 seconds, so it is never quieter than that.
+    const quietMs = executorSilent ? sinceReport : sinceReport % scaled(EXECUTOR_HEARTBEAT_MS);
+    return {
+      event: 'heartbeat',
+      deploymentId,
+      // Older platforms name the last recorded event instead of the executor's step.
+      step: scenario.legacyHeartbeats ? (played.at(-1)?.event.event ?? 'queued') : executorStep,
+      status: 'running',
+      recoveryAt: new Date(claimedAt + EXECUTION_LEASE_MS).toISOString(),
+      // In scenario time, which is what the CLI's thresholds measure.
+      ...(!scenario.legacyHeartbeats && { quietMs: Math.round(quietMs / timeScale) }),
+    };
+  }
+
   async function streamDeploy(res: ServerResponse): Promise<void> {
     res.writeHead(200, {
       'content-type': 'application/x-ndjson',
@@ -259,7 +353,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     openResponses.add(res);
     res.on('close', () => openResponses.delete(res));
     const write = (event: FakeDeployEvent): void => {
-      if (!res.writableEnded) {
+      if (!res.writableEnded && !res.destroyed && !inApiOutage()) {
         res.write(`${JSON.stringify(event)}\n`);
       }
     };
@@ -270,23 +364,18 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       write({ ...event, seq });
     };
     record({ event: 'start', deploymentId });
-    const claimedAt = Date.now();
+    claimedAt = Date.now();
+    streamOpenedAt = claimedAt;
+    executorReportedAt = claimedAt;
     let recordedSinceLastPoll = false;
-    // Like the platform's receipt stream: a poll that found no new events sends a heartbeat,
-    // and the heartbeat names the last recorded event rather than the step that is running.
+    // Like the platform's receipt stream: a poll that found no new events sends a heartbeat.
     const heartbeat = setInterval(
       () => {
         if (recordedSinceLastPoll) {
           recordedSinceLastPoll = false;
           return;
         }
-        write({
-          event: 'heartbeat',
-          deploymentId,
-          step: played.at(-1)?.event.event ?? 'queued',
-          status: 'running',
-          recoveryAt: new Date(claimedAt + EXECUTION_LEASE_MS).toISOString(),
-        });
+        write(receiptHeartbeat());
       },
       scaled(scenario.heartbeatIntervalMs ?? RECEIPT_POLL_INTERVAL_MS),
     );
@@ -298,7 +387,10 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       for (const entry of scenario.timeline) {
         await sleep(scaled(entry.afterMs));
         recordedSinceLastPoll = true;
-        if (res.destroyed) {
+        executorStep = entry.step ?? entry.event.event;
+        executorReportedAt = Date.now();
+        executorSilent = entry.executorSilent === true;
+        if (res.destroyed && !scenario.apiOutage) {
           return;
         }
         record(
@@ -440,6 +532,9 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       return streamDeploy(res);
     }
     if (method === 'GET' && path === `${projectPath}/deployments/${deploymentId}/events`) {
+      if (inApiOutage()) {
+        return sendJson(res, 503, { error: 'fake platform: API outage' });
+      }
       const since = Number(url.searchParams.get('since') ?? '0');
       const events = played.filter((item) => item.seq > since);
       return sendJson(res, 200, {
@@ -447,14 +542,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         events,
         lastSeq: events.at(-1)?.seq ?? since,
         terminal,
-        ...(!terminal && {
-          heartbeat: {
-            event: 'heartbeat',
-            deploymentId,
-            step: played.at(-1)?.event.event ?? 'queued',
-            status: 'running',
-          },
-        }),
+        ...(!terminal && { heartbeat: receiptHeartbeat() }),
       });
     }
     if (method === 'GET' && path === `${projectPath}/security`) {
