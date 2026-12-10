@@ -1053,7 +1053,7 @@ routeUrl(uncheckedPath, undefined);
 // @ts-expect-error a broad candidate cannot make required options optional
 routeUrl<RoutePath, string>(uncheckedPath);
 const fakeUnknownPath = Object.assign('/missing' as const, {
-  get 'Unknown route: /missing. Use a registered route pattern.'(): never { throw new Error(); },
+  get 'Unknown route: /missing. Pass a registered route pattern as the first argument.'(): never { throw new Error(); },
 });
 // @ts-expect-error a boxed error message cannot make an unknown path valid
 routeUrl<RoutePath, '/missing'>(fakeUnknownPath);
@@ -1183,7 +1183,11 @@ void [forward, forwardIntersectedPath];
       const cases: Array<[call: string, message: string | RegExp, kind: 'native' | 'custom']> = [
         ["routeUrl('/missing');", 'Unknown route: /missing.', 'custom'],
         ["routeUrl('/missing', {});", 'Unknown route: /missing.', 'custom'],
-        ["routeUrl('/users/42');", 'Unknown route: /users/42.', 'custom'],
+        [
+          "routeUrl('/users/42');",
+          'Unknown route: /users/42. Pass a registered route pattern as the first argument.',
+          'custom',
+        ],
         ["routeUrl('/users/[id]');", 'Expected 2 arguments, but got 1.', 'native'],
         ["routeUrl('/users/[id]', {});", "Property 'params' is missing", 'native'],
         [
@@ -1192,6 +1196,9 @@ void [forward, forwardIntersectedPath];
           'native',
         ],
         ["routeUrl('/users/[id]', { params: {} });", "Property 'id' is missing", 'native'],
+        ["routeUrl('/users/:id', { params: {} });", "Property 'id' is missing", 'native'],
+        ["routeUrl('/files/[...path]', { params: {} });", "Property 'path' is missing", 'native'],
+        ["routeUrl('/wild/[...]', { params: {} });", /Property '"?\*"?' is missing/, 'native'],
         [
           "routeUrl('/users/[id]', { params: { userId: 42 } });",
           "'userId' does not exist",

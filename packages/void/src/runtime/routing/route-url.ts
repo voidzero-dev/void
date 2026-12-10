@@ -214,14 +214,14 @@ type UrlOptions = {
   hash?: string;
 };
 
-// An unknown pattern has no matching route params, so TypeScript can report
-// the path error even if the options argument is absent. In static-only apps,
+// An unknown pattern has no matching params or required query, so TypeScript can
+// report the path error even if options are absent. If no route requires options,
 // keep P alone so an unchecked path doesn't affect the optional options tuple.
 // A broad candidate must also keep P so it cannot widen the checked pattern. Candidate
 // holds only the string literals in the path, so narrow P by it only when one of them
 // is unknown: a path such as `P | '/about'` has other members that P must keep.
 type MatchingRoute<P extends RoutePath, Candidate extends string> = [
-  RoutePathMap[RoutePath],
+  RoutePathMap[RoutePath] | RequiredPageQueryPath,
 ] extends [never]
   ? P
   : [Candidate] extends [RoutePath]
@@ -242,7 +242,7 @@ type UnknownRoute<P extends RoutePath, Candidate extends string> = Candidate ext
   ? never
   : string extends Candidate
     ? NoInfer<P>
-    : `Unknown route: ${Exclude<NoInfer<Candidate>, RoutePath>}. Use a registered route pattern.` &
+    : `Unknown route: ${Exclude<NoInfer<Candidate>, RoutePath>}. Pass a registered route pattern as the first argument.` &
         UrlErrorToken;
 
 // Keep P out of a top-level union so TypeScript infers it from the whole argument. A
@@ -261,10 +261,14 @@ type RouteArgument<P extends RoutePath, Candidate extends string> = [Candidate] 
       ? MatchingRoute<P, Candidate> | UnknownRoute<P, Candidate>
       : `${Candidate}` & NoInfer<P>;
 
-/** Build a relative URL from a known route pattern. */
 // A single signature with a positional path preserves inference in wrappers and currying helpers.
 // Candidate is bounded by plain string: with `RoutePath | (string & {})`, the constraint of
 // `P & Candidate` is a cross product of the route union that overflows past ~316 routes.
+/**
+ * Build a relative URL from a registered route pattern.
+ * Supply path parameter values in `params` and required page query values in `query`.
+ * @param path The route pattern, such as `/users/[id]`.
+ */
 export function routeUrl<P extends RoutePath, Candidate extends string = P>(
   path: RouteArgument<P, Candidate>,
   ...options: [
