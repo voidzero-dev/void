@@ -27,7 +27,10 @@ export type SecurityProjectPolicyOverride = (typeof SECURITY_PROJECT_POLICY_OVER
 /** `status_reason` of a deploy scan skipped (or a queued scan ended) by `never`. */
 export const SECURITY_PROJECT_POLICY_SKIP_REASON = 'project_policy';
 
-/** `status_reason` of a queued scan ended under `selected` because the rule is not `always`. */
+/**
+ * `status_reason` under `selected` when the rule is not `always`: a deploy scan skipped at
+ * deploy, or a queued scan ended at claim.
+ */
 export const SECURITY_NOT_SELECTED_SKIP_REASON = 'not_selected';
 
 export function isSecurityProjectPolicyOverride(

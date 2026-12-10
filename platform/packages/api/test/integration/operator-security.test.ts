@@ -1,5 +1,5 @@
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -21,9 +21,11 @@ import {
   securityScanBypasses,
   securityScans,
 } from '../../src/schema.ts';
+import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../../src/security/enqueue.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
 import { securitySpendMonth } from '../../src/security/policy.ts';
 import { cancelSecurityScanRows } from '../../src/security/queue.ts';
+import { blobWorkerModule } from '../../src/worker-upload.ts';
 import { operatorFetch } from './ai-logging-helpers.ts';
 import {
   clearTables,
@@ -403,6 +405,38 @@ describe('operator security routes', () => {
       error: 'security_not_in_scope',
       message: 'other-app is not scanned: the platform scans selected projects only.',
     });
+  });
+
+  it('rescans a project chosen after it deployed under Selected projects only', async () => {
+    await saveSecurityPolicy(env, {
+      mode: 'selected',
+      revision: 3,
+      entitlement: freshEntitlement(),
+    });
+    const { project, deployment } = await liveProject(env, 'late-app');
+    // The real deploy of the inherit project: no scan, but a copy of the code is kept.
+    const deployScan = await env.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
+      return enqueueSecurityScanInTx(tx, onEnv, {
+        projectId: project.id,
+        deploymentId: deployment.id,
+        trigger: 'deploy',
+      });
+    });
+    await finishSecurityScanEnqueue(onEnv, env.db, deployScan, [
+      blobWorkerModule('index.js', new Blob(['export default {}'])),
+    ]);
+    const rule = await call(`/projects/${project.id}/security/policy`, {
+      body: { override: 'always' },
+    });
+    expect(rule.status).toBe(200);
+    const queued = await call(`/projects/${project.id}/security/scans`, { body: {} });
+    expect(queued.status).toBe(202);
+    const [row] = await env.db
+      .select()
+      .from(securityScans)
+      .where(eq(securityScans.id, queued.body.scanId));
+    expect(row).toMatchObject({ status: 'queued', deployment_id: deployment.id });
   });
 
   it('previews mode changes to and from Selected projects only with the projects that move', async () => {

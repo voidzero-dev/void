@@ -214,8 +214,26 @@ describe('enqueue in the go-live transaction (I1)', () => {
         policy_mode_at_enqueue: 'selected',
       },
     ]);
+    // An inherit project is skipped, and its row keeps a copy of the code so a gate scan
+    // or a rescan after choosing it can read this deployment. It never queues.
+    const skipped = await enqueue(other.project.id, otherDeployment.id);
+    expect(await scans(other.project.id)).toMatchObject([
+      { id: skipped!.scanId, status: 'skipped', status_reason: 'not_selected' },
+    ]);
+    // Until the copy lands, a second call gets the row back to finish it.
+    expect(await enqueue(other.project.id, otherDeployment.id)).toMatchObject({
+      scanId: skipped!.scanId,
+      status: 'skipped',
+    });
+    await finishSecurityScanEnqueue(onEnv, env.db, skipped, [
+      blobWorkerModule('index.js', new Blob(['export default {}'])),
+    ]);
+    expect(await scan(skipped!.scanId)).toMatchObject({
+      status: 'skipped',
+      input_r2_key: securityScanInputPrefix(other.project.id, otherDeployment.id),
+    });
     expect(await enqueue(other.project.id, otherDeployment.id)).toBeNull();
-    expect(await scans(other.project.id)).toEqual([]);
+    expect(pokes).toBe(0);
 
     // Always also scans while Zero Trust protects the project.
     await seedProtectedProject(env, chosen.project.id);

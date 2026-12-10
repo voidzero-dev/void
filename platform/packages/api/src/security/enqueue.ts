@@ -18,6 +18,7 @@ import { errorMessage } from '../zero-trust/errors.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './policy.ts';
 import {
   readSecurityProjectPolicyOverride,
+  SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
 import {
@@ -63,7 +64,10 @@ export type SecurityScanEnqueued = Readonly<{
   scanId: string;
   projectId: string;
   deploymentId: string;
-  /** `skipped` = `skipped:protected`, or `skipped:project_policy` (M34 `never`). */
+  /**
+   * `skipped` = `skipped:protected`, `skipped:project_policy` (M34 `never`), or
+   * `skipped:not_selected` (an `inherit` project under `selected`).
+   */
   status: 'pending_input' | 'skipped';
   trigger: SecurityScanTrigger;
   inputPrefix: string | null;
@@ -214,7 +218,8 @@ async function enqueueInSavepoint(
       existing.status === 'pending_input' ||
       (existing.status === 'skipped' &&
         (existing.statusReason === 'protected' ||
-          existing.statusReason === SECURITY_PROJECT_POLICY_SKIP_REASON) &&
+          existing.statusReason === SECURITY_PROJECT_POLICY_SKIP_REASON ||
+          existing.statusReason === SECURITY_NOT_SELECTED_SKIP_REASON) &&
         existing.inputR2Key === null);
     return owed
       ? {
@@ -257,18 +262,17 @@ async function enqueueInSavepoint(
   }
   const trigger: SecurityScanTrigger = openRequest ? 'gate' : input.trigger;
   const override = await readSecurityProjectPolicyOverride(tx, projectId);
-  // Selected projects only: an `inherit` project gets no row, as under Off. `never` keeps
-  // its skipped row below.
-  if (!openRequest && policy.mode === 'selected' && override === 'inherit') {
-    return null;
-  }
+  // A skipped row keeps a copy of the code (after the commit), so a later gate scan, rescan
+  // or backfill can read this deployment. Under `selected`, an `inherit` project is skipped.
   const skipReason = openRequest
     ? null
     : override === 'never'
       ? SECURITY_PROJECT_POLICY_SKIP_REASON
-      : policy.mode === 'public' && isProtected && override !== 'always'
-        ? 'protected'
-        : null;
+      : policy.mode === 'selected' && override !== 'always'
+        ? SECURITY_NOT_SELECTED_SKIP_REASON
+        : policy.mode === 'public' && isProtected && override !== 'always'
+          ? 'protected'
+          : null;
   const skipped = skipReason !== null;
   const [operation] = await tx
     .select({ prefix: deploymentOperations.input_prefix })
@@ -325,8 +329,8 @@ async function enqueueInSavepoint(
 
 /**
  * After the commit: copy Worker modules nothing else keeps (inline `workerFiles`, and a
- * skipped row so an exposure catch-up scan can read them), then move the row to `queued`
- * and poke. A failed copy ends the row `failed (input_missing)`. Never throws.
+ * skipped row so a later gate, rescan or exposure catch-up scan can read them), then
+ * move the row to `queued` and poke. A failed copy ends the row `failed (input_missing)`. Never throws.
  */
 export async function finishSecurityScanEnqueue(
   env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2' | 'SECURITY_SCAN_SCHEDULER'>,

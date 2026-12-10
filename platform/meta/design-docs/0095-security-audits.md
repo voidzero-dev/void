@@ -170,9 +170,9 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   new row instead of missing it.
 - Skips (spec §6.1): `preview-*`, owner suspended, project deleting → no row; protected
   under `public` → `skipped:protected`; project rule `never` → `skipped:project_policy`;
-  rule `inherit` under `selected` → no row.
-  Both skip rows keep a copy of inline modules so a later public request can still scan
-  that deployment. An open public request → `trigger=gate`.
+  rule `inherit` under `selected` → `skipped:not_selected`.
+  Each skip row keeps a copy of inline modules so a later public request, or a rescan
+  after the project is chosen, can still scan that deployment. An open public request → `trigger=gate`.
 - Coalescing supersedes waiting (`pending_input`, `queued`) rows and keeps `first_queued_at`.
 - After commit (`finishSecurityScanEnqueue`): inline modules go to the head snapshot
   (≤ 50 MB / 30 s, `modules.json` last), then a compare-and-set moves the row to `queued`

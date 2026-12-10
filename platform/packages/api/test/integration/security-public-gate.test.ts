@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -10,11 +10,16 @@ import {
   vi,
 } from 'vite-plus/test';
 import { securityFindings, securityScanBypasses, securityScans } from '../../src/schema.ts';
-import { securityScanInputPrefix } from '../../src/security/enqueue.ts';
+import {
+  enqueueSecurityScanInTx,
+  finishSecurityScanEnqueue,
+  securityScanInputPrefix,
+} from '../../src/security/enqueue.ts';
 import { SecurityApiError } from '../../src/security/errors.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { resolveSecurityFinding } from '../../src/security/project-findings.ts';
 import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/public-gate-flow.ts';
+import { blobWorkerModule } from '../../src/worker-upload.ts';
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
@@ -24,6 +29,7 @@ import {
   saveSecurityPolicy,
   scanResult,
   schedulerStub,
+  securityBindings,
 } from './security-fixtures.ts';
 import {
   askPublic as ask,
@@ -156,13 +162,24 @@ describe('public gate (I6)', () => {
       publicGate: true,
       entitlement: freshEntitlement(),
     });
-    const key = await keepInput(s);
-    // A deploy scan that ended at claim as not selected is no result, like a protected skip.
-    await endedScan(s, 'ss_not_selected', {
-      trigger: 'deploy',
-      status: 'skipped',
-      status_reason: 'not_selected',
+    // The real deploy of the inherit project: skipped as not selected, with a copy of its
+    // code, which is no result but lets the gate scan read the deployment.
+    const bindings = securityBindings(env);
+    const deployScan = await env.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT id FROM projects WHERE id = ${s.project.id} FOR UPDATE`);
+      return enqueueSecurityScanInTx(tx, bindings, {
+        projectId: s.project.id,
+        deploymentId: s.deployment.id,
+        trigger: 'deploy',
+      });
     });
+    await finishSecurityScanEnqueue(bindings, env.db, deployScan, [
+      blobWorkerModule('index.js', new Blob(['export default {}'])),
+    ]);
+    const key = securityScanInputPrefix(s.project.id, s.deployment.id);
+    expect(await gateScans(s)).toMatchObject([
+      { status: 'skipped', status_reason: 'not_selected', input_r2_key: key },
+    ]);
     expect((await ask(s)).publicRequest).toMatchObject({ state: 'waiting_scan' });
     expect((await gateScans(s)).filter((scan) => scan.status === 'queued')).toMatchObject([
       { trigger: 'gate', input_r2_key: key, policy_mode_at_enqueue: 'selected' },

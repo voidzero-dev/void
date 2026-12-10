@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { SECURITY_MODES } from '@void/platform/security-policy';
 import { expect, it } from 'vite-plus/test';
+import { SecurityPolicyUnreadableError } from '../../src/security/errors.ts';
 import { SECURITY_POLICY_MODES } from '../../src/security/schema.ts';
 
 const root = resolve(import.meta.dirname, '../../drizzle');
@@ -117,4 +118,9 @@ it('applies 0070 so a scan can record Selected projects only, and keeps rollback
 
 it('stores every policy mode the shared package knows', () => {
   expect([...SECURITY_POLICY_MODES]).toEqual([...SECURITY_MODES]);
+});
+
+it('names every policy mode in the hint to save an unreadable policy again', () => {
+  const { message } = new SecurityPolicyUnreadableError('unknown mode');
+  expect(message).toContain(`<${SECURITY_MODES.join('|')}>`);
 });

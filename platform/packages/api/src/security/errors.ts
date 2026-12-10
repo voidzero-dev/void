@@ -49,7 +49,7 @@ export class SecurityPolicyUnreadableError extends SecurityApiError {
     super(
       SECURITY_ERRORS.policyUnreadable.status,
       SECURITY_ERRORS.policyUnreadable.code,
-      `The saved security audit policy cannot be read (${reason}). Save the policy again: void platform security policy <disabled|public|all>`,
+      `The saved security audit policy cannot be read (${reason}). Save the policy again: void platform security policy <disabled|public|all|selected>`,
     );
     this.name = 'SecurityPolicyUnreadableError';
   }

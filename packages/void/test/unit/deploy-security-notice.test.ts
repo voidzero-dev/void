@@ -78,7 +78,14 @@ describe('deploy security notice', () => {
       publicGate: false,
       override: 'inherit' as const,
     };
-    // No row for this deploy: the newest scan is of an earlier one.
+    // This deploy's own row is skipped as not selected.
+    const skipped = {
+      ...status().lastScan!,
+      status: 'skipped' as const,
+      statusReason: 'not_selected',
+    };
+    expect((await run(async () => status({ policy, lastScan: skipped }))).lines).toEqual([]);
+    // A deploy from before the mode changed has no row: the newest scan is of an earlier one.
     const lastScan = {
       ...status().lastScan!,
       deploymentId: 'dpl_old',
