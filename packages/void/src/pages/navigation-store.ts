@@ -22,11 +22,11 @@ export type RouterNavigationStore = NavigationStore & {
   set: (navigation: NavigationState) => void;
 };
 
-const HYDRATION_NAVIGATION: NavigationState = Object.freeze({
+const HYDRATION_NAVIGATION: NavigationState = {
   state: 'idle',
   location: null,
   method: null,
-});
+};
 const unsubscribeNever = () => {};
 
 /**

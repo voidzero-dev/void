@@ -16,7 +16,6 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
-  createNavigationStore,
   createUrlCache,
   currentRouterUrl,
   createPageNavigationEngine,
@@ -41,15 +40,10 @@ import type { CacheForResult, LinkPrefetchValue } from 'void/pages-prefetch';
 import type { PageObject } from 'void/pages-protocol';
 import type { RouteUrlInput } from 'void/routes';
 import { setActionRouter } from './action.ts';
-import {
-  ErrorsContext,
-  NavigationContext,
-  ParamsContext,
-  RouterContext,
-  SharedContext,
-} from './context.ts';
+import { ErrorsContext, ParamsContext, RouterContext, SharedContext } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
+import { RouterNavigationProvider } from './use-navigation.ts';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
 type ComponentModule = { default: ComponentType<any> };
@@ -803,13 +797,6 @@ function App({
     };
   }, [isTransitionPending, lastNavigation, state.navigation]);
 
-  // Readers see the committed navigation, so none shows a visit a discarded render began.
-  // Their update commits before the browser paints.
-  const [committedNavigationStore] = useState(() => createNavigationStore(navigationValue));
-  useLayoutEffect(() => {
-    committedNavigationStore.set(navigationValue);
-  }, [committedNavigationStore, navigationValue]);
-
   const onRouteFailure = useCallback((url: string) => engine.flush(url), [engine]);
 
   const routerValue = useMemo(
@@ -824,8 +811,8 @@ function App({
     RouterContext.Provider,
     { value: routerValue },
     React.createElement(
-      NavigationContext.Provider,
-      { value: committedNavigationStore },
+      RouterNavigationProvider,
+      { value: navigationValue },
       React.createElement(
         Suspense,
         {

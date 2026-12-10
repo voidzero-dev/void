@@ -159,14 +159,15 @@ function matchActive(
   }
 }
 
-let lastCurrentUrl: URL | undefined;
+let lastCurrentPathname: string | undefined;
 let lastCurrentPath = '';
 
 /** Decodes the current path once while Links share the router's current URL. */
 function currentPagePath(current: URL): string {
-  if (current !== lastCurrentUrl) {
-    lastCurrentPath = decodePagePath(current.pathname);
-    lastCurrentUrl = current;
+  const pathname = current.pathname;
+  if (pathname !== lastCurrentPathname) {
+    lastCurrentPath = decodePagePath(pathname);
+    lastCurrentPathname = pathname;
   }
   return lastCurrentPath;
 }
@@ -197,7 +198,7 @@ function pendingKey(url: URL, path = decodePagePath(url.pathname)): string {
   return `${url.protocol}//${url.host}${path}${url.search}${url.hash}`;
 }
 
-let lastDestination: URL | undefined;
+let lastDestinationHref: string | undefined;
 let lastDestinationPath = '';
 let lastDestinationKey = '';
 
@@ -218,10 +219,11 @@ export function navigationPendingPath(
 
 /** Reads a visit's destination once while every Link checks whether it is pending. */
 function readDestination(destination: URL): void {
-  if (destination !== lastDestination) {
+  const href = destination.href;
+  if (href !== lastDestinationHref) {
     lastDestinationPath = decodePagePath(destination.pathname);
     lastDestinationKey = pendingKey(destination, lastDestinationPath);
-    lastDestination = destination;
+    lastDestinationHref = href;
   }
 }
 

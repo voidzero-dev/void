@@ -1,7 +1,7 @@
 import { createContext } from 'react';
 import type { Context } from 'react';
 import { createStaticNavigationStore, idleNavigationState } from 'void/pages-client';
-import type { NavigationStore, VoidRouter } from 'void/pages-client';
+import type { NavigationState, NavigationStore, VoidRouter } from 'void/pages-client';
 
 export const SharedContext: Context<Record<string, unknown> | null> = createContext<Record<
   string,
@@ -16,10 +16,15 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
   string
 > | null>(null);
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
-// Holds a store rather than the navigation, so a visit never changes the context value and
-// re-renders only the readers the store notifies.
+const idleNavigation = idleNavigationState();
+// The navigation in render: `useNavigation()` and `useLinkStatus()` read it, so readers a
+// visit mounts see the navigation of the commit that mounts them.
+export const NavigationStateContext: Context<NavigationState> =
+  createContext<NavigationState>(idleNavigation);
+// The committed navigation: a store rather than a value, so a visit re-renders only the
+// Links whose pending state it changes.
 export const NavigationContext: Context<NavigationStore> = createContext<NavigationStore>(
-  createStaticNavigationStore(idleNavigationState()),
+  createStaticNavigationStore(idleNavigation),
 );
 
 // Island renderers provide the page's Markdown frontmatter above its layouts.
