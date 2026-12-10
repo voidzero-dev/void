@@ -47,13 +47,13 @@ function encodeRoutePattern(pattern: string): string {
   return pattern
     .split('/')
     .map((segment) => {
-      if (segment.startsWith(':') || segment === '*' || /^\[.*\]$/.test(segment)) {
-        return segment;
-      }
       const parsed = parseRouteSegment(segment);
+      if (parsed.kind === 'static') {
+        return encodePathText(segment);
+      }
       return parsed.kind === 'mixed'
         ? `${encodePathText(parsed.prefix)}[${parsed.name}]${encodePathText(parsed.suffix)}`
-        : encodePathText(segment);
+        : segment;
     })
     .join('/');
 }

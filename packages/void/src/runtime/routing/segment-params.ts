@@ -5,9 +5,7 @@ import { matchedRoutes } from 'hono/route';
 export type SegmentParams = Record<string, Record<string, [prefix: string, suffix: string]>>;
 
 function strip(value: string, [prefix, suffix]: [string, string]): string {
-  return value.startsWith(prefix) &&
-    value.endsWith(suffix) &&
-    value.length > prefix.length + suffix.length
+  return value.startsWith(prefix) && value.endsWith(suffix)
     ? value.slice(prefix.length, value.length - suffix.length)
     : value;
 }
@@ -22,12 +20,9 @@ export function stripSegmentParams(c: Context, segmentParams: SegmentParams): vo
     (key: string): string | undefined;
     (): Record<string, string>;
   };
-  const affixesOf = () => {
-    const path = matchedRoutes(c)[c.req.routeIndex]?.path;
-    return path === undefined ? undefined : segmentParams[path];
-  };
   c.req.param = ((key?: string) => {
-    const affixes = affixesOf();
+    const path = matchedRoutes(c)[c.req.routeIndex]?.path;
+    const affixes = path === undefined ? undefined : segmentParams[path];
     if (key !== undefined) {
       const value = param(key);
       const affix = affixes && Object.hasOwn(affixes, key) ? affixes[key] : undefined;

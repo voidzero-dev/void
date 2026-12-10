@@ -21,7 +21,7 @@ const MIXED_SEGMENT = /^([^[\]/]*)\[([^[\]/]*)\]([^[\]/]*)$/;
  * brackets, since Hono only reads `:` at the start of a segment.
  */
 export function parseRouteSegment(segment: string): RouteSegment {
-  if (segment === '*' || segment === '[...]') {
+  if (segment === '*') {
     return { kind: 'rest', name: undefined };
   }
   if (segment.length >= 2 && segment[0] === ':') {
@@ -38,9 +38,9 @@ export function parseRouteSegment(segment: string): RouteSegment {
   }
   const [, prefix, name, suffix] = mixed;
   if (name.startsWith('...')) {
-    return prefix || suffix || !name.slice(3)
+    return prefix || suffix
       ? { kind: 'static' }
-      : { kind: 'rest', name: name.slice(3) };
+      : { kind: 'rest', name: name.slice(3) || undefined };
   }
   if (!name) {
     return { kind: 'static' };

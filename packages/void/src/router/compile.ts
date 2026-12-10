@@ -35,28 +35,32 @@ function honoRegexText(text: string): string {
 /**
  * The path Hono registers for a route pattern. Hono only reads a param at the start of
  * a segment, so `~[username]` becomes `:username{~[^/]+}`, which captures `~ada`. The
- * routing runtime removes the fixed text again (see `segmentParams`).
+ * routing runtime removes the fixed text again (see `stripSegmentParams`).
  */
-export function honoRoutePath(pattern: string, segmentParams?: SegmentParams): string {
-  const affixes: SegmentParams[string] = {};
-  const path = pattern
+export function honoRoutePath(pattern: string): string {
+  return pattern
     .split('/')
     .map((segment) => {
       const parsed = parseRouteSegment(segment);
-      if (parsed.kind !== 'mixed') {
-        return segment;
-      }
-      affixes[parsed.name] = [parsed.prefix, parsed.suffix];
-      return `:${parsed.name}{${honoRegexText(parsed.prefix)}[^/]+${honoRegexText(parsed.suffix)}}`;
+      return parsed.kind === 'mixed'
+        ? `:${parsed.name}{${honoRegexText(parsed.prefix)}[^/]+${honoRegexText(parsed.suffix)}}`
+        : segment;
     })
     .join('/');
-  if (segmentParams && Object.keys(affixes).length > 0) {
-    segmentParams[path] = affixes;
-  }
-  return path;
 }
 
-/** The pattern a page is registered with in Hono, before `honoRoutePath`. */
+/** Record the fixed text around each param of `pattern` under the path Hono registers. */
+export function addSegmentParams(segmentParams: SegmentParams, pattern: string): void {
+  const path = honoRoutePath(pattern);
+  for (const segment of pattern.split('/')) {
+    const parsed = parseRouteSegment(segment);
+    if (parsed.kind === 'mixed') {
+      (segmentParams[path] ??= {})[parsed.name] = [parsed.prefix, parsed.suffix];
+    }
+  }
+}
+
+/** The pattern a page is registered with: Hono can't match a named catch-all followed by `/`. */
 function pageRoutePattern(page: { pattern: string; catchAll: boolean }, options: CompileOptions) {
   return options.trailingSlash && page.catchAll ? page.pattern.slice(0, -1) : page.pattern;
 }
@@ -348,11 +352,11 @@ export function compileRouteTable(
   }
   const segmentParams: SegmentParams = {};
   for (const route of scan.routes) {
-    honoRoutePath(route.pattern, segmentParams);
+    addSegmentParams(segmentParams, route.pattern);
   }
   if (pages) {
     for (const page of scan.pages.pages) {
-      honoRoutePath(pageRoutePattern(page, options), segmentParams);
+      addSegmentParams(segmentParams, pageRoutePattern(page, options));
     }
   }
   const usedExts = new Set<string>();

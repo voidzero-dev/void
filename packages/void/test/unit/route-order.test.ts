@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { patternToRegex } from '../../src/pages/manifest.ts';
-import { compareRouteSpecificity, routeSegmentKind } from '../../src/router/route-order.ts';
+import { compareRouteSpecificity } from '../../src/router/route-order.ts';
+import { parseRouteSegment } from '../../src/shared/route-segment.ts';
 
 function route(pattern: string) {
   return {
     pattern,
-    catchAll: pattern.split('/').some((segment) => routeSegmentKind(segment) === 'rest'),
+    catchAll: pattern.split('/').some((segment) => parseRouteSegment(segment).kind === 'rest'),
   };
 }
 

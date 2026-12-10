@@ -5,8 +5,8 @@ import { validator } from 'hono/validator';
 import { describe, expect, it } from 'vite-plus/test';
 import { patternToRegex } from '../../src/pages/manifest.ts';
 import { decodePagePath } from '../../src/pages/url.ts';
-import { honoRoutePath } from '../../src/router/compile.ts';
-import { compareRouteSpecificity, routeSegmentKind } from '../../src/router/route-order.ts';
+import { addSegmentParams, honoRoutePath } from '../../src/router/compile.ts';
+import { compareRouteSpecificity } from '../../src/router/route-order.ts';
 import type { SegmentParams } from '../../src/runtime/routing/segment-params.ts';
 import { stripSegmentParams } from '../../src/runtime/routing/segment-params.ts';
 import { parseRouteSegment } from '../../src/shared/route-segment.ts';
@@ -24,7 +24,7 @@ const PATTERNS = [
 
 const routes = PATTERNS.map((pattern) => ({
   pattern,
-  catchAll: pattern.split('/').some((segment) => routeSegmentKind(segment) === 'rest'),
+  catchAll: pattern.split('/').some((segment) => parseRouteSegment(segment).kind === 'rest'),
 })).sort(compareRouteSpecificity);
 
 type Match = { pattern: string; params: Record<string, string> } | null;
@@ -59,7 +59,8 @@ function serverApp(router: 'default' | 'trie' | 'reg-exp', patterns = routes) {
     await next();
   });
   for (const { pattern } of patterns) {
-    const path = honoRoutePath(pattern, segmentParams);
+    addSegmentParams(segmentParams, pattern);
+    const path = honoRoutePath(pattern);
     // Middleware on the same path reads the same params as the handler.
     app.use(path, async (c, next) => {
       c.header('x-middleware-params', JSON.stringify(c.req.param()));

@@ -108,7 +108,7 @@ export function patternCanReachUnder(pattern: string, dir: string): boolean {
     if (segment.includes('*') || segment.includes('{')) {
       return true;
     }
-    if (segment.startsWith(':') || parseRouteSegment(segment).kind !== 'static') {
+    if (parseRouteSegment(segment).kind !== 'static') {
       continue;
     }
     if (segment.toLowerCase() !== dirSegments[i].toLowerCase()) {
@@ -283,7 +283,6 @@ function workerPathRules(pattern: string): Array<string> | null {
   const segments = (pattern.startsWith('/') ? pattern.slice(1) : pattern).split('/');
   const dynamic = segments.findIndex(
     (segment) =>
-      segment.startsWith(':') ||
       segment.includes('*') ||
       segment.includes('{') ||
       parseRouteSegment(segment).kind !== 'static',
