@@ -1,8 +1,9 @@
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { convertRedirectsConfig, convertRewritesConfig } from '../../src/config.ts';
+import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import { createVoidRouter } from '../../src/pages/client.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
+import { clientRoutingRules } from '../../src/pages/plugin.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { resolveRoutingRules } from '../../src/pages/routing-rules.ts';
 import type { ClientRoutingRule } from '../../src/pages/routing-rules.ts';
@@ -39,25 +40,6 @@ function generatedMatchRoute(): (path: string) => string | null {
   );
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
   return new Function(`${source}\nreturn matchRoute;`)() as (path: string) => string | null;
-}
-
-/** The client rules for `void.config.ts` routing, as the pages plugin emits them. */
-function rulesFor(routing: {
-  redirects?: Record<string, string>;
-  rewrites?: Record<string, string>;
-}): Array<ClientRoutingRule> {
-  return [
-    ...(convertRedirectsConfig(routing.redirects) ?? []).map(({ source, host }) => ({
-      source,
-      destination: null,
-      ...(host && { host }),
-    })),
-    ...(convertRewritesConfig(routing.rewrites) ?? []).map(({ source, destination, host }) => ({
-      source,
-      destination,
-      ...(host && { host }),
-    })),
-  ];
 }
 
 function stubClientGlobals(origin: string) {
@@ -122,7 +104,7 @@ afterEach(() => {
 });
 
 describe('static routing rules in the client router', () => {
-  const profiles = rulesFor({ rewrites: { '/~:username': '/people/:username' } });
+  const profiles = clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } });
 
   it('prefetches the destination page of a rewritten URL', async () => {
     const { router, fetch, loaders } = await createRouter(profiles);
@@ -165,7 +147,7 @@ describe('static routing rules in the client router', () => {
     ['an asset', { '/logo': '/logo.svg' }, '/logo'],
     ['an API route', { '/~:username': '/api/users/:username' }, '/~ada'],
   ])('does not prefetch a rewrite to %s', async (_kind, rewrites, url) => {
-    const { router, fetch } = await createRouter(rulesFor({ rewrites }));
+    const { router, fetch } = await createRouter(clientRoutingRules({ rewrites }));
 
     await router.prefetch(url);
 
@@ -174,7 +156,7 @@ describe('static routing rules in the client router', () => {
 
   it('applies a rewrite whose source is also a page path, as the server does', async () => {
     const { router, loaders } = await createRouter(
-      rulesFor({ rewrites: { '/about': '/people/about' } }),
+      clientRoutingRules({ rewrites: { '/about': '/people/about' } }),
     );
 
     await router.prefetch('/about');
@@ -185,7 +167,7 @@ describe('static routing rules in the client router', () => {
 
   it('does not prefetch a URL a redirect answers before a rewrite', async () => {
     const { router, fetch } = await createRouter(
-      rulesFor({
+      clientRoutingRules({
         redirects: { '/~admin': '/about' },
         rewrites: { '/~:username': '/people/:username' },
       }),
@@ -202,7 +184,9 @@ describe('static routing rules in the client router', () => {
     ['https://people.example.com', 1],
   ])('applies a host-specific rewrite only on that host (%s)', async (origin, requests) => {
     const { router, fetch } = await createRouter(
-      rulesFor({ rewrites: { 'https://people.example.com/~:username': '/people/:username' } }),
+      clientRoutingRules({
+        rewrites: { 'https://people.example.com/~:username': '/people/:username' },
+      }),
       origin,
     );
 
@@ -248,12 +232,7 @@ describe('resolveRoutingRules', () => {
     const app = new Hono();
     const runtime = createRoutingRuntime(app, { nodeTarget: true });
     app.use(runtime.contextMiddleware);
-    app.use(
-      runtime.routingMiddleware([
-        ...(convertRedirectsConfig(routing.redirects) ?? []),
-        ...(convertRewritesConfig(routing.rewrites) ?? []),
-      ]),
-    );
+    app.use(runtime.routingMiddleware(mergeRoutingRules({ dir: null, routing }).redirectRules));
     // The pathname the server routes the request to, or the redirect it answers with.
     app.get('*', (c) => c.text(new URL(c.req.url).pathname));
 
@@ -261,6 +240,6 @@ describe('resolveRoutingRules', () => {
     const server = response.status === 200 ? await response.text() : null;
 
     expect(server).toBe(expected);
-    expect(resolveRoutingRules(new URL(url), rulesFor(routing))).toBe(expected);
+    expect(resolveRoutingRules(new URL(url), clientRoutingRules(routing))).toBe(expected);
   });
 });

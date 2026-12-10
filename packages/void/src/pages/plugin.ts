@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
+import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
@@ -148,8 +149,7 @@ function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): 
  * Fallbacks depend on what else matched and `c.rewrite()` on the request, so
  * only the server applies them.
  */
-export function clientRoutingRules(root: string): Array<ClientRoutingRule> {
-  const routing = readConfig(root).routing;
+export function clientRoutingRules(routing: RoutingConfig | undefined): Array<ClientRoutingRule> {
   const rewrites = convertRewritesConfig(routing?.rewrites);
   if (!rewrites) {
     return [];
@@ -224,7 +224,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(pageScan, staticPageData, clientRoutingRules(root));
+          return options.generateClient(
+            pageScan,
+            staticPageData,
+            clientRoutingRules(readConfig(root).routing),
+          );
         }
       },
     },
