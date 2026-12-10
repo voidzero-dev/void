@@ -11,7 +11,6 @@ See the [security audits guide](../../../docs/guide/platform/administration/secu
 - Background: [project Zero Trust](./0083-project-zero-trust.md),
   [managed Sandbox restoration](./0082-managed-sandbox-restoration.md),
   [operator CLI](./0078-platform-operator-cli.md),
-  [permission errors](./0081-project-permission-errors.md),
   [installation plans](./0090-installation-plans.md),
   [AI Gateway logging policy](./0094-ai-gateway-logging-policy.md).
 - Code comments name milestones (M1–M36) and risks from the original design; the

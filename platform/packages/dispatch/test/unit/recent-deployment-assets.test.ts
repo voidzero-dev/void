@@ -257,6 +257,42 @@ describe('hashed assets of another recent deployment', () => {
     expect(await response.text()).toBe('old asset');
   });
 
+  it.each([
+    { stall: 'get', timeout: '40', historyBudgetMs: 40 },
+    { stall: 'body', timeout: '40', historyBudgetMs: 40 },
+    { stall: 'body', timeout: undefined, historyBudgetMs: 1000 },
+  ])(
+    'serves the routed SPA shell when the history $stall stalls (dispatch timeout $timeout)',
+    async ({ stall, timeout, historyBudgetMs }) => {
+      vi.useFakeTimers();
+      try {
+        const { env, r2Get } = createEnv({
+          routing: {
+            ...staticRouting('new'),
+            assetConfig: { not_found_handling: 'single-page-application' },
+          },
+        });
+        const stalledRead = new Promise<never>(() => {});
+        if (stall === 'get') {
+          r2Get.mockReturnValueOnce(stalledRead);
+        } else {
+          const history = await r2Get(recentAssetDeploymentsKey(PROJECT));
+          r2Get.mockResolvedValueOnce({ ...history!, text: () => stalledRead });
+        }
+        const pending = get({ ...env, DISPATCH_TIMEOUT_MS: timeout }, OLD_ASSET, {
+          Cookie: 'session=1',
+        });
+        await vi.advanceTimersByTimeAsync(historyBudgetMs);
+        expect(r2Get).toHaveBeenCalledWith(`assets/${PROJECT}/hash-shell`);
+        const response = await pending;
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(SHELL);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('leaves a deleted public file under the assets prefix deleted', async () => {
     const { env } = createEnv({ routing: staticRouting('new') });
     expect((await get(env, '/assets/config.json')).status).toBe(404);

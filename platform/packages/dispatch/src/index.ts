@@ -90,6 +90,7 @@ type QueueRelayHeaders = {
 
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
+const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
 // The recent-deployments list can name a deployment whose manifest write has
 // not reached this location. KV caches a miss like a hit, so these reads use a
 // short TTL: the routed deployment's own read of the same key must not inherit
@@ -465,17 +466,22 @@ async function serveRecentDeploymentAsset(
   env: Env,
   routing: RoutingEntry,
   pathname: string,
-  timeoutMs: number,
+  dispatchTimeoutMs: number,
 ): Promise<Response | null> {
+  const timeoutMs = Number.isFinite(dispatchTimeoutMs)
+    ? Math.min(dispatchTimeoutMs, RECENT_ASSET_LOOKUP_TIMEOUT_MS)
+    : dispatchTimeoutMs;
   const routedId = routing.staticDeploymentId ?? routing.assetManifestId;
   const startedAt = Date.now();
   try {
-    const list = await withTimeout(
-      env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId)),
+    const raw = await withTimeout(
+      env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId)).then((list) =>
+        list?.text(),
+      ),
       remainingTimeoutBudget(startedAt, timeoutMs),
       'static-asset',
     );
-    const deploymentIds = list ? readRecentAssetDeployments(await list.text()) : [];
+    const deploymentIds = raw ? readRecentAssetDeployments(raw) : [];
     // Newest first, one at a time: the first other deployment usually has it.
     for (const deploymentId of deploymentIds) {
       if (deploymentId === routedId) {
@@ -1780,13 +1786,17 @@ const dispatcher = {
     if (routing.staticDeploymentId) {
       const staticAssetStartedAt = Date.now();
       let assetManifest: Record<string, string> | null;
+      let routedAssetTimeoutMs: number;
       try {
         assetManifest = await fetchAssetManifest(
           env,
           routing.staticDeploymentId,
           routing.projectId,
-          remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
+          timeoutMs,
         );
+        // The manifest and routed file share a budget. An advisory history read between them
+        // has its own deadline so it cannot exhaust the time left to serve the routed file.
+        routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
       } catch (err) {
         if (err instanceof DispatchTimeoutError) {
           return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_TIMEOUT);
@@ -1853,7 +1863,7 @@ const dispatcher = {
           resolved.path,
           routing.projectId,
           routing.staticDeploymentId,
-          remainingTimeoutBudget(staticAssetStartedAt, timeoutMs),
+          routedAssetTimeoutMs,
         );
       } catch (err) {
         // A stalled read of the not-found asset was always going to 404, so
