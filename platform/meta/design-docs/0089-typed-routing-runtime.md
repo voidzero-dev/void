@@ -20,6 +20,10 @@ Pages, error and Worker modules. The compiler resolves its packaged path through
 the private `#self/runtime/routing` import, using the existing package convention.
 Public exports and package-root rewriting remain unchanged.
 
+Client route declarations reference each handler module directly. This lets TypeScript
+resolve a route's input and output without inferring a single Hono application type
+that grows with the entire route tree. See the [route type generator](../../../packages/void/src/codegen/route-types.ts).
+
 ## Preserved behavior
 
 Keep middleware ordering, original URLs and rewrite guards, managed routing,

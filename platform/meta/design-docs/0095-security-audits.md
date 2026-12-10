@@ -107,53 +107,6 @@ Main choices (the spec says the same promise another way; flagged in Risks):
 | One installation-wide controller Worker + container app per engine                         | Created at first move away from `disabled`, verified by the probe                                                                                                        |
 | API reaches the controller through a gate script in the platform dispatch namespace        | A service binding from the API cannot point at a Worker created later; the gate (`void-security-scanner-gate-<hash>`) holds one binding `SCANNER` and no logic or secret |
 
-## Package and file layout
-
-```
-packages/platform/src/
-  security-models.ts            model list, engines, hosts, badges, prices, reserves  → @void/platform/security-models
-  security-policy.ts            policy type, defaults, strict + lenient parser, ranges, plan caps, form parsers
-  security-lockfile.ts          package-lock / pnpm-lock readers (third-party identity)
-  security-local-check.ts       local check path filter, limits, small ustar writer
-platform/packages/security-scanner/          @voidcloud/security-scanner (private)
-  src/runner/{main,phases,extract,status,validate-findings,coerce,prompts,report,limits}.ts
-  src/runner/engines/{void-loop,claude,codex,proxy-failure}.ts, src/runner/mcp/{server,void-scan}.ts
-  src/runner/tools/fs.ts        read_file / list_files / grep, realpath under /scan, no symlinks
-  src/runner/runtime/copy.ts    copy_request tool (Engine B)
-  src/runner/self-test.ts       probe checks 2–3 inside the container
-  image/{Dockerfile.claude,Dockerfile.codex,claude/,codex/,codex-wrapper.sh,NOTICE}
-  test/fake-model/server.ts, test/unit/*, test/e2e/recorded-run.e2e.test.ts (VOID_SCANNER_E2E=1)
-platform/packages/api/src/security/
-  schema.ts                     drizzle tables, re-exported from src/schema.ts
-  policy.ts, project-policy.ts, models.ts, errors.ts
-  enqueue.ts, queue.ts, scheduler.ts, call-ledger.ts, fence.ts, control.ts
-  input/{tier,t1,t1-github,t2,filters,third-party,redact,phrase-check,memory,backlog,tar,source-tar,build,prepare,local,project-data}.ts
-  model-proxy.ts, budget.ts, plan-caps.ts, provider-keys.ts, gateway-cost.ts
-  ingest.ts, findings.ts, project-findings.ts, project-view.ts, project-settings.ts, project-page.ts
-  public-gate{,-judge,-copy,-flow}.ts, exposure.ts
-  notifications.ts, notification-copy.ts, recipients.ts, alerts.ts, streaks.ts, digest.ts, webhook.ts
-  operator.ts, sweeps.ts, scan-candidates.ts, fallback.ts, local-check.ts, github-check.ts
-  runtime-copy{,-names,-plan,-sources,-sweep}.ts, scanner-images.{json,ts}
-  page-token.ts, probe.ts, maintenance.ts
-platform/packages/api/src/
-  provisioning/security-scanner{,-images}.ts      controller Worker, gate, apps, image copy
-  security-scanner-controller-runtime.ts          controller Worker source (DOs, outbound entrypoints)
-  routes/project-security.ts, routes/security-page.ts, operator/security-routes.ts
-  admin/security-data.ts, admin/routes/security.ts, admin/react/views/{Security,ProjectSecuritySection}*.tsx
-platform/packages/dashboard/pages/projects/{index,[slug]/security}.{tsx,server.ts}
-packages/void/src/cli/
-  project-security{,-args,-check}.ts, deploy-security-{notice,packages}.ts, security-sarif.ts,
-  operator-security{,-args}.ts, platform-security-audits.ts
-platform/scripts/publish-security-scanner-images.ts   release: publish the Engine A / C images
-```
-
-Main edits outside these files: capability parsing and worker config in `packages/platform`;
-the deploy pipeline (`deploy/*`, `deployment-execution.ts`, rollback in `routes/projects.ts`);
-the Zero Trust write paths (`zero-trust/*`, `routes/project-zero-trust.ts`,
-`operator/zero-trust-routes.ts`, admin Zero Trust views); `email.ts`; the admin shell
-(`Layout`, `renderAdminPage`, fate renders); `api.ts` typed routes; the CLI managed deploy
-paths, `list.ts`, the operator and installer arguments; `platform-ci.yml`.
-
 ## Data model
 
 Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
