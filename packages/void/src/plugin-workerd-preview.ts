@@ -692,6 +692,21 @@ export function workerdPreviewPlugin(
         closeLostPreview(server);
       });
       workerd = started;
+      const onListenError = (error: NodeJS.ErrnoException) => {
+        // Vite can retry an occupied port when the caller allows it to choose another.
+        if (
+          error.code === 'EADDRINUSE' &&
+          !server.config.preview.strictPort &&
+          server.config.preview.port !== 0
+        ) {
+          return;
+        }
+        server.httpServer.off('error', onListenError);
+        void started.stop();
+        closePreview(server);
+      };
+      server.httpServer.on('error', onListenError);
+      server.httpServer.once('listening', () => server.httpServer.off('error', onListenError));
       server.httpServer.once('close', () => void started.stop());
       voidLog(`Serving ${WORKERD_OUTPUT_DIR}/ with workerd ${started.version}.`);
       const rules: ProxyRules = server.config.preview.proxy ?? {};

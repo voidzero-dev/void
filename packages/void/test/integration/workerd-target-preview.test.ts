@@ -231,10 +231,11 @@ const rewrite = {
   },
 };
 try {
+  const occupied = process.argv[2] === '--occupied';
   const server = await preview({
-    configFile: process.argv[2],
+    configFile: occupied ? undefined : process.argv[2],
     plugins: [rewrite],
-    preview: { host: '127.0.0.1', port: 0 },
+    preview: { host: '127.0.0.1', port: occupied ? other.address().port : 0, strictPort: occupied },
   });
   server.httpServer.once('close', () => console.log('host: the preview closed'));
   console.log(\`host: preview \${server.httpServer.address().port}, other \${other.address().port}\`);
@@ -696,6 +697,25 @@ describe('vp preview of target workerd', () => {
         expect(ports, output()).not.toBeNull();
         const url = `http://127.0.0.1:${ports![1]}/api/request/as-sent`;
         expect(await (await fetch(url)).json()).toMatchObject({ url });
+      } finally {
+        await killChild(host);
+      }
+    });
+
+    it('stops workerd when the preview port is occupied and the host keeps running', async () => {
+      const { child: host, output } = await startHost('--occupied');
+      try {
+        const printed = await eventually(
+          async () => output(),
+          (text) => text.includes('listeners left for SIGTERM') || host.exitCode !== null,
+        );
+        expect(printed).toMatch(/the preview did not start: Port \d+ is already in use/);
+        expect(printed).toContain('listeners left for SIGTERM 0');
+        await expectNoWorkerd();
+        const port = /host: other (\d+)/.exec(printed)![1];
+        expect(await (await fetch(`http://127.0.0.1:${port}`)).text()).toBe(
+          'answered by the program',
+        );
       } finally {
         await killChild(host);
       }
