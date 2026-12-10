@@ -7,12 +7,18 @@ import {
   hasPackageDependency,
   readPackageJson,
 } from '../shared/package-json.ts';
+import {
+  DEFAULT_PACKAGE_MANAGER,
+  markerPackageManager,
+  PACKAGE_MANAGERS,
+  parsePackageManagerField,
+} from '../shared/package-managers.ts';
+import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
 import { getSsrServerEntryPath } from '../ssr/entry.ts';
 import { scanWorkflowModules } from '../workflows/scan.ts';
 import { viteConfigImportsVoidPlugin } from './vite-config-patch.ts';
-import { findWorkspaceMemberRoot, parsePackageManagerField } from './workspace.ts';
-import type { PackageManager } from './workspace.ts';
+import { findWorkspaceMemberRoot } from './workspace.ts';
 
 /** Build output conventions for a known SSG (static site generator). */
 export type SsgPreset = {
@@ -383,19 +389,7 @@ function localBin(root: string, name: string): string {
 }
 
 function readProjectPackageManager(root: string): PackageManager | undefined {
-  if (existsSync(join(root, 'pnpm-lock.yaml')) || existsSync(join(root, 'pnpm-workspace.yaml'))) {
-    return 'pnpm';
-  }
-  if (existsSync(join(root, 'yarn.lock'))) {
-    return 'yarn';
-  }
-  if (existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))) {
-    return 'bun';
-  }
-  if (existsSync(join(root, 'package-lock.json'))) {
-    return 'npm';
-  }
-  return parsePackageManagerField(readPackageJson(root));
+  return markerPackageManager(root) ?? parsePackageManagerField(readPackageJson(root));
 }
 
 function detectPackageManager(root: string): PackageManager {
@@ -405,7 +399,8 @@ function detectPackageManager(root: string): PackageManager {
   }
   const workspaceRoot = findWorkspaceMemberRoot(root);
   return (
-    (workspaceRoot === undefined ? undefined : readProjectPackageManager(workspaceRoot)) ?? 'npm'
+    (workspaceRoot === undefined ? undefined : readProjectPackageManager(workspaceRoot)) ??
+    DEFAULT_PACKAGE_MANAGER
   );
 }
 
@@ -419,16 +414,7 @@ function resolveProjectScriptCommand(root: string, scriptName: string): string |
     return null;
   }
 
-  switch (detectPackageManager(root)) {
-    case 'pnpm':
-      return `pnpm ${scriptName}`;
-    case 'yarn':
-      return `yarn ${scriptName}`;
-    case 'bun':
-      return `bun run ${scriptName}`;
-    default:
-      return `npm run ${scriptName}`;
-  }
+  return PACKAGE_MANAGERS[detectPackageManager(root)].runScript(scriptName);
 }
 
 /**
