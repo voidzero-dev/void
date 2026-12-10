@@ -57,6 +57,8 @@ const e2eWorkerEnv = {
   VOID_E2E_CF_TOKEN: process.env.VOID_E2E_CF_TOKEN ?? '',
   VOID_E2E_CF_ACCOUNT_ID: process.env.VOID_E2E_CF_ACCOUNT_ID ?? '',
   VOID_E2E_NAMESPACE: process.env.VOID_E2E_NAMESPACE ?? '',
+  // The gated live Void platform deploy e2e (platform-deploy-live.test.ts) runs only with this.
+  VOID_E2E_PLATFORM_URL: process.env.VOID_E2E_PLATFORM_URL ?? '',
 };
 
 // Windows CI runners are 2-3x slower for builds and server startup.
@@ -146,7 +148,12 @@ function testGroupCommand(group: keyof typeof testGroups): string {
 
 // The integration group runs one cached task per test file. Each task records the files its test
 // reads, so a change reruns only the files that depend on it and the others are replayed.
-const e2eEnvNames = ['VOID_E2E_CF_TOKEN', 'VOID_E2E_CF_ACCOUNT_ID', 'VOID_E2E_NAMESPACE'];
+const e2eEnvNames = [
+  'VOID_E2E_CF_TOKEN',
+  'VOID_E2E_CF_ACCOUNT_ID',
+  'VOID_E2E_NAMESPACE',
+  'VOID_E2E_PLATFORM_URL',
+];
 const integrationFileTasks = Object.fromEntries(
   testFiles.integration.map((file) => [
     `test:integration:${file}`,
