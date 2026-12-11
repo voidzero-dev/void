@@ -491,9 +491,6 @@ export async function recoverFailedDeployment(input: {
         input.currentStatus = 'failed';
       }
     }
-    // The deployment is already failed, so a Sandbox drain now inspects its
-    // container application. Delete it before the slower Worker DELETE.
-    await cleanupSandboxController();
     if (workerUploaded && workerUploadUrl) {
       await fetch(workerUploadUrl, {
         method: 'DELETE',
@@ -505,6 +502,7 @@ export async function recoverFailedDeployment(input: {
         }),
       );
     }
+    await cleanupSandboxController();
 
     const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
