@@ -118,7 +118,7 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 
 ### Checking a prefetch {#is-prefetched}
 
-`router.isPrefetched(href)` returns `true` while the page `prefetch` for that destination is running, and until its `cacheFor` passes. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too.
+`router.isPrefetched(href)` returns `true` while the page `prefetch` for that destination is running, and until its `cacheFor` passes. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
 
 A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
 
