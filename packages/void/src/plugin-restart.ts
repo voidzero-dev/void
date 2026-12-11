@@ -144,7 +144,7 @@ const clientModule = (token: string): string => `if (import.meta.hot) {
   const token = ${JSON.stringify(token)};
   // The Pages terminal error screen replaced the framework root, so updates have nothing to
   // patch. Reload on the next saved file to render the page again. Vite sends nothing when a
-  // module that never loaded is fixed, so Void also forwards every file change.
+  // module that never loaded is fixed, so Void also forwards every module change.
   const reloadTerminalError = () => {
     if (document.querySelector("[${TERMINAL_PAGE_ERROR_ATTRIBUTE}]")) location.reload();
   };
@@ -177,7 +177,7 @@ const clientModule = (token: string): string => `if (import.meta.hot) {
  *
  * Also injects a virtual module (`virtual:void/binding-hint`) that listens for
  * `void:new-binding` HMR events and shows a toast with a click-to-restart action,
- * and reloads a Pages terminal error screen when a file changes.
+ * and reloads a Pages terminal error screen when a module changes.
  */
 export function restartPlugin(): Plugin {
   // Browsers omit Fetch Metadata for plain-HTTP non-localhost origins
@@ -205,14 +205,19 @@ export function restartPlugin(): Plugin {
       },
     },
 
+    // Runs after Vite invalidates the changed file, so a reload gets the new code. Only
+    // module files count: other writes (a local database, say) must not reload a failing page.
+    hotUpdate({ modules }) {
+      if (this.environment.name === 'client' && modules.length > 0) {
+        this.environment.hot.send({ type: 'custom', event: FILE_CHANGE_EVENT });
+      }
+    },
+
     configureServer(server) {
       let restartPending = false;
       // This instance checks its own token; `load` serves the latest one.
       const token = randomBytes(16).toString('base64url');
       restartToken = token;
-      const sendFileChange = () => server.hot.send({ type: 'custom', event: FILE_CHANGE_EVENT });
-      server.watcher.on('add', sendFileChange);
-      server.watcher.on('change', sendFileChange);
 
       server.middlewares.use('/__void/ping', (_req, res) => {
         res.writeHead(restartPending ? 503 : 200);

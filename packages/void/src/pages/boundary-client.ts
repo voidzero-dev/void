@@ -55,7 +55,7 @@ export type TerminalPageErrorOptions = {
 };
 
 /**
- * Marks the terminal screen. Void's dev client reloads the page when a file changes
+ * Marks the terminal screen. Void's dev client reloads the page when a module changes
  * while it is shown, since the framework root it replaced cannot take updates.
  */
 export const TERMINAL_PAGE_ERROR_ATTRIBUTE = 'data-void-page-error';
@@ -71,10 +71,13 @@ export function terminalPageErrorDetail(
   if (!(error instanceof Error)) {
     return { message: String(error) };
   }
-  const message = error.message || error.name;
-  return typeof error.stack === 'string' && error.stack
-    ? { message, stack: error.stack }
-    : { message };
+  const message = error.message ? `${error.name}: ${error.message}` : error.name;
+  // V8 starts the stack with the message, which the screen already shows.
+  const stack =
+    typeof error.stack === 'string' && error.stack.startsWith(message)
+      ? error.stack.slice(message.length).replace(/^\n/, '')
+      : error.stack;
+  return typeof stack === 'string' && stack ? { message, stack } : { message };
 }
 
 /** Terminal recovery cannot depend on the failed adapter, imports, or component tree. */

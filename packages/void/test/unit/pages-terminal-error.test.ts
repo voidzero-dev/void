@@ -62,12 +62,12 @@ describe('terminalPageErrorDetail', () => {
     expect(terminalPageErrorDetail(null, true)).toBeNull();
   });
 
-  it("shows an error's message and stack in dev", () => {
+  it("shows an error's message and the stack below it in dev", () => {
     const error = new SyntaxError('Unexpected token');
     error.stack = 'SyntaxError: Unexpected token\n    at layout.tsx:3:1';
     expect(terminalPageErrorDetail(error, true)).toEqual({
-      message: 'Unexpected token',
-      stack: 'SyntaxError: Unexpected token\n    at layout.tsx:3:1',
+      message: 'SyntaxError: Unexpected token',
+      stack: '    at layout.tsx:3:1',
     });
   });
 
@@ -86,8 +86,9 @@ describe('showTerminalPageError', () => {
   it('logs the failure and shows its message and stack in dev', () => {
     const body = stubTerminalGlobals();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const error = new Error('Failed to fetch dynamically imported module: /pages/layout.tsx');
-    error.stack = 'Error: Failed to fetch\n    at import';
+    const error = new TypeError('Failed to fetch dynamically imported module: /pages/layout.tsx');
+    error.stack =
+      'TypeError: Failed to fetch dynamically imported module: /pages/layout.tsx\n    at import';
 
     showTerminalPageError('/users', { error, dev: true });
 
@@ -99,8 +100,8 @@ describe('showTerminalPageError', () => {
     expect(screen.attributes).toHaveProperty(TERMINAL_PAGE_ERROR_ATTRIBUTE);
     expect(screen.children.map((child) => [child.tagName, child.textContent])).toEqual([
       ['h1', 'Something went wrong'],
-      ['p', 'Failed to fetch dynamically imported module: /pages/layout.tsx'],
-      ['pre', 'Error: Failed to fetch\n    at import'],
+      ['p', 'TypeError: Failed to fetch dynamically imported module: /pages/layout.tsx'],
+      ['pre', '    at import'],
       ['p', 'The page reloads when you save a fix.'],
       ['a', 'Try again'],
       ['a', 'Go home'],

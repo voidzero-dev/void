@@ -22,16 +22,8 @@ interface FakeResponse {
 function createFakeViteServer(plugin: Plugin = restartPlugin()) {
   const stack: Array<{ route: string; handle: NodeHandler }> = [];
   const restart = vi.fn();
-  const watchers = new Map<string, () => void>();
-  const send = vi.fn();
   const server = {
     restart,
-    hot: { send },
-    watcher: {
-      on(event: string, listener: () => void) {
-        watchers.set(event, listener);
-      },
-    },
     middlewares: {
       use(route: string, handle: NodeHandler) {
         stack.push({ route, handle });
@@ -76,7 +68,7 @@ function createFakeViteServer(plugin: Plugin = restartPlugin()) {
     return out;
   }
 
-  return { dispatch, restart, token, plugin, watchers, send };
+  return { dispatch, restart, token, plugin };
 }
 
 /** The toast module the browser loads from `virtual:void/binding-hint`. */
@@ -405,9 +397,26 @@ describe('dev client module', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
-  it.each(['add', 'change'])('forwards a file %s, which Vite may not report', (event) => {
-    const { watchers, send } = createFakeViteServer();
-    watchers.get(event)?.();
-    expect(send).toHaveBeenCalledWith({ type: 'custom', event: 'void:file-change' });
+  /** Calls the plugin's hotUpdate as Vite does after invalidating a changed file. */
+  function hotUpdate(environment: string, modules: Array<unknown>) {
+    const send = vi.fn();
+    const handler = restartPlugin().hotUpdate as unknown as (
+      this: { environment: { name: string; hot: { send: typeof send } } },
+      options: { modules: Array<unknown> },
+    ) => void;
+    handler.call({ environment: { name: environment, hot: { send } } }, { modules });
+    return send;
+  }
+
+  it('forwards a client module change, which Vite may not report', () => {
+    expect(hotUpdate('client', [{}])).toHaveBeenCalledWith({
+      type: 'custom',
+      event: 'void:file-change',
+    });
+  });
+
+  it('ignores files outside the module graph and other environments', () => {
+    expect(hotUpdate('client', [])).not.toHaveBeenCalled();
+    expect(hotUpdate('ssr', [{}])).not.toHaveBeenCalled();
   });
 });

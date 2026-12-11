@@ -1906,7 +1906,7 @@ describe('createVoidRouter', () => {
       const created = documentStub.createElement.mock.results.map(
         (result) => (result.value as { textContent?: string }).textContent,
       );
-      expect(created).toContain('Unexpected token in layout.tsx');
+      expect(created).toContain('SyntaxError: Unexpected token in layout.tsx');
     } finally {
       router.flushAll();
     }
