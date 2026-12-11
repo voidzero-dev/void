@@ -1,6 +1,9 @@
 import type { IsrCacheMetadata } from '@void/isr';
+import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 
 const PREFIX = 'isr-cache/';
+/** R2 deletes at most this many keys in one call. */
+const R2_DELETE_BATCH = 1000;
 
 export function isrObjectPrefix(projectId: string): string {
   return `${PREFIX}${projectId}/`;
@@ -17,12 +20,22 @@ export interface IsrStore {
   put(key: string, value: ArrayBuffer, options: { metadata: IsrCacheMetadata }): Promise<void>;
   has(key: string): Promise<boolean>;
   delete(key: string): Promise<void>;
-  list(options: { prefix: string; cursor?: string; limit?: number }): Promise<{
-    keys: Array<{ name: string }>;
-    list_complete: boolean;
-    cursor?: string;
-  }>;
+  list(options: { prefix: string; cursor?: string; limit?: number }): Promise<IsrListPage>;
+  /**
+   * Deletes the keys of one listed page from the store that listed them. An R2
+   * page is removed in bulk. Legacy KV has no bulk delete binding, and a key
+   * stored in both is listed from each, so neither page touches the other store.
+   */
+  deletePage(page: Pick<IsrListPage, 'keys' | 'source'>): Promise<void>;
 }
+
+export type IsrListPage = {
+  keys: Array<{ name: string }>;
+  list_complete: boolean;
+  cursor?: string;
+  /** The store that listed these keys. */
+  source: 'r2' | 'kv';
+};
 
 /**
  * R2 is authoritative: an eventually consistent KV read after a purge can
@@ -65,6 +78,7 @@ export function createIsrStore(bucket: R2Bucket, legacy?: KVNamespace): IsrStore
           keys: page.keys,
           list_complete: page.list_complete,
           cursor: page.list_complete ? undefined : `kv:${page.cursor}`,
+          source: 'kv',
         };
       }
       const page = await bucket.list({
@@ -76,7 +90,26 @@ export function createIsrStore(bucket: R2Bucket, legacy?: KVNamespace): IsrStore
         keys: page.objects.map(({ key }) => ({ name: key.slice(PREFIX.length) })),
         list_complete: !page.truncated && !legacy,
         cursor: page.truncated ? `r2:${page.cursor}` : legacy ? 'kv:' : undefined,
+        source: 'r2',
       };
+    },
+    async deletePage({ keys, source }) {
+      if (source === 'r2') {
+        for (let index = 0; index < keys.length; index += R2_DELETE_BATCH) {
+          await bucket.delete(
+            keys.slice(index, index + R2_DELETE_BATCH).map(({ name }) => PREFIX + name),
+          );
+        }
+        return;
+      }
+      await uploadPool(keys, R2_CONCURRENCY, async ({ name }) => {
+        try {
+          await legacy?.delete(name);
+        } catch (error) {
+          // Legacy bodies are never served; their cleanup must not block the edge purge.
+          console.warn('[api] Legacy ISR KV cleanup failed.', error);
+        }
+      });
     },
   };
 }

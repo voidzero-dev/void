@@ -546,6 +546,7 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
+    const isrEvictions: Array<string> = [];
     for (const old of evictable) {
       try {
         const oldWorkerName = `user-${project.slug}-${old.id}`;
@@ -641,15 +642,7 @@ export async function publishWorkerDeployment(input: {
             });
           }
         }
-        await clearIsrCache(
-          createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
-          projectId,
-          old.id,
-        ).catch((e: unknown) =>
-          input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
-            evictedDeploymentId: old.id,
-          }),
-        );
+        isrEvictions.push(old.id);
       } catch (e) {
         input.logger.warn('retention_cleanup', 'eviction_partial_failure', {
           evictedDeploymentId: old.id,
@@ -659,11 +652,23 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
-    // Presigned uploads without a finalized manifest become orphans.
-    // Sweep after the terminal event so R2 history does not delay a
-    // successful deploy. The project fence still protects live hashes.
-    if (assetCleanupSafe) {
+    // Routing no longer reaches an evicted deployment, and presigned uploads
+    // without a finalized manifest become orphans. Clean both after the
+    // terminal event so neither delays a successful deploy. The project fence
+    // still protects live hashes.
+    if (assetCleanupSafe || isrEvictions.length > 0) {
       input.orphanSweepAfterResponse = async () => {
+        const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
+        for (const evictedDeploymentId of isrEvictions) {
+          await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
+            input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
+              evictedDeploymentId,
+            }),
+          );
+        }
+        if (!assetCleanupSafe) {
+          return;
+        }
         try {
           const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
           if (orphans > 0) {

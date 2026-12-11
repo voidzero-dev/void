@@ -1,6 +1,6 @@
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   describe,
   it,
@@ -6018,6 +6018,66 @@ describe('Deploy with prerendering', () => {
     expect(
       await env.db.select().from(deployments).where(eq(deployments.project_id, project.id)),
     ).toEqual([]);
+  });
+
+  it('clears an evicted deployment ISR cache after the deploy reports done', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'isr-eviction-after-done');
+    const evicted = await createTestDeployment(env.db, project.id, 'live');
+    // The deployment this deploy replaces is kept; the older one is evicted.
+    const active = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ retained: true, manifest: JSON.stringify({ version: 3, bindings: {} }) })
+      .where(inArray(deployments.id, [evicted.id, active.id]));
+    const store = createIsrStore(env.STATIC_ASSETS_R2);
+    const keys = ['a', 'b', 'c'].map(
+      (path) => `${project.id}/isr/v3/${evicted.id}/${project.slug}.void.app/${path}`,
+    );
+    for (const key of keys) {
+      await store.put(key, new ArrayBuffer(1), {
+        metadata: { s: 200, c: 0, t: 60, p: SHARED_CACHE_POLICY_VERSION },
+      });
+    }
+    // Hold ISR deletes until the deploy stream has ended.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const r2Delete = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+    const isrDeletes: Array<number> = [];
+    vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (deleted) => {
+      const list = [deleted].flat();
+      if (list.some((key) => key.startsWith('isr-cache/'))) {
+        isrDeletes.push(list.length);
+        await gate;
+      }
+      return r2Delete(deleted);
+    });
+    const background: Array<Promise<unknown>> = [];
+    const executionCtx = {
+      waitUntil: (promise: Promise<unknown>) => background.push(promise),
+      passThroughOnException: () => {},
+      props: {},
+    } as unknown as ExecutionContext;
+    mockCfApi();
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt),
+      env,
+      executionCtx,
+    );
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({ event: 'done' });
+    for (const key of keys) {
+      expect(await store.has(key)).toBe(true);
+    }
+
+    release();
+    await Promise.all(background);
+    for (const key of keys) {
+      expect(await store.has(key)).toBe(false);
+    }
+    expect(isrDeletes).toEqual([3]);
   });
 
   it('does not prewarm non-HTML output from a framework prerender path', async () => {

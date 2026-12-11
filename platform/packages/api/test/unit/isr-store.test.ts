@@ -106,6 +106,7 @@ describe('managed ISR storage', () => {
       keys: [],
       list_complete: true,
       cursor: undefined,
+      source: 'r2',
     });
   });
 });
