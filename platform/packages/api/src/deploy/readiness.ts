@@ -59,6 +59,10 @@ export function candidateServesReadiness(
   manifest: DeployManifest,
   cliVersion: string | null,
 ): boolean {
+  // Probed before migrations since long before these exceptions existed.
+  if ((manifest.migrations?.pending ?? 0) > 0) {
+    return true;
+  }
   if (!assetsReachWorker(manifest.assetConfig)) {
     return false;
   }
@@ -69,9 +73,10 @@ export function candidateServesReadiness(
   if (type !== 'framework') {
     return false;
   }
+  // CLIs before 0.7.2 send no version header, and their wrappers predate the endpoint.
   if (
-    cliVersion !== null &&
-    (compareVersions(cliVersion, FRAMEWORK_WRAPPER_READINESS_CLI) ?? 0) < 0
+    cliVersion === null ||
+    (compareVersions(cliVersion, FRAMEWORK_WRAPPER_READINESS_CLI) ?? -1) < 0
   ) {
     return false;
   }

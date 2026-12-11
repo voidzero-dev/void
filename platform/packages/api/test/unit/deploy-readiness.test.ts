@@ -68,7 +68,14 @@ describe('candidateServesReadiness', () => {
     [{}, null, true],
     [{ type: 'framework' }, null, false],
     [{ framework: 'astro' }, null, false],
-    [{ type: 'framework', ...cron }, null, true],
+    [{ type: 'framework', ...cron }, '0.7.7', true],
+    // CLIs before 0.7.2 send no version header.
+    [{ type: 'framework', ...cron }, null, false],
+    [{ type: 'framework', migrations: { dialect: 'sqlite', pending: 0 } }, null, false],
+    // Pending migrations were always probed first.
+    [{ type: 'framework', migrations: { dialect: 'sqlite', pending: 1 } }, null, true],
+    [{ type: 'void', ...spa(), migrations: { dialect: 'sqlite', pending: 1 } }, '0.10.4', true],
+    [{ type: 'void' }, '0.7.0', true],
     [{ type: 'framework', queues: [{ name: 'q' }] }, '0.11.0', true],
     [{ type: 'framework', migrations: { dialect: 'sqlite', pending: 0 } }, '0.7.7', true],
     // Framework wrappers answer /__void/ready from CLI 0.7.7.
