@@ -402,6 +402,7 @@ export async function reconcilePlatformZeroTrust(
 export async function disablePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  reason: 'disable' | 'uninstall' = 'disable',
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
   const saved = await readZeroTrustConfigurationStrict(db);
   if (!saved) {
@@ -441,7 +442,7 @@ export async function disablePlatformZeroTrust(
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.
   await armFastMaintenance(env);
-  return redactedZeroTrustConfiguration(await runDisableOperation(env, db, configuration));
+  return redactedZeroTrustConfiguration(await runDisableOperation(env, db, configuration, reason));
 }
 
 /**

@@ -1,4 +1,12 @@
-import { isPlatformAccessIdentityRule } from '@void/platform';
+import {
+  isPlatformAccessIdentityRule,
+  platformAccessDefaultDenyApplies,
+  platformAccessHasHealthOverride,
+  platformAccessHostnameMatches,
+  platformAccessHasEveryonePolicy,
+} from '@void/platform';
+import type { ApiEnv } from '../env.ts';
+import { cfFetch, CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import type { ManagedAccessApplication } from './configuration.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -459,6 +467,31 @@ export class ZeroTrustCloudflareClient {
     return { application: sameName[0] ?? null, inventory };
   }
 
+  /** An independently owned hostname override keeps serving health even after disable. */
+  private async resolveHealthDestination(
+    spec: AccessApplicationSpec,
+    current: ObjectValue | null,
+    inventory?: Map<string, ObjectValue>,
+  ): Promise<AccessApplicationSpec> {
+    const hostname = spec.publicHealthHostname;
+    if (!hostname || (current && destinationList(current).includes(hostname))) {
+      return spec;
+    }
+    for (const candidate of (inventory ?? (await this.applications())).values()) {
+      if (candidate.name === spec.name || !destinationList(candidate).includes(hostname)) {
+        continue;
+      }
+      const existing = await this.application(text(candidate.id, 'application id'));
+      if (existing && platformAccessHasHealthOverride(existing, hostname)) {
+        return { ...spec, publicHealthHostname: undefined };
+      }
+      throw new Error(
+        `Configure an exact /health public path override on the existing Access application for ${hostname}.`,
+      );
+    }
+    return spec;
+  }
+
   async ensureApplication(
     spec: AccessApplicationSpec,
     current?: Readonly<{ id?: string | null; name?: string | null }>,
@@ -479,6 +512,7 @@ export class ZeroTrustCloudflareClient {
         );
       }
     }
+    spec = await this.resolveHealthDestination(spec, application, inventory);
     const body = this.applicationBody(spec);
     if (application) {
       const id = text(application.id, 'application id');
@@ -522,7 +556,10 @@ export class ZeroTrustCloudflareClient {
         drifted:
           current.name !== application.name ||
           current.aud !== application.audience ||
-          applicationConfigurationDrift(current, spec),
+          applicationConfigurationDrift(
+            current,
+            await this.resolveHealthDestination(spec, current),
+          ),
       };
     } catch (error) {
       if (error instanceof ZeroTrustCloudflareError && error.status === 404) {
@@ -530,6 +567,93 @@ export class ZeroTrustCloudflareClient {
       }
       throw error;
     }
+  }
+
+  /** Check what will serve dispatch after the project-owned applications are removed. */
+  async healthSurvivesDisable(
+    hostname: string,
+    removedNames: ReadonlyArray<string | null>,
+    env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_WORKER_NAME'>,
+  ): Promise<boolean> {
+    const path = hostname + '/health';
+    const apps = [...(await this.applications()).values()];
+    const beingRemoved = (app: ObjectValue) =>
+      typeof app.name === 'string' && removedNames.includes(app.name);
+    // If creation never succeeded or the provider already removed the app,
+    // cleaning up its checkpoint cannot remove a working health exception.
+    const removed = await Promise.all(
+      apps.flatMap((app) =>
+        beingRemoved(app) ? [this.application(text(app.id, 'application id'))] : [],
+      ),
+    );
+    if (
+      !removed.some(
+        (app) =>
+          app &&
+          beingRemoved(app) &&
+          destinationList(app).some((uri) => uri === path || uri === hostname),
+      )
+    ) {
+      return true;
+    }
+    const inventory = apps.filter((app) => !beingRemoved(app));
+    // The more specific path application takes precedence over a hostname application.
+    const paths = inventory.filter((app) => destinationList(app).includes(path));
+    const candidates = paths.length
+      ? paths
+      : inventory.filter((app) => destinationList(app).includes(hostname));
+    if (candidates.length === 1) {
+      const app = await this.application(text(candidates[0].id, 'application id'));
+      if (
+        app?.type === 'self_hosted' &&
+        typeof app.name === 'string' &&
+        !removedNames.includes(app.name)
+      ) {
+        if (!paths.length && platformAccessHasHealthOverride(app, hostname)) {
+          return true;
+        }
+        if (paths.length && destinationList(app).includes(path)) {
+          const policies = await this.request<ReadonlyArray<ObjectValue>>(
+            `apps/${encodeURIComponent(text(app.id, 'application id'))}/policies?page=1&per_page=2`,
+          );
+          if (platformAccessHasEveryonePolicy(policies, 'bypass')) {
+            return true;
+          }
+        }
+      }
+    }
+    if (!candidates.length) {
+      const organization = object(await this.request('organizations'), 'Access organization');
+      const destinations = inventory.flatMap((app) =>
+        Array.isArray(app.destinations)
+          ? app.destinations.map((entry) => object(entry, 'Access destination'))
+          : [],
+      );
+      const covered =
+        platformAccessDefaultDenyApplies(organization, hostname) ||
+        inventory.some((app) =>
+          destinationList(app).some((uri) =>
+            platformAccessHostnameMatches(uri.replace(/\/\*?$/, ''), hostname),
+          ),
+        ) ||
+        destinations.some((entry) => entry.type === 'all_workers');
+      if (!covered) {
+        const workers = destinations.filter((entry) => entry.type === 'worker');
+        if (!workers.length) {
+          return true;
+        }
+        if (env.DISPATCH_WORKER_NAME) {
+          const worker = await cfFetch<{ id: string }>(
+            `${CF_API_BASE}/${encodeURIComponent(env.CF_ACCOUNT_ID)}/workers/workers/${encodeURIComponent(env.DISPATCH_WORKER_NAME)}`,
+            env.CF_API_TOKEN,
+          );
+          if (!workers.some((entry) => entry.worker_id === text(worker.id, 'dispatch Worker id'))) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
   }
 
   async deleteApplication(

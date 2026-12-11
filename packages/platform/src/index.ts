@@ -2,6 +2,10 @@ export {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessEmailDomain,
   isPlatformAccessIdentityRule,
+  platformAccessDefaultDenyApplies,
+  platformAccessHasHealthOverride,
+  platformAccessHostnameMatches,
+  platformAccessHasEveryonePolicy,
 } from './access-policy.ts';
 export {
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,

@@ -21,6 +21,7 @@ import { reconcilePendingProjectZeroTrust } from '../../src/zero-trust/maintenan
 import { setProjectZeroTrustProtection } from '../../src/zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../../src/zero-trust/routing.ts';
 import { getProjectZeroTrustState } from '../../src/zero-trust/state.ts';
+import { zeroTrustStatus } from '../../src/zero-trust/status.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -64,6 +65,10 @@ function providerError(message: string, status: number): Response {
 
 function accessApi() {
   const applications = new Map<string, Record<string, unknown>>();
+  const organization = {
+    auth_domain: 'company.cloudflareaccess.com',
+    deny_unmatched_requests: false,
+  };
   const deletedIds: Array<string> = [];
   let nextApplication = 1;
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -72,7 +77,7 @@ function accessApi() {
     if (path === 'organizations') {
       return Response.json({
         success: true,
-        result: { auth_domain: 'company.cloudflareaccess.com' },
+        result: organization,
       });
     }
     if (path === 'identity_providers/idp-1') {
@@ -104,6 +109,13 @@ function accessApi() {
         result: [...applications.values()].slice(start, start + perPage),
       });
     }
+    const policies = path.match(/^apps\/([^/]+)\/policies$/);
+    if (policies) {
+      return Response.json({
+        success: true,
+        result: applications.get(policies[1])?.policies ?? [],
+      });
+    }
     const match = path.match(/^apps\/([^/]+)$/);
     if (match) {
       const id = match[1];
@@ -126,7 +138,7 @@ function accessApi() {
     }
     throw new Error(`unexpected Cloudflare request: ${url}`);
   });
-  return { applications, deletedIds, fetcher };
+  return { applications, deletedIds, fetcher, organization };
 }
 
 async function configurePublicProjects(platform: ApiEnv['Bindings']): Promise<void> {
@@ -158,6 +170,108 @@ function expectPublicBypass(
 }
 
 describe('Zero Trust disable public bypass lifecycle', () => {
+  it('keeps the shared health override if Default-Deny was enabled after setup and resumes with an independent exception', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const platform = bindings();
+    await configurePublicProjects(platform);
+    cloudflare.organization.deny_unmatched_requests = true;
+    const { wildcardApplication } = (await readZeroTrustConfigurationStrict(env.db))!;
+    await expect(disablePlatformZeroTrust(platform, env.db)).rejects.toThrow(/health/);
+    expect(cloudflare.applications.has(wildcardApplication!.id)).toBe(true);
+    expect(cloudflare.deletedIds).toEqual([]);
+    const destination = 'void-platform-health.apps.example.com/health';
+    const exception = {
+      id: 'installer-health',
+      name: 'installer',
+      type: 'self_hosted',
+      domain: destination,
+      destinations: [{ type: 'public', uri: destination }],
+      policies: [{ decision: 'allow', include: [{ everyone: {} }] }],
+    };
+    cloudflare.applications.set(exception.id, exception);
+    await expect(disablePlatformZeroTrust(platform, env.db)).rejects.toThrow(/health/);
+    exception.policies[0].decision = 'bypass';
+    await expect(disablePlatformZeroTrust(platform, env.db)).resolves.toMatchObject({
+      enabled: false,
+      operation: null,
+    });
+    expect([...cloudflare.applications.values()]).toEqual([exception]);
+  });
+
+  it.each([false, true])(
+    'keeps the installer override through configure, disable and re-enable (public-only: %s)',
+    async (publicOnly) => {
+      const cloudflare = accessApi();
+      vi.stubGlobal('fetch', cloudflare.fetcher);
+      cloudflare.organization.deny_unmatched_requests = true;
+      const hostname = 'void-platform-health.apps.example.com';
+      const durable = {
+        id: 'installer-health',
+        name: 'Void installer health',
+        type: 'self_hosted',
+        domain: hostname,
+        destinations: [
+          {
+            type: 'public',
+            uri: hostname,
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          },
+        ],
+        policies: [{ decision: 'deny', include: [{ everyone: {} }] }],
+      };
+      cloudflare.applications.set(durable.id, durable);
+      const platform = bindings();
+      for (let i = 0; i < 2; i++) {
+        if (publicOnly) {
+          await configurePlatformZeroTrust(platform, env.db, {
+            apiToken: 'access-token',
+            identityProviderIds: [],
+            policyIds: [],
+            protectNewProjects: false,
+            publicAccess: true,
+            existingProjects: 'public',
+          });
+        } else {
+          await configurePublicProjects(platform);
+        }
+        const { wildcardApplication } = (await readZeroTrustConfigurationStrict(env.db))!;
+        expect(cloudflare.applications.get(wildcardApplication!.id)?.destinations).toEqual([
+          {
+            type: 'public',
+            uri: publicOnly ? hostname + '/__void/app-access-management' : '*.apps.example.com',
+          },
+        ]);
+        await expect(zeroTrustStatus(platform, env.db, { check: true })).resolves.toMatchObject({
+          live: { present: true, drifted: false },
+        });
+        await disablePlatformZeroTrust(platform, env.db);
+        expect([...cloudflare.applications.values()]).toEqual([durable]);
+      }
+    },
+  );
+
+  it('checks worker-wide coverage when account Default-Deny is off, and skips cleanup preflight if the shared app is already gone', async () => {
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const platform = bindings();
+    await configurePublicProjects(platform);
+    const { wildcardApplication } = (await readZeroTrustConfigurationStrict(env.db))!;
+    const allWorkers = {
+      id: 'worker-access',
+      name: 'Workers',
+      destinations: [{ type: 'all_workers' }],
+    };
+    cloudflare.applications.set(allWorkers.id, allWorkers);
+    await expect(disablePlatformZeroTrust(platform, env.db)).rejects.toThrow('/health');
+    expect(cloudflare.applications.has(wildcardApplication!.id)).toBe(true);
+    cloudflare.applications.delete(wildcardApplication!.id);
+    await expect(disablePlatformZeroTrust(platform, env.db)).resolves.toMatchObject({
+      enabled: false,
+    });
+    expect([...cloudflare.applications.values()]).toEqual([allWorkers]);
+  });
+
   it('preserves every public bypass across project batches until the wildcard is removed', async () => {
     const owner = await createTestUser(env.db, 'batched-public-owner');
     const publicProjects = Array.from({ length: 101 }, (_, index) => ({

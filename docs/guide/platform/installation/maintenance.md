@@ -36,8 +36,9 @@ without it cannot reach an application. This lets installation check routing whi
 account-wide Default-Deny remain enabled. It does not bypass Access for an entire
 Worker or for deployed apps. When the installer also sets up app access,
 [project Zero Trust](../administration/zero-trust.md#access-applications-void-creates)
-opens `/health` on its shared application instead, and the installer creates no
-separate exception.
+usually opens `/health` on its shared application. When account Default-Deny
+covers dispatch, the installer puts that exact public path override on a
+dedicated application instead. It stays in place when project Zero Trust is disabled.
 
 For externally supplied credentials, set `VOID_ACCESS_CREDENTIALS` from your
 secret manager to an object keyed by each exact API/proxy origin, with

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   inspectPlatformAccess,
-  platformAccessBypassApplication,
+  platformAccessPublicApplication,
   platformAccessFingerprint,
   PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
@@ -24,7 +24,7 @@ const base: PlatformAccessProvisionInput = {
 };
 const publicAccessFingerprint = (hostname: string) =>
   platformAccessFingerprint(
-    platformAccessBypassApplication(hostname, PLATFORM_PUBLIC_ACCESS_POLICY),
+    platformAccessPublicApplication(hostname, PLATFORM_PUBLIC_ACCESS_POLICY),
   );
 const fresh = (): PlatformAccessCheckpoint => ({
   version: 1,

@@ -652,7 +652,7 @@ describe('Zero Trust recovery', () => {
       );
       expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
         lastError: expect.any(String),
-        operation: { kind: 'disable', phase: 'wildcard-delete', owner: null },
+        operation: { kind: 'disable', phase: 'seed', owner: null },
       });
       expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
         bypass_application_id: bypassId,

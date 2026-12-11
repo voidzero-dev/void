@@ -298,7 +298,7 @@ export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promis
         409,
       );
     }
-    const configuration = await disablePlatformZeroTrust(context.env, db);
+    const configuration = await disablePlatformZeroTrust(context.env, db, 'uninstall');
     // First administrator setup does not wait for this route. Report a user
     // who signed in meanwhile, so the uninstall stops instead of continuing.
     const [signedIn] = await db.select({ id: users.id }).from(users).limit(1);

@@ -342,6 +342,34 @@ describe('protected platform health checks', () => {
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
+  it('clears a missing legacy checkpoint when Default-Deny has a verified replacement', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [id] = env.apps.keys();
+    env.apps.delete(id);
+    env.organization.deny_unmatched_requests = true;
+    const hostname = 'void-platform-health.apps.example.com';
+    const replacement = {
+      id: 'shared',
+      name: 'Shared',
+      type: 'self_hosted',
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    };
+    env.apps.set(replacement.id, replacement);
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()]).toEqual([replacement]);
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('preserves an installer application converted in place to a health override', async () => {
     const { env, input } = fixture();
     await ensurePlatformAccessHealthChecks(input);
@@ -487,6 +515,7 @@ describe('platform hostnames under account Default-Deny', () => {
     expect(domains(env)).toEqual(
       [
         `${apiWorker}.account.workers.dev`,
+        platformAccessHealthTargets(plan)[0].destination.split('/')[0],
         `${emailGatewayWorker}.account.workers.dev`,
         `${proxyWorker}.account.workers.dev`,
       ].sort((a, b) => a.localeCompare(b)),
@@ -513,7 +542,39 @@ describe('platform hostnames under account Default-Deny', () => {
       expect(recorded[target.key]).toMatchObject({ pending: false });
     }
     await ensurePlatformAccessHealthChecks(input);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(3);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(4);
+  });
+
+  it('keeps the installer-owned override on resume when a shared project application exists', async () => {
+    const { env, input, plan } = publicInstall();
+    const { destination, key } = platformAccessHealthTargets(plan)[0];
+    await ensurePlatformAccessHealthChecks(input);
+    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
+      key + '-override'
+    ];
+    expect(recorded?.id).toBeTruthy();
+    const hostname = destination.slice(0, -'/health'.length);
+    env.apps.set('shared', {
+      id: 'shared',
+      type: 'self_hosted',
+      domain: '*.account.workers.dev',
+      destinations: [{ type: 'public', uri: '*.account.workers.dev' }],
+    });
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.apps.get(recorded.id)).toMatchObject({
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+      policies: [{ decision: 'deny' }],
+    });
+    expect(
+      JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[key + '-override'].id,
+    ).toBe(recorded.id);
   });
 
   it('creates the platform applications concurrently and records each one', async () => {
@@ -536,12 +597,12 @@ describe('platform hostnames under account Default-Deny', () => {
       },
     );
     await ensurePlatformAccessHealthChecks(input);
-    expect(peak).toBe(3);
+    expect(peak).toBe(4);
     const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources as Record<
       string,
       { pending?: boolean }
     >;
-    expect(Object.values(recorded)).toHaveLength(3);
+    expect(Object.values(recorded)).toHaveLength(4);
     expect(Object.values(recorded).every((entry) => !entry.pending)).toBe(true);
   });
 
@@ -549,7 +610,9 @@ describe('platform hostnames under account Default-Deny', () => {
     const { env, input } = publicInstall();
     env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
     await ensurePlatformAccessHealthChecks(input);
-    expect([...env.apps.keys()]).toEqual(['all']);
+    expect([...env.apps.values()].flatMap((app) => (app.id === 'all' ? [] : [app.domain]))).toEqual(
+      [platformAccessHealthTargets(input.plan)[0].destination.split('/')[0]],
+    );
   });
 
   it('respects the current Worker policy when a recorded hostname application was removed', async () => {
@@ -617,7 +680,11 @@ describe('platform hostnames under account Default-Deny', () => {
       plan: { ...plan, apiUrl: 'https://platform.example.com' },
     });
     expect(env.apps.get(manual.id)).toEqual(manual);
-    expect(domains(env)).toEqual([manual.domain]);
+    expect(domains(env)).toEqual(
+      [manual.domain, platformAccessHealthTargets(plan)[0].destination.split('/')[0]].sort((a, b) =>
+        a.localeCompare(b),
+      ),
+    );
   });
 
   it('creates no platform applications without Default-Deny or with platform Access protection', async () => {

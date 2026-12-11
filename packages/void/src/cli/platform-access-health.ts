@@ -1,14 +1,20 @@
 import { createHash } from 'node:crypto';
-import { PLATFORM_HEALTH_HOSTNAME_LABEL, parsePlatformAppAccessSetup } from '@void/platform';
+import {
+  PLATFORM_HEALTH_HOSTNAME_LABEL,
+  parsePlatformAppAccessSetup,
+  platformAccessDefaultDenyApplies,
+  platformAccessHasHealthOverride,
+  platformAccessHostnameMatches,
+} from '@void/platform';
 import type { PlatformAppAccessSetup, PlatformInstallationManifest } from '@void/platform';
 import {
   PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
-  platformAccessBypassApplication,
+  platformAccessPublicApplication,
   platformAccessCreateRejected,
   platformAccessFingerprint,
   platformAccessPublicDestinations,
-  verifyBypassApplication,
+  verifyPublicApplication,
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
 import { parsePlatformAccessSetupSpec } from './platform-access-setup.ts';
@@ -78,43 +84,12 @@ export function platformPublicAccessTargets(
   }));
 }
 
-/** Whether account-wide Default-Deny applies to a hostname that has no Access application. */
-export function platformAccessDefaultDenyApplies(
-  organization: Record<string, unknown> | null,
-  hostname: string,
-): boolean {
-  if (organization?.deny_unmatched_requests !== true) {
-    return false;
-  }
-  const exempt = Array.isArray(organization.deny_unmatched_requests_exempted_zone_names)
-    ? organization.deny_unmatched_requests_exempted_zone_names
-    : [];
-  const host = hostname.toLowerCase();
-  return !exempt.some(
-    (zone) =>
-      typeof zone === 'string' &&
-      zone.length > 0 &&
-      (host === zone.toLowerCase() || host.endsWith(`.${zone.toLowerCase()}`)),
-  );
-}
-
-function hostPatternMatches(pattern: string, hostname: string): boolean {
-  const expression =
-    '^' +
-    pattern
-      .split('*')
-      .map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
-      .join('[^.]*') +
-    '$';
-  return new RegExp(expression, 'i').test(hostname);
-}
-
 /** An application on the whole hostname (not only a path under it) already decides its traffic. */
 function coversHostname(app: Record<string, unknown>, hostname: string): boolean {
   return platformAccessPublicDestinations(app).some(
     (destination) =>
       !destination.replace(/\/\*?$/, '').includes('/') &&
-      hostPatternMatches(destination.replace(/\/\*?$/, ''), hostname),
+      platformAccessHostnameMatches(destination.replace(/\/\*?$/, ''), hostname),
   );
 }
 
@@ -148,32 +123,11 @@ async function findPublicHealthOverride(
       continue;
     }
     // Inventory entries may omit destination details, so read the application.
-    const app = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as {
-      id?: unknown;
-      type?: unknown;
-      destinations?: unknown;
-    } | null;
-    const destinations: ReadonlyArray<unknown> = Array.isArray(app?.destinations)
-      ? app.destinations
-      : [];
-    if (
-      app?.id === candidate.id &&
-      app.type === 'self_hosted' &&
-      destinations.some((value) => {
-        const entry = value as { type?: unknown; uri?: unknown; overrides?: unknown } | null;
-        const overrides: ReadonlyArray<unknown> = Array.isArray(entry?.overrides)
-          ? entry.overrides
-          : [];
-        return (
-          entry?.type === 'public' &&
-          entry.uri === hostname &&
-          overrides.some((item) => {
-            const override = item as { behavior?: unknown; path_pattern?: unknown } | null;
-            return override?.behavior === 'public' && override.path_pattern === '/health';
-          })
-        );
-      })
-    ) {
+    const app = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as Record<
+      string,
+      unknown
+    > | null;
+    if (app?.id === candidate.id && platformAccessHasHealthOverride(app, hostname)) {
       return candidate.id;
     }
   }
@@ -313,13 +267,14 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const access = new PlatformAccessClient(accessClient, accountId);
   let publicTargets: ReadonlyArray<PlatformPublicAccessTarget> = [];
-  if (candidates.targets.length) {
-    let organization: Record<string, unknown> | null;
+  let organization: Record<string, unknown> | null | undefined;
+  if (candidates.targets.length || appAccess?.managed) {
     try {
       organization = await readAccessOrganization(access);
     } catch (error) {
       // Without an Access read, maintenance cannot tell; the health check still reports a block.
       if (
+        appAccess?.managed ||
         candidates.installing ||
         maintenanceToken ||
         !(error instanceof PlatformCloudflareApiError) ||
@@ -330,7 +285,7 @@ async function reconcilePlatformAccessHealthChecks(
       organization = null;
     }
     publicTargets = candidates.targets.filter((target) =>
-      platformAccessDefaultDenyApplies(organization, target.hostname),
+      platformAccessDefaultDenyApplies(organization ?? null, target.hostname),
     );
   }
   if (!healthChecks && !publicTargets.length) {
@@ -399,7 +354,7 @@ async function reconcilePlatformAccessHealthChecks(
     }
     publicTargets = allowed;
   }
-  const ensureBypass = async (target: {
+  const ensureApplication = async (target: {
     key: string;
     destination: string;
     policyName: string;
@@ -407,11 +362,16 @@ async function reconcilePlatformAccessHealthChecks(
     policyLabel: string;
     /** An unrecorded application elsewhere already decides this traffic. */
     covered: (app: Record<string, unknown>) => boolean;
-    kind: 'health' | 'platform';
+    kind: 'health' | 'health-override' | 'platform';
     missing?: () => Error | undefined;
   }) => {
     const { key, destination, label } = target;
-    const expected = platformAccessBypassApplication(destination, target.policyName);
+    const healthOverride = target.kind === 'health-override';
+    const expected = platformAccessPublicApplication(
+      destination,
+      target.policyName,
+      healthOverride,
+    );
     const fingerprint = platformAccessFingerprint(expected);
     let recorded = state.resources[key];
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
@@ -429,14 +389,45 @@ async function reconcilePlatformAccessHealthChecks(
     ) {
       return;
     }
+    if (
+      healthOverride &&
+      !recorded &&
+      inventory.some((app) => platformAccessPublicDestinations(app).includes(destination))
+    ) {
+      if (await findPublicHealthOverride(access, inventory, destination)) {
+        return;
+      }
+      throw new Error(
+        `platform: Configure a public /health override on the existing Access application for ${destination}, then resume.`,
+      );
+    }
     // Project Zero Trust or the operator may admit health probes with a public
     // path override instead; Void's own bypass is then no longer needed.
+    const hostname = destination.slice(0, -'/health'.length);
     const overrideId =
-      target.kind === 'health'
-        ? await findPublicHealthOverride(access, inventory, destination.slice(0, -'/health'.length))
-        : null;
-    if (overrideId) {
-      if (recorded?.id && recorded.id !== overrideId && writeCheckpoint) {
+      target.kind === 'health' ? await findPublicHealthOverride(access, inventory, hostname) : null;
+    if (overrideId && overrideId === recorded?.id) {
+      return;
+    }
+    // A project-owned override disappears when project Zero Trust is disabled.
+    // Keep the installer's path-scoped exception wherever Default-Deny needs it.
+    if (overrideId && recorded?.id && writeCheckpoint && organization === undefined) {
+      try {
+        organization = await readAccessOrganization(access);
+      } catch (error) {
+        if (!(error instanceof PlatformCloudflareApiError) || ![401, 403].includes(error.status)) {
+          throw error;
+        }
+        // Without a policy read, keep the exception and verify its recorded ownership below.
+      }
+    }
+    const independentHealthRequired =
+      target.kind === 'health' &&
+      (organization === undefined
+        ? !!(overrideId && recorded?.id)
+        : platformAccessDefaultDenyApplies(organization, hostname));
+    if (overrideId && (recorded?.id || !independentHealthRequired)) {
+      if (recorded?.id && writeCheckpoint) {
         const app = (await access
           .get(`apps/${encodeURIComponent(recorded.id)}`)
           .catch((error: unknown) => {
@@ -449,7 +440,10 @@ async function reconcilePlatformAccessHealthChecks(
           throw new Error('platform: The Access health application changed ownership identity.');
         }
         if (app) {
-          await verifyBypassApplication(access, app, destination, label, target.policyLabel);
+          await verifyPublicApplication(access, app, destination, label, target.policyLabel);
+          if (independentHealthRequired) {
+            return;
+          }
           await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
         }
         delete state.resources[key];
@@ -467,7 +461,7 @@ async function reconcilePlatformAccessHealthChecks(
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
     if (!recorded && target.kind === 'health' && matching.length === 1) {
-      await verifyBypassApplication(access, matching[0], destination, label, target.policyLabel);
+      await verifyPublicApplication(access, matching[0], destination, label, target.policyLabel);
       return;
     }
     if (!recorded?.id && recorded?.pending) {
@@ -487,7 +481,7 @@ async function reconcilePlatformAccessHealthChecks(
       }
       // Project Zero Trust opens `/health` with a public path override on its
       // shared application, so a managed setup needs no separate exception.
-      if (target.kind === 'health' && appAccess?.managed) {
+      if (target.kind === 'health' && appAccess?.managed && !independentHealthRequired) {
         return;
       }
       if (inventory.some((app) => app.name === name)) {
@@ -526,7 +520,14 @@ async function reconcilePlatformAccessHealthChecks(
     if (!app || app.id !== recorded.id || app.name !== recorded.name) {
       throw new Error(`platform: The Access ${label} changed ownership identity.`);
     }
-    await verifyBypassApplication(access, app, destination, label, target.policyLabel);
+    await verifyPublicApplication(
+      access,
+      app,
+      destination,
+      label,
+      target.policyLabel,
+      healthOverride,
+    );
     recorded.pending = false;
     save();
   };
@@ -552,8 +553,29 @@ async function reconcilePlatformAccessHealthChecks(
   // Wait for all of them, so no checkpoint write lands after the caller handles
   // the first failure.
   const results = await Promise.allSettled([
-    ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) =>
-      ensureBypass({
+    ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) => {
+      const hostname = destination.slice(0, -'/health'.length);
+      const overrideKey = key + '-override';
+      // Default-Deny outlives project Access. On a new managed install, reserve
+      // a permanent hostname with just /health public, owned by the installer.
+      if (
+        state.resources[overrideKey] ||
+        (appAccess?.managed &&
+          platformAccessDefaultDenyApplies(organization ?? null, hostname) &&
+          !state.resources[key] &&
+          !inventory.some((app) => platformAccessPublicDestinations(app).includes(destination)))
+      ) {
+        return ensureApplication({
+          key: overrideKey,
+          destination: hostname,
+          kind: 'health-override',
+          label: 'dispatch health application',
+          policyName: 'Void reserved dispatch hostname',
+          policyLabel: 'reserved hostname Deny policy',
+          covered: () => false,
+        });
+      }
+      return ensureApplication({
         key,
         destination,
         policyName: 'Void platform health check',
@@ -567,10 +589,10 @@ async function reconcilePlatformAccessHealthChecks(
                 `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
               )
             : undefined,
-      }),
-    ),
+      });
+    }),
     ...publicTargets.map((target) =>
-      ensureBypass({
+      ensureApplication({
         key: target.key,
         destination: target.hostname,
         policyName: PLATFORM_PUBLIC_ACCESS_POLICY,

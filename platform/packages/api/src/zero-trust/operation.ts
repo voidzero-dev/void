@@ -27,6 +27,7 @@ import {
   replaceZeroTrustConfiguration,
   writeZeroTrustConfiguration,
   zeroTrustSharedApplication,
+  zeroTrustHealthHostname,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustOperation } from './configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
@@ -663,10 +664,33 @@ async function deleteProjectZeroTrustBypass(
   });
 }
 
+async function verifyDispatchHealthAfterDisable(
+  env: ApiEnv['Bindings'],
+  db: DbOrTx,
+  configuration: ZeroTrustConfiguration,
+  client: ZeroTrustCloudflareClient,
+): Promise<void> {
+  env = await resolveZeroTrustApplicationEnvironment(env, db, configuration);
+  const hostname = zeroTrustHealthHostname(readPlatformApplication(env), env.DISPATCH_WORKER_NAME);
+  if (
+    hostname &&
+    !(await client.healthSurvivesDisable(
+      hostname,
+      [configuration.wildcardApplicationName, configuration.healthApplicationName],
+      env,
+    ))
+  ) {
+    throw new ZeroTrustUnavailableError(
+      `Cloudflare Access would block ${hostname}/health after project Zero Trust is disabled. Keep an independent public /health override for ${hostname} or exempt it from the covering Access policy, then retry.`,
+    );
+  }
+}
+
 export async function runDisableOperation(
   env: ApiEnv['Bindings'],
   db: Db,
   initial: ZeroTrustConfiguration,
+  reason: 'disable' | 'uninstall' = 'disable',
 ): Promise<ZeroTrustConfiguration> {
   let configuration = initial;
   let projectsProcessed = 0;
@@ -675,6 +699,9 @@ export async function runDisableOperation(
   try {
     const client = await clientForConfiguration(env, configuration);
     if (configuration.operation?.phase === 'seed') {
+      if (reason === 'disable') {
+        await verifyDispatchHealthAfterDisable(env, db, configuration, client);
+      }
       configuration = await advanceOperation(db, configuration, 'projects');
     }
     while (configuration.operation?.kind === 'disable') {
@@ -716,6 +743,9 @@ export async function runDisableOperation(
           // the wildcard checkpoint, including work left by an errored request.
           if ((await disableCandidates(lockedDb, operation, 1)).length > 0) {
             return advanceOperation(lockedDb, configuration, 'projects');
+          }
+          if (reason === 'disable') {
+            await verifyDispatchHealthAfterDisable(env, lockedDb, configuration, client);
           }
           await client.deleteApplication(
             configuration.wildcardApplication?.id,

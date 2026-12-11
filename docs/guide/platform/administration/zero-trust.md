@@ -142,16 +142,19 @@ Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
 between public and protected access.
 
-The shared application, or the public app management check, also lists the
+By default, the shared application or public app management check also lists the
 health hostname `void-platform-health.<your domain>`. A Cloudflare Access
 [public path override](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#make-specific-paths-public)
-opens only `/health` on it, so Void needs no separate health-check application.
+opens only `/health` on it.
 On an installation without a domain, the health hostname is the dispatch
 Worker's `workers.dev` hostname.
 
 On an account with Default-Deny, the installer also creates one public
 application for each API, proxy, and email gateway hostname of a platform without
-Access protection. Count them as well. See
+Access protection. When Default-Deny covers dispatch, the installer creates a
+dedicated application for its reserved hostname. Its public override opens
+`/health` and its Deny policy covers the other paths. This keeps health checks
+working after you disable project Zero Trust. Count these applications as well. See
 [Default-Deny accounts](../installation/maintenance#default-deny).
 
 The number of applications Void needs is:
@@ -160,7 +163,7 @@ The number of applications Void needs is:
 1 + public projects + projects with managed custom domains
 ```
 
-The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void stops with an error when the account has more than 500 Access applications.
+The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void can inspect up to 20,000 Access applications in the account.
 
 #### Upgrading From a Health-Check Exception
 
@@ -174,8 +177,10 @@ void platform zero-trust reconcile
 
 Void adds the override first, and deletes the old application only after
 Cloudflare has saved the override. A health-check exception that the installer
-created, named `void-<installation>-health-dispatch-…`, is kept. You can delete
-it in Cloudflare after the reconcile.
+created, named `void-<installation>-health-dispatch-…`, must remain in place
+while Default-Deny covers dispatch. If you changed the covering Access policy after installing
+Void, `void platform zero-trust disable` checks for an independent exception
+and gives you the exact path to configure before retrying.
 
 #### Recognizing Void's Applications
 
