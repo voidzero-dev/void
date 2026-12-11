@@ -40,20 +40,6 @@ export const REACT_REFRESH_PREAMBLE = `
   window.__vite_plugin_react_preamble_installed__ = true
 </script>`;
 
-/**
- * The Fast Refresh preamble for pages. A page module may export `prefetch` beside its
- * component. Fast Refresh would otherwise reject the module and reload the document
- * on every edit.
- */
-export function pagesRefreshPreamble(pagesDir: string): string {
-  const prefix = `${pagesDir.replace(/\/+$/, '')}/`;
-  return `${REACT_REFRESH_PREAMBLE}
-<script type="module">
-  window.__getReactRefreshIgnoredExports = ({ id }) =>
-    id.split("?")[0].startsWith(${JSON.stringify(prefix)}) ? ["prefetch"] : []
-</script>`;
-}
-
 export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
   const root = options?.root ?? dirname(pagesDir);
   const pagesOptimizeEntries = `${relative(root, pagesDir)}/**/*.{js,jsx,ts,tsx}`;
@@ -211,7 +197,7 @@ function clientOptimizeEntries(
 }
 
 function generateRendererModule(scan: PageScanResult, pagesDir: string, isDev: boolean): string {
-  const preambleScript = isDev ? pagesRefreshPreamble(pagesDir) : '';
+  const preambleScript = isDev ? REACT_REFRESH_PREAMBLE : '';
 
   return `
 import { renderReactPage } from "@void/react/pages-server";
