@@ -371,7 +371,12 @@ describe('Cloudflare version operations', () => {
         id: 'v1',
         createdAt: null,
         message: null,
-        metadata: { schema: 2, migrations: ['0000_init.sql'], triggerConfig },
+        metadata: {
+          schema: 2,
+          migrations: ['0000_init.sql'],
+          triggerConfig,
+          source: { commit: '0123456789abcdef0123456789abcdef01234567', branch: 'main' },
+        },
       },
       {
         id: 'v2',
@@ -386,7 +391,7 @@ describe('Cloudflare version operations', () => {
         args.versions.some((version) => version.versionId === 'v1' && version.percentage === 100),
     )!;
     expect(activation[0].type === 'versions.deploy' ? activation[0].message : undefined).toBe(
-      'void:{"schema":2,"migrations":["0000_init.sql"],"triggerConfig":{"workers_dev":true,"preview_urls":true,"routes":[],"crons":["0 * * * *"],"queueConsumers":[],"workflows":[]}}',
+      'void:{"schema":2,"migrations":["0000_init.sql"],"triggerConfig":{"workers_dev":true,"preview_urls":true,"routes":[],"crons":["0 * * * *"],"queueConsumers":[],"workflows":[]},"source":{"commit":"0123456789abcdef0123456789abcdef01234567","branch":"main"}}',
     );
     expect(activation[0]).not.toHaveProperty('bypassDeploymentChecks');
     expect(runner.mock.calls.some(([args]) => args.type === 'triggers.deploy')).toBe(true);
@@ -608,6 +613,16 @@ describe('Cloudflare version operations', () => {
 });
 
 describe('Cloudflare D1 operations', () => {
+  it('rejects a project dotenv that overrides the Worker name for the cf CLI', () => {
+    const root = project();
+    writeFileSync(join(root, '.env'), 'CLOUDFLARE_CI_OVERRIDE_WORKER_NAME=other-worker\n');
+    const runner = vi.fn<CloudflareOperationRunner>();
+    expect(() => resolveCloudflareD1Context(root, 'DB', runner)).toThrow(
+      /"\.env" sets CLOUDFLARE_CI_OVERRIDE_WORKER_NAME/,
+    );
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   it('resolves the configured migration identity and executes remote SQL as JSON', async () => {
     const root = project(`{
   "name": "my-worker",

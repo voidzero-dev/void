@@ -29,6 +29,7 @@ import type { CliLogger } from './log-file.ts';
 import type { DeploymentPlatform } from './project.ts';
 import type { provisionCloudflareResources } from './provision.ts';
 import type { DeployEvent, DeployTargetAdapter } from './types.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 
 export type DeployVerification = { ok: true; reason?: never } | { ok: false; reason: string };
 
@@ -71,6 +72,16 @@ export type RunDeployOptions = {
    * `--platform cloudflare` only.
    */
   readinessAccessOrigin?: string | null;
+  /**
+   * Workers Builds context as recorded before project code ran (`null` outside Workers Builds).
+   * `--platform cloudflare` only.
+   */
+  workersBuilds?: WorkersBuildsContext | null;
+  /**
+   * File for the Wrangler-compatible deploy result (`WRANGLER_OUTPUT_FILE_PATH` or
+   * `WRANGLER_OUTPUT_FILE_DIRECTORY`), recorded before project code ran. `--platform cloudflare` only.
+   */
+  deployOutputFile?: string | null;
 };
 
 type DeployDoneEvent = Extract<DeployEvent, { event: 'done' }>;
@@ -195,6 +206,8 @@ export interface CloudflareDeployDeps {
   emailDns?: EmailDns;
   /** `fetch` for the two bearer calls wrangler has no command for (default: global `fetch`). */
   emailFetch?: EmailFetch;
+  /** `fetch` for the Hyperdrive token probe and the Workers Builds Worker check (default: global `fetch`). */
+  tokenProbeFetch?: typeof fetch;
   /** Override `process.exit` (tests assert the exit code without halting). */
   exit?: (code: number) => never;
 }

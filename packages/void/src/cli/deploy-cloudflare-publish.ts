@@ -17,12 +17,15 @@ import {
 } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareMigration } from './deploy-cloudflare-migrate.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
+import { readCloudflareEnvApiToken } from './deploy-cloudflare-token.ts';
 import { log } from './deploy-helpers.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
 import { printDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
+import { reconfirmWorkersBuildsPlaceholder, writeDeployOutputEntry } from './workers-builds.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
@@ -40,6 +43,10 @@ export async function publishCloudflareWorker(input: {
   readonly preflight: CloudflarePreflight;
   readonly build: CloudflareBuild;
   readonly migration: CloudflareMigration;
+  /** The recorded Wrangler output file, or null. */
+  readonly deployOutputFile: string | null | undefined;
+  /** Workers Builds as recorded before project code ran. */
+  readonly workersBuilds: WorkersBuildsContext | null | undefined;
   /** Times the publish for the deploy's estimate. */
   readonly progress?: DeployProgress;
 }): Promise<void> {
@@ -52,6 +59,8 @@ export async function publishCloudflareWorker(input: {
     pinnedHandoffLink,
     accountId,
     workerName,
+    workersBuildsWorkerTag,
+    workersBuildsPlaceholderVersionId,
     cfUploaderIsPinned,
     apiBaseUrl,
     complianceRegion,
@@ -78,6 +87,18 @@ export async function publishCloudflareWorker(input: {
     });
   verifyTarget();
   if (usesCf && !cfUploaderIsPinned()) {
+    return exit(1);
+  }
+  const placeholderChanged = await reconfirmWorkersBuildsPlaceholder({
+    placeholderVersionId: workersBuildsPlaceholderVersionId,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if (placeholderChanged) {
+    log.error(placeholderChanged);
     return exit(1);
   }
   let appliedMigrations = 0;
@@ -141,6 +162,9 @@ export async function publishCloudflareWorker(input: {
           verifyTarget();
         }),
       allowFirstDeploymentBootstrap: workerWasMissingBeforeSecretProvisioning,
+      ...(workersBuildsPlaceholderVersionId
+        ? { adoptPlaceholderVersionId: workersBuildsPlaceholderVersionId }
+        : {}),
       ...(pinActiveSecrets ? { pinActiveSecrets } : {}),
       atomic,
       ...(input.readinessAttempts !== undefined
@@ -179,6 +203,17 @@ export async function publishCloudflareWorker(input: {
     execution,
     cliLog,
   });
+  // Builds and other Wrangler-aware CI read the result from the trusted output file.
+  writeDeployOutputEntry(
+    input.deployOutputFile,
+    {
+      workerName,
+      workerTag: workersBuildsWorkerTag,
+      versionId: execution.versionId,
+      url: execution.previewUrl,
+    },
+    (message) => log.warn(message),
+  );
   printDeploySummary(
     {
       workerName,

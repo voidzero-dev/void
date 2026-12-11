@@ -7,6 +7,7 @@ import {
   isCleanCloudflareExit,
 } from './cloudflare-process.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
+import { canPromptInTerminal } from './workers-builds.ts';
 
 export type CloudflareAccount = Readonly<{
   id: string;
@@ -115,7 +116,7 @@ export async function ensureCloudflareAuthentication(
     return existing;
   }
 
-  const interactive = options.interactive ?? (process.stdin.isTTY && process.stdout.isTTY);
+  const interactive = options.interactive ?? canPromptInTerminal();
   if (!interactive) {
     throw new CloudflareAuthenticationError(
       'Cloudflare authentication is required. Set CLOUDFLARE_API_TOKEN in CI, or run `void cloudflare login` in an interactive terminal.',

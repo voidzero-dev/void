@@ -72,6 +72,8 @@ import type { CliLogger } from './log-file.ts';
 import { createSpinner, getErrorMessage } from './output.ts';
 import { resolveWorkersDevComplianceRegion } from './provision.ts';
 import type { ComplianceRegion } from './provision.ts';
+import { workersBuildsAccountMismatch } from './workers-builds.ts';
+import type { WorkersBuildsContext } from './workers-builds.ts';
 import {
   acknowledgeWranglerManagedQueueRemovals,
   readWranglerPublishedTrafficSnapshot,
@@ -170,6 +172,8 @@ export async function connectCloudflareDeployAccount(options: {
   readinessAccessOrigin: string | null | undefined;
   /** Scrubs and logs every child this connection runs. */
   reporter: CloudflareChildReporter;
+  /** Workers Builds as recorded before project code ran. */
+  workersBuilds?: WorkersBuildsContext | null;
 }): Promise<CloudflareDeployConnection | null> {
   const { root, configPath, deps, reporter } = options;
   let { rootConfig } = options;
@@ -187,8 +191,15 @@ export async function connectCloudflareDeployAccount(options: {
   );
   // Pin the uploaders before the first authenticated command, including account discovery.
   const pins = createCloudflareUploaderPins(root, deps);
+  const configAccountId = readWranglerTopLevelString(rootConfig, 'account_id');
+  const accountMismatch = workersBuildsAccountMismatch(options.workersBuilds, configAccountId);
+  if (accountMismatch) {
+    log.error(accountMismatch);
+    return null;
+  }
   let accountId =
-    readWranglerTopLevelString(rootConfig, 'account_id') ??
+    configAccountId ??
+    options.workersBuilds?.accountId ??
     (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
   if (!accountId) {
     const accountRunner = observeCloudflareRunner(
@@ -682,7 +693,7 @@ function formatCloudflareActivationFailure(
     case 'traffic-preservation-unavailable':
       return [
         'deploy: the existing Worker has dashboard-managed routes or visibility that Void cannot safely republish.',
-        'Add its current routes, workers_dev, and preview_urls values to the root Wrangler config, then retry; no version was uploaded.',
+        'Add its current routes, workers_dev, and preview_urls values to `cloudflare` in void.config.ts or to the root Wrangler config, then retry; no version was uploaded.',
       ].join('\n');
     case 'traffic-split-unsupported':
       return [

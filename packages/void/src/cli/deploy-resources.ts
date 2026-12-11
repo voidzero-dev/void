@@ -108,7 +108,7 @@ function suffixedResourceName(workerName: string, suffix: string): string {
 
 /**
  * Worker name as the CF plugin derives it (package.json `name`, then the directory name),
- * ignoring `WRANGLER_CI_OVERRIDE_NAME`: deploy scrubs that override from the build.
+ * ignoring the CI Worker-name overrides: deploy scrubs them from the build.
  */
 export function deriveWorkerName(root: string): string {
   let pkgName: string | undefined;

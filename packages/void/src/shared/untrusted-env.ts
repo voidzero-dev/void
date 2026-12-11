@@ -16,7 +16,7 @@ export const WRANGLER_AUTH_CREDENTIAL_ENV_VARS = [
   'CF_ACCESS_TOKEN',
 ] as const;
 
-/** Credentials owned by the deploy orchestrator, never by project code. */
+/** Credentials and outputs owned by the deploy orchestrator, never by project code. */
 const UNTRUSTED_PROJECT_CODE_ENV_VARS: ReadonlyArray<string> = [
   ...WRANGLER_AUTH_CREDENTIAL_ENV_VARS,
   'CF_ACCESS_CLIENT_ID',
@@ -28,6 +28,9 @@ const UNTRUSTED_PROJECT_CODE_ENV_VARS: ReadonlyArray<string> = [
   'DATABASE_URL',
   'ACTIONS_ID_TOKEN_REQUEST_URL',
   'ACTIONS_ID_TOKEN_REQUEST_TOKEN',
+  // Only the deploy process may report its result to Workers Builds.
+  'WRANGLER_OUTPUT_FILE_PATH',
+  'WRANGLER_OUTPUT_FILE_DIRECTORY',
 ];
 
 function scrubEnvironmentVariables(env: NodeJS.ProcessEnv, names: ReadonlyArray<string>): void {

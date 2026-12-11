@@ -655,7 +655,7 @@ describe('preflightEmail', () => {
       {
         scope: 'all',
         message: expect.stringContaining(
-          'an API token needs Email Routing Edit + Email Sending Edit',
+          'an API token needs Zone Read + Zone Settings Edit + Email Routing Rules Edit + Email Routing Account Rules Read + Email Sending Edit',
         ),
       },
     ]);
@@ -835,7 +835,7 @@ describe('preflightEmail', () => {
         // A Global API Key wins over both an OAuth session and CLOUDFLARE_API_TOKEN in
         // wrangler's env precedence, so neither alternative works until the key is unset.
         message:
-          'the Cloudflare session is a Global API Key (CLOUDFLARE_API_KEY), which has no bearer to borrow for the subaddressing calls — unset CLOUDFLARE_API_KEY, then run `void cloudflare login` or set CLOUDFLARE_API_TOKEN to a token with Email Routing Edit + Email Sending Edit',
+          'the Cloudflare session is a Global API Key (CLOUDFLARE_API_KEY), which has no bearer to borrow for the subaddressing calls — unset CLOUDFLARE_API_KEY, then run `void cloudflare login` or set CLOUDFLARE_API_TOKEN to a token with Zone Read + Zone Settings Edit + Email Routing Rules Edit + Email Routing Account Rules Read + Email Sending Edit',
       },
       {
         state: 'missing-scopes',

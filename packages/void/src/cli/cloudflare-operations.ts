@@ -21,7 +21,11 @@ import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { createCloudflareProcessRunner } from './cloudflare-process.ts';
 import type { StatementResult } from './db-execute-results.ts';
-import { findAmbientConfigOverride, findWranglerCiOverrideDotenvFile } from './deploy-transport.ts';
+import {
+  CI_WORKER_NAME_OVERRIDE_ENV_VARS,
+  findAmbientConfigOverride,
+  findWranglerCiOverrideDotenvFile,
+} from './deploy-transport.ts';
 import { Buffer } from './node-buffer.ts';
 import { getErrorMessage } from './output.ts';
 import {
@@ -552,6 +556,7 @@ export async function activateCloudflareExistingVersion(
   const message = encodeCloudflareVersionMessage(
     target.metadata.migrations ?? target.metadata.migrationSummary ?? null,
     targetTriggerConfig,
+    { source: target.metadata.source },
   );
   const ownerBeforeActivation = await readActiveCloudflareVersionId(context);
   if (ownerBeforeActivation !== current.id) {
@@ -875,7 +880,9 @@ function createCloudflareOperationRunner(
     apiBaseUrl,
     env: () => {
       const env = provisionEnv({ accountId, apiBaseUrl });
-      deleteEnvVarCaseAware(env, 'WRANGLER_CI_OVERRIDE_NAME');
+      for (const name of CI_WORKER_NAME_OVERRIDE_ENV_VARS) {
+        deleteEnvVarCaseAware(env, name);
+      }
       return env;
     },
   });
@@ -893,10 +900,10 @@ function assertNoOperationConfigOverride(root: string): void {
       'CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH is set. Void Cloudflare operations use the root Wrangler config only.',
     );
   }
-  const file = findWranglerCiOverrideDotenvFile(root);
-  if (file) {
+  const ciOverride = findWranglerCiOverrideDotenvFile(root);
+  if (ciOverride) {
     throw new Error(
-      `Project file "${file}" sets WRANGLER_CI_OVERRIDE_NAME, which can replace the pinned Worker name. Remove it before running this command.`,
+      `Project file "${ciOverride.file}" sets ${ciOverride.name}, which can replace the pinned Worker name. Remove it before running this command.`,
     );
   }
 }

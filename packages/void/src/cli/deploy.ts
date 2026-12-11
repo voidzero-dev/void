@@ -50,6 +50,7 @@ import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
 import { getRequestedProjectSlug } from './resolve-project.ts';
 import type { DeployManifest, DeployTarget } from './types.ts';
+import { withRecordedWorkersBuildsEnv } from './workers-builds.ts';
 
 export function resolveDeploymentPlatform(
   root: string,
@@ -62,7 +63,7 @@ export function resolveDeploymentPlatform(
 /** Run `void deploy`; a failure carries a summary of the deploy log in its message. */
 export async function runDeploy(root: string, options?: RunDeployOptions): Promise<void> {
   // The Cloudflare link check can evaluate void.config.ts, so record operator input first.
-  options = withRecordedReadinessAccessOrigin(options ?? {});
+  options = withRecordedWorkersBuildsEnv(withRecordedReadinessAccessOrigin(options ?? {}));
   console.log();
 
   const cliLog = openDeployLog({

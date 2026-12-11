@@ -52,6 +52,7 @@ import {
   reportCloudflareActivationFailure,
   formatCloudflareActivationError,
 } from './deploy-cloudflare-helpers.ts';
+import { readCloudflareEnvApiToken } from './deploy-cloudflare-token.ts';
 import {
   generateDeployWrapperIfNeeded,
   resolveStaticDeployPreset,
@@ -78,6 +79,13 @@ import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
+import {
+  confirmWorkersBuildsWorker,
+  reconfirmWorkersBuildsPlaceholder,
+  workersBuildsTargetMismatch,
+  workersBuildsVersionSource,
+  writeDeployOutputEntry,
+} from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Default runtime date for static and framework Workers that set none. */
@@ -386,6 +394,7 @@ export async function runCloudflareStaticDeploy(
     persistAccount: !(options.reuseExistingWorker || initialCloudflareLink),
     readinessAccessOrigin: options.readinessAccessOrigin,
     reporter,
+    workersBuilds: options.workersBuilds,
   });
   if (!connection || !(await confirmCloudflareDeployAuthentication(connection, configPath))) {
     return exit(1);
@@ -426,7 +435,28 @@ export async function runCloudflareStaticDeploy(
     throw new Error('The pending Cloudflare handoff was not saved before deployment.');
   }
   const rootConfig = parseRootWranglerConfig(configPath);
-  const workerName = readWranglerTopLevelString(rootConfig, 'name') ?? deriveWorkerName(root);
+  const configuredWorkerName = readWranglerTopLevelString(rootConfig, 'name');
+  const workerName = configuredWorkerName ?? deriveWorkerName(root);
+  const buildsMismatch = workersBuildsTargetMismatch(options.workersBuilds, {
+    workerName,
+    workerNameSource: configuredWorkerName ? 'config' : 'package',
+  });
+  if (buildsMismatch) {
+    log.error(buildsMismatch);
+    return exit(1);
+  }
+  const buildsWorker = await confirmWorkersBuildsWorker({
+    builds: options.workersBuilds,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if ('error' in buildsWorker) {
+    log.error(buildsWorker.error);
+    return exit(1);
+  }
   let previousWorkflowVersionId: string | undefined;
   if (options.atomic) {
     try {
@@ -577,12 +607,28 @@ export async function runCloudflareStaticDeploy(
   if (usesCf && !cfUploaderIsPinned()) {
     return exit(1);
   }
+  const placeholderChanged = await reconfirmWorkersBuildsPlaceholder({
+    placeholderVersionId: buildsWorker.placeholderVersionId,
+    workerName,
+    accountId,
+    apiBaseUrl,
+    token: readCloudflareEnvApiToken(),
+    fetchImpl: deps.tokenProbeFetch,
+  });
+  if (placeholderChanged) {
+    log.error(placeholderChanged);
+    return exit(1);
+  }
   const message =
     options.preview === undefined
-      ? encodeCloudflareVersionMessage([], {
-          ...readCloudflareTriggerConfig(staticConfigPath, configPath),
-          ...(existingWorker ? { preserve: true } : {}),
-        })
+      ? encodeCloudflareVersionMessage(
+          [],
+          {
+            ...readCloudflareTriggerConfig(staticConfigPath, configPath),
+            ...(existingWorker ? { preserve: true } : {}),
+          },
+          { source: workersBuildsVersionSource(options.workersBuilds) },
+        )
       : '';
   const cfOutput = usesCf
     ? await prepareCfStaticBuildOutput({
@@ -669,6 +715,9 @@ export async function runCloudflareStaticDeploy(
             }),
           }
         : {}),
+      ...(buildsWorker.placeholderVersionId
+        ? { adoptPlaceholderVersionId: buildsWorker.placeholderVersionId }
+        : {}),
     },
     progress,
   ).finally(() => cfOutput?.dispose());
@@ -696,6 +745,17 @@ export async function runCloudflareStaticDeploy(
     execution,
     cliLog,
   });
+  // Builds and other Wrangler-aware CI read the result from the trusted output file.
+  writeDeployOutputEntry(
+    options.deployOutputFile,
+    {
+      workerName,
+      workerTag: buildsWorker.workerTag,
+      versionId: execution.versionId,
+      url: execution.previewUrl,
+    },
+    (message) => log.warn(message),
+  );
   progress.save();
   printDeploySummary({ workerName, typeLabel }, execution.previewUrl);
   printDeploySuccess();
