@@ -113,6 +113,41 @@ export async function setProjectBrowserRate(
   return rate;
 }
 
+/**
+ * Make a project's usage-policy keys match its counter: the AI and browser
+ * blocks and its Quick Action rate (its own override, else `planRate`). Unlike
+ * the setters above it reads each key and writes only those that differ, so the
+ * counter's periodic refresh leaves converged keys alone. Returns the published
+ * rate, or `null` when the project no longer belongs to the expected owner.
+ */
+export async function syncProjectUsageKeys(
+  routing: KVNamespace,
+  db: Db,
+  projectId: string,
+  expectedOwnerUserId: string,
+  desired: Readonly<{ aiBlocked: boolean; browserBlocked: boolean; planRate: number }>,
+): Promise<number | null> {
+  let rate: number | null = null;
+  await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
+    const blocks = [
+      ['ai', desired.aiBlocked],
+      ['browser', desired.browserBlocked],
+    ] as const;
+    for (const [kind, blocked] of blocks) {
+      const key = projectUsageBlockKey(kind, projectId);
+      if (((await routing.get(key)) !== null) !== blocked) {
+        await (blocked ? routing.put(key, '1') : routing.delete(key));
+      }
+    }
+    const published = (await readProjectBrowserRateOverride(tx, projectId)) ?? desired.planRate;
+    if ((await routing.get(browserRateKey(projectId))) !== String(published)) {
+      await routing.put(browserRateKey(projectId), String(published));
+    }
+    rate = published;
+  });
+  return rate;
+}
+
 export async function ensureProjectUsagePolicy(
   namespace: ApiEnv['Bindings']['USAGE_COUNTER'],
   project: Pick<Project, 'id' | 'user_id' | 'slug' | 'created_at'>,

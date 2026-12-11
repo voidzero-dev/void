@@ -18,6 +18,7 @@ import {
   setProjectBrowserRate,
   setProjectUsageBlock,
   setProjectsRoutingSuspension,
+  syncProjectUsageKeys,
   verifyActiveProjectOwner,
 } from './routing.ts';
 import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
@@ -617,23 +618,24 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     if (!body.deferPolicyPublication && state.ownerUserId) {
       const browserRate = (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds;
+      // A refresh, not a transition: write only keys that drifted.
       for (const projectId of Object.keys(state.projectSlugs)) {
-        await setProjectAiBlock(
+        const rate = await syncProjectUsageKeys(
           this.env.ROUTING,
           db,
           projectId,
           state.ownerUserId,
-          state.aiSuspended,
+          {
+            aiBlocked: state.aiSuspended,
+            browserBlocked: state.browserSuspended,
+            planRate: browserRate,
+          },
         );
-        await setProjectUsageBlock(
-          this.env.ROUTING,
-          db,
-          'browser',
-          projectId,
-          state.ownerUserId,
-          state.browserSuspended,
-        );
-        await this.publishBrowserRate(db, state, projectId, state.ownerUserId, browserRate);
+        if (rate === null) {
+          delete state.publishedBrowserPlans[projectId];
+        } else {
+          state.publishedBrowserPlans[projectId] = state.plan;
+        }
       }
     }
 
