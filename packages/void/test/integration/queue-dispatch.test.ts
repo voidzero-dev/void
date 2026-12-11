@@ -230,8 +230,8 @@ export { __processQueue } from "virtual:void-routes";\n`,
     expect(errorLog.mock.calls[0][0]).toBe(
       '[void] Queue handler queues/nodefault.ts failed for queue "nodefault":',
     );
-    expect(String(errorLog.mock.calls[0][1])).toMatch(
-      /queue handler at .*queues\/nodefault\.ts has no default export/,
+    expect(String(errorLog.mock.calls[0][1])).toBe(
+      'Error: queue handler at queues/nodefault.ts has no default export',
     );
 
     const ack = vi.fn();
