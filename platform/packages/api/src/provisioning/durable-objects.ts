@@ -1115,6 +1115,11 @@ export async function reconcileManagedDurableObjects(
     if (!current) {
       throw new Error('Custom Durable Object Worker is missing.');
     }
+    // Skip a host this pass leaves alone before checking it against
+    // `manifest`, so that host cannot stop the pass for the others.
+    if (onlyFrom !== undefined && release(current) !== onlyFrom) {
+      continue;
+    }
     const namespaceId = verify(env, projectId, resource, current);
     const expected = manifest?.durableObjects?.runtime?.namespaces[resource.binding_name];
     if (desired.has(resource.binding_name) && expected !== namespaceId) {
@@ -1122,7 +1127,7 @@ export async function reconcileManagedDurableObjects(
     }
     const previous = release(current);
     const next = desired.has(resource.binding_name) ? deploymentId : null;
-    if (previous === next || (onlyFrom !== undefined && previous !== onlyFrom)) {
+    if (previous === next) {
       continue;
     }
     await beforeHost?.();

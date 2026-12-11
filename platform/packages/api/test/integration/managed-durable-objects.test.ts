@@ -2573,6 +2573,37 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(winner.id);
   });
 
+  it('moves back the hosts on a release even when a host it skips no longer matches the target', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    // The next release drops the counter class, which idles its host.
+    const second = await deploy('two', [binding]);
+    const [workspace, counterWorker] = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    expect(currentRelease(workspace)).toBe(second.id);
+    const idle = currentRelease(counterWorker);
+    expect(idle).not.toBe(second.id);
+    const target = await stored(first.id!);
+    target.durableObjects!.runtime!.namespaces.CounterDurableObject = 'foreign';
+
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      second.id,
+    );
+
+    expect(currentRelease(workspace)).toBe(first.id);
+    expect(currentRelease(counterWorker)).toBe(idle);
+  });
+
   it('ends each release upload at the deployment run deadline', async () => {
     const first = await deploy();
     const second = await deploy('two');
