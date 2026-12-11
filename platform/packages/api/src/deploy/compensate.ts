@@ -406,12 +406,15 @@ export async function recoverFailedDeployment(input: {
         }
         await db.transaction(async (tx) => {
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-          // Once this commits, no host write of this compensation is in flight
-          // and what follows touches only this deployment's own Worker and
-          // Sandbox controller. End the fence with the restore, so an isolate
-          // evicted before the marker put cannot hold other deploys out until
-          // the claim is stale. The next deploy then finishes the recovery.
-          await releaseDeploymentCompensation(tx, deployment.id);
+          // Fail the deployment in the transaction that finishes its restore.
+          // What follows touches only this deployment's own Worker and Sandbox
+          // controller, so an isolate evicted after this commits leaves no
+          // `compensating` row to hold deploys or Workflow admission until it
+          // is stale. A recovery that already settled the row keeps its status.
+          const claimed = await getDeployment(tx, deployment.id);
+          if (claimed?.status === 'compensating') {
+            await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+          }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
             return;
@@ -490,17 +493,6 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    if (needsProtectedClaim) {
-      const compensatedKey = cutoverCompensatedKey(deployment.id);
-      try {
-        await context.env.ROUTING.put(compensatedKey, projectId);
-      } catch (markerError) {
-        const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
-        if (confirmed !== projectId) {
-          throw markerError;
-        }
-      }
-    }
     const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&

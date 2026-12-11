@@ -2811,12 +2811,12 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(next.id);
   });
 
-  it('lets the next deploy recover a compensation whose marker write failed', async () => {
+  it('fails a compensated deploy without a compensated marker', async () => {
     const first = await deploy();
     const worker = await durableObjectWorkerName(project.id, binding.className);
     const put = env.ROUTING.put.bind(env.ROUTING);
     let failed = false;
-    let markerFailures = 0;
+    let markerWrites = 0;
     const routingPut = vi
       .spyOn(env.ROUTING, 'put')
       .mockImplementation(async (key, value, options) => {
@@ -2825,7 +2825,7 @@ describe('managed native Durable Objects', () => {
           throw new Error('routing publication failed');
         }
         if (key.startsWith('cutover-compensated:')) {
-          markerFailures++;
+          markerWrites++;
           throw new Error('KV is unavailable');
         }
         return put(key, value, options);
@@ -2833,7 +2833,7 @@ describe('managed native Durable Objects', () => {
 
     const broken = await deploy('two');
     expect(broken.events.at(-1)).toMatchObject({ event: 'error' });
-    expect(markerFailures).toBeGreaterThan(0);
+    expect(markerWrites).toBe(0);
     expect(currentRelease(worker)).toBe(first.id);
     routingPut.mockRestore();
     const next = await deploy('three');
@@ -2843,37 +2843,52 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(next.id);
   });
 
-  it('lets the next deploy recover a compensation that dies before writing its marker', async () => {
+  it('lets the next deploy in when compensation dies after its locked restore', async () => {
     const first = await deploy();
     const worker = await durableObjectWorkerName(project.id, binding.className);
     const put = env.ROUTING.put.bind(env.ROUTING);
     let failed = false;
-    let dead = false;
-    let reachedMarker!: () => void;
-    const markerReached = new Promise<void>((resolve) => {
-      reachedMarker = resolve;
-    });
-    let evict!: (error: Error) => void;
-    const evicted = new Promise<never>((_, reject) => {
-      evict = reject;
-    });
     vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
       if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
         failed = true;
         throw new Error('routing publication failed');
       }
-      if (key.startsWith('cutover-compensated:') && failed && !dead) {
-        // The isolate is evicted once the restore has committed under the
-        // lock, before the marker put: nothing after this point runs.
+      return put(key, value, options);
+    });
+    // The first step after the locked restore commits is deleting the failed
+    // deployment's Worker. The isolate is evicted there: nothing after it runs.
+    let dead = false;
+    let reachedCleanup!: () => void;
+    const cleanupReached = new Promise<void>((resolve) => {
+      reachedCleanup = resolve;
+    });
+    let evict!: (error: Error) => void;
+    const evicted = new Promise<never>((_, reject) => {
+      evict = reject;
+    });
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        failed &&
+        !dead &&
+        init?.method === 'DELETE' &&
+        url.includes('/dispatch/namespaces/') &&
+        !url.includes('/scripts/void-do-')
+      ) {
         dead = true;
-        reachedMarker();
+        reachedCleanup();
         return evicted;
       }
-      return put(key, value, options);
+      return stubbed(input, init);
     });
 
     const broken = deploy('two');
-    await markerReached;
+    await cleanupReached;
+    const [abandoned] = (
+      await env.db.select().from(deployments).where(eq(deployments.project_id, project.id))
+    ).filter(({ id }) => id !== first.id);
+    expect(abandoned.status).toBe('failed');
     expect(currentRelease(worker)).toBe(first.id);
     const next = await deploy('three');
     evict(new Error('isolate evicted'));
@@ -2882,6 +2897,9 @@ describe('managed native Durable Objects', () => {
     expect(next.response.status).toBe(200);
     expect(next.id).toBeDefined();
     expect(currentRelease(worker)).toBe(next.id);
+    expect((await getDeployment(env.db, abandoned.id))?.status).toBe('failed');
+    expect(await env.ROUTING.get(`cutover-compensated:${abandoned.id}`)).toBeNull();
+    expect(await env.ROUTING.get(`cutover-intent:${abandoned.id}`)).toBeNull();
   });
 
   it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
