@@ -3693,7 +3693,7 @@ export async function createUserProject(
       // shows the outcome.
       return context.json(
         {
-          ...project,
+          ...projectWithUrl(project, context.env),
           owner_email_destination: { address },
           ...(zeroTrust ? { zero_trust: publicProjectZeroTrustState(zeroTrust) } : {}),
           ...(zeroTrustWarning ? { warnings: [zeroTrustWarning] } : {}),

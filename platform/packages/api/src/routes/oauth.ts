@@ -447,6 +447,25 @@ app.post('/approve', async (context) => {
     throw new OAuthError('invalid_request', 'The application for this request is unavailable.');
   }
   const code = randomLoginProof();
+  const { slug } = request.data;
+  if (
+    body.decision === 'approve' &&
+    request.data.kind === 'deployment' &&
+    slug &&
+    !request.approved_at &&
+    !request.consumed_at
+  ) {
+    await activeOAuthClient(context.get('db'), clientId);
+    // Create the project with its own commits and after-response work, outside
+    // the approval transaction. The transaction re-reads it and checks ownership.
+    if (!(await getProjectBySlug(context.get('db'), slug))) {
+      const result = await createUserProject(context, { slug });
+      if (!result.ok && result.status !== 409) {
+        const payload = await result.json<{ error: string }>();
+        throw new OAuthError('invalid_request', payload.error);
+      }
+    }
+  }
   await context.get('db').transaction(async (tx) => {
     const client = await activeOAuthClient(tx, clientId, true);
     if (
@@ -497,28 +516,14 @@ app.post('/approve', async (context) => {
       if (!slug) {
         throw new OAuthError('invalid_request', 'The selected project is unavailable.');
       }
-      let project = await getProjectBySlug(tx, slug);
+      const project = await getProjectBySlug(tx, slug);
       if (
-        project &&
-        (project.user_id !== session.sub ||
-          project.status !== 'active' ||
-          project.preview_client_id)
+        !project ||
+        project.user_id !== session.sub ||
+        project.status !== 'active' ||
+        project.preview_client_id
       ) {
         throw new OAuthError('access_denied', 'You must own the selected project.', 403);
-      }
-      if (!project) {
-        const original = context.get('db');
-        context.set('db', tx as typeof original);
-        try {
-          const result = await createUserProject(context, { slug });
-          if (!result.ok) {
-            const payload = await result.json<{ error: string }>();
-            throw new OAuthError('invalid_request', payload.error);
-          }
-          project = await result.json<NonNullable<typeof project>>();
-        } finally {
-          context.set('db', original);
-        }
       }
       data = { ...data, projectId: project.id };
     } else {
