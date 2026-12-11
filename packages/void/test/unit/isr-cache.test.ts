@@ -926,6 +926,57 @@ describe('handleIsr', () => {
     expect(await res!.text()).toBe('{"component":"Blog","props":{}}');
   });
 
+  it('caches the HTML but renders navigations live when the loader read the request kind', async () => {
+    const { kv } = createKvMock();
+    const env = makeEnv(kv);
+    // A stale JSON variant from before the loader read the kind is cleared too.
+    edge.store.set(jsonEdgeKey(HOST, '/blog/post', DPL), new Response('{"old":true}'));
+    const { render } = createRender(
+      () =>
+        new Response('<html>document</html>', {
+          headers: {
+            'content-type': 'text/html',
+            'x-void-page-data': '{"component":"Blog","props":{"kind":"document"}}',
+            'X-Void-Request-Kind': 'read',
+            Vary: 'X-VoidPages, X-VoidPages-Version',
+          },
+        }),
+    );
+    const { ctx, flush } = createCtx();
+    await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+    await flush();
+    expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
+
+    // The navigation renders live and varies on Purpose; the cached HTML stays.
+    const { render: render2, spy: spy2 } = createRender(
+      () =>
+        new Response('{"component":"Blog","props":{"kind":"navigation"}}', {
+          headers: {
+            'content-type': 'application/json',
+            'X-VoidPages': 'true',
+            Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+          },
+        }),
+    );
+    const second = createCtx();
+    const res = await handleIsr(
+      htmlRequest('/blog/post', {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      }),
+      env,
+      second.ctx,
+      OPTS,
+      render2,
+    );
+    await second.flush();
+    expect(spy2).toHaveBeenCalledTimes(1);
+    expect(await res!.text()).toBe('{"component":"Blog","props":{"kind":"navigation"}}');
+    expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
+  });
+
   it('bypasses a cached JSON variant that belongs to another build', async () => {
     const { kv } = createKvMock();
     const env = makeEnv(kv);
