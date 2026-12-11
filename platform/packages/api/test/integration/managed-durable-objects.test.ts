@@ -1302,6 +1302,54 @@ describe('managed native Durable Objects', () => {
       expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
     });
 
+    it('keeps waiting for the answer to an upload that read the whole previous release pack', async () => {
+      await deployFromStore('one', chunks(6));
+      // The upload budget leaves one attempt and 40 seconds.
+      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
+        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000,
+      );
+      const providerFetch = globalThis.fetch;
+      let appPuts = 0;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const name = url.split('/scripts/')[1];
+        const appPut =
+          init?.method === 'PUT' &&
+          name !== undefined &&
+          !name.includes('/') &&
+          !name.startsWith('void-do-');
+        const response = await untilAborted(providerFetch(input, init), init?.signal ?? undefined);
+        if (!appPut) {
+          return response;
+        }
+        appPuts++;
+        // Cloudflare answers 50 seconds after the whole body arrived.
+        await untilAborted(
+          new Promise((resolve) => {
+            setTimeout(resolve, 50_000);
+          }),
+          init?.signal ?? undefined,
+        );
+        return response;
+      });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        let settled = false;
+        const result = deployFromStore('one', changedChunks).finally(() => {
+          settled = true;
+        });
+        for (let step = 0; step < 40 && !settled; step++) {
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        const second = await result;
+        expect(second.id).toBeDefined();
+        expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+        expect(appPuts).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('uploads from the store without waiting for a differing pack to be deleted', async () => {
       const first = await deployFromStore('one', chunks(6));
       const pack = await (await env.STATIC_ASSETS_R2.get(packKey(first.id!)))!.text();

@@ -564,7 +564,8 @@ export type UploadWatchdog = Readonly<{
  */
 export function uploadWatchdog(
   progress: () => UploadProgress,
-  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number }>,
+  /** `deadline` may move later while the upload runs; it is read at each check. */
+  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number | (() => number) }>,
 ): UploadWatchdog {
   const controller = new AbortController();
   let fired: UploadTimeout | undefined;
@@ -574,7 +575,7 @@ export function uploadWatchdog(
     timer = undefined;
     const state = progress();
     let kind: UploadTimeout = 'deadline';
-    let at = limits.deadline;
+    let at = typeof limits.deadline === 'function' ? limits.deadline() : limits.deadline;
     const limit: [UploadTimeout, number] =
       state.done && state.doneAt !== undefined
         ? ['response', state.doneAt + limits.responseMs]

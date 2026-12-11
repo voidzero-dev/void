@@ -707,12 +707,15 @@ export async function uploadDeploymentWorker(input: {
       : storeReading(workerFiles);
     const upload = workerUploadBody(metadata, reading.modules, WORKER_UPLOAD_READ_AHEAD, pack);
     // An attempt that reads the base ends early enough to leave one attempt
-    // from the store: a pack that dribbles keeps the idle timer quiet.
+    // from the store: a pack that dribbles keeps the idle timer quiet. Once
+    // the body has ended the pack is fully read, so the attempt may wait for
+    // Cloudflare's answer until the budget ends.
     const usesBase = base !== undefined && reading.reused > 0;
+    const sendingBase = () => usesBase && !upload.progress().done;
     const watchdog = uploadWatchdog(upload.progress, {
       idleMs: WORKER_UPLOAD_IDLE_MS,
       responseMs: WORKER_UPLOAD_RESPONSE_MS,
-      deadline: usesBase ? baseCutoff : budgetEndsAt,
+      deadline: usesBase ? () => (sendingBase() ? baseCutoff : budgetEndsAt) : budgetEndsAt,
     });
     // No retry once the attempts so far leave too little budget for another.
     const isFinal = () =>
@@ -740,7 +743,7 @@ export async function uploadDeploymentWorker(input: {
       if (
         usesBase &&
         (failure instanceof ReleasePackError ||
-          watchdog.fired() === 'deadline' ||
+          (watchdog.fired() === 'deadline' && sendingBase()) ||
           (watchdog.fired() === 'idle' &&
             watchdog.stalledOn() === 'storage' &&
             baseProgress.reading))
@@ -755,8 +758,6 @@ export async function uploadDeploymentWorker(input: {
                 false,
                 { cause: error },
               );
-        // A body that ended may have been saved before the cutoff.
-        maybeSaved ||= upload.progress().done;
         logger.warn('worker_upload', 'base_pack_failed', {
           attempt,
           baseDeploymentId: base.deploymentId,
