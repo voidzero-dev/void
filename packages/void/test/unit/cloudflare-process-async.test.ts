@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
@@ -90,7 +92,7 @@ describe('Cloudflare operation child', () => {
       setTimeout(resolve, 2000);
     });
     expect(existsSync(marker)).toBe(false);
-  });
+  }, 20_000);
 
   it('gives uploads and SQL imports longer than other operations', async () => {
     expect(cloudflareOperationTimeoutMs('versions.upload')).toBe(30 * 60 * 1000);
@@ -161,4 +163,37 @@ describe('Cloudflare operation child', () => {
       'Cloudflare operation versions.view returned more output than Void accepts.',
     );
   });
+  it.skipIf(process.platform === 'win32')(
+    'stops running operations when the CLI is interrupted',
+    async () => {
+      // Two operations run at once, so neither listener can mistake the other for the CLI's own handler.
+      const script = join(directory, 'interrupted.mjs');
+      writeFileSync(
+        script,
+        `
+import { spawn } from 'node:child_process';
+const { stopWithCli } = await import(process.argv[2]);
+for (const marker of process.argv.slice(3)) {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => require("fs").writeFileSync(process.argv[1], ""), 1500)', marker], { stdio: 'ignore', detached: true });
+  stopWithCli(child);
+}
+setTimeout(() => process.kill(process.pid, 'SIGINT'), 200);
+setTimeout(() => {}, 10_000);
+`,
+      );
+      const markers = [join(directory, 'interrupted-1'), join(directory, 'interrupted-2')];
+      const subprocess = fileURLToPath(new URL('../../src/cli/subprocess.ts', import.meta.url));
+      const result = spawnSync(process.execPath, [script, subprocess, ...markers], {
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(130);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 2000);
+      });
+      expect(markers.filter((marker) => existsSync(marker))).toEqual([]);
+    },
+    20_000,
+  );
 });

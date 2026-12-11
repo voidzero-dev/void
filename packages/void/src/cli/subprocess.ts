@@ -178,30 +178,49 @@ const onSignal = (signal: NodeJS.Signals): void => {
   process.exit(128 + constants.signals[signal]);
 };
 
-/**
- * Until the returned function is called, stop `child`, a detached command that
- * leads its own process group, when the CLI exits or is interrupted. The
- * terminal's Ctrl+C reaches only the CLI's group. When another handler owns the
- * interrupt, the command receives it too and that handler decides whether the
- * CLI exits. Otherwise the CLI exits as it would have without a handler.
- */
-export function stopWithCli(child: ChildProcess): () => void {
-  const onExit = (): void => stopCommand(child);
-  const onStopSignal = (signal: NodeJS.Signals): void => {
-    if (process.listenerCount(signal) === 1) {
-      onSignal(signal);
-    } else if (child.pid && process.platform !== 'win32') {
+/** Detached commands to stop with the CLI, sharing one set of listeners. */
+const guardedCommands = new Set<ChildProcess>();
+
+const stopGuardedCommands = (): void => {
+  for (const child of guardedCommands) {
+    stopCommand(child);
+  }
+};
+
+const onGuardedSignal = (signal: NodeJS.Signals): void => {
+  if (process.listenerCount(signal) === 1) {
+    onSignal(signal);
+    return;
+  }
+  // Another handler decides whether the CLI exits. The commands get the
+  // interrupt that the terminal sent only to the CLI's group.
+  for (const child of guardedCommands) {
+    if (child.pid && process.platform !== 'win32') {
       signalGroup(child.pid, signal);
     }
-  };
-  process.prependListener('exit', onExit);
-  for (const signal of STOP_SIGNALS) {
-    process.on(signal, onStopSignal);
   }
-  return () => {
-    process.removeListener('exit', onExit);
+};
+
+/**
+ * Until the returned function is called, stop `child`, a detached command that
+ * leads its own process group, when the CLI exits or is interrupted. Without
+ * another handler for the interrupt, the CLI exits as it would have without one.
+ */
+export function stopWithCli(child: ChildProcess): () => void {
+  if (guardedCommands.size === 0) {
+    process.prependListener('exit', stopGuardedCommands);
     for (const signal of STOP_SIGNALS) {
-      process.removeListener(signal, onStopSignal);
+      process.on(signal, onGuardedSignal);
+    }
+  }
+  guardedCommands.add(child);
+  return () => {
+    if (!guardedCommands.delete(child) || guardedCommands.size > 0) {
+      return;
+    }
+    process.removeListener('exit', stopGuardedCommands);
+    for (const signal of STOP_SIGNALS) {
+      process.removeListener(signal, onGuardedSignal);
     }
   };
 }
