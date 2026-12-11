@@ -718,7 +718,7 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
   // whole-app pass cannot clear files no batch reviewed. Unverified packages and client
   // sources stay in the input for traces only.
   let batched = false;
-  const waitingBatch = new Set<string>();
+  const keptWaiting = new Set<string>();
   if (tier === 'full' && fullReason !== null) {
     const own = new Map<string, number>();
     for (const file of readSet) {
@@ -729,6 +729,9 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     const waiting = usableBacklog.filter((path) => own.has(path));
     if (fullReason === 'sweep' || fullReason === 'rescan') {
       unscanned.push(...waiting);
+      for (const path of waiting) {
+        keptWaiting.add(path);
+      }
     } else if (BATCHED_REASONS.has(fullReason)) {
       const diff = [...own].map(([path, bytes]) => ({ path, bytes }));
       const selected = selectSecurityFocus({ backlog: waiting, diff, available: own, ...caps });
@@ -737,7 +740,7 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
         focus = selected.focus;
         unscanned.push(...selected.backlog);
         for (const path of selected.backlog) {
-          waitingBatch.add(path);
+          keptWaiting.add(path);
         }
         notes.push(SECURITY_IN_PARTS_NOTE);
       }
@@ -787,9 +790,9 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
       if (unscannedSet.has(file.path)) {
         unscannedAssets.add(file.asset);
       }
-    } else if (!unscannedSet.has(file.path) || waitingBatch.has(file.path)) {
-      // Files a batch left keep their hashes: the backlog tracks them, and the next diff
-      // still needs them to tell a built-only change from a source change.
+    } else if (!unscannedSet.has(file.path) || keptWaiting.has(file.path)) {
+      // Files a batch left, or a rescan or sweep kept, keep their hashes: the backlog tracks
+      // them, and the next diff still needs them to tell a built-only change from a source change.
       sourceIndex.set(file.path, file.sha256);
     }
   }

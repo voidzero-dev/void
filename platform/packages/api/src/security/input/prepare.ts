@@ -38,7 +38,12 @@ import { readSecurityManifest } from '../manifest.ts';
 import { endSecurityScanAttempt, securityScanAt } from '../queue.ts';
 import { securityRuntimeCopyWanted } from '../runtime-copy-plan.ts';
 import { securityScans } from '../schema.ts';
-import { parseSecurityBacklog, securityBatchCaps, serializeSecurityBacklog } from './backlog.ts';
+import {
+  parseSecurityBacklog,
+  securityBacklogScanId,
+  securityBatchCaps,
+  serializeSecurityBacklog,
+} from './backlog.ts';
 import {
   buildSecurityScanInput,
   SECURITY_CLIENT_ASSETS_NOTE,
@@ -899,24 +904,26 @@ export async function prepareSecurityScanInputFiles(
           signal,
         );
   // The backlog the base scan left: its own copy first, as the project copy is written
-  // after the commit and can be lost. The project copy counts only when it holds as many
-  // files as the base recorded (a lost write leaves an older one). Without either, the base
-  // cannot be trusted.
+  // after the commit and can be lost (leaving an older one). The project copy counts only
+  // when the base scan wrote it; a copy from before scan ids, when it holds as many files as
+  // the base recorded. Without either, the base cannot be trusted.
   const baseBacklog =
     base === null
       ? null
       : await readText(r2, `${securityRawOutputPrefix(scan.projectId, base.id)}backlog.json`);
-  const projectBacklog =
+  const projectText =
     baseBacklog === null
-      ? parseSecurityBacklog(
-          await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`),
-        )
-      : [];
+      ? await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`)
+      : null;
+  const projectBacklog = parseSecurityBacklog(projectText);
+  const projectScanId = securityBacklogScanId(projectText);
   const backlogLost =
     base !== null &&
     base.backlogFiles > 0 &&
     baseBacklog === null &&
-    projectBacklog.length !== base.backlogFiles;
+    (projectScanId === null
+      ? projectBacklog.length !== base.backlogFiles
+      : projectScanId !== base.id);
   if (backlogLost) {
     console.warn('[security-scan] base backlog lost', { scanId, baseScanId: base.id });
   }
@@ -1086,7 +1093,7 @@ export async function prepareSecurityScanInputFiles(
   const assetIndex = Object.fromEntries(indexed.map((asset) => [asset.path, asset.hash]));
   await r2.put(`${headPrefix}assets.json`, versionOneJson('hashes', assetIndex));
   const scanPrefix = securityRawOutputPrefix(scan.projectId, scan.id);
-  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog));
+  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog, scan.id));
   await r2.put(`${scanPrefix}server-leads.json`, versionOneJson('leads', built.serverLeads));
   await r2.put(`${scanPrefix}scope.json`, scanScope(built));
 

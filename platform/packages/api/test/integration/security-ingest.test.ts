@@ -510,7 +510,11 @@ describe('a large first scan in parts', () => {
     });
     expect(await app.scope('ss_1')).toMatchObject({ full: false, paths: paths.slice(0, 25) });
     const promoted = await app.r2.get(app.backlogKey);
-    expect(JSON.parse(await promoted!.text())).toEqual({ version: 1, paths: paths.slice(25) });
+    expect(JSON.parse(await promoted!.text())).toEqual({
+      version: 1,
+      scan_id: 'ss_1',
+      paths: paths.slice(25),
+    });
     const finding = async (id: string) =>
       (await findingsOf(app.project.id)).find((row) => row.id === id);
     // The finding's file waits in the backlog: not looked at, so not "not seen".
@@ -558,8 +562,12 @@ describe('a large first scan in parts', () => {
       files_scanned: 25,
       backlog_files: 11,
     });
-    // An older project copy (a promote was lost) does not hold the base backlog: start again.
-    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: [] }));
+    // A project copy another scan wrote (a promote was lost) is not the base backlog, even
+    // with as many files: start again.
+    await app.r2.put(
+      app.backlogKey,
+      JSON.stringify({ version: 1, scan_id: 'ss_1', paths: paths.slice(0, 11) }),
+    );
     await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_2')}backlog.json`);
     expect(await app.step('ss_3')).toMatchObject({
       tier: 'full',
@@ -567,9 +575,25 @@ describe('a large first scan in parts', () => {
       backlog_files: 36,
       coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
     });
-    await app.r2.delete(app.backlogKey);
+    // A copy from before scan ids counts when it holds as many files as the base recorded.
+    const kept = await (await app.r2.get(
+      `${securityRawOutputPrefix(app.project.id, 'ss_3')}backlog.json`,
+    ))!.text();
+    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: JSON.parse(kept).paths }));
     await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_3')}backlog.json`);
-    expect(await app.step('ss_4')).toMatchObject({
+    expect(await app.step('ss_4')).toMatchObject({ tier: 'built_diff', files_scanned: 25 });
+    // An older, shorter copy does not.
+    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: [] }));
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_4')}backlog.json`);
+    expect(await app.step('ss_5')).toMatchObject({
+      tier: 'full',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
+    });
+    await app.r2.delete(app.backlogKey);
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_5')}backlog.json`);
+    expect(await app.step('ss_6')).toMatchObject({
       tier: 'full',
       files_scanned: 25,
       backlog_files: 36,

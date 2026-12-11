@@ -374,6 +374,8 @@ describe('buildSecurityScanInput in parts', () => {
       expect(built.backlog).toEqual(backlog);
       expect(built.filesScanned).toBe(60);
       expect(built.notes).not.toContain('in-parts');
+      // Files kept in the backlog keep their hashes, for the next diff's built-only check.
+      expect([...built.sourceIndex.keys()].sort()).toEqual([...names].sort());
     }
 
     // With no backlog, a rescan reads the whole app and leaves none.

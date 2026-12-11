@@ -101,8 +101,21 @@ export function selectSecurityFocus(
   return { focus, backlog: left.slice(0, SECURITY_BACKLOG_MAX_PATHS), fromBacklog };
 }
 
-export function serializeSecurityBacklog(paths: ReadonlyArray<string>): string {
-  return JSON.stringify({ version: 1, paths });
+/** `scanId`: the scan that left it, so a copy promoted for another scan is not taken for it. */
+export function serializeSecurityBacklog(paths: ReadonlyArray<string>, scanId?: string): string {
+  return JSON.stringify(
+    scanId === undefined ? { version: 1, paths } : { version: 1, scan_id: scanId, paths },
+  );
+}
+
+/** The scan that left a backlog copy; `null` for a copy written before scan ids or unreadable. */
+export function securityBacklogScanId(text: string | null): string | null {
+  try {
+    const value = JSON.parse(text ?? 'null') as { scan_id?: unknown } | null;
+    return typeof value?.scan_id === 'string' ? value.scan_id : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A missing, unreadable or malformed backlog is empty; bad paths are left out. */
