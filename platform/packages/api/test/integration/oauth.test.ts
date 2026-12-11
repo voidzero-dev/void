@@ -1452,6 +1452,28 @@ describe('registered OAuth applications', () => {
     await expect(activeOAuthApproval(env.db, flow.id)).rejects.toThrow();
     expect((await request('/projects/' + project.id, { headers })).status).toBe(401);
   });
+  it('creates no project for a refused approval of a new slug', async () => {
+    const { token } = await connect();
+    const bob = await createTestUser(env.db, 'bob');
+    const stolen = await publishApproval(token.access_token, 'stolen-new-slug');
+    expect((await approve(stolen.id, stolen.cookie.replace(user.jwt, bob.jwt))).status).toBe(403);
+    const revoked = await publishApproval(token.access_token, 'revoked-new-slug');
+    await env.db.update(oauthGrants).set({ revoked_at: new Date().toISOString() });
+    expect((await approve(revoked.id, revoked.cookie)).status).toBe(401);
+    expect(await env.db.select().from(projects)).toEqual([]);
+  });
+  it('keeps the taken-slug error when the slug is another project’s email alias', async () => {
+    const { token } = await connect();
+    const other = await createTestProject(env.db, user.id, 'alias-owner');
+    await env.db
+      .update(projects)
+      .set({ email_alias: 'alias-slug' })
+      .where(eq(projects.id, other.id));
+    const flow = await publishApproval(token.access_token, 'alias-slug');
+    const response = await approve(flow.id, flow.cookie);
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('slug already taken');
+  });
   it('leaves no AI logging policy behind for a new project when approval fails', async () => {
     await setPlatformSetting(env.db, PLAN_AI_LOGGING_SETTING, { modes: { free: 'off' } });
     const { token } = await connect();
