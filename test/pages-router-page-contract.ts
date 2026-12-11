@@ -30,7 +30,7 @@ export type RouterPageFramework = {
   probe: string;
   /**
    * A page that renders the probe, given the import path of `_RouterProbe`. It is
-   * also written as `pages/_not-found.<extension>`.
+   * also written as `pages/_not-found.<extension>` and `pages/_error.<extension>`.
    */
   page: (probeImport: string) => string;
 };
@@ -41,6 +41,8 @@ export const PROBE_LINKS = {
   'to-tool': '/t/pdf',
   'to-docs': '/d/guide/intro',
   'to-missing': '/~missing',
+  'to-boom': '/~boom',
+  'to-nowhere': '/no/page/here',
 } as const;
 
 type RouterPage = { pattern: string; params: Record<string, string>; id: string };
@@ -65,6 +67,12 @@ const TOOL: RouterPage = {
 const MISSING: RouterPage = {
   pattern: '/people/[username]',
   params: { username: 'missing' },
+  id: 'people/[username]',
+};
+// The page matches, but its loader throws, so `_error` renders.
+const BOOM: RouterPage = {
+  pattern: '/people/[username]',
+  params: { username: 'boom' },
   id: 'people/[username]',
 };
 const DOCS: RouterPage = {
@@ -125,10 +133,12 @@ export function defineRouterPageContract(
     );
     const pagesDir = join(fixture.root, 'pages');
     writeFileSync(join(pagesDir, `_RouterProbe.${framework.extension}`), framework.probe);
-    writeFileSync(
-      join(pagesDir, `_not-found.${framework.extension}`),
-      framework.page('./_RouterProbe'),
-    );
+    for (const boundary of ['_not-found', '_error']) {
+      writeFileSync(
+        join(pagesDir, `${boundary}.${framework.extension}`),
+        framework.page('./_RouterProbe'),
+      );
+    }
     for (const page of PAGES) {
       const file = join(pagesDir, `${page}.${framework.extension}`);
       mkdirSync(join(file, '..'), { recursive: true });
@@ -142,9 +152,13 @@ export function defineRouterPageContract(
       join(pagesDir, 'people/[username].server.ts'),
       `import { defineHandler } from 'void';
 
-export const loader = defineHandler((c) =>
-  c.req.param('username') === 'missing' ? c.notFound() : {},
-);
+export const loader = defineHandler((c) => {
+  const username = c.req.param('username');
+  if (username === 'boom') {
+    throw new Error('boom');
+  }
+  return username === 'missing' ? c.notFound() : {};
+});
 `,
     );
     browser = await launchPagesBrowser();
@@ -163,6 +177,8 @@ export const loader = defineHandler((c) =>
         ['/t/pdf', TOOL, 200],
         // _not-found renders, and page still follows the URL's match.
         ['/~missing', MISSING, 404],
+        // _error renders for a loader that throws, and page still follows the URL.
+        ['/~boom', BOOM, 500],
         ['/no/page/here', null, 404],
       ] as const) {
         const response = await fetch(getBase() + path);
@@ -197,8 +213,11 @@ export const loader = defineHandler((c) =>
       const read = async (): Promise<ProbeState> =>
         JSON.parse((await page.locator('#router-page').textContent()) ?? 'null') as ProbeState;
 
-      let current = PROFILE;
-      async function navigate(start: (page: Page) => Promise<unknown>, destination: RouterPage) {
+      let current: RouterPage | null = PROFILE;
+      async function navigate(
+        start: (page: Page) => Promise<unknown>,
+        destination: RouterPage | null,
+      ) {
         holding = true;
         await start(page);
         await expect
@@ -227,6 +246,9 @@ export const loader = defineHandler((c) =>
         await navigate((page) => page.evaluate(() => history.go(-3)), PROFILE);
         expect(new URL(page.url()).pathname).toBe('/~jdoe');
         await navigate((page) => page.getByTestId('to-missing').click(), MISSING);
+        await navigate((page) => page.getByTestId('to-boom').click(), BOOM);
+        // No page matches, so there is no destination page while it loads either.
+        await navigate((page) => page.getByTestId('to-nowhere').click(), null);
 
         // Hydrating _not-found keeps the server's value.
         await page.goto(getBase() + '/~missing');
