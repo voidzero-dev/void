@@ -34,8 +34,6 @@ for its environments, credentials and smoke checks.
 - After changing `packages/api/src/schema.ts`, run `vp run --filter @voidcloud/api db:generate`,
   not a bare `drizzle-kit generate`. It keeps one schema snapshot in `drizzle/meta/snapshot.json`.
   [Schema and CI](./meta/development/schema-ci.md)
-- Follow the [workspace instructions](../AGENTS.md) and [testing guide](../TESTING.md).
-  This README is also the source for the `AGENTS.md` and `CLAUDE.md` symlinks.
 - Keep technical decisions in [the design archive](./meta/design-docs/README.md). Check current
   code and release status before treating a plan as shipped. Keep commercial strategy,
   pricing research, competitor analysis and private operational inventories out of the repo.
