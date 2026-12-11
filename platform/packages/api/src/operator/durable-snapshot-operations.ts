@@ -1,26 +1,27 @@
-import { and, asc, eq, gte } from 'drizzle-orm';
+import { and, asc, eq, gt, gte } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { materializeDurableObjectSnapshot } from '../provisioning/durable-objects.ts';
 import { deployments } from '../schema.ts';
 import { preview } from './common.ts';
 
-/** Deployments one call reads before it returns a cursor. */
-const DEPLOYMENTS_PER_CALL = 25;
 /**
- * Time one call spends starting copies: as long as it can while copies still
- * in flight and the response finish inside the CLI's 300-second operator
- * request timeout. A release with more modules continues on the next call.
+ * Time one call spends starting work. The CLI gives an operator POST 300
+ * seconds (`OPERATOR_MUTATION_TIMEOUT_MS` in `packages/void/src/cli/operator-client.ts`).
+ * Measured on a test platform copying 2,611-module releases: calls with this
+ * budget returned after 242 to 245 seconds, so the copies still in flight and
+ * the response took under 6 seconds past it. The rest of the 60 seconds is for
+ * slower R2 reads than that test saw.
  */
 export const MATERIALIZE_BUDGET_MS = 240_000;
 
 /**
  * Copy the modules of every stored Durable Object release back under its own
  * prefix, so a platform rolled back to a release without the module store can
- * still restore it (design doc 0097). Bounded per call: pass `nextCursor`
- * back until `complete`. The cursor names the first release the next call
- * reads, which may be one this call only partly copied. A dry run reports what
- * each release lacks.
+ * still restore it (design doc 0097). Each call stops starting work after
+ * `budgetMs`: pass `nextCursor` back until `complete`. The cursor names the
+ * first release the next call reads, which may be one this call only partly
+ * copied. A dry run reports what each release lacks.
  */
 export async function materializeDurableSnapshots(
   db: Db,
@@ -30,14 +31,26 @@ export async function materializeDurableSnapshots(
   budgetMs = MATERIALIZE_BUDGET_MS,
 ) {
   const deadline = Date.now() + budgetMs;
-  const page = await db
-    .select({ id: deployments.id, projectId: deployments.project_id })
-    .from(deployments)
-    .where(
-      and(eq(deployments.bundle_stored, true), cursor ? gte(deployments.id, cursor) : undefined),
-    )
-    .orderBy(asc(deployments.id))
-    .limit(DEPLOYMENTS_PER_CALL + 1);
+  // One release per query: each costs an R2 listing and snapshot read, far
+  // more than the indexed lookup, and the budget alone decides when to stop.
+  const nextRelease = async (from: string | undefined, inclusive: boolean) => {
+    const [row] = await db
+      .select({ id: deployments.id, projectId: deployments.project_id })
+      .from(deployments)
+      .where(
+        and(
+          eq(deployments.bundle_stored, true),
+          from === undefined
+            ? undefined
+            : inclusive
+              ? gte(deployments.id, from)
+              : gt(deployments.id, from),
+        ),
+      )
+      .orderBy(asc(deployments.id))
+      .limit(1);
+    return row;
+  };
   const releases: Array<{
     deployment: string;
     project: string;
@@ -48,8 +61,12 @@ export async function materializeDurableSnapshots(
   }> = [];
   // The first release this call did not finish, if any.
   let resumeAt: string | undefined;
-  for (const deployment of page.slice(0, DEPLOYMENTS_PER_CALL)) {
-    if (!dryRun && releases.length > 0 && Date.now() >= deadline) {
+  for (
+    let deployment = await nextRelease(cursor, true);
+    deployment;
+    deployment = await nextRelease(deployment.id, false)
+  ) {
+    if (releases.length > 0 && Date.now() >= deadline) {
       resumeAt = deployment.id;
       break;
     }
@@ -73,7 +90,6 @@ export async function materializeDurableSnapshots(
       });
     }
   }
-  resumeAt ??= page[DEPLOYMENTS_PER_CALL]?.id;
   const complete = resumeAt === undefined;
   const result = {
     releases,
