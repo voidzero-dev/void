@@ -343,6 +343,9 @@ export function platformAccessOverlapsOrigins(
         origins.some((origin) => destination === new URL(origin).hostname)),
   );
 }
+const UNCERTAIN_APPLICATION_CREATE =
+  'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.';
+
 /** A definitive 4xx means the create did not happen, so a retry may not find a hidden duplicate. */
 export function platformAccessCreateRejected(error: unknown): boolean {
   return (
@@ -575,9 +578,7 @@ export async function provisionPlatformAccess(
     if (checkpoint?.pending) {
       const matching = inventory.filter((app) => app.name === checkpoint.name);
       if (matching.length !== 1) {
-        throw new Error(
-          'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.',
-        );
+        throw new Error(UNCERTAIN_APPLICATION_CREATE);
       }
       checkpoint.id = text(matching[0].id, 'application ID');
       save(state);
@@ -744,6 +745,17 @@ export async function provisionPlatformAccess(
         },
       ],
     };
+    // Recovery cannot tell whether an earlier uncertain create exists, so stop
+    // before removing anything rather than after.
+    const earlier = state.resources.protection;
+    if (
+      replacedPublicAccess.length &&
+      earlier?.pending &&
+      !earlier.id &&
+      inventory.filter((entry) => entry.name === earlier.name).length !== 1
+    ) {
+      throw new Error(UNCERTAIN_APPLICATION_CREATE);
+    }
     let app: ObjectValue;
     try {
       for (const { key, id } of replacedPublicAccess) {
@@ -809,7 +821,16 @@ async function recoverPublicAccess(
   if (checkpoint?.id) {
     return;
   }
-  const live = await client.list('apps');
+  let live: Array<ObjectValue>;
+  try {
+    live = await client.list('apps');
+  } catch (error) {
+    throw new AggregateError(
+      [cause, error],
+      `platform: Enabling protection failed after Void removed some of its public Access applications, and Void could not read Access to restore them. Default-Deny may now block ${applications.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname that has none.`,
+      { cause: error },
+    );
+  }
   if (checkpoint?.pending) {
     // A 409 is the hostname conflict: the create did not happen, unless an
     // earlier attempt's application already holds this installation's name.

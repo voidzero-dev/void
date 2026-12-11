@@ -6,6 +6,7 @@ import {
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { platformAccessNonce } from '../../src/cli/platform-access-provision.ts';
 import {
   runPlatformProtectionConfig,
   verifyProtectionWorkerOrigins,
@@ -590,6 +591,33 @@ describe('platform protection configuration', () => {
         '{}',
     ) as { resources: Record<string, { pending: boolean }> };
     expect(access.resources.protection?.pending).toBe(false);
+  });
+
+  it('keeps the public Access applications when an earlier protection create has an uncertain outcome', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    const env = platformAccessFixture();
+    seedPublicAccess(env);
+    state.recovery.accessProvisioningJson = JSON.stringify({
+      version: 1,
+      accountId: 'account',
+      installationId: manifest.id,
+      nonce: platformAccessNonce(manifest.ownershipNonce),
+      resources: {
+        protection: {
+          name: `void-${manifest.id}-protection-unconfirmed`,
+          fingerprint: 'earlier',
+          pending: true,
+        },
+      },
+    });
+    const before = new Map(env.apps);
+
+    await expect(enableProtection()).rejects.toThrow('uncertain outcome');
+
+    expect(env.apps).toEqual(before);
+    expect(env.calls.some((call) => call.method === 'DELETE')).toBe(false);
   });
 
   it('parses independent protection and owner recovery actions with no secret-bearing flags', () => {
