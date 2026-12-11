@@ -8,6 +8,8 @@ export type RestoredScroll = ScrollPosition | 'reset' | null;
 type HistoryState = { __voidScrollKey?: unknown; scrollX?: unknown; scrollY?: unknown } | null;
 type ScrollRestoration = {
   readonly ready: boolean;
+  /** The scroll key of the history entry the page on screen occupies, once one is written. */
+  readonly currentKey: string | null;
   start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
@@ -104,6 +106,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return ready;
     },
 
+    get currentKey() {
+      return renderedKey;
+    },
+
     start(): RestoredScroll {
       renderedKey = readKey(history.state);
       const returning = renderedKey !== null;
@@ -156,6 +162,8 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');
       }
+      // The browser has moved to this entry, so its key is the page on screen's now.
+      renderedKey = key;
       if (newFragment) {
         return null;
       }

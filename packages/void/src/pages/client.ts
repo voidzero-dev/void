@@ -623,6 +623,9 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     } finally {
       // A same-page hash visit can settle before this one, so no visit may be active.
       const ownsNavigation = activeNavigationId === resource.id;
+      // A hash or shallow visit writes its URL without page data, so the route state follows
+      // what it wrote instead of reading it back from the browser.
+      const routeUrl = resource.clientOnlyUrl ?? currentUrl();
       if (ownsNavigation || activeNavigationId === null) {
         let restored = false;
         if (failedRender && renderedPage !== committedPage) {
@@ -644,14 +647,14 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
         if (ownsNavigation && activeNavigationId === resource.id) {
           activeNavigationId = null;
           setRouteState(
-            currentUrl(),
+            routeUrl,
             restored ? (committedPage.pageData.params ?? {}) : undefined,
             restored ? committedPage.pageData.query : undefined,
           );
           setNavigation(idleNavigationState());
         } else if (restored && activeNavigationId === null) {
           setRouteState(
-            currentUrl(),
+            routeUrl,
             committedPage.pageData.params ?? {},
             committedPage.pageData.query,
           );
