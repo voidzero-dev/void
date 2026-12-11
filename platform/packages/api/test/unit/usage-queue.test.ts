@@ -516,6 +516,14 @@ describe('processUsageEventBatch — per-user settlement', () => {
   });
 
   it('retries only the messages of a user whose UsageCounter failed', async () => {
+    getProjectsByIdsMock.mockImplementation(async (_db, ids: ReadonlyArray<string>) =>
+      ids.flatMap((id) =>
+        id === 'unknown-project' ? [] : [{ id, user_id: `owner-${id}`, slug: id }],
+      ),
+    );
+    getUserMock.mockImplementation(async (_db, id) =>
+      id === 'owner-unknown-user' ? null : { id, plan: 'solo' },
+    );
     const recordedUsers: Array<string> = [];
     const stubFetch = vi.fn(async (req: Request) => {
       const { userId } = await req.json<{ userId: string }>();
@@ -529,16 +537,24 @@ describe('processUsageEventBatch — per-user settlement', () => {
       slug: projectId,
       requests: 1,
       responseBytes: 0,
-      status: 503,
+      status: projectId.startsWith('unknown') ? 200 : 503,
     });
-    const batch = await makeSignedBatch([event('pa'), event('pb'), event('pa'), event('pb')]);
+    const projects = ['pa', 'pb', 'pa', 'pb', 'unknown-project', 'unknown-user'];
+    const envelopes = await Promise.all(
+      projects.map((id, index) =>
+        signUsageEvent(SIGNING_KEY, 'dispatch', `event-${index}`, event(id)),
+      ),
+    );
+    const forged = { ...envelopes[0], eventId: 'forged', signature: 'not-a-valid-signature' };
+    // Messages 4-6 produce no record: unknown project, unknown user, forged.
+    const batch = makeBatch([...envelopes, forged]);
 
     await processUsageEventBatch(batch as never, makeEnv(stubFetch, errorStubFetch) as never);
 
     expect(recordedUsers.filter((user) => user === 'owner-pa')).toHaveLength(1);
     expect(batch.calls.retryAll).toBe(0);
     expect(batch.calls.ackAll).toBe(0);
-    for (const index of [0, 2]) {
+    for (const index of [0, 2, 4, 5, 6]) {
       expect(batch.messages[index].ack).toHaveBeenCalledOnce();
       expect(batch.messages[index].retry).not.toHaveBeenCalled();
     }
