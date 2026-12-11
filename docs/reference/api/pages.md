@@ -84,11 +84,11 @@ Combine strategies with an array such as `['visible', 'hover']`. The first one t
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
-Prefetching loads the page's code and runs its loader. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does.
+Prefetching loads the page's code and runs its loader. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, even if the last call hasn't settled, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does.
 
 The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
 
-For links that `Link` doesn't render, such as anchors in Markdown content, call `router.prefetch(href)` from your own event handlers. The same cache and `cacheFor` apply:
+For links that `Link` doesn't render, such as anchors in Markdown content, call `router.prefetch(href)` from your own event handlers. The same cache and `cacheFor` apply, and URLs on another origin are ignored:
 
 ```ts
 import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
@@ -118,7 +118,7 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 
 ### Checking a prefetch {#is-prefetched}
 
-`router.isPrefetched(href)` returns `true` while the page `prefetch` for that destination is running, and until its `cacheFor` passes. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
+`router.isPrefetched(href)` returns `true` from the moment Void calls the page `prefetch` for that destination until its `cacheFor` passes, even if the call is still running. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
 
 A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
 
