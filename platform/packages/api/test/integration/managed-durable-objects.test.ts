@@ -1728,6 +1728,49 @@ describe('managed native Durable Objects', () => {
     expect(await r2.head(young)).toBeNull();
   });
 
+  it('resumes after a young bundle without a deployment row, not at it', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const prefix = `worker-bundles/${project.id}/`;
+    const young = `${prefix}orphan-0/`;
+    const old = Array.from({ length: 40 }, (_, index) => `${prefix}orphan-${index + 1}/`);
+    const memory = r2 as unknown as { setUploadedAt(key: string, uploaded: Date): void };
+    for (const bundle of [young, ...old]) {
+      for (const name of ['a', 'b', 'c']) {
+        await r2.put(`${bundle}${name}`, '{}');
+        if (bundle !== young) {
+          memory.setUploadedAt(
+            `${bundle}${name}`,
+            new Date(Date.now() - WORKER_MODULE_PROTECTION_MS - 1000),
+          );
+        }
+      }
+    }
+    // One deployment prefix, and one object, per page: the deletes run out of budget.
+    const list = r2.list.bind(r2);
+    const youngLists = { count: 0 };
+    vi.spyOn(r2, 'list').mockImplementation((options) => {
+      if (options?.prefix === young) {
+        youngLists.count++;
+      }
+      return list(options?.prefix?.startsWith(prefix) ? { ...options, limit: 1 } : options);
+    });
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(await r2.head(`${young}a`)).not.toBeNull();
+    const resume = (await env.ROUTING.get('worker-bundle-sweep:v1')) ?? '';
+    expect(resume.startsWith(`${project.id}\n`)).toBe(true);
+    // The young prefix stays, so the run resumes past it.
+    expect(resume.slice(project.id.length + 1)).not.toBe('');
+    youngLists.count = 0;
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(youngLists.count).toBe(0);
+    await sweepBundles();
+    for (const bundle of old) {
+      expect(await r2.head(`${bundle}a`)).toBeNull();
+    }
+    expect(await r2.head(`${young}a`)).not.toBeNull();
+  });
+
   it('stays within its subrequest budget and resumes on the next run', async () => {
     await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;

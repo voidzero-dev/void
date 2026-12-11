@@ -76,13 +76,20 @@ class Budget {
 /**
  * A prefix to delete; `deploymentId` names a deployment row to update first.
  * `keepNewerThan` keeps a page that holds an object uploaded at or after that time.
+ * `page` is the cursor of the deployment listing that named it, undefined for the first.
  */
-type Target = Readonly<{ prefix: string; deploymentId?: string; keepNewerThan?: number }>;
+type Target = Readonly<{
+  prefix: string;
+  deploymentId?: string;
+  keepNewerThan?: number;
+  page?: string;
+}>;
 type Plan = {
   targets: Array<Target>;
   complete: boolean;
   nextCursor?: string;
-  pageStart?: string;
+  /** The first target, in listing order, whose delete did not finish. */
+  unfinished?: number;
 };
 
 /**
@@ -161,8 +168,10 @@ export async function sweepEndedDeploymentBundles(
             : // A project row that is gone left a write that landed after teardown.
               { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
     });
-    const work = plans.flatMap((plan, index) => plan.targets.map((target) => ({ target, index })));
-    await uploadPool(work, R2_CONCURRENCY, async ({ target, index }) => {
+    const work = plans.flatMap((plan, index) =>
+      plan.targets.map((target, order) => ({ target, index, order })),
+    );
+    await uploadPool(work, R2_CONCURRENCY, async ({ target, index, order }) => {
       if (target.deploymentId) {
         // Clear the flag first: a delete whose response is lost leaves the
         // prefix for the next pass to find, but nothing would find a flag
@@ -175,9 +184,13 @@ export async function sweepEndedDeploymentBundles(
       }
       const result = await deletePrefix(r2, target, budget);
       removed += result.removed;
-      if (!result.complete) {
-        plans[index].complete = false;
-        plans[index].nextCursor = plans[index].pageStart;
+      // Resume at the page of the first target left undeleted. A target that
+      // finished, including a young prefix that was kept, is not listed again.
+      const plan = plans[index];
+      if (!result.complete && (plan.unfinished === undefined || order < plan.unfinished)) {
+        plan.complete = false;
+        plan.unfinished = order;
+        plan.nextCursor = target.page;
       }
     });
     for (const [index, plan] of plans.entries()) {
@@ -223,15 +236,12 @@ async function planProject(
 ): Promise<Plan> {
   const prefix = `${ROOT}${projectId}/`;
   const targets: Array<Target> = [];
-  // If deletion runs out of budget, restart at the first page that contained a target.
-  let pageStart = cursor;
   do {
     if (!budget.take(1, 2 * Math.max(R2_CONCURRENCY, targets.length))) {
-      return { targets, complete: false, nextCursor: cursor, pageStart };
+      return { targets, complete: false, nextCursor: cursor };
     }
-    if (!targets.length) {
-      pageStart = cursor;
-    }
+    // A delete of a target listed here that runs out of budget resumes here.
+    const page = cursor;
     const listed = await r2.list({
       prefix,
       delimiter: '/',
@@ -252,14 +262,14 @@ async function planProject(
       // Admission writes `modules.json` before its deployment row commits, so
       // a prefix without a row may belong to a deployment not visible yet.
       if (!row) {
-        targets.push({ prefix: `${prefix}${deploymentId}/`, keepNewerThan });
+        targets.push({ prefix: `${prefix}${deploymentId}/`, keepNewerThan, page });
       } else if (deploymentId !== activeId && row.ended) {
-        targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId });
+        targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId, page });
       }
     }
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor !== undefined);
-  return { targets, complete: true, pageStart };
+  return { targets, complete: true };
 }
 
 /**
