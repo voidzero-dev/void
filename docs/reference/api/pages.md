@@ -215,6 +215,8 @@ Import the [shared runtime API](#shared-runtime-api) from `@void/react`. React s
 
 React `useForm()` accepts `onSuccess?: () => void | Promise<void>` and `onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>`. `pending` stays true until callbacks finish. See [submission callbacks](../../guide/pages-routing/actions-and-forms.md#react-submission-callbacks).
 
+React `useHead({ title?, titleTemplate?, meta?, link? })` adds to the current page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).
+
 React Pages requires React 19. Read a deferred prop with `use()` inside `<Suspense>` and handle rejections with an error boundary. Import `Deferred<T>` from your adapter when annotating props. In React it is a `Promise<T>`. Vue, Svelte, and Solid expose `{ loading, value, error }`.
 
 ### React navigation completion {#react-navigation-completion}

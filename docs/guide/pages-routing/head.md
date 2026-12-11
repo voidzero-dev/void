@@ -199,3 +199,33 @@ This produces `<title>Getting Started</title>` and `<meta name="description" con
 Titles, meta tags, and links update automatically on client-side navigation.
 
 `script`, `htmlAttrs`, and `bodyAttrs` are SSR-only.
+
+### Setting the head from a component {#use-head}
+
+Some head content is only known once the page renders in the browser, such as a name read from a client-side cache. In React pages, call `useHead()` to set the title, meta tags, or links while the component is mounted:
+
+```tsx
+// pages/users/[id].tsx
+import { useHead } from '@void/react';
+
+export default function Profile() {
+  const user = useCachedUser(); // { handle, name, avatarUrl } once loaded
+
+  useHead({
+    title: user ? `~${user.handle} · ${user.name}` : undefined,
+    link: user ? [{ rel: 'icon', href: user.avatarUrl }] : [],
+  });
+
+  return <h1>{user?.name}</h1>;
+}
+```
+
+When the component unmounts, or the next page loads, the head from `head()` comes back. `useHead()` changes the page's head as follows:
+
+- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written.
+- `meta` entries replace the ones with the same `name` or `property`.
+- `link` entries replace every link with the same `rel`. The icon above replaces both a `.ico` and an `.svg` icon from your config.
+
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page.
+
+`useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages, or yet in the Vue, Svelte, and Solid adapters.
