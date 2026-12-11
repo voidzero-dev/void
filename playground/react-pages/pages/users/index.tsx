@@ -1,6 +1,5 @@
 import { Link, Form, useForm } from '@void/react';
 import { useFormStatus } from 'react-dom';
-import type { RouteUrl } from 'void/routes';
 import type { Props } from './index.server.ts';
 
 function SubmitButton() {
@@ -33,8 +32,7 @@ export default function UsersPage({ users }: Props) {
         ))}
       </ul>
       <p>
-        {/* A routing.rewrites source, which typed routes don't list. */}
-        <Link href={'/~1' as RouteUrl} prefetch="hover">
+        <Link href="/~1" prefetch="hover">
           Alice&apos;s profile
         </Link>
       </p>
