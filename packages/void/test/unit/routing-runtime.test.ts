@@ -1439,6 +1439,47 @@ describe('typed Pages and SSR execution', () => {
       expect(page).not.toHaveProperty('query');
     },
   );
+  it('answers request-kind checks in the page loader only, not around it', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    const probes: Array<{ at: string; nav: boolean; pre: boolean }> = [];
+    const probe = (c: Context, at: string) => {
+      probes.push({ at, nav: c.isClientNavigation(), pre: c.isPrefetch() });
+    };
+    app.use(async (c, next) => {
+      probe(c, 'before');
+      await next();
+      probe(c, 'after');
+    });
+    app.get(
+      '/page',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({
+          loader: defineHandler((c) => {
+            probe(c, 'loader');
+            return {};
+          }),
+        }),
+      }),
+    );
+    const response = await app.fetch(
+      new Request('https://app.test/page', {
+        headers: {
+          'x-voidpages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          Purpose: 'prefetch',
+        },
+      }),
+    );
+    expect(probes).toEqual([
+      { at: 'before', nav: false, pre: false },
+      { at: 'loader', nav: true, pre: true },
+      { at: 'after', nav: false, pre: false },
+    ]);
+    expect(response.headers.get('Vary')).toMatch(/purpose/i);
+  });
   it('executes the real page loader and protocol', async () => {
     const app = new Hono();
     app.get(
