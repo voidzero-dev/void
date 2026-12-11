@@ -405,8 +405,7 @@ async function reconcilePlatformAccessHealthChecks(
     policyLabel: string;
     /** An unrecorded application elsewhere already decides this traffic. */
     covered: (app: Record<string, unknown>) => boolean;
-    /** Verify an unrecorded application instead of skipping it. */
-    verifyExisting: boolean;
+    kind: 'health' | 'platform';
     missing?: () => Error | undefined;
   }) => {
     const { key, destination, label } = target;
@@ -423,15 +422,17 @@ async function reconcilePlatformAccessHealthChecks(
     // A manually configured application already decides this hostname; leave it alone.
     if (
       !recorded &&
-      !target.verifyExisting &&
+      target.kind === 'platform' &&
       inventory.some((app) => app.name !== name && target.covered(app))
     ) {
       return;
     }
-    const hostname = destination.slice(0, -'/health'.length);
     // Project Zero Trust or the operator may admit health probes with a public
     // path override instead; Void's own bypass is then no longer needed.
-    if (await hasPublicHealthOverride(access, inventory, hostname)) {
+    if (
+      target.kind === 'health' &&
+      (await hasPublicHealthOverride(access, inventory, destination.slice(0, -'/health'.length)))
+    ) {
       if (recorded?.id && writeCheckpoint) {
         const app = (await access
           .get(`apps/${encodeURIComponent(recorded.id)}`)
@@ -450,7 +451,7 @@ async function reconcilePlatformAccessHealthChecks(
         delete state.resources[key];
         save();
       }
-      continue;
+      return;
     }
     const matching = inventory.filter((app) =>
       platformAccessPublicDestinations(app).includes(destination),
@@ -461,7 +462,7 @@ async function reconcilePlatformAccessHealthChecks(
       );
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
-    if (!recorded && target.verifyExisting && matching.length === 1) {
+    if (!recorded && target.kind === 'health' && matching.length === 1) {
       await verifyBypassApplication(access, matching[0], destination, label, target.policyLabel);
       return;
     }
@@ -482,8 +483,8 @@ async function reconcilePlatformAccessHealthChecks(
       }
       // Project Zero Trust opens `/health` with a public path override on its
       // shared application, so a managed setup needs no separate exception.
-      if (appAccess?.managed) {
-        continue;
+      if (target.kind === 'health' && appAccess?.managed) {
+        return;
       }
       if (inventory.some((app) => app.name === name)) {
         throw new Error(
@@ -555,7 +556,7 @@ async function reconcilePlatformAccessHealthChecks(
         label: 'health exception',
         policyLabel: 'reserved health-check exception',
         covered: () => false,
-        verifyExisting: true,
+        kind: 'health',
         missing: () =>
           spec.mode !== 'create'
             ? new Error(
@@ -572,7 +573,7 @@ async function reconcilePlatformAccessHealthChecks(
         label: `public access application for the platform ${target.label}`,
         policyLabel: 'single Bypass policy for Everyone that Void created',
         covered: (app) => coversHostname(app, target.hostname),
-        verifyExisting: false,
+        kind: 'platform',
       }),
     ),
   ]);

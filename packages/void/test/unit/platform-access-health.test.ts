@@ -431,12 +431,10 @@ describe('platform hostnames under account Default-Deny', () => {
     const { env, input, plan } = publicInstall({ email: true });
     const notices: Array<string> = [];
     await ensurePlatformAccessHealthChecks({ ...input, notify: (m) => notices.push(m) });
-    const { apiWorker, proxyWorker, emailGatewayWorker, dispatchWorker } =
-      plan.deployment.resources;
+    const { apiWorker, proxyWorker, emailGatewayWorker } = plan.deployment.resources;
     expect(domains(env)).toEqual(
       [
         `${apiWorker}.account.workers.dev`,
-        `${dispatchWorker}.account.workers.dev/health`,
         `${emailGatewayWorker}.account.workers.dev`,
         `${proxyWorker}.account.workers.dev`,
       ].sort((a, b) => a.localeCompare(b)),
@@ -463,7 +461,7 @@ describe('platform hostnames under account Default-Deny', () => {
       expect(recorded[target.key]).toMatchObject({ pending: false });
     }
     await ensurePlatformAccessHealthChecks(input);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(4);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(3);
   });
 
   it('creates the platform applications concurrently and records each one', async () => {
@@ -486,22 +484,20 @@ describe('platform hostnames under account Default-Deny', () => {
       },
     );
     await ensurePlatformAccessHealthChecks(input);
-    expect(peak).toBe(4);
+    expect(peak).toBe(3);
     const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources as Record<
       string,
       { pending?: boolean }
     >;
-    expect(Object.values(recorded)).toHaveLength(4);
+    expect(Object.values(recorded)).toHaveLength(3);
     expect(Object.values(recorded).every((entry) => !entry.pending)).toBe(true);
   });
 
   it('keeps account-wide production Worker Access in charge of platform hostnames', async () => {
-    const { env, input, plan } = publicInstall();
+    const { env, input } = publicInstall();
     env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
     await ensurePlatformAccessHealthChecks(input);
-    expect([...env.apps.values()].flatMap((app) => (app.id === 'all' ? [] : [app.domain]))).toEqual(
-      [plan.deployment.resources.dispatchWorker + '.account.workers.dev/health'],
-    );
+    expect([...env.apps.keys()]).toEqual(['all']);
   });
 
   it('respects the current Worker policy when a recorded hostname application was removed', async () => {
@@ -569,21 +565,14 @@ describe('platform hostnames under account Default-Deny', () => {
       plan: { ...plan, apiUrl: 'https://platform.example.com' },
     });
     expect(env.apps.get(manual.id)).toEqual(manual);
-    expect(domains(env)).toEqual(
-      [
-        manual.domain,
-        `${plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
-      ].sort((a, b) => a.localeCompare(b)),
-    );
+    expect(domains(env)).toEqual([manual.domain]);
   });
 
   it('creates no platform applications without Default-Deny or with platform Access protection', async () => {
     const off = publicInstall();
     delete off.env.organization.deny_unmatched_requests;
     await ensurePlatformAccessHealthChecks(off.input);
-    expect(domains(off.env)).toEqual([
-      `${off.plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
-    ]);
+    expect(domains(off.env)).toEqual([]);
 
     const { env, input } = fixture(true);
     env.organization.deny_unmatched_requests = true;
