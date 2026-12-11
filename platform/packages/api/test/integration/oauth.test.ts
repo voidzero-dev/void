@@ -1468,13 +1468,13 @@ describe('registered OAuth applications', () => {
       await env.db.execute(sql`DROP TRIGGER IF EXISTS fail_oauth_approval ON oauth_requests`);
       await env.db.execute(sql`DROP FUNCTION IF EXISTS fail_oauth_approval()`);
     });
+    const prefix = aiLoggingKey('');
+    const policies = async () =>
+      (await env.ROUTING.list({ prefix })).keys.map((key) => key.name.slice(prefix.length));
+    const before = new Set(await policies());
     expect((await approve(flow.id, flow.cookie)).status).not.toBe(302);
     const ids = new Set((await env.db.select().from(projects)).map((project) => project.id));
-    const prefix = aiLoggingKey('');
-    const { keys } = await env.ROUTING.list({ prefix });
-    expect(keys.map((key) => key.name.slice(prefix.length)).filter((id) => !ids.has(id))).toEqual(
-      [],
-    );
+    expect((await policies()).filter((id) => !before.has(id) && !ids.has(id))).toEqual([]);
   });
   it('registers the owner address for a project created by an approval', async () => {
     await env.db.update(users).set({ email: 'alice@example.com' }).where(eq(users.id, user.id));
