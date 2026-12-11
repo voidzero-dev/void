@@ -44,39 +44,6 @@ function hasNonIslandPages(dir: string): boolean {
   return false;
 }
 
-const PARTIAL_ACCEPT = 'import.meta.hot.acceptExports(["default"],';
-
-/**
- * vite-plugin-svelte makes each component accept HMR updates for its default export
- * only. A page module may also export `prefetch`, which Vite would otherwise treat as
- * unaccepted and answer every edit with a full page reload.
- */
-export function pagePrefetchHmrPlugin(pagesDir: string): Plugin {
-  const prefix = `${pagesDir.replace(/\/+$/, '')}/`;
-  return {
-    name: 'void-svelte:page-prefetch-hmr',
-    apply: 'serve',
-    enforce: 'post',
-    transform(code, id) {
-      if (
-        this.environment.config.consumer !== 'client' ||
-        !id.startsWith(prefix) ||
-        !id.endsWith('.svelte') ||
-        !code.includes(PARTIAL_ACCEPT)
-      ) {
-        return undefined;
-      }
-      return {
-        code: code.replaceAll(
-          PARTIAL_ACCEPT,
-          'import.meta.hot.acceptExports(["default", "prefetch"],',
-        ),
-        map: null,
-      };
-    },
-  };
-}
-
 export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
   return createPagesPlugin(pagesDir, {
     name: 'void-svelte:pages',
