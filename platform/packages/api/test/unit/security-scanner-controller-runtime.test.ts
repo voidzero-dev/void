@@ -97,7 +97,8 @@ describe('ScannerController scan attempt', () => {
     const runner = fake.execs.find((call) => call.argv[1] === RUNNER_PATH);
     expect(runner?.options).toMatchObject({ user: 'scanner', cwd: '/scan' });
     expect(await runner!.stdin()).toBe('TAR-BYTES');
-    expect(control.input).toHaveBeenCalledWith('ss_abc', 2);
+    // The API stops building the input when this controller stops waiting for it.
+    expect(control.input).toHaveBeenCalledWith('ss_abc', 2, 120_000);
   });
 
   it('starts no container for a stale attempt, starts once, and only for Engine B', async () => {

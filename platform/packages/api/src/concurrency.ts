@@ -1,15 +1,28 @@
 export const R2_CONCURRENCY = 6;
 
+/**
+ * Runs `fn` over `items`, `concurrency` at a time. After the first failure, or once
+ * `signal` aborts, no new item starts; the calls already started finish.
+ */
 export async function uploadPool<T, Result>(
   items: ReadonlyArray<T>,
   concurrency: number,
-  fn: (item: T) => Promise<Result>,
+  fn: (item: T, index: number) => Promise<Result>,
+  signal?: AbortSignal,
 ): Promise<void> {
+  signal?.throwIfAborted();
   let nextIndex = 0;
+  let failed = false;
   async function worker() {
-    while (nextIndex < items.length) {
-      const item = items[nextIndex++];
-      await fn(item);
+    while (!failed && nextIndex < items.length) {
+      signal?.throwIfAborted();
+      const index = nextIndex++;
+      try {
+        await fn(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
