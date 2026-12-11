@@ -156,6 +156,7 @@ import { ensureUsageSigningKey, USAGE_PROTOCOL_VERSION } from './usage-auth.ts';
 import { UsageCounter } from './usage-counter.ts';
 import { runUsageRolloverSlice } from './usage-rollover.ts';
 import { replayFailedWebhookDeliveries } from './webhook-replay.ts';
+import { sweepEndedDeploymentBundles } from './worker-bundle-sweep.ts';
 import { sweepOrphanWorkerModuleStores } from './worker-modules.ts';
 import { resumePlatformZeroTrustOperation } from './zero-trust/installation.ts';
 import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
@@ -841,6 +842,12 @@ async function runScheduledMaintenance(
   }
 
   // Hourly tier (every :00): full maintenance.
+
+  // Failed and canceled deployments are never retained, so retention never
+  // evicts their bundles.
+  await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
+    console.error('[scheduled] ended deployment bundle sweep failed', error),
+  );
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {

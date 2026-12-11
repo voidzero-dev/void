@@ -63,6 +63,9 @@ export async function putDurableSnapshotObject(
   );
 }
 
+/** Writes one snapshot object tries before it gives up. */
+export const SNAPSHOT_PUT_ATTEMPTS = 3;
+
 /** Stream one Worker module into an immutable release copy. */
 export async function putDurableSnapshotModule(
   bucket: Pick<R2Bucket, 'put' | 'get'>,
@@ -96,7 +99,7 @@ async function putVerifiedSnapshotObject(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   let failure: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < SNAPSHOT_PUT_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
     const { value, failure: sourceFailure, release } = body();
     try {
@@ -134,7 +137,7 @@ async function putVerifiedSnapshotObject(
       }
       throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
     }
-    if (attempt < 2) {
+    if (attempt < SNAPSHOT_PUT_ATTEMPTS - 1) {
       await delay(200 * 2 ** attempt, undefined, { signal });
     }
   }

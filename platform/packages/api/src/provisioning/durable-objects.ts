@@ -8,7 +8,8 @@ import {
   resolveAssetContentTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
-import { uploadPool } from '../concurrency.ts';
+import type { R2CallBudget } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -42,6 +43,7 @@ import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
   untilAborted,
+  SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 
 type Env = ApiEnv['Bindings'];
@@ -440,11 +442,21 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
 }
 
 /**
- * Release snapshot module copies in flight at once. Each holds two of the six
- * connections a Worker invocation may have open, an R2 read streaming into an
- * R2 write, so more would only queue.
+ * Release snapshot module copies in flight at once. An invocation may have six
+ * connections waiting for response headers, and one stops counting once its
+ * headers arrive (https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
+ * A copy's read gets its headers before the write starts, so a streaming copy
+ * holds about one of the six. On a test platform copying 2,611-module
+ * releases, six copies at once moved about 20.7 modules a second against
+ * about 13 for three.
  */
-export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = 3;
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = R2_CONCURRENCY;
+
+/**
+ * R2 calls one module copy can make: each of its attempts reads the source,
+ * writes the copy and, unless the write is acknowledged, reads it back.
+ */
+const DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS = SNAPSHOT_PUT_ATTEMPTS * 3;
 
 /** Store the exact code and encrypted bindings before any namespace code can change. */
 export async function storeDurableObjectSnapshot(
@@ -657,38 +669,70 @@ async function loadSnapshot(
   return { snapshot, modules };
 }
 
+/** One module of a version 2 release missing from its own prefix. */
+export type DurableSnapshotCopy = Readonly<{
+  target: string;
+  module: WorkerModule;
+  sha256: string;
+}>;
+
 /**
- * Copy a version 2 release's modules back under its own prefix, where
- * releases before the module store look for them (design doc 0097). Version 1
+ * List what a version 2 release lacks under its own prefix, where releases
+ * before the module store look for its modules (design doc 0097). Version 1
  * readers ignore the store `key` and `size`, so the snapshot itself stays as
- * it is. Returns how many modules the release names and how many it lacked
- * under its prefix; a dry run copies nothing.
+ * it is. Costs the snapshot read and the prefix listing, one after the other.
  */
-export async function materializeDurableObjectSnapshot(
+export async function planDurableSnapshotMaterialize(
   env: Pick<
     Env,
     'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
   >,
   projectId: string,
   deploymentId: string,
-  dryRun = false,
-): Promise<{ modules: number; missing: number }> {
+): Promise<{ modules: number; pending: Array<DurableSnapshotCopy> }> {
   const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
   const prefix = snapshotModulePrefix(projectId, deploymentId);
   const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
-  let missing = 0;
-  for (const [index, file] of snapshot.files.entries()) {
+  const pending = snapshot.files.flatMap((file, index) => {
     const target = `${prefix}${file.name}`;
     const module = modules[index];
-    if (file.key === undefined || legacy.get(target)?.size === module.size) {
-      continue;
+    return file.key === undefined || legacy.get(target)?.size === module.size
+      ? []
+      : [{ target, module, sha256: file.sha256 }];
+  });
+  return { modules: snapshot.files.length, pending };
+}
+
+/**
+ * Copy modules a plan found missing, `DURABLE_SNAPSHOT_COPY_CONCURRENCY` at a
+ * time. None starts after `deadline` (except the first, so every call makes
+ * progress) or once `budget` cannot hold its most R2 calls. Returns which
+ * copies finished.
+ */
+export async function copyDurableSnapshotModules(
+  r2: Pick<R2Bucket, 'put' | 'get'>,
+  copies: ReadonlyArray<DurableSnapshotCopy>,
+  options: { deadline?: number; budget?: R2CallBudget } = {},
+): Promise<Set<DurableSnapshotCopy>> {
+  const { deadline, budget } = options;
+  const copied = new Set<DurableSnapshotCopy>();
+  let started = 0;
+  await uploadPool(copies, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
+    if (started > 0 && deadline !== undefined && Date.now() >= deadline) {
+      return;
     }
-    missing++;
-    if (!dryRun) {
-      await putDurableSnapshotModule(env.STATIC_ASSETS_R2, target, module, file.sha256);
+    if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
+      return;
     }
-  }
-  return { modules: snapshot.files.length, missing };
+    started++;
+    try {
+      await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
+    } finally {
+      budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
+    }
+    copied.add(copy);
+  });
+  return copied;
 }
 
 async function restoreObject(
@@ -775,19 +819,67 @@ async function restoreObject(
       const hashes = [...new Set(session.buckets.flat())];
       const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
       const bytesByHash = new Map<string, { bytes: Uint8Array; contentType: string }>();
-      for (const hash of hashes) {
-        const object =
-          (await env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`)) ??
-          (await env.STATIC_ASSETS_R2.get(
-            `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
-          ));
-        if (!object) {
-          throw new Error('Custom Durable Object release asset is missing.');
+      // The bucket upload needs every requested asset in memory at once, so
+      // parallel reads hold no more bytes than a serial loop would. Reads end
+      // at the release deadline rather than spending the upload's time.
+      const controller = new AbortController();
+      const timer =
+        deadline === undefined
+          ? undefined
+          : setTimeout(
+              () =>
+                controller.abort(
+                  new Error(
+                    'The deployment reached its time limit while reading custom Durable Object assets.',
+                  ),
+                ),
+              Math.max(0, deadline - Date.now()),
+            );
+      const { signal } = controller;
+      // Once the restore has failed, nothing new starts: no fallback read, and
+      // a read that answers late has its body cancelled rather than read.
+      const read = async (key: string) => {
+        signal.throwIfAborted();
+        const pending = env.STATIC_ASSETS_R2.get(key);
+        let object: R2ObjectBody | null;
+        try {
+          object = await untilAborted(pending, signal);
+        } catch (error) {
+          pending.then((late) => late?.body.cancel()).catch(() => {});
+          throw error;
         }
-        bytesByHash.set(hash, {
-          bytes: new Uint8Array(await object.arrayBuffer()),
-          contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-        });
+        if (object && signal.aborted) {
+          await object.body.cancel();
+        }
+        signal.throwIfAborted();
+        return object ? new Uint8Array(await object.arrayBuffer()) : null;
+      };
+      try {
+        await uploadPool(
+          hashes,
+          R2_CONCURRENCY,
+          async (hash) => {
+            try {
+              const bytes =
+                (await read(`assets/${projectId}/${hash}`)) ??
+                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              if (!bytes) {
+                throw new Error('Custom Durable Object release asset is missing.');
+              }
+              bytesByHash.set(hash, {
+                bytes,
+                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
+              });
+            } catch (error) {
+              // The first failure is the one reported; stop the other reads.
+              controller.abort(error);
+              throw error;
+            }
+          },
+          signal,
+        );
+      } finally {
+        clearTimeout(timer);
       }
       const jwt = await uploadAssetBuckets(
         env.CF_ACCOUNT_ID,
