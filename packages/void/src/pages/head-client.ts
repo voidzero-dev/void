@@ -65,7 +65,8 @@ function collectDesiredHeadElements(head: HeadDescriptor): Array<HeadElementDesc
       const attrs: Record<string, string> = {};
       for (const [key, value] of Object.entries(entry)) {
         if (value !== null && value !== undefined) {
-          attrs[key] = value;
+          // The DOM reports lowercase names, so `crossOrigin` must match `crossorigin`.
+          attrs[key.toLowerCase()] = value;
         }
       }
       desired.push({ tag: 'link', attrs });

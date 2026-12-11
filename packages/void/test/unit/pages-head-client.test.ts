@@ -11,7 +11,7 @@ class HeadElement {
   constructor(tag: string, attrs: Record<string, string> = {}) {
     this.tagName = tag.toUpperCase();
     for (const [key, value] of Object.entries(attrs)) {
-      this.attrs.set(key, value);
+      this.setAttribute(key, value);
     }
   }
 
@@ -19,12 +19,13 @@ class HeadElement {
     return Array.from(this.attrs, ([name, value]) => ({ name, value }));
   }
 
+  // An HTML element lowercases attribute names, so `attributes` reports `crossorigin`.
   setAttribute(name: string, value: string): void {
-    this.attrs.set(name, value);
+    this.attrs.set(name.toLowerCase(), value);
   }
 
   getAttribute(name: string): string | null {
-    return this.attrs.get(name) ?? null;
+    return this.attrs.get(name.toLowerCase()) ?? null;
   }
 
   remove(): void {
@@ -456,6 +457,25 @@ describe('client head overrides', () => {
       expect(metaContent(children, 'description')).toEqual(['Bob']);
       expect(document.title).toBe('~bob · App');
     }
+  });
+
+  it('keeps a managed link with camel-case attributes when an override changes the title', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children, documentStub } = stubDocumentHead();
+    applyClientHead({
+      title: 'Page',
+      link: [{ rel: 'stylesheet', href: '/a.css', crossOrigin: 'anonymous' }],
+    });
+    const stylesheet = live(children).find((el) => el.getAttribute('rel') === 'stylesheet');
+    documentStub.createElement.mockClear();
+
+    const entry = addClientHead({ title: 'One' });
+    entry.update({ title: 'Two' });
+    entry.dispose();
+
+    expect(stylesheet?.removed).toBe(false);
+    expect(live(children)).toEqual([stylesheet]);
+    expect(documentStub.createElement).not.toHaveBeenCalled();
   });
 
   it('waits for the initial page head before touching the document', async () => {
