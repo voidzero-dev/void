@@ -84,7 +84,9 @@ Combine strategies with an array such as `['visible', 'hover']`. The first one t
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
-Prefetching loads the page's code and runs its loader. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies.
+Prefetching loads the page's code and runs its loader. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does.
+
+The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
 
 For links that `Link` doesn't render, such as anchors in Markdown content, call `router.prefetch(href)` from your own event handlers. The same cache and `cacheFor` apply:
 
@@ -113,6 +115,21 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
 | `context`         | none    | Path of a browser module whose default export returns the `context` of each page's client `prefetch`. See [Prefetch context](#prefetch-context).                                                            |
+
+### Checking a prefetch {#is-prefetched}
+
+`router.isPrefetched(href)` returns `true` while the page `prefetch` for that destination is running, and until its `cacheFor` passes. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too.
+
+A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+export function usePageCachePolicy() {
+  const router = useRouter();
+  return router.isPrefetched(router.url.href) ? 'cache-first' : 'stale-while-revalidate';
+}
+```
 
 ### Prefetch context {#prefetch-context}
 
@@ -215,7 +232,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | Export                             | Usage                                                                                                                                                                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`. Children can read the [link status](#link-status). |
-| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage [prefetched pages](#prefetching) with `prefetch`, `flush`, and `flushAll`.                                                                                |
+| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage [prefetched pages](#prefetching) with `prefetch`, `flush`, `flushAll`, and `isPrefetched`.                                                              |
 | `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                                                                           |
 | `usePageQuery()`                   | Read the current page's query. Pass its pattern to type the result, e.g. `usePageQuery<'/users'>()`. See [typed page queries](../../guide/type-safety.md#page-query).                                                                                                                 |
 | `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |

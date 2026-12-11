@@ -400,10 +400,12 @@ export default function ProfilePage() {
 
 :::
 
-Void calls `prefetch` in the browser whenever it [prefetches the page](../../reference/api/pages.md#prefetching), alongside its loader. It also calls it when a visit to the page starts, unless the URL was prefetched within `cacheFor`, so the requests run while the page data loads. `params` comes from the same route match as the loader, including [`routing.rewrites`](../edge/rewrites.md#client-navigation): a link to `/~ada` that rewrites to `/people/[username]` passes `{ username: 'ada' }`.
+Void calls `prefetch` in the browser whenever it [prefetches the page](../../reference/api/pages.md#prefetching), alongside its loader. It also calls it when a visit to the page starts, unless the URL was prefetched within `cacheFor`, so the requests run while the page data loads. `params` comes from Void's route match in the browser, including [`routing.rewrites`](../edge/rewrites.md#client-navigation): a link to `/~ada` that rewrites to `/people/[username]` passes `{ username: 'ada' }`.
+
+That match happens before the request reaches the server, so middleware hasn't run yet. If middleware redirects or rewrites the request to another page, `prefetch` has already run for the page the browser matched, and the page that renders fetches for itself.
 
 `prefetch` is part of the page's code, so it runs once that code has downloaded. Void starts the download at the same time as the loader request. A hover usually gives it time to arrive before the click; a press or a visit without an earlier hover waits for it.
 
 `prefetch` also receives the URL's `query`, the `url` itself, and a `context` value you set once for the app. See [Prefetch context](../../reference/api/pages.md#prefetch-context).
 
-Void ignores a rejected promise, and the next hover or press tries again. The page still needs to fetch and show its own errors.
+Void ignores a rejected promise, and the next hover or press tries again. The page still needs to fetch and show its own errors. To find out whether a destination's `prefetch` already started its requests, call [`router.isPrefetched(href)`](../../reference/api/pages.md#is-prefetched).
