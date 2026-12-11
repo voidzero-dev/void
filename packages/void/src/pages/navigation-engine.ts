@@ -95,6 +95,8 @@ export type VisitOptions = {
   _preservedQuery?: string;
   /** @internal Receives an action result without changing the visit return value. */
   _onActionResult?: (result: unknown) => void;
+  /** @internal The clicked Link's `cacheFor`, for the page prefetch the visit starts. */
+  _prefetchCacheFor?: CacheForInput;
 };
 
 export type PrefetchOptions = {
@@ -412,6 +414,15 @@ function getStaticPageDataUrl(pathname: string): string {
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
 }
 
+/**
+ * One key per destination however its URL is spelled: the matched page, its params and
+ * the query. A rewritten URL and the page path it rewrites to share a key.
+ */
+function pagePrefetchKey(match: PageRouteMatch, url: string): string {
+  const params = Object.entries(match.params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([match.id, params, new URL(url, window.location.origin).search]);
+}
+
 export async function createPageNavigationEngine<Component>(
   config: PageNavigationEngineConfig<Component>,
 ): Promise<PageNavigationEngine<Component>> {
@@ -450,7 +461,7 @@ export async function createPageNavigationEngine<Component>(
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
-  // URLs whose page `prefetch` ran recently. An entry holds while the call is pending and
+  // Destinations whose page `prefetch` ran recently, keyed by `pagePrefetchKey()`. An entry holds while the call is pending and
   // until `staleAt`; a rejected call removes it so the next intent retries.
   const _pagePrefetches = new Map<string, { pending: boolean; staleAt: number }>();
   let _pagePrefetchContext: Promise<PagePrefetchContext> | null = null;
@@ -519,8 +530,8 @@ export async function createPageNavigationEngine<Component>(
     return _pagePrefetchContext;
   }
 
-  function isPagePrefetchThrottled(url: string): boolean {
-    const entry = _pagePrefetches.get(url);
+  function isPagePrefetchThrottled(key: string): boolean {
+    const entry = _pagePrefetches.get(key);
     return entry !== undefined && (entry.pending || Date.now() < entry.staleAt);
   }
 
@@ -535,28 +546,31 @@ export async function createPageNavigationEngine<Component>(
     ttl: CacheForResult,
     pageModule: Promise<PageComponentModule<Component>>,
   ): void {
-    if (isPagePrefetchThrottled(url)) {
+    const key = pagePrefetchKey(match, url);
+    if (isPagePrefetchThrottled(key)) {
       return;
     }
     const now = Date.now();
-    for (const [key, entry] of _pagePrefetches) {
-      if (!entry.pending && now >= entry.staleAt) {
-        _pagePrefetches.delete(key);
+    for (const [staleKey, staleEntry] of _pagePrefetches) {
+      if (!staleEntry.pending && now >= staleEntry.staleAt) {
+        _pagePrefetches.delete(staleKey);
       }
     }
     const entry = { pending: true, staleAt: now + ttl.stale };
-    _pagePrefetches.set(url, entry);
+    _pagePrefetches.set(key, entry);
     const call = async () => {
+      // `prefetch` lives in the page's chunk. Load the context alongside it, not after.
+      const context = loadPagePrefetchContext();
+      context.catch(() => {});
       const { prefetch } = await pageModule;
       if (typeof prefetch !== 'function') {
         return;
       }
-      const context = await loadPagePrefetchContext();
       const args: PagePrefetchArgs = {
         params: match.params,
         query: pageUrlQuery(url),
         url: new URL(url, window.location.origin),
-        context,
+        context: await context,
       };
       await (prefetch as (args: PagePrefetchArgs) => unknown)(args);
     };
@@ -565,8 +579,8 @@ export async function createPageNavigationEngine<Component>(
         entry.pending = false;
       },
       () => {
-        if (_pagePrefetches.get(url) === entry) {
-          _pagePrefetches.delete(url);
+        if (_pagePrefetches.get(key) === entry) {
+          _pagePrefetches.delete(key);
         }
       },
     );
@@ -1006,7 +1020,11 @@ export async function createPageNavigationEngine<Component>(
     preloadComponentPromise?.catch(() => {});
     // Start the page's own requests with the visit, unless a recent prefetch already did.
     if (matchedPage && preloadModule && !options._refresh) {
-      runPagePrefetch(matchedPage, fetchUrl, PREFETCH_DEFAULT_CACHE_FOR, preloadModule);
+      const ttl =
+        options._prefetchCacheFor === undefined
+          ? PREFETCH_DEFAULT_CACHE_FOR
+          : parseCacheFor(options._prefetchCacheFor);
+      runPagePrefetch(matchedPage, fetchUrl, ttl, preloadModule);
     }
 
     const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
@@ -1685,7 +1703,10 @@ export async function createPageNavigationEngine<Component>(
       const hashIdx = url.indexOf('#');
       const flushUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
       _prefetchCache.flush(flushUrl, method);
-      _pagePrefetches.delete(flushUrl);
+      const match = matchRouteParams(flushUrl);
+      if (match) {
+        _pagePrefetches.delete(pagePrefetchKey(match, flushUrl));
+      }
     },
 
     flushAll() {
