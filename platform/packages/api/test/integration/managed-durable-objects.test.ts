@@ -43,6 +43,11 @@ import {
 import { deployments, projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
+  BUNDLE_SWEEP_SUBREQUEST_BUDGET,
+  FAILED_BUNDLE_GRACE_MS,
+  sweepEndedDeploymentBundles,
+} from '../../src/worker-bundle-sweep.ts';
+import {
   WORKER_MODULE_PROTECTION_MS,
   collectWorkerModules,
   sweepOrphanWorkerModuleStores,
@@ -216,6 +221,7 @@ async function deploy(...args: Parameters<typeof deployBody>) {
     event: string;
     message?: string;
     deployment?: string;
+    deploymentId?: string;
   }>;
   const done = events.find((event) => event.event === 'done');
   return { response, events, id: done?.deployment };
@@ -240,6 +246,38 @@ async function rollback(id: string) {
     { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
   );
 }
+/**
+ * A time past the grace period of every deployment that has ended so far. The
+ * cutoff has millisecond precision and PostgreSQL timestamps finer, so a row
+ * written in the same millisecond would not count as older without the margin.
+ */
+function afterGrace(): number {
+  return Date.now() + FAILED_BUNDLE_GRACE_MS + 1000;
+}
+
+/**
+ * Sweep until a whole walk over every bundle prefix, including those earlier
+ * tests left behind, deletes nothing.
+ */
+async function sweepBundles(now?: number) {
+  let removedThisWalk = 0;
+  for (let call = 0; call < 50; call++) {
+    removedThisWalk += await sweepEndedDeploymentBundles(
+      env.STATIC_ASSETS_R2,
+      env.ROUTING,
+      env.db,
+      now,
+    );
+    if ((await env.ROUTING.get('worker-bundle-sweep:v1')) === null) {
+      if (removedThisWalk === 0) {
+        return;
+      }
+      removedThisWalk = 0;
+    }
+  }
+  throw new Error('The bundle sweep did not finish.');
+}
+
 /**
  * Holds every read of the project's shared assets open until the test settles
  * it, and counts the work a restore does after `settleLate` releases them:
@@ -926,6 +964,183 @@ describe('managed native Durable Objects', () => {
     expect(removed).toBeGreaterThanOrEqual(1);
     expect(await env.STATIC_ASSETS_R2.head(gone)).toBeNull();
     expect(await env.STATIC_ASSETS_R2.head(kept)).not.toBeNull();
+  });
+
+  it('removes the bundle a failed release snapshot leaves behind', async () => {
+    const live = await deploy();
+    expect(live.id).toBeDefined();
+    const r2 = env.STATIC_ASSETS_R2;
+    const put = r2.put.bind(r2);
+    vi.spyOn(r2, 'put').mockImplementation(async (key, value, options) => {
+      if (key === storeKey('export const chunk1 = 1;')) {
+        // A different object holds the key, so the copy fails without a retry.
+        await put(key, 'export const changed = true;');
+      }
+      return put(key, value, options);
+    });
+    const failed = await deploy('one', [binding], {}, {}, chunks(3));
+    vi.mocked(r2.put).mockRestore();
+    expect(failed.events.at(-1)).toMatchObject({ event: 'error', step: 'worker_upload' });
+    const failedId = failed.events.find((event) => event.event === 'start')?.deploymentId;
+    expect((await getDeployment(env.db, failedId!))?.status).toBe('failed');
+    const failedPrefix = `worker-bundles/${project.id}/${failedId}/`;
+    // Platforms before the module store copied modules under the release.
+    await r2.put(`${failedPrefix}durable/modules/index.js`, 'partial copy');
+    const listed = async (prefix: string) => (await r2.list({ prefix })).objects.length;
+    expect(await listed(failedPrefix)).toBeGreaterThanOrEqual(2);
+    const livePrefix = `worker-bundles/${project.id}/${live.id}/`;
+    const liveObjects = await listed(livePrefix);
+    expect(liveObjects).toBeGreaterThan(0);
+
+    // A run may still be writing just after the deployment fails.
+    await sweepBundles();
+    expect(await listed(failedPrefix)).toBeGreaterThanOrEqual(2);
+
+    await sweepBundles(afterGrace());
+    expect(await listed(failedPrefix)).toBe(0);
+    expect(await listed(livePrefix)).toBe(liveObjects);
+    expect((await getDeployment(env.db, failedId!))?.bundle_stored).toBe(false);
+    expect(await loadStoredWorkerModules(env, project.id, live.id!)).toHaveLength(1);
+  });
+
+  it('moves past a page of projects with nothing to delete', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    // Live releases whose listings leave one call of a run: too few for the
+    // list and delete of the orphan after them. A run spends three calls on
+    // its resume point and project listing.
+    for (let index = 0; index < BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3 - 1; index++) {
+      const other = await createTestProject(env.db, user.id);
+      const deployment = await createDeployment(env.db, other.id, '{}');
+      await env.db
+        .update(deployments)
+        .set({ status: 'live' })
+        .where(eq(deployments.id, deployment.id));
+      await r2.put(`worker-bundles/${other.id}/${deployment.id}/modules.json`, '{}');
+    }
+    // '~' sorts after every project id.
+    const orphan = 'worker-bundles/proj_~stall/dpl_gone/modules.json';
+    await r2.put(orphan, '{}');
+    await sweepBundles(afterGrace());
+    expect(await r2.head(orphan)).toBeNull();
+  });
+
+  it('lists and deletes bundles a few at a time rather than one by one', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const keys: Array<string> = [];
+    for (let index = 0; index < 2 * R2_CONCURRENCY; index++) {
+      const deployment = await createDeployment(env.db, project.id, '{}');
+      await env.db
+        .update(deployments)
+        .set({ status: 'failed' })
+        .where(eq(deployments.id, deployment.id));
+      keys.push(
+        `worker-bundles/${project.id}/${deployment.id}/modules.json`,
+        `worker-bundles/prj_peak_${String(index).padStart(2, '0')}/dpl_gone/modules.json`,
+      );
+    }
+    for (const key of keys) {
+      await r2.put(key, '{}');
+    }
+    let inFlight = 0;
+    let peak = 0;
+    for (const method of ['list', 'delete'] as const) {
+      const original = r2[method].bind(r2) as (...args: Array<unknown>) => Promise<unknown>;
+      vi.spyOn(r2, method).mockImplementation((async (...args: Array<unknown>) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 5);
+          });
+          return await original(...args);
+        } finally {
+          inFlight--;
+        }
+      }) as never);
+    }
+    await sweepBundles(afterGrace());
+    expect(peak).toBe(R2_CONCURRENCY);
+    vi.restoreAllMocks();
+    for (const key of keys) {
+      expect(await r2.head(key)).toBeNull();
+    }
+  });
+
+  it('clears a stored bundle flag even when the delete response is lost', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const deployment = await createDeployment(env.db, project.id, '{}');
+    await env.db
+      .update(deployments)
+      .set({ status: 'failed', bundle_stored: true })
+      .where(eq(deployments.id, deployment.id));
+    const key = `worker-bundles/${project.id}/${deployment.id}/durable/snapshot.json`;
+    await r2.put(key, '{}');
+    const remove = r2.delete.bind(r2);
+    vi.spyOn(r2, 'delete').mockImplementationOnce(async (keys) => {
+      await remove(keys);
+      throw new Error('connection lost after the delete');
+    });
+    const later = afterGrace();
+    await expect(sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later)).rejects.toThrow(
+      'connection lost',
+    );
+    vi.mocked(r2.delete).mockRestore();
+    await sweepBundles(later);
+    expect(await r2.head(key)).toBeNull();
+    expect((await getDeployment(env.db, deployment.id))?.bundle_stored).toBe(false);
+  });
+
+  it('removes bundles whose deployment or project row is gone', async () => {
+    const r2 = env.STATIC_ASSETS_R2;
+    const late = `worker-bundles/prj_bundle_deleted/dpl_gone/modules.json`;
+    const stray = `worker-bundles/${project.id}/dpl_never_created/modules.json`;
+    await r2.put(late, '{}');
+    await r2.put(stray, '{}');
+    await sweepBundles();
+    expect(await r2.head(late)).toBeNull();
+    expect(await r2.head(stray)).toBeNull();
+  });
+
+  it('stays within its subrequest budget and resumes on the next run', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const strays = Array.from(
+      { length: BUNDLE_SWEEP_SUBREQUEST_BUDGET },
+      (_, index) =>
+        `worker-bundles/prj_budget_${String(index).padStart(3, '0')}/dpl_gone/modules.json`,
+    );
+    for (const key of strays) {
+      await r2.put(key, '{}');
+    }
+    let calls = 0;
+    for (const method of ['list', 'delete', 'put', 'get', 'head'] as const) {
+      const original = r2[method].bind(r2) as (...args: Array<unknown>) => Promise<unknown>;
+      vi.spyOn(r2, method).mockImplementation((async (...args: Array<unknown>) => {
+        calls++;
+        return original(...args);
+      }) as never);
+    }
+    for (const method of ['get', 'put', 'delete'] as const) {
+      const original = env.ROUTING[method].bind(env.ROUTING) as (
+        ...args: Array<unknown>
+      ) => Promise<unknown>;
+      vi.spyOn(env.ROUTING, method).mockImplementation((async (...args: Array<unknown>) => {
+        calls++;
+        return original(...args);
+      }) as never);
+    }
+    const first = await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(calls).toBeLessThanOrEqual(BUNDLE_SWEEP_SUBREQUEST_BUDGET);
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(strays.length);
+    vi.restoreAllMocks();
+    await sweepBundles();
+    for (const key of strays) {
+      expect(await r2.head(key)).toBeNull();
+    }
   });
 
   it('refuses to replace an existing Worker whose bindings are empty', async () => {
