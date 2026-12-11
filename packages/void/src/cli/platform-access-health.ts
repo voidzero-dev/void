@@ -134,12 +134,12 @@ export function platformDefaultDenyInstructions(input: {
   ].join('\n');
 }
 
-/** Whether an Access application lets `/health` on this exact hostname skip Access. */
-async function hasPublicHealthOverride(
+/** Find the Access application that lets `/health` on this exact hostname skip Access. */
+async function findPublicHealthOverride(
   access: PlatformAccessClient,
   inventory: ReadonlyArray<Record<string, unknown>>,
   hostname: string,
-): Promise<boolean> {
+): Promise<string | null> {
   for (const candidate of inventory) {
     if (
       typeof candidate.id !== 'string' ||
@@ -149,6 +149,7 @@ async function hasPublicHealthOverride(
     }
     // Inventory entries may omit destination details, so read the application.
     const app = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as {
+      id?: unknown;
       type?: unknown;
       destinations?: unknown;
     } | null;
@@ -156,7 +157,8 @@ async function hasPublicHealthOverride(
       ? app.destinations
       : [];
     if (
-      app?.type === 'self_hosted' &&
+      app?.id === candidate.id &&
+      app.type === 'self_hosted' &&
       destinations.some((value) => {
         const entry = value as { type?: unknown; uri?: unknown; overrides?: unknown } | null;
         const overrides: ReadonlyArray<unknown> = Array.isArray(entry?.overrides)
@@ -172,10 +174,10 @@ async function hasPublicHealthOverride(
         );
       })
     ) {
-      return true;
+      return candidate.id;
     }
   }
-  return false;
+  return null;
 }
 
 type AccessHealthInput = {
@@ -429,11 +431,12 @@ async function reconcilePlatformAccessHealthChecks(
     }
     // Project Zero Trust or the operator may admit health probes with a public
     // path override instead; Void's own bypass is then no longer needed.
-    if (
-      target.kind === 'health' &&
-      (await hasPublicHealthOverride(access, inventory, destination.slice(0, -'/health'.length)))
-    ) {
-      if (recorded?.id && writeCheckpoint) {
+    const overrideId =
+      target.kind === 'health'
+        ? await findPublicHealthOverride(access, inventory, destination.slice(0, -'/health'.length))
+        : null;
+    if (overrideId) {
+      if (recorded?.id && recorded.id !== overrideId && writeCheckpoint) {
         const app = (await access
           .get(`apps/${encodeURIComponent(recorded.id)}`)
           .catch((error: unknown) => {
@@ -442,10 +445,11 @@ async function reconcilePlatformAccessHealthChecks(
             }
             throw error;
           })) as Record<string, unknown> | null;
-        if (app && app.name !== recorded.name) {
+        if (app && (app.id !== recorded.id || app.name !== recorded.name)) {
           throw new Error('platform: The Access health application changed ownership identity.');
         }
         if (app) {
+          await verifyBypassApplication(access, app, destination, label, target.policyLabel);
           await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
         }
         delete state.resources[key];

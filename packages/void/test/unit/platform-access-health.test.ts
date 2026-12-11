@@ -342,6 +342,58 @@ describe('protected platform health checks', () => {
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
+  it('preserves an installer application converted in place to a health override', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [original] = env.apps.values();
+    const id = String(original.id);
+    const hostname = 'void-platform-health.apps.example.com';
+    const converted = {
+      ...original,
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+      policies: [{ id: 'employees' }],
+    };
+    env.apps.set(id, converted);
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.apps.get(id)).toEqual(converted);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('checks the recorded health policy before retiring it in favor of a different app', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [original] = env.apps.values();
+    original.policies = [
+      { decision: 'allow', include: [{ email_domain: { domain: 'example.com' } }] },
+    ];
+    const hostname = 'void-platform-health.apps.example.com';
+    env.apps.set('shared', {
+      id: 'shared',
+      type: 'self_hosted',
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    });
+    env.calls.length = 0;
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('Access policy');
+    expect(env.apps.get(String(original.id))).toEqual(original);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('does not create resources when the operator chose externally managed Access', async () => {
     const { env, input } = fixture();
     input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });
