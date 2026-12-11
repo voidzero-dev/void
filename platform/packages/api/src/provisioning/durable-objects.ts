@@ -665,26 +665,27 @@ async function loadSnapshot(
   return { snapshot, modules };
 }
 
+/** One module of a version 2 release missing from its own prefix. */
+export type DurableSnapshotCopy = Readonly<{
+  target: string;
+  module: WorkerModule;
+  sha256: string;
+}>;
+
 /**
- * Copy a version 2 release's modules back under its own prefix, where
- * releases before the module store look for them (design doc 0097). Version 1
+ * List what a version 2 release lacks under its own prefix, where releases
+ * before the module store look for its modules (design doc 0097). Version 1
  * readers ignore the store `key` and `size`, so the snapshot itself stays as
- * it is. Returns how many modules the release names, how many it lacked under
- * its prefix and how many were copied. Copies run a few at a time. None starts
- * after `deadline` or once `budget` cannot hold its most R2 calls; a release left
- * `complete: false` continues where it stopped on the next call. At least one
- * copy starts. A dry run copies nothing.
+ * it is. Costs the snapshot read and the prefix listing, one after the other.
  */
-export async function materializeDurableObjectSnapshot(
+export async function planDurableSnapshotMaterialize(
   env: Pick<
     Env,
     'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
   >,
   projectId: string,
   deploymentId: string,
-  options: { dryRun?: boolean; deadline?: number; budget?: R2CallBudget } = {},
-): Promise<{ modules: number; missing: number; copied: number; complete: boolean }> {
-  const budget = options.budget;
+): Promise<{ modules: number; pending: Array<DurableSnapshotCopy> }> {
   const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
   const prefix = snapshotModulePrefix(projectId, deploymentId);
   const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
@@ -695,14 +696,25 @@ export async function materializeDurableObjectSnapshot(
       ? []
       : [{ target, module, sha256: file.sha256 }];
   });
-  if (options.dryRun) {
-    return { modules: snapshot.files.length, missing: pending.length, copied: 0, complete: true };
-  }
+  return { modules: snapshot.files.length, pending };
+}
+
+/**
+ * Copy modules a plan found missing, `DURABLE_SNAPSHOT_COPY_CONCURRENCY` at a
+ * time. None starts after `deadline` (except the first, so every call makes
+ * progress) or once `budget` cannot hold its most R2 calls. Returns which
+ * copies finished.
+ */
+export async function copyDurableSnapshotModules(
+  r2: Pick<R2Bucket, 'put' | 'get'>,
+  copies: ReadonlyArray<DurableSnapshotCopy>,
+  options: { deadline?: number; budget?: R2CallBudget } = {},
+): Promise<Set<DurableSnapshotCopy>> {
+  const { deadline, budget } = options;
+  const copied = new Set<DurableSnapshotCopy>();
   let started = 0;
-  let copied = 0;
-  await uploadPool(pending, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
-    // At least one copy starts, so every call makes progress.
-    if (started > 0 && options.deadline !== undefined && Date.now() >= options.deadline) {
+  await uploadPool(copies, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
+    if (started > 0 && deadline !== undefined && Date.now() >= deadline) {
       return;
     }
     if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
@@ -710,18 +722,13 @@ export async function materializeDurableObjectSnapshot(
     }
     started++;
     try {
-      await putDurableSnapshotModule(env.STATIC_ASSETS_R2, copy.target, copy.module, copy.sha256);
+      await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
     } finally {
       budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
     }
-    copied++;
+    copied.add(copy);
   });
-  return {
-    modules: snapshot.files.length,
-    missing: pending.length,
-    copied,
-    complete: copied === pending.length,
-  };
+  return copied;
 }
 
 async function restoreObject(

@@ -598,6 +598,32 @@ describe('managed native Durable Objects', () => {
     }
   });
 
+  it('reads the releases it materializes concurrently', async () => {
+    const releases = 3;
+    for (let index = 0; index < releases; index++) {
+      await deploy(`release-${index}`, [binding], {}, {}, chunks(2));
+    }
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    let inFlight = 0;
+    let peak = 0;
+    const r2 = Object.create(env.STATIC_ASSETS_R2) as R2Bucket;
+    r2.get = async (...args: Parameters<R2Bucket['get']>) => {
+      if (!args[0].endsWith('/durable/snapshot.json')) {
+        return await env.STATIC_ASSETS_R2.get(...args);
+      }
+      peak = Math.max(peak, ++inFlight);
+      await setImmediate();
+      try {
+        return await env.STATIC_ASSETS_R2.get(...args);
+      } finally {
+        inFlight--;
+      }
+    };
+    const result = await materializeDurableSnapshots(env.db, { ...bindings, STATIC_ASSETS_R2: r2 });
+    expect(result).toMatchObject({ complete: true, failed: 0, missing: releases * 3 });
+    expect(peak).toBe(releases);
+  });
+
   it('stops a call before it passes the R2 subrequest limit', async () => {
     const release = await deploy('one', [binding], {}, {}, chunks(2));
     const bindings = env as unknown as ApiEnv['Bindings'];

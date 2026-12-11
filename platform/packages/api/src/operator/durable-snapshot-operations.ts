@@ -1,8 +1,16 @@
 import { and, asc, eq, gt, gte } from 'drizzle-orm';
-import { R2CallBudget, R2CallBudgetExhausted, WORKER_SUBREQUEST_LIMIT } from '../concurrency.ts';
+import {
+  R2_CONCURRENCY,
+  R2CallBudget,
+  R2CallBudgetExhausted,
+  WORKER_SUBREQUEST_LIMIT,
+} from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { materializeDurableObjectSnapshot } from '../provisioning/durable-objects.ts';
+import {
+  copyDurableSnapshotModules,
+  planDurableSnapshotMaterialize,
+} from '../provisioning/durable-objects.ts';
 import { deployments } from '../schema.ts';
 import { preview } from './common.ts';
 
@@ -45,69 +53,83 @@ export async function materializeDurableSnapshots(
   // Count R2 calls so a call stops before Cloudflare refuses a subrequest.
   const budget = new R2CallBudget(subrequestLimit);
   const counted = { ...env, STATIC_ASSETS_R2: budget.bucket(env.STATIC_ASSETS_R2) };
-  // One release per query: each costs an R2 listing and snapshot read, far
-  // more than the indexed lookup, and the budget alone decides when to stop.
-  const nextRelease = async (from: string | undefined, inclusive: boolean) => {
-    const [row] = await db
+  const releases: Array<Release> = [];
+  // The first release this call did not finish, if any.
+  let resumeAt: string | undefined;
+  let after: string | undefined;
+  for (;;) {
+    // Plan as many releases at once as can wait on R2 together: a plan makes
+    // one R2 call at a time, and an invocation has six connections.
+    const batch = await db
       .select({ id: deployments.id, projectId: deployments.project_id })
       .from(deployments)
       .where(
         and(
           eq(deployments.bundle_stored, true),
-          from === undefined
-            ? undefined
-            : inclusive
-              ? gte(deployments.id, from)
-              : gt(deployments.id, from),
+          after !== undefined
+            ? gt(deployments.id, after)
+            : cursor
+              ? gte(deployments.id, cursor)
+              : undefined,
         ),
       )
       .orderBy(asc(deployments.id))
-      .limit(1);
-    return row;
-  };
-  const releases: Array<{
-    deployment: string;
-    project: string;
-    modules?: number;
-    missing?: number;
-    copied?: number;
-    error?: string;
-  }> = [];
-  // The first release this call did not finish, if any.
-  let resumeAt: string | undefined;
-  for (
-    let deployment = await nextRelease(cursor, true);
-    deployment;
-    deployment = await nextRelease(deployment.id, false)
-  ) {
-    if (releases.length > 0 && Date.now() >= deadline) {
-      resumeAt = deployment.id;
+      .limit(R2_CONCURRENCY);
+    if (batch.length === 0) {
       break;
     }
-    try {
-      const { complete, ...result } = await materializeDurableObjectSnapshot(
-        counted,
-        deployment.projectId,
-        deployment.id,
-        { dryRun, deadline, budget },
-      );
-      releases.push({ deployment: deployment.id, project: deployment.projectId, ...result });
-      if (!complete) {
-        resumeAt = deployment.id;
-        break;
-      }
-    } catch (error) {
-      // A release that cannot even be read within a whole call is reported.
-      if (error instanceof R2CallBudgetExhausted && releases.length > 0) {
-        resumeAt = deployment.id;
-        break;
-      }
-      releases.push({
-        deployment: deployment.id,
-        project: deployment.projectId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    if (releases.length > 0 && Date.now() >= deadline) {
+      resumeAt = batch[0].id;
+      break;
     }
+    const plans = await Promise.all(
+      batch.map((release) =>
+        planDurableSnapshotMaterialize(counted, release.projectId, release.id).then(
+          (plan) => ({ release, plan }),
+          (error: unknown) => ({ release, error }),
+        ),
+      ),
+    );
+    // Stop at the first release the budget could not read; the next call
+    // starts there. If it is the call's first, it is reported instead.
+    let exhausted = plans.findIndex(
+      (entry) => 'error' in entry && entry.error instanceof R2CallBudgetExhausted,
+    );
+    if (exhausted === 0 && releases.length === 0) {
+      exhausted = -1;
+    }
+    const planned = exhausted === -1 ? plans : plans.slice(0, exhausted);
+    const copies = planned.flatMap((entry) => ('plan' in entry ? entry.plan.pending : []));
+    const copied = dryRun
+      ? new Set()
+      : await copyDurableSnapshotModules(counted.STATIC_ASSETS_R2, copies, { deadline, budget });
+    for (const entry of planned) {
+      const { release } = entry;
+      if ('error' in entry) {
+        releases.push({
+          deployment: release.id,
+          project: release.projectId,
+          error: entry.error instanceof Error ? entry.error.message : String(entry.error),
+        });
+        continue;
+      }
+      const done = entry.plan.pending.filter((copy) => copied.has(copy)).length;
+      releases.push({
+        deployment: release.id,
+        project: release.projectId,
+        modules: entry.plan.modules,
+        missing: entry.plan.pending.length,
+        copied: done,
+      });
+      if (resumeAt === undefined && !dryRun && done < entry.plan.pending.length) {
+        resumeAt = release.id;
+      }
+    }
+    resumeAt ??= exhausted === -1 ? undefined : plans[exhausted].release.id;
+    if (resumeAt !== undefined) {
+      break;
+    }
+    after = batch.at(-1)?.id;
   }
   const complete = resumeAt === undefined;
   const result = {
@@ -126,3 +148,12 @@ export async function materializeDurableSnapshots(
       })
     : result;
 }
+
+type Release = {
+  deployment: string;
+  project: string;
+  modules?: number;
+  missing?: number;
+  copied?: number;
+  error?: string;
+};
