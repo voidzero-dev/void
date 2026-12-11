@@ -428,32 +428,25 @@ async function reconcileCounter(
       requestsSuspended?: boolean;
     }>();
 
-    // DB side of the request-cap unsuspend. Match-guarded, so it's a no-op if
-    // a later sandbox suspension overwrote `suspended_reason`. A latch that is
-    // already clear also lifts a reason left by an earlier failed write, which
-    // would otherwise keep the user in the hourly suspended pass.
-    if (
-      (result.rolled && result.unsuspendRequests) ||
-      (result.requestsSuspended === false && user.suspended_reason === REASON_REQUESTS_EXCEEDED)
-    ) {
-      await unsuspendUserIfReason(db, user.id, REASON_REQUESTS_EXCEEDED);
-    }
-
-    // KV side, every visit: reconcile the `suspended` marker on slug and
-    // domain routes against the DO's authoritative request latch. When the
-    // user is not request-suspended, clear any lingering `requests_exceeded`
-    // marker (reason-scoped — never lifts an admin suspension). The DO resets
-    // its latch on rollover but cannot clear KV (it lacks the domain list).
-    // Doing this on every visit makes a partial KV failure self-healing.
-    // `applyRoutingSuspension` writes only routes that carry the marker.
-    // (`undefined` from an old DO during a deploy: skipped until the next visit.)
-    if (result.requestsSuspended === false) {
-      await setProjectsRoutingSuspension(
-        routing,
-        db,
-        projects.map((project) => ({ ...project, user_id: user.id })),
-        { op: 'unsuspend', matchReason: REASON_REQUESTS_EXCEEDED },
-      );
+    const rolledRequestSuspension = result.rolled && result.unsuspendRequests;
+    if (result.requestsSuspended === false || rolledRequestSuspension) {
+      const clearRoutes = (connection: Db) =>
+        setProjectsRoutingSuspension(
+          routing,
+          connection,
+          projects.map((project) => ({ ...project, user_id: user.id })),
+          { op: 'unsuspend', matchReason: REASON_REQUESTS_EXCEEDED },
+        );
+      if (rolledRequestSuspension || user.suspended_reason === REASON_REQUESTS_EXCEEDED) {
+        // Keep the user in the hourly pass on a KV failure. Hold the project locks
+        // through commit so a concurrent deploy cannot republish the old reason.
+        await db.transaction(async (tx) => {
+          await clearRoutes(tx);
+          await unsuspendUserIfReason(tx, user.id, REASON_REQUESTS_EXCEEDED);
+        });
+      } else {
+        await clearRoutes(db);
+      }
     }
   }
 

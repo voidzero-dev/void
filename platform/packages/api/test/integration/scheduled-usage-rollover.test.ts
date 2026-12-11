@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vite-plus/test';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vite-plus/test';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { FAST_CRON, scheduled } from '../../src/index.ts';
 import { platformSettings, projects, users } from '../../src/schema.ts';
@@ -285,6 +285,55 @@ describe('scheduled() usage rollover at scale', () => {
     },
     SCALE_TIMEOUT_MS,
   );
+
+  it('retries a failed route unsuspension on the next hourly pass', async () => {
+    const [id] = await seedUsers(1, 'retry');
+    const slug = slugFor(id);
+    const period = '2026-01-01T00:00:00.000Z';
+    await env.db
+      .update(users)
+      .set({ billing_cycle_start: period, suspended_reason: REASON_REQUESTS_EXCEEDED })
+      .where(eq(users.id, id));
+    const counter = createUsageCounterFixture(
+      limitedBindings(recordingCounter().namespace).bindings,
+      {
+        [id]: {
+          ownerUserId: id,
+          billingPeriodStart: period,
+          requestsSuspended: true,
+          projectSlugs: { [projectIdFor(id)]: slug },
+        },
+      },
+    );
+    const { bindings } = limitedBindings(counter);
+    const route = () => env.ROUTING.get<{ suspended?: string }>(slug, 'json');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-01-31T23:00:00Z');
+      await scheduled(hourly(), bindings, mockCtx);
+      expect((await route())?.suspended).toBe(REASON_REQUESTS_EXCEEDED);
+
+      vi.setSystemTime('2026-02-01T00:00:00Z');
+      const unavailable = observedRouting((op, key) => {
+        if (op === 'put' && key === slug) {
+          throw new Error('KV unavailable');
+        }
+      });
+      await scheduled(hourly(), { ...bindings, ROUTING: unavailable }, mockCtx);
+      expect((await route())?.suspended).toBe(REASON_REQUESTS_EXCEEDED);
+
+      vi.setSystemTime('2026-02-01T01:00:00Z');
+      await scheduled(hourly(), bindings, mockCtx);
+      const recovered = await route();
+      expect(recovered).toMatchObject({ projectId: projectIdFor(id) });
+      expect(recovered).not.toHaveProperty('suspended');
+      const [owner] = await env.db.select().from(users).where(eq(users.id, id));
+      expect(owner.suspended_reason).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('does not rewrite routing or policy keys on the first run after an upgrade', async () => {
     const ids = await seedUsers(4);
