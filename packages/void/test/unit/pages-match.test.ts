@@ -77,6 +77,12 @@ describe('matchPage', () => {
       matchPage('https://other.example/~jdoe', { origins: ['https://example.com'] }),
     ).toBeNull();
     expect(matchPage('//example.com/~jdoe')).toBeNull();
+    // The server has no origin of its own, so its placeholder is not one.
+    expect(matchPage('http://localhost/~jdoe')).toBeNull();
+    expect(matchPage(new URL('http://localhost/~jdoe'))).toBeNull();
+    expect(matchPage('http://localhost/~jdoe', { origins: ['http://localhost'] })).toEqual(
+      expected,
+    );
     expect(matchPage('mailto:jdoe@example.com')).toBeNull();
   });
 
@@ -117,6 +123,11 @@ describe('matchPage', () => {
       pattern: '/people/[username]',
       params: { username: 'café au/lait' },
     });
+    // Like a loader's param, each valid run of escapes decodes on its own.
+    expect(matchPage('/people/a%2Fb%E0')).toEqual({
+      pattern: '/people/[username]',
+      params: { username: 'a/b%E0' },
+    });
     expect(matchPage('/convert/to-eur')).toEqual({
       pattern: '/convert/to-[currency]',
       params: { currency: 'eur' },
@@ -138,5 +149,13 @@ describe('matchPage', () => {
     expect(matchPage('/people/jdoe/missing')).toBeNull();
     // The server answers a redirect itself, so no page renders for it.
     expect(matchPage('/old/jdoe')).toBeNull();
+  });
+
+  it('names the missing router when nothing registered a matcher', () => {
+    delete (globalThis as Record<symbol, unknown>)[Symbol.for('void.pages.matcher')];
+    expect(() => matchPage('/about')).toThrow('not while its modules load');
+    // An island page's browser code has no pages client router.
+    vi.stubGlobal('location', new URL('http://localhost:5173/blog'));
+    expect(() => matchPage('/about')).toThrow('island pages');
   });
 });

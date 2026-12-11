@@ -23,9 +23,18 @@ export type RouteMatcher = (path: string) => RouteMatch | null;
  * `/people/[username]`, and the decoded params from the URL. Generated route
  * types narrow `params` by `pattern`.
  */
-export type PageMatch = [PagePath] extends [never]
+export type PageMatch = [PublicPagePath] extends [never]
   ? { pattern: string; params: Record<string, string> }
-  : { [P in PagePath]: { pattern: P; params: PageParams<P> } }[PagePath];
+  : { [P in PublicPagePath]: { pattern: P; params: PageParams<P> } }[PublicPagePath];
+
+/**
+ * Page patterns in the bracket syntax a match returns. Generated route types also
+ * list deprecated `:name` and `*` spellings of each pattern, which never match.
+ */
+type PublicPagePath = Exclude<
+  PagePath,
+  `${string}/:${string}` | `${string}/*` | `${string}/*/${string}`
+>;
 
 export type MatchPageOptions = {
   /**
@@ -58,11 +67,21 @@ export function registerPageMatcher(
   (globalThis as RegistrationHolder)[REGISTRATION] = { match, rules };
 }
 
-function tryDecodeURIComponent(text: string): string {
+/**
+ * Decodes a param the way Hono decodes a loader's params: the whole value when it
+ * can, otherwise each run of escapes on its own, keeping the runs that fail.
+ */
+function decodeParam(text: string): string {
   try {
     return decodeURIComponent(text);
   } catch {
-    return text;
+    return text.replaceAll(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+      try {
+        return decodeURIComponent(run);
+      } catch {
+        return run;
+      }
+    });
   }
 }
 
@@ -96,7 +115,7 @@ export function toPageMatch(match: RouteMatch): PageMatch {
     const name = names[index];
     const value = match.captures[index];
     if (name !== undefined && value !== undefined) {
-      params[name] = value.includes('%') ? tryDecodeURIComponent(value) : value;
+      params[name] = value.includes('%') ? decodeParam(value) : value;
     }
   }
   return { pattern: match.pattern, params } as PageMatch;
@@ -116,6 +135,18 @@ export function matchPageUrl(
 }
 
 const SERVER_BASE = 'http://localhost/';
+
+function isAbsolute(href: string | URL): boolean {
+  if (typeof href !== 'string') {
+    return true;
+  }
+  try {
+    new URL(href);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function currentLocation(): URL | null {
   const href = (globalThis as { location?: { href?: unknown } }).location?.href;
@@ -145,23 +176,28 @@ function isListedOrigin(url: URL, origin: string): boolean {
  */
 export function matchPage(href: string | URL, options?: MatchPageOptions): PageMatch | null {
   const registration = (globalThis as RegistrationHolder)[REGISTRATION];
+  const location = currentLocation();
   if (!registration) {
     throw new Error(
-      'matchPage() needs Pages Routing. Call it while the app runs, not while its modules load.',
+      location
+        ? "matchPage() needs the Pages client router, which island pages don't load. Call it on the server, or in a page that isn't an island."
+        : 'matchPage() needs Pages Routing. Call it while the app runs, not while its modules load.',
     );
   }
-  // The server has no current page, so a path resolves against a placeholder origin.
-  const location = currentLocation() ?? new URL(SERVER_BASE);
   let url: URL;
   try {
-    url = new URL(href, location);
+    // The server has no current page, so a path resolves against a placeholder origin.
+    url = new URL(href, location ?? SERVER_BASE);
   } catch {
     return null;
   }
-  const ownOrigin =
-    isSameOrigin(url, location.origin) ||
-    (options?.origins ?? []).some((origin) => isListedOrigin(url, origin));
-  if (!ownOrigin) {
+  // In the browser, the current origin is the app's. The server doesn't know its
+  // own origin, so only a path or a listed origin matches there.
+  const ownOrigin = location
+    ? isSameOrigin(url, location.origin)
+    : !isAbsolute(href) && isSameOrigin(url, new URL(SERVER_BASE).origin);
+  const listedOrigin = (options?.origins ?? []).some((origin) => isListedOrigin(url, origin));
+  if (!ownOrigin && !listedOrigin) {
     return null;
   }
   const match = matchPageUrl(url, registration.match, registration.rules);

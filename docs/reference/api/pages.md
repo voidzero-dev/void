@@ -114,9 +114,9 @@ matchPage('https://example.com/~jdoe', { origins: ['https://example.com'] });
 
 `href` can be an absolute URL, a path with a query and hash, or a bare pathname. The result has the page's `pattern` and its decoded `params`. A catch-all param such as `[...path]` holds the rest of the path, like `'guide/intro'`. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
 
-`matchPage()` returns `null` when no page serves the URL: an API route, a [redirect](../../guide/edge/redirects.md), an unmatched path, or an absolute URL on another origin. A path is resolved against the current page in the browser. List the origins that serve your app in `origins` to match absolute URLs from them, such as production URLs pasted into a preview deployment. On the server, also list the app's own origin. Host-scoped rewrites apply to an absolute URL's host.
+`matchPage()` returns `null` when no page serves the URL: an API route, a [redirect](../../guide/edge/redirects.md), an unmatched path, or an absolute URL on another origin. A path is resolved against the current page in the browser. List the origins that serve your app in `origins` to match absolute URLs from them, such as production URLs pasted into a preview deployment. The server doesn't know its own origin, so it matches only paths and listed origins there. Host-scoped rewrites apply to an absolute URL's host.
 
-Call it in a component, loader or handler, not while modules load. Middleware rewrites and `routing.fallbacks` depend on the request, so `matchPage()` doesn't apply them.
+Call it in a component, loader or handler, not while modules load. [Island pages](../../guide/pages-routing/islands.md) don't load the client router, so in an island component `matchPage()` works during the server render but throws once it hydrates. Middleware rewrites and `routing.fallbacks` depend on the request, so `matchPage()` doesn't apply them.
 
 ## Shared runtime API
 
