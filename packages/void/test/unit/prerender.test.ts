@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getMiniflareDatabasePath, openSqliteDatabase } from '../../src/migrations/runner.ts';
 import {
   buildPrerenderBindings,
@@ -158,6 +158,63 @@ export default {
         }
       }
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  function nodeAppFixture(app: string) {
+    const root = createTempWorkerDir();
+    const ssrDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(ssrDir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(ssrDir, 'app.js'), app);
+    return { root, ssrDir, clientDir };
+  }
+
+  it('keeps app stdout out of the prerender result', async () => {
+    const options = nodeAppFixture(`
+console.log('module scope log');
+export default {
+  fetch(request, env) {
+    console.log('fetch log', new URL(request.url).pathname);
+    if (env?.__VOID_PRERENDER === '1') return Response.json({ paths: ['/'] });
+    return new Response('<h1>Home</h1>', { headers: { 'content-type': 'text/html' } });
+  },
+};
+`);
+    const writes: Array<string> = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      writes.push(String(chunk));
+      return true;
+    });
+    try {
+      await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
+      await expect(prerenderPagesNode(options)).resolves.toEqual({
+        paths: ['/'],
+        rendered: ['/'],
+        failed: [],
+      });
+    } finally {
+      write.mockRestore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(writes.join('')).toContain('module scope log');
+    expect(writes.join('')).toContain('fetch log /');
+  });
+
+  it('finishes when the app keeps a timer alive', { timeout: 10_000 }, async () => {
+    const options = nodeAppFixture(`
+setInterval(() => {}, 1000);
+export default {
+  fetch(request, env) {
+    return Response.json({ paths: ['/'] });
+  },
+};
+`);
+    try {
+      await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
+    } finally {
+      rmSync(options.root, { recursive: true, force: true });
     }
   });
 });
