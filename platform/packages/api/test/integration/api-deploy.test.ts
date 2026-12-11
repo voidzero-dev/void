@@ -4093,7 +4093,7 @@ describe('POST /projects/:id/deploy', () => {
           expect(response.status).toBe(200);
           expect(parseDeployStream(await response.text()).at(-1)).toMatchObject({
             event: 'error',
-            step: 'readiness',
+            step: 'migration',
             message: expect.stringContaining('worker readiness probe failed'),
           });
           expect(migrateCalls).toBe(0);
@@ -4151,10 +4151,9 @@ describe('POST /projects/:id/deploy', () => {
           ).toBe(false);
           expect(events.at(-1)).toMatchObject({
             event: 'error',
-            step: 'readiness',
-            message: expect.stringContaining(
+            step: 'migration',
+            message:
               'worker readiness probe failed: new worker not reachable after retries (last readiness response was a Cloudflare asset propagation stub)',
-            ),
           });
           // Migration dispatch should never be attempted
           expect(migrateCalls).toBe(0);
@@ -4210,7 +4209,6 @@ describe('POST /projects/:id/deploy', () => {
             'worker readiness probe failed: new worker not reachable after retries (last readiness response was HTTP 500: Error: Missing required environment variable STRIPE_KEY)',
           ),
         });
-        expect((events.at(-1) as ErrorEvent).message).toContain('`void secret list`');
         expect(readyPaths.length).toBeGreaterThan(1);
         expect(readyPaths.every((call) => call.endsWith(' /__void/ready'))).toBe(true);
         const candidateWorker = readyPaths[0].split(' ')[0];

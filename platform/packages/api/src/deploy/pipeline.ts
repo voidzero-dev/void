@@ -69,7 +69,6 @@ import { migrateDeploymentWorker } from './migrate-worker.ts';
 import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
-import { candidateServesReadiness, probeCandidateReadiness } from './readiness.ts';
 import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
 import { equalAssetManifests, parseAssetManifest } from './serving-assets.ts';
 import {
@@ -1009,24 +1008,6 @@ export async function runDeploymentPipeline(input: {
         const workerBindings = uploadDeploymentWorkerResult.workerBindings;
         const assetConfig = uploadDeploymentWorkerResult.assetConfig;
 
-        // Every candidate must start before migrations or traffic reach it.
-        if (candidateServesReadiness(manifest, cliVersion)) {
-          currentStep = 'readiness';
-          markPhase('readiness');
-          await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
-          emit({ event: 'worker_readiness' });
-          await probeCandidateReadiness({
-            context,
-            workerName,
-            logger,
-            deadline: execution?.deadline,
-          });
-          // End the readiness phase here, not at the next step's phase.
-          markPhase('worker_ready');
-        } else {
-          logger.info('readiness', 'skipped', { reason: 'no_readiness_endpoint' });
-        }
-
         // Migrations
         const migrateDeploymentWorkerResult = await migrateDeploymentWorker({
           manifest,
@@ -1053,6 +1034,7 @@ export async function runDeploymentPipeline(input: {
           workerName,
           actor,
           deadline: execution?.deadline,
+          cliVersion,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 
