@@ -661,8 +661,10 @@ async function loadSnapshot(
  * Copy a version 2 release's modules back under its own prefix, where
  * releases before the module store look for them (design doc 0097). Version 1
  * readers ignore the store `key` and `size`, so the snapshot itself stays as
- * it is. Returns how many modules the release names and how many it lacked
- * under its prefix; a dry run copies nothing.
+ * it is. Returns how many modules the release names, how many it lacked under
+ * its prefix and how many were copied. Copies run a few at a time and none
+ * starts after `deadline`; a release left `complete: false` continues where it
+ * stopped on the next call. At least one copy starts. A dry run copies nothing.
  */
 export async function materializeDurableObjectSnapshot(
   env: Pick<
@@ -671,24 +673,38 @@ export async function materializeDurableObjectSnapshot(
   >,
   projectId: string,
   deploymentId: string,
-  dryRun = false,
-): Promise<{ modules: number; missing: number }> {
+  options: { dryRun?: boolean; deadline?: number } = {},
+): Promise<{ modules: number; missing: number; copied: number; complete: boolean }> {
   const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
   const prefix = snapshotModulePrefix(projectId, deploymentId);
   const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
-  let missing = 0;
-  for (const [index, file] of snapshot.files.entries()) {
+  const pending = snapshot.files.flatMap((file, index) => {
     const target = `${prefix}${file.name}`;
     const module = modules[index];
-    if (file.key === undefined || legacy.get(target)?.size === module.size) {
-      continue;
-    }
-    missing++;
-    if (!dryRun) {
-      await putDurableSnapshotModule(env.STATIC_ASSETS_R2, target, module, file.sha256);
-    }
+    return file.key === undefined || legacy.get(target)?.size === module.size
+      ? []
+      : [{ target, module, sha256: file.sha256 }];
+  });
+  if (options.dryRun) {
+    return { modules: snapshot.files.length, missing: pending.length, copied: 0, complete: true };
   }
-  return { modules: snapshot.files.length, missing };
+  let started = 0;
+  let copied = 0;
+  await uploadPool(pending, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
+    // At least one copy starts, so every call makes progress.
+    if (started > 0 && options.deadline !== undefined && Date.now() >= options.deadline) {
+      return;
+    }
+    started++;
+    await putDurableSnapshotModule(env.STATIC_ASSETS_R2, copy.target, copy.module, copy.sha256);
+    copied++;
+  });
+  return {
+    modules: snapshot.files.length,
+    missing: pending.length,
+    copied,
+    complete: copied === pending.length,
+  };
 }
 
 async function restoreObject(

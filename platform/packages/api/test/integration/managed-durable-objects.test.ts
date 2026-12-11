@@ -23,6 +23,7 @@ import {
 } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { materializeDurableSnapshots } from '../../src/operator/durable-snapshot-operations.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
 import {
   DURABLE_SNAPSHOT_COPY_CONCURRENCY,
@@ -565,6 +566,34 @@ describe('managed native Durable Objects', () => {
       }
     }
     expect((await materialize({ dryRun: true })).result.missing).toBe(0);
+  });
+
+  it('resumes a release whose copies run past the call budget', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    const runs: Array<{ copied: number; complete: boolean; nextCursor: string | null }> = [];
+    let cursor: string | undefined;
+    do {
+      // A spent budget still starts one copy, so each call makes progress.
+      const result = await materializeDurableSnapshots(env.db, bindings, false, cursor, 0);
+      runs.push({
+        copied: result.copied,
+        complete: result.complete,
+        nextCursor: result.nextCursor,
+      });
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && runs.length < 10);
+
+    expect(runs).toEqual([
+      { copied: 1, complete: false, nextCursor: release.id },
+      { copied: 1, complete: false, nextCursor: release.id },
+      { copied: 1, complete: true, nextCursor: null },
+    ]);
+    const body = deployBody('one', [binding], {}, {}, chunks(2));
+    for (const [name, source] of Object.entries(body.workerFiles)) {
+      const key = `worker-bundles/${project.id}/${release.id}/durable/modules/${name}`;
+      expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(atob(source));
+    }
   });
 
   it('restores a release snapshot stored before the module store', async () => {
