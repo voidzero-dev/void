@@ -39,7 +39,7 @@ import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import {
-  findIgnoredManagedCloudflareKeys,
+  findIgnoredManagedCloudflareSettings,
   formatIgnoredManagedCloudflareWarning,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -318,13 +318,14 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
-      const ignoredCloudflareWarning = formatIgnoredManagedCloudflareWarning(voidConfig.cloudflare);
-      if (ignoredCloudflareWarning && !warnedIgnoredCloudflare) {
+      if (!warnedIgnoredCloudflare) {
         warnedIgnoredCloudflare = true;
-        cliLog.info('managed_cloudflare_keys_ignored', {
-          keys: findIgnoredManagedCloudflareKeys(voidConfig.cloudflare).join(','),
-        });
-        log.warn(ignoredCloudflareWarning);
+        const ignored = findIgnoredManagedCloudflareSettings(root, voidConfig);
+        const warning = formatIgnoredManagedCloudflareWarning(ignored);
+        if (warning) {
+          cliLog.info('managed_cloudflare_settings_ignored', { settings: ignored.join(', ') });
+          log.warn(warning);
+        }
       }
 
       let preset = resolveStaticDeployPreset(root, voidConfig, options);
