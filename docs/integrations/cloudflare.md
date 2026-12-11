@@ -254,6 +254,8 @@ Full-stack previews of a Worker share one set of resources, named after the Work
 
 Previews are served only at their preview URLs, and they run no Cron Triggers, inbound email, or production Tail Workers. Framework apps and apps using Queues, Workflows, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
 
+Previews send no email unless you add a `send_email` binding under `cloudflare.previews`. They can't share rate limit counters with production: give each rate limit in `cloudflare.previews` its own `namespace_id`.
+
 For other resource bindings, add preview resources under `cloudflare.previews`. Other settings there override production values, and a binding entry replaces the production binding with the same name. Service bindings and Durable Objects of other Workers keep calling production unless you replace them:
 
 ```ts

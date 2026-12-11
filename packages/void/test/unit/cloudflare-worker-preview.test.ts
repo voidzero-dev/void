@@ -106,6 +106,7 @@ describe('writeCloudflarePreviewConfig', () => {
         routes: [{ pattern: 'shop.example.com', custom_domain: true }],
         triggers: { crons: ['0 * * * *'] },
         addresses: ['hello@example.com'],
+        send_email: [{ name: 'SEND_EMAIL' }],
         workers_dev: true,
         env: { staging: {} },
         d1_databases: [
@@ -180,11 +181,16 @@ describe('writeCloudflarePreviewConfig', () => {
           { name: 'RL', namespace_id: '1001', simple: { limit: 10, period: 60 } },
           { name: 'RL2', namespace_id: '1002', simple: { limit: 10, period: 60 } },
         ],
+        send_email: [{ name: 'SEND_EMAIL' }],
         previews: {
           durable_objects: {
             bindings: [{ name: 'CHAT', class_name: 'Chat', script_name: 'chat-staging' }],
           },
-          ratelimits: [{ name: 'RL', namespace_id: '2001', simple: { limit: 10, period: 60 } }],
+          ratelimits: [
+            { name: 'RL2', namespace_id: '2002', simple: { limit: 5, period: 60 } },
+            { name: 'RL', namespace_id: '2001', simple: { limit: 10, period: 60 } },
+          ],
+          send_email: [{ name: 'SEND_EMAIL', allowed_destination_addresses: ['qa@example.com'] }],
         },
       }),
     });
@@ -208,9 +214,47 @@ describe('writeCloudflarePreviewConfig', () => {
       ],
     });
     expect(config.ratelimits).toEqual([
-      { name: 'RL2', namespace_id: '1002', simple: { limit: 10, period: 60 } },
+      { name: 'RL2', namespace_id: '2002', simple: { limit: 5, period: 60 } },
       { name: 'RL', namespace_id: '2001', simple: { limit: 10, period: 60 } },
     ]);
+    expect(config.send_email).toEqual([
+      { name: 'SEND_EMAIL', allowed_destination_addresses: ['qa@example.com'] },
+    ]);
+  });
+
+  it('stops on rate limits that share a production namespace', () => {
+    const root = makeRoot({
+      'wrangler.jsonc': JSON.stringify({
+        ratelimits: [
+          { name: 'RL', namespace_id: 1001, simple: { limit: 10, period: 60 } },
+          { name: 'RL2', namespace_id: '1002', simple: { limit: 10, period: 60 } },
+        ],
+        previews: {
+          ratelimits: [
+            { name: 'RL2', namespace_id: '2002', simple: { limit: 10, period: 60 } },
+            { name: 'SEARCH', namespace_id: '1001', simple: { limit: 10, period: 60 } },
+          ],
+        },
+      }),
+    });
+
+    expect(() =>
+      writeCloudflarePreviewConfig({
+        root,
+        productionConfigPath: join(root, 'wrangler.jsonc'),
+        workerName: 'shop',
+        desired: { kvNamespaces: [], queues: [] },
+      }),
+    ).toThrow(
+      [
+        'deploy: Previews cannot use these production resources:',
+        '  • RL (rate limit namespace 1001)',
+        '  • SEARCH (rate limit namespace 1001)',
+        'Void creates Preview resources only for the database, KV namespaces and storage bucket it infers.',
+        'Add an entry with the same binding to `cloudflare.previews` in void.config.ts, or remove the binding, then rerun.',
+        'Give each Preview rate limit its own namespace_id so Previews do not use up production limits.',
+      ].join('\n'),
+    );
   });
 
   it('stops on production resources without a Preview entry', () => {

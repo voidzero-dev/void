@@ -82,7 +82,7 @@ function mergeByBinding(base: unknown, value: unknown): Array<Record<string, unk
 
 /**
  * Write the Wrangler config for a Preview build. It copies the production config without
- * routes, triggers, email addresses or environments, and points the inferred D1, KV and R2
+ * routes, triggers, email addresses, email sending or environments, and points the inferred D1, KV and R2
  * bindings at the shared Preview resources in `desired`. Other resource bindings come from the
  * config's `previews` block; a production one without a Preview entry stops the deploy.
  */
@@ -105,6 +105,8 @@ export function writeCloudflarePreviewConfig(input: {
   }
   // As with Wrangler, Previews send tail events only to the consumers under `previews`.
   delete config.tail_consumers;
+  // Production email bindings would send real mail from the production sender.
+  delete config.send_email;
   // Other Preview settings replace production ones; binding lists replace entries by binding.
   const omitted: ReadonlySet<string> = new Set(PREVIEW_OMITTED_KEYS);
   for (const [key, value] of Object.entries(previews)) {
@@ -164,6 +166,18 @@ export function writeCloudflarePreviewConfig(input: {
       delete config[field];
     }
   }
+  // Rate limit counters are per account and namespace, so a shared namespace would let Preview
+  // traffic use up production limits.
+  const productionNamespaces = new Set(
+    entries(source.ratelimits).map((entry) => String(entry.namespace_id)),
+  );
+  for (const entry of entries(config.ratelimits)) {
+    if (productionNamespaces.has(String(entry.namespace_id))) {
+      blocked.push(
+        `${bindingNameOf(entry) ?? '(unnamed)'} (rate limit namespace ${String(entry.namespace_id)})`,
+      );
+    }
+  }
   const queues = isRecord(source.queues) ? source.queues : {};
   if (entries(queues.producers).length > 0 || entries(queues.consumers).length > 0) {
     blocked.push('queues (Queues)');
@@ -176,6 +190,11 @@ export function writeCloudflarePreviewConfig(input: {
         ...blocked.map((entry) => `  • ${entry}`),
         'Void creates Preview resources only for the database, KV namespaces and storage bucket it infers.',
         'Add an entry with the same binding to `cloudflare.previews` in void.config.ts, or remove the binding, then rerun.',
+        ...(blocked.some((entry) => entry.includes('(rate limit namespace '))
+          ? [
+              'Give each Preview rate limit its own namespace_id so Previews do not use up production limits.',
+            ]
+          : []),
       ].join('\n'),
     );
   }

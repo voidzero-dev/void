@@ -12,6 +12,7 @@ import type {
   ExistingCloudflareWorker,
   ApprovedCloudflareKvBinding,
 } from '@void/deploy-cloudflare';
+import { isRecord } from '@void/deploy-core';
 import { basename, dirname, relative } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
@@ -229,8 +230,13 @@ export async function prepareCloudflareDeploySource(
       log.error(getErrorMessage(error));
       return null;
     }
+    const previews = isRecord(productionConfig.previews) ? productionConfig.previews : {};
     if (facts.needsEmail) {
-      log.warn('Previews receive no inbound email, and Void does not set up email for them.');
+      log.warn(
+        Array.isArray(previews.send_email)
+          ? 'Previews receive no inbound email.'
+          : 'Previews receive no inbound email and send none. To send email from Previews, add a send_email binding to `cloudflare.previews` in void.config.ts.',
+      );
     }
     if (facts.expectedCrons.length > 0) {
       log.info('Previews run no Cron Triggers.');
