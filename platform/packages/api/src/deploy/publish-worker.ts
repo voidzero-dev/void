@@ -32,6 +32,7 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
+import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
@@ -369,6 +370,24 @@ export async function publishWorkerDeployment(input: {
 
   await snapshotCronState();
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  // Moving a custom Durable Object host replays every release module onto it,
+  // which takes minutes for a large app: longer than a transaction holding the
+  // project lock keeps its connection. Move the hosts first. The reconcile under
+  // the lock then finds them on this release, and moves only a host that another
+  // operation changed in between.
+  input.currentStep = 'durable_objects';
+  markPhase('durable_objects');
+  await reconcileManagedDurableObjects(
+    context.env,
+    context.get('db'),
+    projectId,
+    deployment.id,
+    manifest,
+    undefined,
+    input.deadline,
+  );
+  await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
     const currentLimits = await resolvePlanLimits(txDb, currentOwner.plan);

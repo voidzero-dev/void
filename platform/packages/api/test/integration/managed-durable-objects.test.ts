@@ -973,6 +973,76 @@ describe('managed native Durable Objects', () => {
     ).toBe(first.id);
   });
 
+  it('uploads class hosts before locking the project for the cutover', async () => {
+    // A release replays every module onto each class host, which takes minutes
+    // for a large app. A transaction held open that long loses its connection.
+    const transaction = env.db.transaction.bind(env.db);
+    let projectLocks = 0;
+    vi.spyOn(env.db, 'transaction').mockImplementation(
+      async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
+        transaction(async (tx) => {
+          const execute = tx.execute.bind(tx);
+          let locked = false;
+          vi.spyOn(tx, 'execute').mockImplementation((async (
+            query: Parameters<typeof execute>[0],
+          ) => {
+            const text = JSON.stringify(query);
+            if (!locked && text.includes('FROM projects') && text.includes('FOR UPDATE')) {
+              locked = true;
+              projectLocks++;
+            }
+            return execute(query);
+          }) as typeof tx.execute);
+          try {
+            return await run(tx);
+          } finally {
+            if (locked) {
+              projectLocks--;
+            }
+          }
+        }, config),
+    );
+    const releaseUploads: Array<number> = [];
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method !== 'PUT' || !/\/scripts\/void-do-[^/]+$/.test(url)) {
+        return stubbed(input, init);
+      }
+      const locks = projectLocks;
+      const recorded = writes.length;
+      const response = await stubbed(input, init);
+      // Creating a missing host uploads a small idle script under the lock; a
+      // release replay names the deployment it publishes.
+      const write = writes.at(-1);
+      if (writes.length > recorded && /"dpl_/.test(JSON.stringify(write?.metadata.bindings))) {
+        releaseUploads.push(locks);
+      }
+      return response;
+    });
+
+    const first = await deploy();
+    const second = await deploy('two');
+
+    expect(first.id).toBeDefined();
+    expect(second.id).toBeDefined();
+    expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+      second.id,
+    );
+    expect(releaseUploads).toHaveLength(2);
+    expect(releaseUploads).toEqual([0, 0]);
+  });
+
+  it('reports a failed class host upload as its own step', async () => {
+    const first = await deploy();
+    failPublication = true;
+    const failed = await deploy('broken-ack');
+    expect(failed.events.at(-1)).toMatchObject({ event: 'error', step: 'durable_objects' });
+    expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+      first.id,
+    );
+  });
+
   it('ends each release upload at the deployment run deadline', async () => {
     const first = await deploy();
     const second = await deploy('two');
