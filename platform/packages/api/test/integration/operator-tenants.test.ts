@@ -52,6 +52,7 @@ import {
   readBudgetNamespace,
   recordingBuildManager,
   setupEnv,
+  limitSubrequests,
   skipOrphanSweepDelay,
   teardownEnv,
 } from './helpers.ts';
@@ -1263,6 +1264,48 @@ describe('operator tenant mutations', () => {
     });
     expect(await getUser(env.db, user.id)).toBeNull();
     expect((await req(`/projects/${project.id}`)).status).toBe(404);
+  });
+
+  test('deletes a user with many projects across requests within the subrequest limit', async () => {
+    skipOrphanSweepDelay();
+    const user = await createTestUser(env.db, 'many-projects-user');
+    const projectIds: Array<string> = [];
+    for (let index = 0; index < 20; index++) {
+      const project = await createTestProject(env.db, user.id, `many-projects-${index}`);
+      projectIds.push(project.id);
+      await env.db.insert(deployments).values(
+        Array.from({ length: 30 }, (_, deployment) => ({
+          id: `dpl_many${String(index).padStart(2, '0')}${String(deployment).padStart(3, '0')}`,
+          project_id: project.id,
+          status: 'live' as const,
+        })),
+      );
+    }
+    mockCfApi();
+    const budget = limitSubrequests(env);
+
+    const deleted: Array<string> = [];
+    const statuses: Array<number> = [];
+    for (let attempt = 0; attempt < 5; attempt++) {
+      budget.reset();
+      const response = await req(`/users/${user.id}/delete`, {});
+      statuses.push(response.status);
+      const body = await response.json<{
+        deletedProjects?: Array<string>;
+        details?: { deletedProjects: Array<string>; remainingProjects: number };
+      }>();
+      if (response.status === 200) {
+        deleted.push(...(body.deletedProjects ?? []));
+        break;
+      }
+      expect(response.status).toBe(409);
+      expect(body.details?.remainingProjects).toBe(20 - deleted.length - 8);
+      deleted.push(...(body.details?.deletedProjects ?? []));
+      expect(await getUser(env.db, user.id)).not.toBeNull();
+    }
+    expect(statuses).toEqual([409, 409, 200]);
+    expect([...deleted].sort()).toEqual([...projectIds].sort());
+    expect(await getUser(env.db, user.id)).toBeNull();
   });
 
   test('does not delete a project transferred away after owned-project discovery', async () => {

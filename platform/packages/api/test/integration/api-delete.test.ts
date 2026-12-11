@@ -53,6 +53,7 @@ import {
   createMockExecutionContext,
   recordingBuildManager,
   skipOrphanSweepDelay,
+  limitSubrequests,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -1506,37 +1507,6 @@ describe('POST /projects/:id/email/destinations — losing the teardown race', (
 });
 
 describe('DELETE /projects/:id — long deployment histories', () => {
-  // Each Worker invocation may make at most 1,000 subrequests. Count the
-  // provider fetches and KV/R2 binding calls one request makes and fail the
-  // rest the way the runtime does.
-  function limitSubrequests(limit = 1000): { used(): number; reset(): void } {
-    let used = 0;
-    const spend = () => {
-      if (++used > limit) {
-        throw new Error('Too many subrequests.');
-      }
-    };
-    const charge = <T extends object>(target: T, methods: ReadonlyArray<keyof T & string>) => {
-      for (const method of methods) {
-        const original = (target[method] as (...args: Array<unknown>) => unknown).bind(target);
-        vi.spyOn(target, method as never).mockImplementation(((...args: Array<unknown>) => {
-          spend();
-          return original(...args);
-        }) as never);
-      }
-    };
-    // `fetch` is already the provider mock; wrap it rather than replace its
-    // implementation, which would make it call itself.
-    const providerFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => {
-      spend();
-      return providerFetch(...args);
-    });
-    charge(env.ROUTING, ['get', 'put', 'delete', 'list']);
-    charge(env.STATIC_ASSETS_R2, ['get', 'put', 'delete', 'list', 'head']);
-    return { used: () => used, reset: () => (used = 0) };
-  }
-
   async function seedHistory(
     project: { id: string; slug: string },
     options: Readonly<{ count: number; sandbox: number; sandboxCleanupComplete: boolean }>,
@@ -1620,7 +1590,7 @@ describe('DELETE /projects/:id — long deployment histories', () => {
       await env.STATIC_ASSETS_R2.put(`worker-bundles/${project.id}/${id}/index.js`, 'bundle');
     }
     const cf = mockCfApi();
-    const budget = limitSubrequests();
+    const budget = limitSubrequests(env);
 
     const res = await deleteProject(project, user.jwt);
     expect(res.status).toBe(200);
@@ -1651,7 +1621,7 @@ describe('DELETE /projects/:id — long deployment histories', () => {
     await env.db.update(projects).set({ status: 'deleting' }).where(eq(projects.id, project.id));
     await env.ROUTING.put(project.slug, JSON.stringify({ projectId: project.id }));
     mockCfApi();
-    limitSubrequests();
+    limitSubrequests(env);
 
     expect((await deleteProject(project, user.jwt)).status).toBe(200);
     expect(await db.getProject(env.db, project.id)).toBeNull();
@@ -1664,7 +1634,7 @@ describe('DELETE /projects/:id — long deployment histories', () => {
     await seedHistory(project, { count: 200, sandbox: 150, sandboxCleanupComplete: false });
     await env.ROUTING.put(project.slug, JSON.stringify({ projectId: project.id }));
     mockCfApi();
-    const budget = limitSubrequests();
+    const budget = limitSubrequests(env);
 
     const statuses: Array<number> = [];
     for (let attempt = 0; attempt < 10; attempt++) {

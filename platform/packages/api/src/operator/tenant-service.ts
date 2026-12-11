@@ -1205,6 +1205,13 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
   }
 }
 
+/**
+ * Projects one user deletion request tears down. Each teardown makes tens of
+ * provider calls, so a larger account continues on the next request: deleted
+ * projects drop out of the owned list and the user row goes last.
+ */
+const PROJECTS_PER_USER_DELETION = 8;
+
 export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, dryRun = false) {
   const db = context.get('db');
   const projects = await getOwnedProjectsByUserId(db, id);
@@ -1219,28 +1226,9 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
   const deletedProjects: Array<string> = [];
   const warnings: Array<string> = [];
   let currentProject: string | undefined;
-  try {
-    for (const project of projects) {
-      currentProject = project.id;
-      const result = await teardownProject(context, project.id, project, {
-        expectedOwnerUserId: id,
-      });
-      if (result.ownerChanged) {
-        continue;
-      }
-      deletedProjects.push(project.id);
-      warnings.push(...result.warnings);
-    }
-    currentProject = undefined;
-    const cancelledBuilds = await deleteUser(db, id);
-    await cancelContainerBuildDos(
-      context.env,
-      cancelledBuilds,
-      'github connection authorizer account deleted',
-    );
-  } catch (error) {
+  const incomplete = (error: unknown) => {
     console.error('[admin] user delete failed', { userId: id, error });
-    throw new OperatorError(
+    return new OperatorError(
       500,
       'User deletion incomplete. Some projects or resources may already be removed. ' +
         (user.role === 'admin' ? 'Administrator access remains revoked. ' : '') +
@@ -1255,6 +1243,50 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
         adminAccessRevoked: user.role === 'admin',
       },
     );
+  };
+  const batch = projects.slice(0, PROJECTS_PER_USER_DELETION);
+  try {
+    for (const project of batch) {
+      currentProject = project.id;
+      const result = await teardownProject(context, project.id, project, {
+        expectedOwnerUserId: id,
+      });
+      if (result.ownerChanged) {
+        continue;
+      }
+      deletedProjects.push(project.id);
+      warnings.push(...result.warnings);
+    }
+    currentProject = undefined;
+  } catch (error) {
+    throw incomplete(error);
+  }
+  const remainingProjects = projects.length - batch.length;
+  if (remainingProjects > 0) {
+    throw new OperatorError(
+      409,
+      `Deleted ${deletedProjects.length} projects; ${remainingProjects} remain. Run the user deletion again to continue.` +
+        (user.role === 'admin' ? ' Administrator access remains revoked.' : ''),
+      'partial_failure',
+      {
+        partial: true,
+        target,
+        deletedProjects,
+        remainingProjects,
+        warnings,
+        adminAccessRevoked: user.role === 'admin',
+      },
+    );
+  }
+  try {
+    const cancelledBuilds = await deleteUser(db, id);
+    await cancelContainerBuildDos(
+      context.env,
+      cancelledBuilds,
+      'github connection authorizer account deleted',
+    );
+  } catch (error) {
+    throw incomplete(error);
   }
   return { action: 'user.delete', target, deleted: true, deletedProjects, warnings };
 }

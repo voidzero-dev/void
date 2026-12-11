@@ -34,7 +34,7 @@ Changing a user's plan updates their resource limits and their projects' [AI Gat
 
 Suspending a user blocks their apps, scheduled jobs, and queue consumers. While suspended, each queue message is retried about once an hour. Each attempt uses one of the queue's retries. Messages are dropped when retries run out: after about 3 hours with the default of 3 retries, or immediately with `maxRetries: 0`. Restore an account suspended by mistake promptly; delivery resumes within about an hour.
 
-Deleting a user also deletes their project resources.
+Deleting a user also deletes their projects and project resources. The command deletes up to 8 projects per run; if it reports projects remaining, repeat the same command to continue. The account is deleted after its last project.
 
 The last active administrator cannot be deleted, suspended, or demoted. Both previews and
 actual mutations enforce this rule, including in the browser admin UI. Allowed
