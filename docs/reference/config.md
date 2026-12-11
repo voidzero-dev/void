@@ -376,6 +376,8 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
+Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own database, KV, storage, AI, Durable Objects, and sandbox containers for what your app uses, so it ignores the `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers` entries here. Every other key, such as `analytics_engine_datasets`, `services`, `vars`, or `routes`, applies only to `void deploy --platform cloudflare`. `void deploy` warns and names each one it ignores. Use [`worker.vars`](#worker) for variables on both.
+
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 
 If you need to remove a value that Void previously generated, remove it from the `resolved` object in `void.lock.json`. Void refreshes the generated Cloudflare file on the next command. Put ongoing custom settings in `cloudflare` in `void.config.ts`.
