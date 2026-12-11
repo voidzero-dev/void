@@ -168,6 +168,7 @@ const API_SILENCE_CHECK_MS = 1000;
 const EVENT_STEPS = new Map([
   ['asset_upload', 'asset_upload'],
   ['provisioning', 'provisioning'],
+  ['worker_readiness', 'readiness'],
   ['migration_start', 'migration'],
   ['migration', 'migration'],
   ['worker_upload', 'worker_upload'],

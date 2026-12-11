@@ -76,6 +76,7 @@ const STEP_ACTIVITIES = new Map([
   ['copy', 'copying assets'],
   ['kv_put', 'publishing routes'],
   ['provisioning', 'provisioning resources'],
+  ['readiness', 'checking that the new Worker starts'],
   ['migration', 'running migrations'],
   ['worker_upload', 'uploading the Worker'],
   ['sandbox_container', 'starting the sandbox container'],
