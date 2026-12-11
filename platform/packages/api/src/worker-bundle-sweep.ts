@@ -13,6 +13,7 @@ import type { Db } from './db.ts';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from './deployment-execution.ts';
 import { deployments, projects } from './schema.ts';
 import { USAGE_ROLLOVER_SUBREQUEST_BUDGET } from './usage-rollover.ts';
+import { WORKER_MODULE_PROTECTION_MS } from './worker-modules.ts';
 
 const ROOT = 'worker-bundles/';
 const SWEEP_KEY = 'worker-bundle-sweep:v1';
@@ -72,8 +73,11 @@ class Budget {
   }
 }
 
-/** A prefix to delete; `deploymentId` names a deployment row to update first. */
-type Target = Readonly<{ prefix: string; deploymentId?: string }>;
+/**
+ * A prefix to delete; `deploymentId` names a deployment row to update first.
+ * `keepNewerThan` keeps a page that holds an object uploaded at or after that time.
+ */
+type Target = Readonly<{ prefix: string; deploymentId?: string; keepNewerThan?: number }>;
 type Plan = {
   targets: Array<Target>;
   complete: boolean;
@@ -84,8 +88,9 @@ type Plan = {
 /**
  * Walk project prefixes and delete the bundles of deployments that ended
  * without going live, are not retained or active, and ended more than
- * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose deployment or project row is
- * gone go too. Each R2 or KV call spends one unit of
+ * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose project row is gone go too, and
+ * bundles without a deployment row once nothing in them is newer than
+ * `WORKER_MODULE_PROTECTION_MS`. Each R2 or KV call spends one unit of
  * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`; what does not fit waits for the next
  * hourly run. Returns the number of objects deleted.
  *
@@ -150,6 +155,7 @@ export async function sweepEndedDeploymentBundles(
                 project.active,
                 ended,
                 budget,
+                now - WORKER_MODULE_PROTECTION_MS,
                 projectId === lastProject ? deploymentCursor : undefined,
               )
             : // A project row that is gone left a write that landed after teardown.
@@ -167,7 +173,7 @@ export async function sweepEndedDeploymentBundles(
           .set({ bundle_stored: false })
           .where(and(eq(deployments.id, target.deploymentId), ended));
       }
-      const result = await deletePrefix(r2, target.prefix, budget);
+      const result = await deletePrefix(r2, target, budget);
       removed += result.removed;
       if (!result.complete) {
         plans[index].complete = false;
@@ -212,6 +218,7 @@ async function planProject(
   activeId: string | null,
   ended: ReturnType<typeof endedDeployment>,
   budget: Budget,
+  keepNewerThan: number,
   cursor?: string,
 ): Promise<Plan> {
   const prefix = `${ROOT}${projectId}/`;
@@ -242,10 +249,10 @@ async function planProject(
     const byId = new Map(rows.map((row) => [row.id, row]));
     for (const deploymentId of ids) {
       const row = byId.get(deploymentId);
-      // A deployment row exists before anything is written under its prefix,
-      // so a prefix without one belongs to no deployment.
+      // Admission writes `modules.json` before its deployment row commits, so
+      // a prefix without a row may belong to a deployment not visible yet.
       if (!row) {
-        targets.push({ prefix: `${prefix}${deploymentId}/` });
+        targets.push({ prefix: `${prefix}${deploymentId}/`, keepNewerThan });
       } else if (deploymentId !== activeId && row.ended) {
         targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId });
       }
@@ -258,10 +265,12 @@ async function planProject(
 /**
  * Delete a prefix one page at a time: a list and a delete per page, in order,
  * since deleted keys leave the listing and each page starts from the front.
+ * A page with an object newer than `target.keepNewerThan` stops the delete; the next
+ * pass finds the prefix again, so this counts as done.
  */
 async function deletePrefix(
   r2: R2Bucket,
-  prefix: string,
+  target: Target,
   budget: Budget,
 ): Promise<{ removed: number; complete: boolean }> {
   let removed = 0;
@@ -269,7 +278,14 @@ async function deletePrefix(
     if (!budget.take(2)) {
       return { removed, complete: false };
     }
-    const listed = await r2.list({ prefix, limit: R2_DELETE_BATCH });
+    const listed = await r2.list({ prefix: target.prefix, limit: R2_DELETE_BATCH });
+    const keepNewerThan = target.keepNewerThan;
+    if (
+      keepNewerThan !== undefined &&
+      listed.objects.some((object) => object.uploaded.getTime() >= keepNewerThan)
+    ) {
+      return { removed, complete: true };
+    }
     if (listed.objects.length > 0) {
       await r2.delete(listed.objects.map((object) => object.key));
       removed += listed.objects.length;

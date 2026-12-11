@@ -1241,8 +1241,10 @@ describe('managed native Durable Objects', () => {
     vi.spyOn(r2, 'list').mockImplementation((options) =>
       list(options?.prefix === prefix && options.delimiter ? { ...options, limit: 1 } : options),
     );
-    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
-    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    // Past the protection a prefix without a deployment row gets.
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1000;
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later);
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later);
     expect(await r2.head(orphan)).toBeNull();
   });
 
@@ -1257,7 +1259,8 @@ describe('managed native Durable Objects', () => {
     for (const id of ['orphan-a', 'orphan-b', 'orphan-c']) {
       await r2.put(`${prefix}${id}/modules.json`, '{}');
     }
-    expect(await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db)).toBe(3);
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1000;
+    expect(await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later)).toBe(3);
   });
 
   it('lists and deletes bundles a few at a time rather than one by one', async () => {
@@ -1336,7 +1339,116 @@ describe('managed native Durable Objects', () => {
     await r2.put(stray, '{}');
     await sweepBundles();
     expect(await r2.head(late)).toBeNull();
+    // A prefix without a deployment row waits out the module protection window.
+    expect(await r2.head(stray)).not.toBeNull();
+    await sweepBundles(Date.now() + WORKER_MODULE_PROTECTION_MS + 1000);
     expect(await r2.head(stray)).toBeNull();
+  });
+
+  it('keeps the module index an uncommitted store admission wrote until it is an hour old', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const body = deployBody('one', [binding]);
+    const files = Object.entries(body.workerFiles).map(([name, base64]) => {
+      const text = atob(base64);
+      return {
+        name,
+        text,
+        size: new TextEncoder().encode(text).byteLength,
+        sha256: createHash('sha256').update(text).digest('hex'),
+        md5: createHash('md5').update(text).digest('hex'),
+      };
+    });
+    const urls = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modules: files.map(({ name, size, sha256, md5 }) => ({ name, size, sha256, md5 })),
+          store: true,
+        }),
+      }),
+      env,
+    );
+    expect(urls.status).toBe(200);
+    const { id } = await urls.json<{ id: string }>();
+    for (const file of files) {
+      await r2.put(storeKey(file.text), file.text);
+    }
+    // Admission writes the index inside its transaction. Its deployment row
+    // is not visible to other connections until the commit, and here the
+    // commit never comes, so the sweep sees what it sees during that window.
+    const put = r2.put.bind(r2);
+    let index: string | undefined;
+    vi.spyOn(r2, 'put').mockImplementation(async (key, value, options) => {
+      const result = await put(key, value, options);
+      if (key.startsWith(`worker-bundles/${project.id}/`) && key.endsWith('/modules.json')) {
+        index = key;
+        throw new Error('connection lost before commit');
+      }
+      return result;
+    });
+    const { workerFiles: _inline, ...rest } = body;
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...rest,
+          workerInput: {
+            id,
+            modules: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+            store: true,
+          },
+        }),
+      }),
+      env,
+      { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
+    );
+    expect(response.status).toBe(500);
+    vi.mocked(r2.put).mockRestore();
+    expect(index).toBeDefined();
+    const deploymentId = index!.split('/')[2];
+    expect(await getDeployment(env.db, deploymentId)).toBeNull();
+    // A failed deployment that ended past its grace period, written just now.
+    const failed = await createDeployment(env.db, project.id, '{}');
+    await env.db.update(deployments).set({ status: 'failed' }).where(eq(deployments.id, failed.id));
+    const failedIndex = `worker-bundles/${project.id}/${failed.id}/modules.json`;
+    await r2.put(failedIndex, '{}');
+
+    await sweepBundles(afterGrace());
+    expect(await r2.head(index!)).not.toBeNull();
+    expect(await r2.head(failedIndex)).toBeNull();
+
+    await sweepBundles(Date.now() + WORKER_MODULE_PROTECTION_MS + 1000);
+    expect(await r2.head(index!)).toBeNull();
+  });
+
+  it('walks past a young bundle without a deployment row and deletes old ones', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const prefix = `worker-bundles/${project.id}/`;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation((options) =>
+      list(options?.prefix === prefix && options.delimiter ? { ...options, limit: 1 } : options),
+    );
+    const young = `${prefix}orphan-a/modules.json`;
+    const old = [`${prefix}orphan-b/modules.json`, `${prefix}orphan-c/modules.json`];
+    for (const key of [young, ...old]) {
+      await r2.put(key, '{}');
+    }
+    const memory = r2 as unknown as { setUploadedAt(key: string, uploaded: Date): void };
+    for (const key of old) {
+      memory.setUploadedAt(key, new Date(Date.now() - WORKER_MODULE_PROTECTION_MS - 1000));
+    }
+    expect(await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db)).toBe(2);
+    expect(await r2.head(young)).not.toBeNull();
+    // The young prefix neither stops the walk nor makes it start over.
+    expect(await env.ROUTING.get('worker-bundle-sweep:v1')).toBeNull();
+    await sweepBundles();
+    expect(await r2.head(young)).not.toBeNull();
+    await sweepBundles(Date.now() + WORKER_MODULE_PROTECTION_MS + 1000);
+    expect(await r2.head(young)).toBeNull();
   });
 
   it('stays within its subrequest budget and resumes on the next run', async () => {

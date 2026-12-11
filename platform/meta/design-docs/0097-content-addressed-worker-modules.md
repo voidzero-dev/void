@@ -108,10 +108,12 @@ plain `worker-bundles/{projectId}/{deploymentId}/modules.json` listing the hashe
 references. It holds no bindings, so the collector can read it without decrypting
 anything. **This file is written before anything relies on the objects it protects.**
 For a store upload, admission writes it inside the locked transaction that confirmed the
-modules, which also covers deploys that run inside their request without the Queue. For
-other inputs, the snapshot publishes the index under the same project lock as the
-collector. After releasing the lock it checks which modules are still present and
-copies any that are missing.
+modules, which also covers deploys that run inside their request without the Queue. Until
+that transaction commits, other connections see the file but no deployment row. The hourly
+bundle sweep therefore leaves a prefix without a deployment row until nothing in it is newer
+than `WORKER_MODULE_PROTECTION_MS`. For other inputs, the snapshot publishes the index under
+the same project lock as the collector. After releasing the lock it checks which modules
+are still present and copies any that are missing.
 
 ## Garbage collection
 
