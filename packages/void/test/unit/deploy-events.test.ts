@@ -453,7 +453,7 @@ describe('executor and API silence', () => {
     expect(calls.message).toEqual([
       'Waiting for the platform to start the deploy...',
       'Starting the deployment...',
-      'Copying 647 assets to Cloudflare...',
+      'Publishing 647 assets...',
       'Uploading the Worker to Cloudflare (1315 modules)...',
       'Checking 6 bundled migrations...',
       'Updating Durable Objects...',

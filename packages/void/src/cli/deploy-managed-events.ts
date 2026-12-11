@@ -62,12 +62,13 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       }
       return { kind: 'continue' };
     case 'asset_upload':
-      // The platform copies the assets the CLI stored to Cloudflare's asset store. An older
-      // platform received new assets in the deploy request instead.
+      // A Worker deploy copies the assets the CLI stored into Cloudflare's asset store; a static
+      // deploy serves them from where the CLI stored them. An older platform received new
+      // assets in the deploy request instead.
       s.message(
         event.new > 0
-          ? `Uploading ${formatCount(event.total, 'asset')} to Cloudflare (${event.new} new)...`
-          : `Copying ${formatCount(event.total, 'asset')} to Cloudflare...`,
+          ? `Uploading ${formatCount(event.total, 'asset')} (${event.new} new)...`
+          : `Publishing ${formatCount(event.total, 'asset')}...`,
       );
       return { kind: 'continue' };
     case 'provisioning':

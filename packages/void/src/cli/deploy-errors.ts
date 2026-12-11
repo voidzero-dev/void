@@ -71,7 +71,7 @@ const STEP_ACTIVITIES = new Map([
   ['validating', 'validating the deploy'],
   ['upload_urls', 'preparing the asset upload'],
   ['worker_upload_urls', 'preparing the Worker upload'],
-  ['asset_upload', 'copying assets to Cloudflare'],
+  ['asset_upload', 'publishing assets'],
   ['asset_verify', 'verifying uploaded assets'],
   ['copy', 'copying assets'],
   ['kv_put', 'publishing routes'],

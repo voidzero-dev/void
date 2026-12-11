@@ -273,10 +273,14 @@ export class DeployProgress {
   }
 }
 
-/** `message` after the running step, e.g. `2/3 Preparing deployment...`. */
+/**
+ * `message` after the running step, e.g. `2/3 Preparing deployment`. Trailing dots are dropped,
+ * as a spinner drops them, so step lines printed as lines and as spinner messages match.
+ */
 export function withDeployStep(progress: DeployProgress | undefined, message: string): string {
   const step = progress?.step();
-  return step ? `${pc.dim(step)} ${message}` : message;
+  const text = message.replace(/\.+$/, '');
+  return step ? `${pc.dim(step)} ${text}` : text;
 }
 
 /**
@@ -305,14 +309,16 @@ export function fitSpinnerLine(
 
 /**
  * Wrap a spinner so every message starts with the deploy's step, e.g. `3/5`, and carries its
- * estimate, redrawn each second while it spins. A spinner that prints each message as a line,
- * as in CI, only gets the step.
+ * estimate, redrawn each second while it spins and refit as soon as the terminal resizes. A
+ * spinner that prints each message as a line, as in CI, only gets the step.
  */
 export function withDeployEstimate(
   s: SpinnerResult,
   progress: DeployProgress,
   animated: boolean = spinnerAnimates(),
   columns: () => number = () => process.stdout.columns || 80,
+  /** Emits `resize` when the terminal's width changes. */
+  terminal: Pick<NodeJS.EventEmitter, 'on' | 'off'> = process.stdout,
 ): SpinnerResult {
   let base = '';
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -324,17 +330,21 @@ export function withDeployEstimate(
     }
     return fitSpinnerLine(progress.step(), base, progress.suffix(), columns());
   };
+  const redraw = () => s.message(show(undefined));
   const stopRedraw = () => {
     clearInterval(timer);
     timer = undefined;
+    terminal.off('resize', redraw);
   };
   return {
     start(msg) {
       s.start(show(msg));
       stopRedraw();
       if (animated) {
-        timer = setInterval(() => s.message(show(undefined)), REDRAW_INTERVAL_MS);
+        timer = setInterval(redraw, REDRAW_INTERVAL_MS);
         timer.unref();
+        // Between redraws, the spinner would draw a line wider than a narrowed terminal.
+        terminal.on('resize', redraw);
       }
     },
     message(msg) {

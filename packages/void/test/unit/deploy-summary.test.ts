@@ -91,12 +91,8 @@ describe('deployment summaries', () => {
   });
 
   it('formats short and long durations', () => {
-    expect([215, 2449, 48_000, 60_000, 187_400].map(formatSummaryDuration)).toEqual([
-      '215ms',
-      '2.4s',
-      '48s',
-      '1m 0s',
-      '3m 7s',
-    ]);
+    expect([215, 2449, 48_000, 59_400, 59_960, 60_000, 187_400].map(formatSummaryDuration)).toEqual(
+      ['215ms', '2.4s', '48s', '59s', '1m 0s', '1m 0s', '3m 7s'],
+    );
   });
 });

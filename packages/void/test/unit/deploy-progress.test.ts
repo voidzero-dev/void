@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -7,6 +8,7 @@ import {
   DeployProgress,
   fitSpinnerLine,
   withDeployEstimate,
+  withDeployStep,
 } from '../../src/cli/deploy-progress.ts';
 import {
   ESTIMATE_RUNS,
@@ -28,6 +30,20 @@ function clock() {
     advance: (ms: number) => {
       now += ms;
     },
+  };
+}
+
+function fakeSpinner() {
+  return {
+    start: vi.fn(),
+    stop: vi.fn(),
+    message: vi.fn(),
+    cancel: vi.fn(),
+    error: vi.fn(),
+    clear: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    isCancelled: false,
   };
 }
 
@@ -200,20 +216,6 @@ describe('deploy timing history', () => {
 });
 
 describe('withDeployEstimate', () => {
-  function fakeSpinner() {
-    return {
-      start: vi.fn(),
-      stop: vi.fn(),
-      message: vi.fn(),
-      cancel: vi.fn(),
-      error: vi.fn(),
-      clear: vi.fn(),
-      pause: vi.fn(),
-      resume: vi.fn(),
-      isCancelled: false,
-    };
-  }
-
   it('adds the estimate to messages without their trailing dots', () => {
     const time = clock();
     const progress = new DeployProgress(phases, history, time.now);
@@ -267,6 +269,33 @@ describe('withDeployEstimate', () => {
 });
 
 describe('fitSpinnerLine', () => {
+  it('refits the line as soon as the terminal narrows, and stops listening once done', () => {
+    const progress = new DeployProgress(phases, history, clock().now);
+    progress.start('platform');
+    let columns = 120;
+    const terminal = new EventEmitter();
+    const spinner = fakeSpinner();
+    const s = withDeployEstimate(spinner, progress, true, () => columns, terminal);
+
+    s.start('Uploading the Worker to Cloudflare (1315 modules)...');
+    columns = 40;
+    terminal.emit('resize');
+    s.clear();
+
+    expect(stripVTControlCharacters(spinner.message.mock.calls[0][0])).toBe(
+      '5/5 Uploading the Worker to Cloud…',
+    );
+    expect(terminal.listenerCount('resize')).toBe(0);
+  });
+
+  it('drops trailing dots from step lines, as from spinner messages', () => {
+    const progress = new DeployProgress(['build', 'prepare', 'publish'], []);
+    progress.start('prepare');
+
+    expect(stripVTControlCharacters(withDeployStep(progress, 'Preparing deployment...'))).toBe(
+      '2/3 Preparing deployment',
+    );
+  });
   it('drops the estimate before the message gets too short to read', () => {
     const line = fitSpinnerLine('4/4', 'Uploading the Worker to Cloudflare', ' · 1 min so far', 34);
 

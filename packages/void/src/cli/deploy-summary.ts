@@ -46,14 +46,15 @@ export function printDeploySummary(details: DeploySummaryDetails, url?: string):
 
 /** A duration in the summary: `215ms`, `2.4s`, `48s` or `3m 7s`. */
 export function formatSummaryDuration(ms: number): string {
-  if (ms < 60_000) {
+  // Rounded first, so 59.96 seconds reads as `1m 0s`, not `60s`.
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) {
     return formatDuration(ms);
   }
-  const seconds = Math.round(ms / 1000);
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-/** Each phase with its time, the slowest in yellow so it is clear where the time went. */
+/** Each phase with its time, the slowest in yellow so it is clear where the time went (all of them on a tie). */
 function formatPhases(timing: DeployTiming): string {
   const slowest = Math.max(...timing.phases.map(({ ms }) => ms));
   return timing.phases
