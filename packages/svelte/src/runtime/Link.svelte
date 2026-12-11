@@ -45,6 +45,7 @@
       reloadDocument,
       viewTransition,
       onNavigate,
+      cacheFor,
     });
   }
 

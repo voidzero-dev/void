@@ -134,9 +134,11 @@ export function Link({
         reloadDocument,
         viewTransition,
         onNavigate,
+        cacheFor,
       });
     },
     [
+      cacheFor,
       data,
       link,
       onClickProp,

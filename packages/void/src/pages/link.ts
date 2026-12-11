@@ -74,6 +74,7 @@ type LinkClickProps = Pick<
   | 'reloadDocument'
   | 'viewTransition'
   | 'onNavigate'
+  | 'cacheFor'
 >;
 
 /** Normalizes the method and destination, rejecting options that only GET links support. */
@@ -404,6 +405,7 @@ export function handleLinkClick(
     preserveState: props.preserveState,
     replace: props.replace,
     viewTransition: props.viewTransition,
+    ...(props.cacheFor === undefined ? {} : { _prefetchCacheFor: props.cacheFor }),
   });
 }
 
