@@ -744,19 +744,16 @@ export async function provisionPlatformAccess(
         },
       ],
     };
-    for (const { key, id } of replacedPublicAccess) {
-      await client.delete(`apps/${encodeURIComponent(id)}`);
-      input.publicAccess?.record(key);
-    }
     let app: ObjectValue;
     try {
+      for (const { key, id } of replacedPublicAccess) {
+        await client.delete(`apps/${encodeURIComponent(id)}`);
+        input.publicAccess?.record(key);
+      }
       app = await application('protection', expected, input.protection.applicationId);
     } catch (error) {
-      const checkpoint = state.resources.protection;
-      // Without either application, Default-Deny would block the platform, including
-      // the API this command must reach to retry. A pending create may exist.
-      if (replacedPublicAccess.length && !checkpoint?.id && !checkpoint?.pending) {
-        await restorePublicAccess(client, input, replacedPublicAccess, error);
+      if (replacedPublicAccess.length) {
+        await recoverPublicAccess(client, input, state, save, replacedPublicAccess, error);
       }
       throw error;
     }
@@ -795,14 +792,42 @@ export async function provisionPlatformAccess(
   return output;
 }
 
-async function restorePublicAccess(
+/**
+ * Without the protection application or the public applications, Default-Deny
+ * blocks the platform, including the API this command must reach to retry. Put
+ * back each removed application whose hostname no live application covers.
+ */
+async function recoverPublicAccess(
   client: PlatformAccessClient,
   input: PlatformAccessProvisionInput,
+  state: PlatformAccessCheckpoint,
+  save: (state: PlatformAccessCheckpoint) => void,
   applications: ReadonlyArray<{ key: string; destination: string; name: string }>,
   cause: unknown,
 ): Promise<void> {
+  const checkpoint = state.resources.protection;
+  if (checkpoint?.id) {
+    return;
+  }
+  const live = await client.list('apps');
+  if (checkpoint?.pending) {
+    // A 409 is the hostname conflict: the create did not happen, unless an
+    // earlier attempt's application already holds this installation's name.
+    if (
+      !(cause instanceof PlatformCloudflareApiError && cause.status === 409) ||
+      live.some((app) => app.name === checkpoint.name)
+    ) {
+      return;
+    }
+    checkpoint.pending = false;
+    save(state);
+  }
+  const missing = applications.filter(
+    ({ destination }) =>
+      !live.some((app) => platformAccessPublicDestinations(app).includes(destination)),
+  );
   const failures: Array<unknown> = [];
-  for (const { key, destination, name } of applications) {
+  for (const { key, destination, name } of missing) {
     try {
       const created = object(
         await client.create('apps', {
@@ -819,7 +844,7 @@ async function restorePublicAccess(
   if (failures.length) {
     throw new AggregateError(
       [cause, ...failures],
-      `platform: Creating the protection application failed after Void removed its public Access applications, and Void could not restore them. Default-Deny now blocks ${applications.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname.`,
+      `platform: Enabling protection failed after Void removed its public Access applications, and Void could not restore them. Default-Deny may now block ${missing.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname.`,
     );
   }
 }

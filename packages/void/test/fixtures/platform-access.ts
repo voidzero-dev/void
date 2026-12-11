@@ -18,6 +18,10 @@ export function platformAccessFixture(): {
   loseNextApplicationResponse: () => void;
   /** Reject the next application create with this HTTP status, as Cloudflare would. */
   rejectNextApplication: (status: number) => void;
+  /** Fail the DELETE of one application with this HTTP status, leaving it in place. */
+  failDelete: (id: string, status: number) => void;
+  /** Run once just before the next application create, as a concurrent change would. */
+  beforeNextApplication: (change: () => void) => void;
 } {
   const apps = new Map<string, RecordValue>();
   const tokens = new Map<string, RecordValue>();
@@ -35,6 +39,8 @@ export function platformAccessFixture(): {
   const calls: Array<{ method: string; path: string; body?: RecordValue }> = [];
   let loseApplicationResponse = false;
   let rejectApplication: number | undefined;
+  const failedDeletes = new Map<string, number>();
+  let beforeApplication: (() => void) | undefined;
   let sequence = 0;
   const transport = {
     request: async <T>(path: string, init?: RequestInit): Promise<T> => {
@@ -65,6 +71,9 @@ export function platformAccessFixture(): {
         tokens.set(token.id, token);
         result = token;
       } else if (target === 'apps' && method === 'POST') {
+        const change = beforeApplication;
+        beforeApplication = undefined;
+        change?.();
         if (rejectApplication) {
           const status = rejectApplication;
           rejectApplication = undefined;
@@ -103,6 +112,10 @@ export function platformAccessFixture(): {
           entry.id === 'employees' ? policy : { id: `inline-${index}`, ...entry },
         );
       } else if (target.startsWith('apps/') && method === 'DELETE') {
+        const failure = failedDeletes.get(target.slice(5));
+        if (failure) {
+          throw new PlatformCloudflareApiError('Cloudflare API error: delete failed', failure);
+        }
         if (!apps.delete(target.slice(5))) {
           throw new PlatformCloudflareApiError('Cloudflare API error: not found', 404);
         }
@@ -137,6 +150,12 @@ export function platformAccessFixture(): {
     },
     rejectNextApplication(status) {
       rejectApplication = status;
+    },
+    failDelete(id, status) {
+      failedDeletes.set(id, status);
+    },
+    beforeNextApplication(change) {
+      beforeApplication = change;
     },
   };
 }

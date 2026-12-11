@@ -23,6 +23,8 @@ const state = vi.hoisted(() => ({
   /** Routes Cloudflare Access API requests to a fixture when set. */
   access: undefined as ReturnType<typeof platformAccessFixture>['transport'] | undefined,
   currentLifecycleVersion: 'lifecycle-v1',
+  /** Access recovery data checkpointed into the manifest, in order. */
+  checkpointedAccess: [] as Array<string | undefined>,
   databaseReleases: 0,
   events: [] as Array<string>,
   expectedProtection: undefined as unknown,
@@ -72,9 +74,12 @@ vi.mock('../../src/cli/platform-access-setup.ts', async (importOriginal) => {
     ...actual,
     checkpointPlatformAccessResources: (
       current: PlatformInstallationManifest,
-      _encoded: string | undefined,
+      encoded: string | undefined,
       updatedAt: string,
-    ) => ({ ...current, updatedAt }),
+    ) => {
+      state.checkpointedAccess.push(encoded);
+      return { ...current, updatedAt };
+    },
     preparePlatformAccessSetup: (input: Parameters<PrepareAccess>[0]) => state.prepareAccess(input),
   };
 });
@@ -194,6 +199,7 @@ const protection = {
 beforeEach(() => {
   vi.clearAllMocks();
   state.access = undefined;
+  state.checkpointedAccess.length = 0;
   state.currentLifecycleVersion = 'lifecycle-v1';
   state.expectedProtection = protection;
   state.recovery = {};
@@ -378,6 +384,23 @@ function seedPublicAccess(env: ReturnType<typeof platformAccessFixture>): void {
   });
 }
 
+function enableProtection(): Promise<void> {
+  return runPlatformProtectionConfig(
+    parsePlatformConfigArgs([
+      'auth',
+      'protection',
+      'enable',
+      '--installation',
+      manifest.id,
+      '--yes',
+    ]),
+  );
+}
+
+function appsByDomain(env: ReturnType<typeof platformAccessFixture>): Map<unknown, unknown> {
+  return new Map([...env.apps.values()].map((app) => [app.domain, app.name]));
+}
+
 function savedPublicAccess(): Record<string, { id?: string; name: string }> {
   const saved = vi.mocked(writePendingInstallationSecrets).mock.calls.at(-1)?.[1];
   return (
@@ -503,6 +526,72 @@ describe('platform protection configuration', () => {
     );
     expect(state.events.some((event) => event.startsWith('post:'))).toBe(false);
   });
+  it('restores the removed public Access application when a later removal fails', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    const env = platformAccessFixture();
+    seedPublicAccess(env);
+    const before = appsByDomain(env);
+    env.failDelete('bypass-proxy', 500);
+
+    await expect(enableProtection()).rejects.toThrow('Cloudflare API error: delete failed');
+
+    expect(appsByDomain(env)).toEqual(before);
+    expect(env.apps.has('bypass-api')).toBe(false);
+    expect(env.apps.has('bypass-proxy')).toBe(true);
+    expect(env.calls.filter((call) => call.method === 'POST' && call.path === 'apps')).toEqual([
+      expect.objectContaining({ body: expect.objectContaining({ domain: 'api.example.com' }) }),
+    ]);
+    const saved = savedPublicAccess();
+    expect(new Set(Object.values(saved).map((resource) => resource.id))).toEqual(
+      new Set(env.apps.keys()),
+    );
+    expect(state.checkpointedAccess.at(-1)).toContain(`"id":"${[...env.apps.keys()].at(-1)}"`);
+  });
+
+  it('restores public Access applications after a hostname conflict on the protection application', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    const env = platformAccessFixture();
+    seedPublicAccess(env);
+    const proxyName = env.apps.get('bypass-proxy')?.name;
+    // Someone adds an application for the API hostname after Void read the inventory.
+    env.beforeNextApplication(() =>
+      env.apps.set('foreign', {
+        id: 'foreign',
+        name: 'Company API',
+        type: 'self_hosted',
+        domain: 'api.example.com',
+      }),
+    );
+
+    await expect(enableProtection()).rejects.toThrow('application_already_exists');
+
+    expect(appsByDomain(env)).toEqual(
+      new Map([
+        ['api.example.com', 'Company API'],
+        [
+          `${manifest.deployment.resources.emailGatewayWorker}.account.workers.dev`,
+          expect.any(String),
+        ],
+        ['proxy.example.com', proxyName],
+      ]),
+    );
+    const saved = savedPublicAccess();
+    expect(Object.keys(saved)).toHaveLength(2);
+    const proxy = Object.entries(saved).find(([key]) => key.startsWith('public-proxy-'))?.[1];
+    expect(proxy?.name).toBe(proxyName);
+    expect(proxy?.id).not.toBe('bypass-proxy');
+    expect(env.apps.get(proxy?.id ?? '')?.name).toBe(proxyName);
+    const access = JSON.parse(
+      vi.mocked(writePendingInstallationSecrets).mock.calls.at(-1)?.[1].accessProvisioningJson ??
+        '{}',
+    ) as { resources: Record<string, { pending: boolean }> };
+    expect(access.resources.protection?.pending).toBe(false);
+  });
+
   it('parses independent protection and owner recovery actions with no secret-bearing flags', () => {
     expect(
       parsePlatformConfigArgs([
