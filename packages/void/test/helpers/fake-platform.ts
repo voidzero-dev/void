@@ -140,6 +140,27 @@ export function successScenario(): FakePlatformScenario {
 }
 
 /**
+ * A Worker with custom Durable Objects: the platform saves a release snapshot of its modules
+ * before uploading it, while the executor keeps reporting.
+ */
+export function durableSnapshotScenario(): FakePlatformScenario {
+  const success = successScenario();
+  return {
+    ...success,
+    timeline: success.timeline.flatMap((entry) =>
+      entry.event.event === 'worker_upload'
+        ? [
+            entry,
+            { afterMs: 100, event: { event: 'snapshot', modules: 120 } },
+            // Arbitrary: long enough to read the snapshot step.
+            { afterMs: 3000, event: { event: 'snapshot_done' } },
+          ]
+        : [entry],
+    ),
+  };
+}
+
+/**
  * The executor stops reporting during the Worker upload, comes back, then fails.
  * `stallMs` should exceed the CLI's quiet-executor threshold to show its warning.
  */
@@ -226,6 +247,7 @@ export function conflictScenario(
 
 export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
   success: successScenario,
+  snapshot: durableSnapshotScenario,
   stall: () => stallScenario(),
   slow: slowStepScenario,
   'api-outage': apiOutageScenario,

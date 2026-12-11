@@ -171,6 +171,32 @@ describe('applyDeployEvent', () => {
     expect(result).toEqual({ kind: 'start', deploymentId: 'dpl_abc' });
   });
 
+  it('shows the release snapshot, then the Worker upload once it is saved', () => {
+    const { spinner, calls } = createMockSpinner();
+    applyDeployEvent({ event: 'worker_upload', modules: 1303 } satisfies DeployEvent, spinner);
+    applyDeployEvent({ event: 'snapshot', modules: 1303 } satisfies DeployEvent, spinner);
+    applyDeployEvent({ event: 'snapshot', modules: 1 } satisfies DeployEvent, spinner);
+    expect(applyDeployEvent({ event: 'snapshot_done' } satisfies DeployEvent, spinner)).toEqual({
+      kind: 'continue',
+    });
+    expect(calls.message).toEqual([
+      'Uploading worker...',
+      'Saving release snapshot (1303 modules)...',
+      'Saving release snapshot (1 module)...',
+      'Uploading worker...',
+    ]);
+  });
+
+  it('ignores an event this CLI does not know, as a CLI released before it does', () => {
+    const { spinner, calls } = createMockSpinner();
+    const result = applyDeployEvent(
+      { event: 'added_later', modules: 3 } as unknown as DeployEvent,
+      spinner,
+    );
+    expect(result).toEqual({ kind: 'continue' });
+    expect(calls.message).toEqual([]);
+  });
+
   it('shows worker readiness before migration execution starts', () => {
     const { spinner, calls } = createMockSpinner();
     const result = applyDeployEvent({ event: 'worker_readiness' } satisfies DeployEvent, spinner);
@@ -359,6 +385,26 @@ describe('executor and API silence', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps the release snapshot message while heartbeats report the Worker upload step', async () => {
+    const { spinner, calls } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'worker_upload', modules: 1303 };
+      yield { event: 'snapshot', modules: 1303 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toEqual([
+      'Deploying...',
+      'Uploading worker...',
+      'Saving release snapshot (1303 modules)...',
+    ]);
   });
 
   it('shows a step the executor reports without an event of its own', async () => {
