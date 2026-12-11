@@ -88,6 +88,8 @@ Following a prefetched link reuses its data when ready. If it is still loading, 
 
 Set `cacheFor` in milliseconds or as a duration such as `'5m'`. To show cached data while refreshing it in the background, use a pair such as `['30s', '5m']`: the page stays fresh for 30 seconds and can be reused for up to 5 minutes.
 
+Prefetched page data stays in the tab's memory until a reload. `cacheFor` alone decides how long it lasts, whatever `Cache-Control` the response sends, so pages for signed-in users are reused too. Error responses aren't kept, and any non-GET navigation clears the cache.
+
 Each adapter plugin's `prefetch` option sets app-wide values:
 
 | Option            | Default | Description                                                                                                                                                                                                 |

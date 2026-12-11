@@ -786,7 +786,9 @@ export async function createPageNavigationEngine<Component>(
           );
         }
         const data = decodePageData<PageData>(await r.json());
-        if (!r.ok || /no-store/i.test(r.headers.get('Cache-Control') ?? '')) {
+        // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
+        // signed-in pages, which the server marks no-store, can still be reused.
+        if (!r.ok) {
           uncachedPayloads.add(data);
         }
         return data;
@@ -1140,7 +1142,6 @@ export async function createPageNavigationEngine<Component>(
         CACHE_VISITED_PAGE_DATA &&
         method === 'GET' &&
         response?.ok &&
-        !/no-store/i.test(response.headers.get('Cache-Control') ?? '') &&
         response.headers.get('X-VoidPages') &&
         pageData?.component === matchRoute(fetchUrl) &&
         !pageData.deferredKeys
