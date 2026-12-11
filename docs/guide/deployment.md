@@ -120,6 +120,8 @@ void deploy --platform void --project my-app
 
 Sign in and confirm project creation when asked. To use an existing project, run `void project link`. Later deploys use the saved destination.
 
+The platform starts the new Worker before it runs migrations or switches traffic. If the Worker fails to start, for example because a required secret is missing, the deploy stops and the live deployment stays as it was. Check `void secret list`, then deploy again.
+
 Project owners can [share access](./project-collaboration.md). To install a platform for your team, start with [Install a Void Platform](./self-hosted-platform.md), which also compares the deployment features of both targets.
 
 ### Deploy to another Void platform
