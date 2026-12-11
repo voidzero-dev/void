@@ -61,8 +61,11 @@ import {
   DURABLE_SNAPSHOT_BUDGET_MS,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
+  WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_OUT_OF_TIME,
 } from '../../src/worker-upload.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces the upload deadline.
+import * as workerUpload from '../../src/worker-upload.ts';
 import {
   cfSuccess,
   clearTables,
@@ -1240,6 +1243,49 @@ describe('managed native Durable Objects', () => {
       }
       // A stall proves nothing about the bytes, so the pack stays.
       expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
+    });
+
+    // The live release snapshot names the base pack's modules.
+    const snapshotKeyOf = (id: string) =>
+      `worker-bundles/${project.id}/${id}/durable/snapshot.json`;
+
+    it('uploads from the store when no time is left to read the previous release snapshot', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const reads = countKeyReads();
+      // The upload budget leaves exactly one attempt's time.
+      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
+        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS,
+      );
+      const second = await deployFromStore('one', changedChunks);
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      expect(reads.of(packKey(first.id!))).toBe(0);
+      expect(reads.store()).toBe(7);
+    });
+
+    it('stops reading the previous release snapshot before the first attempt needs its time', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      let snapshotReads = 0;
+      let storeReads = 0;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((key, options) => {
+        if (key === snapshotKeyOf(first.id!) && snapshotReads++ === 0) {
+          return new Promise<never>(() => {});
+        }
+        if (key.startsWith(`worker-modules/${project.id}/`)) {
+          storeReads++;
+        }
+        return get(key, options);
+      });
+      // Half a second more than one attempt needs, far less than WORKER_UPLOAD_IDLE_MS.
+      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
+        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 500,
+      );
+      const second = await deployFromStore('one', changedChunks);
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      expect(snapshotReads).toBeGreaterThan(0);
+      expect(storeReads).toBe(7);
     });
 
     it('deploys when the pack cannot be stored', async () => {

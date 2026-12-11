@@ -112,7 +112,7 @@ its own pack in step with the body, whichever source each module came from.
 | Case                                                                                    | Result                                                                     |
 | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | No live release, no snapshot, a version 1 snapshot, or no module with a matching digest | The upload reads as before. Inline modules have no digest and never match. |
-| The snapshot read fails or takes longer than `WORKER_UPLOAD_IDLE_MS`                    | No base is used.                                                           |
+| The snapshot read fails or outlasts its limit                                           | No base is used.                                                           |
 | The pack is missing or has another size than its snapshot lists                         | Matched modules read the store.                                            |
 | A slice differs from its digest                                                         | The attempt runs again without the base. The pack is deleted.              |
 | A pack read fails, or the idle watchdog fires on storage while the pack is read         | The attempt runs again without the base. The pack stays.                   |
@@ -123,7 +123,9 @@ base problem never fails the deployment and is never reported as a changed modul
 differs from the live release's own snapshot proves the pack wrong for every reader, so it is
 deleted, as a host replay would delete it. A stall or read error proves nothing about the bytes.
 
-The snapshot read adds one R2 read and a decryption to each such deployment. Only apps with
+The snapshot read's limit is `WORKER_UPLOAD_IDLE_MS`, cut to what the upload budget leaves
+after `WORKER_UPLOAD_MIN_ATTEMPT_MS` for the first attempt. With nothing left, it is skipped.
+The read adds one R2 read and a decryption to each such deployment. Only apps with
 custom Durable Objects write packs, so only they get a base. Writing packs for other apps would
 store a copy of every release and is not part of this design.
 

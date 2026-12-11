@@ -144,24 +144,37 @@ type LiveReleasePack = Readonly<{
 /**
  * The live release's pack, as a base for this upload (design doc 0098). The
  * project row read at admission names the live release; a release that
- * changed since, or has no version 2 snapshot, only costs the base.
+ * changed since, or has no version 2 snapshot, only costs the base. Its
+ * snapshot read gets at most `limitMs`, so the first attempt keeps its time.
  */
 async function liveReleasePack(
   env: ApiEnv['Bindings'],
   projectId: string,
   project: Project,
   deploymentId: string,
+  limitMs: number,
   logger: DeployLogger,
 ): Promise<LiveReleasePack | undefined> {
   const live = project.active_deployment_id;
   if (!live || live === deploymentId) {
     return undefined;
   }
+  if (limitMs <= 0) {
+    logger.warn('worker_upload', 'base_pack_skipped', {
+      baseDeploymentId: live,
+      err: 'No time is left to read the live release snapshot.',
+    });
+    return undefined;
+  }
+  // A timer, not AbortSignal.timeout, so tests can drive it with fake timers.
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () =>
+      timeout.abort(new DOMException('The live release snapshot read timed out.', 'TimeoutError')),
+    limitMs,
+  );
   try {
-    const entries = await untilAborted(
-      releasePackEntries(env, projectId, live),
-      AbortSignal.timeout(WORKER_UPLOAD_IDLE_MS),
-    );
+    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -169,6 +182,8 @@ async function liveReleasePack(
       err: error instanceof Error ? error.message : String(error),
     });
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -651,8 +666,16 @@ export async function uploadDeploymentWorker(input: {
   // A redeploy reads the modules it shares with the live release from that
   // release's pack, in one read. The pack is a cache: when it differs or
   // stalls, the attempt runs again without it.
+  // Its snapshot read must leave the first attempt WORKER_UPLOAD_MIN_ATTEMPT_MS.
   let liveBase = writesPack
-    ? await liveReleasePack(context.env, projectId, project, deployment.id, logger)
+    ? await liveReleasePack(
+        context.env,
+        projectId,
+        project,
+        deployment.id,
+        Math.min(WORKER_UPLOAD_IDLE_MS, budgetEndsAt - Date.now() - WORKER_UPLOAD_MIN_ATTEMPT_MS),
+        logger,
+      )
     : undefined;
   const uploadAttempt = async (attempt: number, base: LiveReleasePack | undefined) => {
     const attemptStart = Date.now();
