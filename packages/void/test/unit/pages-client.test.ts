@@ -4503,7 +4503,7 @@ describe('router.isPrefetched()', () => {
     'matchRoute' | 'matchRouteParams'
   >;
 
-  async function createRouter(page: Record<string, unknown>) {
+  async function createRouter(page: Record<string, unknown>, chunk?: Promise<void>) {
     stubClientGlobals();
     vi.stubGlobal(
       'fetch',
@@ -4514,7 +4514,10 @@ describe('router.isPrefetched()', () => {
     const { router } = await createTestRouter({
       components: {
         home: loadComponent,
-        'people/[username]': async () => ({ default: {}, ...page }),
+        'people/[username]': async () => {
+          await chunk;
+          return { default: {}, ...page };
+        },
       },
       ...manifest,
       routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
@@ -4545,6 +4548,20 @@ describe('router.isPrefetched()', () => {
     const router = await createRouter({ prefetch: () => Promise.resolve() });
 
     await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it("is false while the page's code is still loading", async () => {
+    const chunk = controlledPromise<void>();
+    const router = await createRouter({ prefetch: () => Promise.resolve() }, chunk.promise);
+
+    const visit = router.visit('/~ada');
+    await settle();
+    // The page data has arrived, but `prefetch` hasn't been called yet.
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    chunk.resolve();
+    await visit;
     expect(router.isPrefetched('/~ada')).toBe(true);
   });
 
