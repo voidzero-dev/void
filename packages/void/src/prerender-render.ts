@@ -3,6 +3,9 @@ import { extractPageDataFromHtml } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
 
+// The Node prerender runner imports this module, so it shares the scope the built app reads.
+export { withPrerender } from './runtime/routing/prerender-context.ts';
+
 const PAGE_DATA_SCRIPT_ID = '__VOID_PAGE_DATA__';
 
 export const prerenderRateLimitPlugin = 'void-prerender-rate-limit';

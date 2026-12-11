@@ -36,6 +36,7 @@ import {
   createSsrFallback,
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
+import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
 import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 import {
   applyAssetCachePolicy,
@@ -655,6 +656,17 @@ describe('typed Worker fetch execution', () => {
     );
     expect(await runner.json()).toEqual({ paths: ['/page'] });
     expect(validateEnv).toHaveBeenCalledTimes(4);
+  });
+  it('enters the prerender scope only for the runner binding, which c.env hides', async () => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/page', (c) => c.json({ prerender: isPrerender(), marker: c.env.__VOID_PRERENDER }));
+    const fetch = worker({ app });
+    const request = () => new Request('http://localhost/page');
+    expect(await (await fetch(request(), {}, context)).json()).toEqual({ prerender: false });
+    expect(await (await fetch(request(), { __VOID_PRERENDER: '1' }, context)).json()).toEqual({
+      prerender: true,
+    });
+    expect(isPrerender()).toBe(false);
   });
   it('renders a build-only 404 only for the trusted prerender environment', async () => {
     const staticNotFound = vi.fn(
