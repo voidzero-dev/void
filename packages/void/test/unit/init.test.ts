@@ -11,6 +11,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
+import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -28,6 +29,7 @@ import {
   isScaffoldableEmptyProject,
   isVoidResolvableFrom,
   parseInitArgs,
+  resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -118,6 +120,38 @@ it('keeps an existing typed Astro adapter with dynamic options during targeted i
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe('init install command', () => {
+  it('ignores a Vite+ that only NODE_PATH reaches', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'void-init-node-path-'));
+    const root = mkdtempSync(join(tmpdir(), 'void-init-node-path-app-'));
+    const nodePath = process.env.NODE_PATH;
+    try {
+      mkdirSync(join(outside, 'vite-plus', 'bin'), { recursive: true });
+      writeFileSync(join(outside, 'vite-plus', 'package.json'), '{"name":"vite-plus"}');
+      writeFileSync(join(outside, 'vite-plus', 'bin', 'vp'), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ devDependencies: { 'vite-plus': '^0.1.0' } }),
+      );
+      process.env.NODE_PATH = outside;
+      (Module as unknown as { _initPaths(): void })._initPaths();
+      const install = resolveProjectInstall(root, 'pnpm');
+      expect(install.installer).toBe('vp');
+      expect(install.manualCommand).not.toContain('bin/vp');
+      expect(install.args.join(' ')).not.toContain(outside);
+    } finally {
+      if (nodePath === undefined) {
+        delete process.env.NODE_PATH;
+      } else {
+        process.env.NODE_PATH = nodePath;
+      }
+      (Module as unknown as { _initPaths(): void })._initPaths();
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('init Git arguments', () => {

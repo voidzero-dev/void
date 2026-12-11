@@ -24,6 +24,7 @@ import {
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { snapshotDrizzleOutputs } from '../drizzle/generate.ts';
+import { findInstalledPackage } from '../installed-packages.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -1935,14 +1936,10 @@ export function resolveProjectInstall(
     return install;
   }
 
-  let localBin: string | undefined;
-  try {
-    const require = createRequire(join(root, 'package.json'));
-    localBin = join(dirname(require.resolve('vite-plus/package.json')), 'bin/vp');
-  } catch {
-    // The starter's Vite+ dependency has not been installed yet.
-  }
-  if (localBin) {
+  // Not createRequire: it also searches NODE_PATH, which pnpm's bin shims point elsewhere.
+  const vitePlusDir = findInstalledPackage('vite-plus', root);
+  if (vitePlusDir) {
+    const localBin = join(vitePlusDir, 'bin/vp');
     const runtime = process.versions.bun ? 'bun' : 'node';
     return {
       ...install,
@@ -2081,12 +2078,10 @@ function formatVitePlusStarter(root: string): void {
   if (asRecord(readPackageJson(root)?.scripts)?.format !== SCAFFOLD_VITE_PLUS_SCRIPTS.format) {
     return;
   }
-  try {
-    const require = createRequire(join(root, 'package.json'));
-    const vp = join(dirname(require.resolve('vite-plus/package.json')), 'bin/vp');
+  const vitePlusDir = findInstalledPackage('vite-plus', root);
+  if (vitePlusDir) {
+    const vp = join(vitePlusDir, 'bin/vp');
     spawnSync(process.execPath, [vp, 'fmt'], { cwd: root, stdio: 'ignore', timeout: 30_000 });
-  } catch {
-    // Vite+ is not installed.
   }
 }
 
