@@ -94,13 +94,14 @@ export function createHonoCompressionPlugin(): Plugin {
         }
       },
     },
-    load(id) {
-      if (id.startsWith(prefix)) {
+    load: {
+      filter: { id: /^\0void:hono-compress:/ },
+      handler(id) {
         return `
           export * from ${JSON.stringify(id.slice(prefix.length))};
           export const compress = () => (c, next) => next();
         `;
-      }
+      },
     },
   } satisfies Pick<Plugin, 'name' | 'resolveId' | 'load'>;
 
