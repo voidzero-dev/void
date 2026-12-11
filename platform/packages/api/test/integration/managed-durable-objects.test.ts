@@ -244,6 +244,15 @@ async function rollback(id: string) {
   );
 }
 /**
+ * A time past the grace period of every deployment that has ended so far. The
+ * cutoff has millisecond precision and PostgreSQL timestamps finer, so a row
+ * written in the same millisecond would not count as older without the margin.
+ */
+function afterGrace(): number {
+  return Date.now() + FAILED_BUNDLE_GRACE_MS + 1000;
+}
+
+/**
  * Sweep until a whole walk over every bundle prefix, including those earlier
  * tests left behind, deletes nothing.
  */
@@ -820,7 +829,7 @@ describe('managed native Durable Objects', () => {
     await sweepBundles();
     expect(await listed(failedPrefix)).toBeGreaterThanOrEqual(2);
 
-    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    await sweepBundles(afterGrace());
     expect(await listed(failedPrefix)).toBe(0);
     expect(await listed(livePrefix)).toBe(liveObjects);
     expect((await getDeployment(env.db, failedId!))?.bundle_stored).toBe(false);
@@ -845,7 +854,7 @@ describe('managed native Durable Objects', () => {
     // '~' sorts after every project id.
     const orphan = 'worker-bundles/proj_~stall/dpl_gone/modules.json';
     await r2.put(orphan, '{}');
-    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    await sweepBundles(afterGrace());
     expect(await r2.head(orphan)).toBeNull();
   });
 
@@ -884,7 +893,7 @@ describe('managed native Durable Objects', () => {
         }
       }) as never);
     }
-    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    await sweepBundles(afterGrace());
     expect(peak).toBe(R2_CONCURRENCY);
     vi.restoreAllMocks();
     for (const key of keys) {
@@ -907,7 +916,7 @@ describe('managed native Durable Objects', () => {
       await remove(keys);
       throw new Error('connection lost after the delete');
     });
-    const later = Date.now() + FAILED_BUNDLE_GRACE_MS;
+    const later = afterGrace();
     await expect(sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later)).rejects.toThrow(
       'connection lost',
     );
