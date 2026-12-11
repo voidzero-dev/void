@@ -46,6 +46,7 @@ function createRouter(defaultStrategy?: LinkPrefetchValue) {
     prefetch,
     flush: vi.fn(),
     flushAll: vi.fn(),
+    isPrefetched: vi.fn(() => false),
   };
   return { router, prefetch };
 }

@@ -351,6 +351,9 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     flushAll() {
       engine.flushAll();
     },
+    isPrefetched(href) {
+      return engine.isPrefetched(href);
+    },
   };
   return router;
 }

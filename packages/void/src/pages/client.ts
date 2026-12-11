@@ -140,6 +140,11 @@ export type VoidRouter = {
   prefetch(url: RouteUrlInput, options?: PrefetchOptions): Promise<unknown>;
   flush(url: RouteUrlInput, method?: string): void;
   flushAll(): void;
+  /**
+   * Whether the page `prefetch` for `href`'s destination is running or ran within its
+   * `cacheFor`. Always false during SSR.
+   */
+  isPrefetched(href: string): boolean;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -313,6 +318,10 @@ export function createRouterFacade(
     flushAll() {
       router.flushAll();
     },
+
+    isPrefetched(href) {
+      return router.isPrefetched(href);
+    },
   };
 }
 
@@ -357,6 +366,9 @@ export function createSsrRouter(
     },
     flushAll() {
       throw new Error('Void Router: flushAll() is not available during SSR.');
+    },
+    isPrefetched() {
+      return false;
     },
   };
 
@@ -686,6 +698,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
     flushAll() {
       engine.flushAll();
+    },
+
+    isPrefetched(href) {
+      return engine.isPrefetched(href);
     },
   };
 

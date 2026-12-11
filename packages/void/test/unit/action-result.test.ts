@@ -47,6 +47,7 @@ function routerWithVisit(visit: VoidRouter['visit']): VoidRouter {
     prefetch: vi.fn(),
     flush: vi.fn(),
     flushAll: vi.fn(),
+    isPrefetched: vi.fn(() => false),
   };
 }
 
