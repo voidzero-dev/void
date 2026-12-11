@@ -1043,6 +1043,55 @@ describe('managed native Durable Objects', () => {
     );
   });
 
+  it('keeps the live release on class hosts when a superseded upload lands late', async () => {
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    await deploy();
+    // Hold the next release replay until a later deployment has gone live.
+    let releaseHeld: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let holding = true;
+    let reachedHost = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (holding && init?.method === 'PUT' && /\/scripts\/void-do-[^/]+$/.test(url)) {
+        holding = false;
+        reachedHost = true;
+        await held;
+      }
+      return stubbed(input, init);
+    });
+
+    const superseded = deploy('two');
+    await vi.waitFor(() => expect(reachedHost).toBe(true));
+    // A later deploy takes over a cutover whose owner looks abandoned, as it
+    // does when a newer CI run supersedes the build that owns it. It either
+    // goes live or waits on the held deploy, depending on whether the held
+    // upload keeps the project locked; release the upload either way.
+    const pending = env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() })
+      .where(eq(deployments.status, 'cutover'))
+      .then(() => deploy('three'));
+    await Promise.race([
+      pending,
+      new Promise((resolve) => {
+        setTimeout(resolve, 1000);
+      }),
+    ]);
+    releaseHeld();
+    const [winner] = await Promise.all([pending, superseded]);
+
+    expect(winner.id).toBeDefined();
+    expect(
+      (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+        .active_deployment_id,
+    ).toBe(winner.id);
+    expect(currentRelease(worker)).toBe(winner.id);
+  });
+
   it('ends each release upload at the deployment run deadline', async () => {
     const first = await deploy();
     const second = await deploy('two');

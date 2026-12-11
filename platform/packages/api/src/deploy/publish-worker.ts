@@ -12,6 +12,7 @@ import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
+  getDeployment,
   getProject,
   updateDeploymentStatus,
   beginDeploymentCutover,
@@ -54,10 +55,15 @@ import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
-import { assertDeploymentCanProceed } from './guards.ts';
+import { assertDeploymentCanProceed, assertDeploymentNotCanceled } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { prerenderTargets, prewarmPages } from './prerender.ts';
-import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
+import {
+  commitCutoverLive,
+  cutoverIntentKey,
+  cutoverReadyKey,
+  parseCutoverMarker,
+} from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
 
@@ -375,18 +381,63 @@ export async function publishWorkerDeployment(input: {
   // project lock keeps its connection. Move the hosts first. The reconcile under
   // the lock then finds them on this release, and moves only a host that another
   // operation changed in between.
+  //
+  // Without the lock, another deployment can take over this cutover and go live
+  // while an upload is still in flight, so the upload lands after it. When this
+  // deployment then finds it no longer owns the cutover, it puts the hosts back
+  // on the committed release under the lock: compensation stands down for a
+  // deployment that lost ownership, so nothing else would.
+  const restoreHostsIfSuperseded = async (error: unknown): Promise<never> => {
+    await context
+      .get('db')
+      .transaction(async (tx) => {
+        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+        const intent = parseCutoverMarker(
+          await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
+        );
+        const ownsCutover =
+          intent?.projectId === projectId &&
+          intent.ownerId === cutoverOwnerId &&
+          (await assertDeploymentNotCanceled(tx, deployment.id).then(
+            () => true,
+            () => false,
+          ));
+        if (ownsCutover) {
+          return;
+        }
+        const lockedProject = await getProject(tx, projectId);
+        const committed = lockedProject?.active_deployment_id
+          ? await getDeployment(tx, lockedProject.active_deployment_id)
+          : null;
+        await reconcileManagedDurableObjects(
+          context.env,
+          tx,
+          projectId,
+          committed?.id ?? null,
+          committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
+        );
+      })
+      .catch((restoreError: unknown) => {
+        input.logger.error('durable_objects', 'superseded_host_restore_failed', restoreError);
+      });
+    throw error;
+  };
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
-  await reconcileManagedDurableObjects(
-    context.env,
-    context.get('db'),
-    projectId,
-    deployment.id,
-    manifest,
-    undefined,
-    input.deadline,
-  );
-  await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  try {
+    await reconcileManagedDurableObjects(
+      context.env,
+      context.get('db'),
+      projectId,
+      deployment.id,
+      manifest,
+      undefined,
+      input.deadline,
+    );
+    await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  } catch (error) {
+    await restoreHostsIfSuperseded(error);
+  }
   input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
@@ -453,7 +504,7 @@ export async function publishWorkerDeployment(input: {
     } else {
       await clearCronScheduler(context.env, projectId);
     }
-  });
+  }).catch(restoreHostsIfSuperseded);
 
   input.currentStep = 'db_finalize';
   markPhase('db_finalize');
