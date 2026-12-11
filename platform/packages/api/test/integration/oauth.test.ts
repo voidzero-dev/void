@@ -1,5 +1,5 @@
 import { createDeployArtifact } from '@void/deploy-core';
-import { eq, isNull } from 'drizzle-orm';
+import { eq, isNull, sql } from 'drizzle-orm';
 import {
   beforeAll,
   beforeEach,
@@ -31,6 +31,7 @@ import app from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { reapExpiredPreviews } from '../../src/provisioning/cleanup.ts';
 import {
+  emailDestinations,
   oauthClients,
   oauthGrants,
   oauthRefreshTokens,
@@ -1450,6 +1451,91 @@ describe('registered OAuth applications', () => {
     await disableOAuthClient(env.db, registration.client.id);
     await expect(activeOAuthApproval(env.db, flow.id)).rejects.toThrow();
     expect((await request('/projects/' + project.id, { headers })).status).toBe(401);
+  });
+  it('leaves no AI logging policy behind for a new project when approval fails', async () => {
+    await setPlatformSetting(env.db, PLAN_AI_LOGGING_SETTING, { modes: { free: 'off' } });
+    const { token } = await connect();
+    const flow = await publishApproval(token.access_token, 'approval-fails');
+    await env.db.execute(sql`
+      CREATE FUNCTION fail_oauth_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'approval write failed'; END $$
+    `);
+    await env.db.execute(sql`
+      CREATE TRIGGER fail_oauth_approval BEFORE UPDATE ON oauth_requests
+      FOR EACH ROW WHEN (NEW.approved_at IS NOT NULL) EXECUTE FUNCTION fail_oauth_approval()
+    `);
+    onTestFinished(async () => {
+      await env.db.execute(sql`DROP TRIGGER IF EXISTS fail_oauth_approval ON oauth_requests`);
+      await env.db.execute(sql`DROP FUNCTION IF EXISTS fail_oauth_approval()`);
+    });
+    expect((await approve(flow.id, flow.cookie)).status).not.toBe(302);
+    const ids = new Set((await env.db.select().from(projects)).map((project) => project.id));
+    const prefix = aiLoggingKey('');
+    const { keys } = await env.ROUTING.list({ prefix });
+    expect(keys.map((key) => key.name.slice(prefix.length)).filter((id) => !ids.has(id))).toEqual(
+      [],
+    );
+  });
+  it('registers the owner address for a project created by an approval', async () => {
+    await env.db.update(users).set({ email: 'alice@example.com' }).where(eq(users.id, user.id));
+    const { token } = await connect();
+    const flow = await publishApproval(token.access_token, 'approval-email');
+    mockCfApi();
+    const inner = globalThis.fetch;
+    // Cloudflare answers after the approval response, as it does in production.
+    let respond!: () => void;
+    const responded = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (
+        !String(input instanceof Request ? input.url : input).includes('/email/routing/addresses')
+      ) {
+        return inner(input, init);
+      }
+      await responded;
+      return Response.json({
+        success: true,
+        errors: [],
+        messages: [],
+        result: { tag: 'cf-tag-approval', email: 'alice@example.com', verified: null },
+      });
+    });
+    const pending: Array<Promise<unknown>> = [];
+    const collecting = {
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+      passThroughOnException() {},
+    } as unknown as ExecutionContext;
+    const consent = await app.fetch(
+      new Request(origin + '/oauth/approve', {
+        method: 'POST',
+        headers: {
+          Origin: origin,
+          Cookie: flow.cookie,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({ request: flow.id, decision: 'approve' }),
+      }),
+      {
+        ...env,
+        EMAIL_GATEWAY_ORIGIN: 'https://void-email-gateway-staging.voidzer0.workers.dev',
+        EMAIL_SENDER_DOMAIN: 'mail.voidcloud.dev',
+      },
+      collecting,
+    );
+    expect(consent.status).toBe(302);
+    respond();
+    await Promise.all(pending);
+    const [project] = await env.db
+      .select()
+      .from(projects)
+      .where(eq(projects.slug, 'approval-email'));
+    expect(
+      await env.db
+        .select()
+        .from(emailDestinations)
+        .where(eq(emailDestinations.project_id, project.id)),
+    ).toMatchObject([{ address: 'alice@example.com', status: 'pending' }]);
   });
   it('deploys the approved artifact and preserves its receipt on a retry', async () => {
     const { token } = await connect();
