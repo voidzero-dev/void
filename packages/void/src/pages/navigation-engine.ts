@@ -788,7 +788,7 @@ export async function createPageNavigationEngine<Component>(
         const data = decodePageData<PageData>(await r.json());
         // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
         // signed-in pages, which the server marks no-store, can still be reused.
-        if (!r.ok) {
+        if (!r.ok || data.deferredErrors) {
           uncachedPayloads.add(data);
         }
         return data;
