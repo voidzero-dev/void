@@ -136,16 +136,19 @@ export function matchPageUrl(
 
 const SERVER_BASE = 'http://localhost/';
 
-function isAbsolute(href: string | URL): boolean {
-  if (typeof href !== 'string') {
-    return true;
-  }
-  try {
-    new URL(href);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Whether an href is a path that can't name a host. Protocol-relative and
+ * backslash spellings such as `//host/x` or `\\host\x` take their host from the
+ * href, so they resolve to a different host for each base.
+ */
+function isPathOnly(href: string | URL): boolean {
+  return ['http://a.invalid/', 'http://b.invalid/'].every((base) => {
+    try {
+      return new URL(href, base).host === new URL(base).host;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function currentLocation(): URL | null {
@@ -180,7 +183,7 @@ export function matchPage(href: string | URL, options?: MatchPageOptions): PageM
   if (!registration) {
     throw new Error(
       location
-        ? "matchPage() needs the Pages client router, which island pages don't load. Call it on the server, or in a page that isn't an island."
+        ? "matchPage() needs the Pages client router, which isn't loaded here. Island pages and apps without pages/ don't load it, and it registers after modules evaluate. Call it on the server or during render."
         : 'matchPage() needs Pages Routing. Call it while the app runs, not while its modules load.',
     );
   }
@@ -193,9 +196,7 @@ export function matchPage(href: string | URL, options?: MatchPageOptions): PageM
   }
   // In the browser, the current origin is the app's. The server doesn't know its
   // own origin, so only a path or a listed origin matches there.
-  const ownOrigin = location
-    ? isSameOrigin(url, location.origin)
-    : !isAbsolute(href) && isSameOrigin(url, new URL(SERVER_BASE).origin);
+  const ownOrigin = location ? isSameOrigin(url, location.origin) : isPathOnly(href);
   const listedOrigin = (options?.origins ?? []).some((origin) => isListedOrigin(url, origin));
   if (!ownOrigin && !listedOrigin) {
     return null;

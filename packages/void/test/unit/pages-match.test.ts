@@ -83,6 +83,19 @@ describe('matchPage', () => {
     expect(matchPage('http://localhost/~jdoe', { origins: ['http://localhost'] })).toEqual(
       expected,
     );
+    // Spellings that name a host aren't paths, even when the host is the placeholder.
+    const hostHrefs = [
+      '//localhost/~jdoe',
+      String.raw`/\localhost/~jdoe`,
+      String.raw`\\localhost\~jdoe`,
+      ' //localhost/~jdoe',
+      '\t//localhost/~jdoe',
+      '//LOCALHOST:80/~jdoe',
+    ];
+    expect(Object.fromEntries(hostHrefs.map((href) => [href, matchPage(href)]))).toEqual(
+      Object.fromEntries(hostHrefs.map((href) => [href, null])),
+    );
+    expect(matchPage('//localhost/~jdoe', { origins: ['http://localhost'] })).toEqual(expected);
     expect(matchPage('mailto:jdoe@example.com')).toBeNull();
   });
 
@@ -156,6 +169,6 @@ describe('matchPage', () => {
     expect(() => matchPage('/about')).toThrow('not while its modules load');
     // An island page's browser code has no pages client router.
     vi.stubGlobal('location', new URL('http://localhost:5173/blog'));
-    expect(() => matchPage('/about')).toThrow('island pages');
+    expect(() => matchPage('/about')).toThrow('Pages client router');
   });
 });
