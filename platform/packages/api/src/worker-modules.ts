@@ -9,6 +9,7 @@
  */
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.ts';
+import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
@@ -150,16 +151,15 @@ export async function collectWorkerModules(
           ),
         ),
       );
-    const referenced = new Set<string>();
-    for (const { id } of referencing) {
-      const hashes = await readWorkerModuleIndex(r2, projectId, id);
-      if (hashes === null) {
-        return 0;
-      }
-      for (const hash of hashes) {
-        referenced.add(hash);
-      }
+    // Read the indexes a few at a time: the project lock is held until this returns.
+    const indexes: Array<ReadonlyArray<string> | null> = [];
+    await uploadPool(referencing, R2_CONCURRENCY, async ({ id }, index) => {
+      indexes[index] = await readWorkerModuleIndex(r2, projectId, id);
+    });
+    if (indexes.includes(null)) {
+      return 0;
     }
+    const referenced = new Set(indexes.flatMap((hashes) => hashes ?? []));
     // Queued and running operations, and inputs a security scan still holds.
     const operations = await tx
       .select({ payload: deploymentOperations.payload })

@@ -644,6 +644,32 @@ describe('managed native Durable Objects', () => {
     );
   });
 
+  it('reads the module indexes of referencing releases concurrently', async () => {
+    for (const code of ['one', 'two', 'three']) {
+      await deploy(code);
+    }
+    let inFlight = 0;
+    let peak = 0;
+    const r2: Pick<R2Bucket, 'get' | 'list' | 'delete'> = {
+      list: (options) => env.STATIC_ASSETS_R2.list(options),
+      delete: (keys) => env.STATIC_ASSETS_R2.delete(keys),
+      get: async (key: string) => {
+        if (!key.endsWith('/modules.json')) {
+          return await env.STATIC_ASSETS_R2.get(key);
+        }
+        peak = Math.max(peak, ++inFlight);
+        await setImmediate();
+        try {
+          return await env.STATIC_ASSETS_R2.get(key);
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    expect(peak).toBe(3);
+  });
+
   it('collects shared modules once no deployment references them', async () => {
     const first = await deploy('one', [binding], {}, {}, chunks(2));
     const second = await deploy('two');
