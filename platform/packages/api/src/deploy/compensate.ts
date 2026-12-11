@@ -7,6 +7,7 @@ import {
   getDeployment,
   updateDeploymentStatus,
   beginDeploymentCompensation,
+  releaseDeploymentCompensation,
   updateProjectType,
   getDomainsByProjectId,
   setActiveDeployment,
@@ -47,6 +48,7 @@ import {
   publishRecentAssetDeployments,
   cutoverReadyKey,
   cutoverCompensatedKey,
+  CUTOVER_RECOVERY_STALE_MS,
   parseCutoverMarker,
   replayDeploymentCutover,
   clearProjectExternalState,
@@ -311,6 +313,10 @@ export async function recoverFailedDeployment(input: {
     // this deployment makes the conditional claim fail, in which case
     // this stale request must not touch its external state or artifacts.
     const needsProtectedClaim = !teardownRaceLost && input.currentStatus === 'cutover';
+    // Admission and the Sandbox drain wait for a compensation claimed less
+    // than CUTOVER_RECOVERY_STALE_MS ago, so host moves outside the lock must
+    // end by then.
+    const hostMoveDeadline = Date.now() + CUTOVER_RECOVERY_STALE_MS;
     if (needsProtectedClaim) {
       const claimed = await context.get('db').transaction(async (tx) => {
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -364,89 +370,106 @@ export async function recoverFailedDeployment(input: {
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
       // than a transaction holding the project lock keeps its connection. Move
-      // the hosts first, under this deployment's compensation claim. The
-      // reconcile under the lock then finds them on the committed release, and
-      // moves only a host that another operation changed in between.
+      // the hosts first, under this deployment's compensation claim, which
+      // keeps other deploys out until `hostMoveDeadline`. The reconcile under
+      // the lock then finds them on the committed release.
       const db = context.get('db');
-      const unlockedProject = await getProject(db, projectId);
-      const committedActive = unlockedProject?.active_deployment_id
-        ? await getDeployment(db, unlockedProject.active_deployment_id)
-        : null;
-      if (
-        unlockedProject &&
-        unlockedProject.status !== 'deleting' &&
-        (!committedActive || committedActive.manifest)
-      ) {
-        await reconcileManagedDurableObjects(
-          context.env,
-          db,
-          projectId,
-          committedActive?.id ?? null,
-          committedActive?.manifest
-            ? (JSON.parse(committedActive.manifest) as DeployManifest)
-            : null,
-        );
-      }
-      await db.transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-        const lockedProject = await getProject(tx, projectId);
-        if (!lockedProject || lockedProject.status === 'deleting') {
-          return;
-        }
-        if (
-          compensationErrors.length > 0 ||
-          manifest.durableObjects ||
-          currentStep === 'durable_objects'
-        ) {
-          const committedActive = lockedProject.active_deployment_id
-            ? await getDeployment(tx, lockedProject.active_deployment_id)
+      try {
+        try {
+          const unlockedProject = await getProject(db, projectId);
+          const committedActive = unlockedProject?.active_deployment_id
+            ? await getDeployment(db, unlockedProject.active_deployment_id)
             : null;
-          if (committedActive) {
-            await replayDeploymentCutover(
+          if (
+            unlockedProject &&
+            unlockedProject.status !== 'deleting' &&
+            (!committedActive || committedActive.manifest)
+          ) {
+            await reconcileManagedDurableObjects(
               context.env,
-              tx,
-              lockedProject,
-              committedActive,
-              lockedProject.type,
-              { restoreCommitted: true },
+              db,
+              projectId,
+              committedActive?.id ?? null,
+              committedActive?.manifest
+                ? (JSON.parse(committedActive.manifest) as DeployManifest)
+                : null,
+              undefined,
+              hostMoveDeadline,
             );
-          } else {
-            await clearProjectExternalState(context.env, tx, lockedProject);
           }
-        } else {
-          const committedActive = lockedProject.active_deployment_id
-            ? await getDeployment(tx, lockedProject.active_deployment_id)
-            : null;
-          await reconcileManagedResources(
-            context.env,
-            tx,
-            projectId,
-            committedActive?.id ?? null,
-            committedActive?.manifest
-              ? (JSON.parse(committedActive.manifest) as DeployManifest)
-              : null,
-          );
-          if (!routingSwitched) {
+        } catch (error) {
+          // A move that failed or lost its acknowledgement may still have
+          // landed. The reconcile under the lock re-reads every host.
+          logger.warn('catch', 'durable_object_restore_failed', {
+            err: error instanceof Error ? error.message : String(error),
+          });
+        }
+        await db.transaction(async (tx) => {
+          await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          const lockedProject = await getProject(tx, projectId);
+          if (!lockedProject || lockedProject.status === 'deleting') {
             return;
           }
-          // Exact undo succeeded, but a domain activation may have
-          // committed after the earlier snapshot and copied this failed
-          // deployment's slug route. Reconcile only domain keys to the
-          // restored route; touching cron/queues here would regress
-          // pre-routing failures that never changed those surfaces.
-          const currentDomains = await getDomainsByProjectId(tx, projectId);
-          const rawRouting = await context.env.ROUTING.get(projectRouteKey(lockedProject));
-          const restoredRouting =
-            rawRouting === null
-              ? null
-              : withProjectZeroTrustRouting(
-                  rawRouting,
-                  await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
-                  projectId,
-                );
-          await reconcileProjectDomainRoutes(context.env, currentDomains, restoredRouting);
-        }
-      });
+          if (
+            compensationErrors.length > 0 ||
+            manifest.durableObjects ||
+            currentStep === 'durable_objects'
+          ) {
+            const committedActive = lockedProject.active_deployment_id
+              ? await getDeployment(tx, lockedProject.active_deployment_id)
+              : null;
+            if (committedActive) {
+              await replayDeploymentCutover(
+                context.env,
+                tx,
+                lockedProject,
+                committedActive,
+                lockedProject.type,
+                { restoreCommitted: true },
+              );
+            } else {
+              await clearProjectExternalState(context.env, tx, lockedProject);
+            }
+          } else {
+            const committedActive = lockedProject.active_deployment_id
+              ? await getDeployment(tx, lockedProject.active_deployment_id)
+              : null;
+            await reconcileManagedResources(
+              context.env,
+              tx,
+              projectId,
+              committedActive?.id ?? null,
+              committedActive?.manifest
+                ? (JSON.parse(committedActive.manifest) as DeployManifest)
+                : null,
+            );
+            if (!routingSwitched) {
+              return;
+            }
+            // Exact undo succeeded, but a domain activation may have
+            // committed after the earlier snapshot and copied this failed
+            // deployment's slug route. Reconcile only domain keys to the
+            // restored route; touching cron/queues here would regress
+            // pre-routing failures that never changed those surfaces.
+            const currentDomains = await getDomainsByProjectId(tx, projectId);
+            const rawRouting = await context.env.ROUTING.get(projectRouteKey(lockedProject));
+            const restoredRouting =
+              rawRouting === null
+                ? null
+                : withProjectZeroTrustRouting(
+                    rawRouting,
+                    await resolveProjectZeroTrustRoutingForPublication(tx, projectId),
+                    projectId,
+                  );
+            await reconcileProjectDomainRoutes(context.env, currentDomains, restoredRouting);
+          }
+        });
+      } catch (error) {
+        // No host write of this compensation is in flight any more. Let the
+        // next deploy recover the deployment now rather than once it is stale.
+        await releaseDeploymentCompensation(db, deployment.id).catch(() => {});
+        throw error;
+      }
     }
     if (workerUploaded && workerUploadUrl) {
       await fetch(workerUploadUrl, {

@@ -647,11 +647,9 @@ export async function settleDeploymentForSandboxDrain(
       );
       return { state: 'terminal' } as const;
     }
-    if (
-      !options.expiredInvocation &&
-      deployment.status === 'cutover' &&
-      ageMs < CUTOVER_RECOVERY_STALE_MS
-    ) {
+    // A fresh compensation moves Durable Object hosts back outside the
+    // project lock; wait for it as for a fresh cutover.
+    if (!options.expiredInvocation && ageMs < CUTOVER_RECOVERY_STALE_MS) {
       return { state: 'waiting' } as const;
     }
 

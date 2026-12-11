@@ -148,6 +148,18 @@ export async function beginDeploymentCompensation(db: Db, id: string): Promise<b
   return updated.length === 1;
 }
 
+/**
+ * Ends a compensation's fence once it has no host write left in flight, so
+ * the next deploy recovers the deployment at once instead of waiting for it
+ * to go stale. Admission treats a fresh `compensating` row as in progress.
+ */
+export async function releaseDeploymentCompensation(db: Db, id: string): Promise<void> {
+  await db
+    .update(deployments)
+    .set({ updated_at: sql`to_timestamp(0)` })
+    .where(and(eq(deployments.id, id), eq(deployments.status, 'compensating')));
+}
+
 /** Atomically protect an owned nonterminal deployment before external cutover. */
 export async function beginDeploymentCutover(db: Db, id: string): Promise<boolean> {
   const updated = await db

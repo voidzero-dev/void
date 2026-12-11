@@ -59,6 +59,7 @@ export {
   updateDeploymentManifest,
   updateDeploymentStatus,
   beginDeploymentCompensation,
+  releaseDeploymentCompensation,
   beginDeploymentCutover,
   getDeployment,
   deleteRollbackLease,
