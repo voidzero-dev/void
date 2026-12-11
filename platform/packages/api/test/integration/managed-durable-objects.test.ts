@@ -17,7 +17,11 @@ import {
 } from 'vite-plus/test';
 import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
-import { CUTOVER_RECOVERY_STALE_MS, cutoverIntentKey } from '../../src/deploy/recovery.ts';
+import {
+  CUTOVER_RECOVERY_STALE_MS,
+  cutoverIntentKey,
+  databaseTimestampMs,
+} from '../../src/deploy/recovery.ts';
 import {
   deploymentInputModule,
   getDeploymentOperation,
@@ -2289,6 +2293,77 @@ describe('managed native Durable Objects', () => {
     expect(rolledBack.status).toBe(200);
     expect(currentRelease(worker)).toBe(first.id);
     expect(uploads).toEqual([{ release: first.id, locks: 0 }]);
+  });
+
+  /**
+   * Two class hosts on the second of two deployments, and a hook that runs
+   * after each rollback upload that moves a host to the first.
+   */
+  async function rollbackTwoHosts(afterMove: (moved: number) => Promise<void>) {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const second = await deploy('two', [binding, counter]);
+    const workers = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    let moved = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await stubbed(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const worker = workers.find((value) => url.endsWith(`/scripts/${value}`));
+      if (init?.method === 'PUT' && worker && currentRelease(worker) === first.id) {
+        await afterMove(++moved);
+      }
+      return response;
+    });
+    const response = await rollback(first.id!);
+    return { first, second, workers, response, moved: () => moved };
+  }
+  const leaseRow = async () =>
+    (await env.db.select().from(deployments).where(eq(deployments.source, 'rollback-lease')))[0];
+
+  it('stops moving class hosts for a rollback once its lease is taken over', async () => {
+    const result = await rollbackTwoHosts(async (moved) => {
+      if (moved !== 1) {
+        return;
+      }
+      // A same-target retry adopts a lease it finds stale.
+      const lease = await leaseRow();
+      const manifest = JSON.parse(lease.manifest!) as Record<string, unknown>;
+      await env.db
+        .update(deployments)
+        .set({ manifest: JSON.stringify({ ...manifest, ownerId: 'another-rollback' }) })
+        .where(eq(deployments.id, lease.id));
+    });
+
+    expect(result.response.status).toBe(409);
+    expect(result.moved()).toBe(1);
+    expect(result.workers.map(currentRelease)).toEqual(
+      expect.arrayContaining([result.first.id, result.second.id]),
+    );
+    expect(JSON.parse((await leaseRow()).manifest!)).toMatchObject({ ownerId: 'another-rollback' });
+  });
+
+  it('keeps its rollback lease fresh between class host moves', async () => {
+    const ages: Array<number> = [];
+    const result = await rollbackTwoHosts(async (moved) => {
+      const lease = await leaseRow();
+      ages.push(Date.now() - databaseTimestampMs(lease.updated_at)!);
+      if (moved === 1) {
+        // The first move took longer than a running lease stays unadoptable.
+        await env.db
+          .update(deployments)
+          .set({ updated_at: new Date(Date.now() - 31 * 60 * 1000).toISOString() })
+          .where(eq(deployments.id, lease.id));
+      }
+    });
+
+    expect(result.response.status).toBe(200);
+    expect(result.moved()).toBe(2);
+    expect(ages).toHaveLength(2);
+    expect(ages[1]).toBeLessThan(60_000);
+    expect(result.workers.map(currentRelease)).toEqual([result.first.id, result.first.id]);
   });
 
   it('rejects an unconfirmed destructive rollback before moving any class host', async () => {

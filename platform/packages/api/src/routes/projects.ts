@@ -43,6 +43,7 @@ import {
   getActiveDeployment,
   createDeployment,
   deleteRollbackLease,
+  refreshRollbackLease,
   updateRollbackLeaseState,
   cancelDeployment,
   getPendingDeploymentOperation,
@@ -1022,6 +1023,17 @@ const app = new Hono<ApiEnv>()
     let rollbackErrorToThrow: unknown;
     let leaseReleaseError: AggregateError | undefined;
     let hostsMovedBeforeLock = false;
+    // Before each host move outside the lock: refresh the running lease so a
+    // same-target retry does not adopt it as abandoned, and stop once another
+    // request owns it.
+    const refreshLeaseBeforeHost = async (): Promise<void> => {
+      if (
+        !rollbackLeaseId ||
+        !(await refreshRollbackLease(context.get('db'), rollbackLeaseId, rollbackOwnerId))
+      ) {
+        throw new RollbackError(409, `deploy in progress: ${rollbackLeaseId}`);
+      }
+    };
 
     // The entire rollback cutover runs inside a single row-locked tx so
     // concurrent rollbacks / applies / renames serialize and no external
@@ -1200,6 +1212,10 @@ const app = new Hono<ApiEnv>()
             projectId,
             deploymentId,
             targetManifest,
+            undefined,
+            undefined,
+            undefined,
+            refreshLeaseBeforeHost,
           );
         }
         rollbackResult = await context.get('db').transaction(async (tx) => {
@@ -1757,6 +1773,10 @@ const app = new Hono<ApiEnv>()
               committedActive?.manifest
                 ? (JSON.parse(committedActive.manifest) as DeployManifest)
                 : null,
+              undefined,
+              undefined,
+              undefined,
+              refreshLeaseBeforeHost,
             );
           }
         } catch (error) {
