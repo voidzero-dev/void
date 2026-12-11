@@ -48,6 +48,7 @@ import {
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
+import type { ReleasePackEntry } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -682,22 +683,59 @@ export async function loadStoredWorkerModules(
   return (await loadSnapshot(env, projectId, deploymentId)).modules;
 }
 
+type SnapshotEnv = Pick<
+  Env,
+  'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+>;
+
+async function readSnapshot(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Snapshot | undefined> {
+  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
+  if (!object) {
+    return undefined;
+  }
+  const credential = JSON.parse(await object.text()) as Credential;
+  return JSON.parse(
+    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
+  ) as Snapshot;
+}
+
+/**
+ * The modules of a release's pack, in pack order, from its version 2
+ * snapshot: the upload body wrote the pack from the same module list.
+ * Undefined for a release without one; the pack is then not used.
+ */
+export async function releasePackEntries(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Array<ReleasePackEntry> | undefined> {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (snapshot?.version !== 2) {
+    return undefined;
+  }
+  const entries: Array<ReleasePackEntry> = [];
+  for (const file of snapshot.files) {
+    if (file.size === undefined) {
+      return undefined;
+    }
+    entries.push({ sha256: file.sha256, size: file.size });
+  }
+  return entries;
+}
+
 async function loadSnapshot(
-  env: Pick<
-    Env,
-    'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
-  >,
+  env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
-  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
-  if (!object) {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (!snapshot) {
     throw new Error('Custom Durable Object release snapshot is missing.');
   }
-  const credential = JSON.parse(await object.text()) as Credential;
-  const snapshot = JSON.parse(
-    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
-  ) as Snapshot;
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
     changed: 'Custom Durable Object release module changed.',

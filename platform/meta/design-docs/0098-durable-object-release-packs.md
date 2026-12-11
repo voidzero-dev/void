@@ -85,6 +85,48 @@ fails its check still fails the replay.
 
 Security scans and `materialize-durable-snapshots` read the store, not the pack.
 
+## Reusing the live release's pack in the next upload
+
+A redeploy usually keeps most modules. When a deployment with custom Durable Objects uploads its
+application Worker, it reads the modules it shares with the live release from that release's pack.
+The live release is the project's `active_deployment_id` as read at admission. It is only a cache
+key, so no lock is taken.
+
+The platform reads the live release's version 2 snapshot for the pack's modules: SHA-256 and size,
+in pack order. The upload body wrote the pack from the same module list, so the order matches. The
+new modules are matched to these entries by digest and size, the n-th copy of a module to the n-th
+copy in the base. Of those matches, the longest run whose base positions increase is kept (a
+longest increasing subsequence), so one pass over the pack serves them all. A module that moved
+costs one store read, not the rest.
+
+Matched modules are slices of one pack read, taken in order. The bytes of base modules the new
+release does not reuse are read and dropped, and the read is canceled after the last match. The
+isolate holds about one chunk at a time. Other modules keep their store reads, and the upload still
+opens them ahead. A redeploy that changes a few modules of a 1,290-module app thus takes one
+pack read and one store read per changed module, instead of 1,290 reads. The pack read holds a
+connection only until its headers arrive.
+
+Each slice is checked against its size and SHA-256, like a store module. The new upload still writes
+its own pack in step with the body, whichever source each module came from.
+
+| Case                                                                                    | Result                                                                     |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| No live release, no snapshot, a version 1 snapshot, or no module with a matching digest | The upload reads as before. Inline modules have no digest and never match. |
+| The snapshot read fails or takes longer than `WORKER_UPLOAD_IDLE_MS`                    | No base is used.                                                           |
+| The pack is missing or has another size than its snapshot lists                         | Matched modules read the store.                                            |
+| A slice differs from its digest                                                         | The attempt runs again without the base. The pack is deleted.              |
+| A pack read fails, or the idle watchdog fires on storage while the pack is read         | The attempt runs again without the base. The pack stays.                   |
+
+In the last two cases the body stopped before its closing boundary, so Cloudflare saved nothing.
+The attempt runs again at once, does not count as a retry, and shares the upload's deadline. A
+base problem never fails the deployment and is never reported as a changed module. A slice that
+differs from the live release's own snapshot proves the pack wrong for every reader, so it is
+deleted, as a host replay would delete it. A stall or read error proves nothing about the bytes.
+
+The snapshot read adds one R2 read and a decryption to each such deployment. Only apps with
+custom Durable Objects write packs, so only they get a base. Writing packs for other apps would
+store a copy of every release and is not part of this design.
+
 ## Relation to the module store
 
 The pack duplicates bytes the store already holds. `modules.json` keeps listing store hashes,
@@ -123,9 +165,7 @@ The design adds no numeric constant. It relies on these:
 
 ## Not in this design
 
-- Reusing the previous release's pack for the next application upload. On a redeploy that
-  changes few modules, this would cut 2,612 reads to about one plus the changed modules. Measure
-  host replays with packs first.
+- Packs for apps without custom Durable Objects, which would let their uploads use a base too.
 - Uploading hosts in parallel. They share the same six connections, so the reads would not get
   faster.
 
@@ -139,3 +179,7 @@ The design adds no numeric constant. It relies on these:
   from the store. A changed store module still fails closed when the pack is gone.
 - A failed pack write does not fail the deployment.
 - A pack write that hangs is cut by the idle limit and reported as a stall on the copy.
+- A redeploy that changes one module reads the live release's pack once and the store once,
+  stores a pack of its own modules, and both releases still replay from their packs.
+- A base slice that differs, and a base read that stalls, fall back to the store and the
+  deployment goes live. Only the differing pack is deleted.

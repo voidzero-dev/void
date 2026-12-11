@@ -1078,6 +1078,170 @@ describe('managed native Durable Objects', () => {
       expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).toBeNull();
     });
 
+    // Deploy from modules the CLI put in the store, as current CLIs do.
+    const deployFromStore = async (code: string, extraModules: Record<string, string>) => {
+      const body = deployBody(code, [binding], {}, {}, extraModules);
+      const files = Object.entries(body.workerFiles).map(([name, base64]) => {
+        const text = atob(base64);
+        return {
+          name,
+          text,
+          size: new TextEncoder().encode(text).byteLength,
+          sha256: createHash('sha256').update(text).digest('hex'),
+          md5: createHash('md5').update(text).digest('hex'),
+        };
+      });
+      const urls = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy/worker-upload-urls`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            modules: files.map(({ name, size, sha256, md5 }) => ({ name, size, sha256, md5 })),
+            store: true,
+          }),
+        }),
+        env,
+      );
+      expect(urls.status).toBe(200);
+      const { id } = await urls.json<{ id: string }>();
+      for (const file of files) {
+        await env.STATIC_ASSETS_R2.put(storeKey(file.text), file.text);
+      }
+      const { workerFiles: _inline, ...rest } = body;
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...rest,
+            workerInput: {
+              id,
+              modules: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+              store: true,
+            },
+          }),
+        }),
+        env,
+        { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
+      );
+      const events = (await readAllEvents(response)) as Array<{
+        event: string;
+        message?: string;
+        deployment?: string;
+      }>;
+      return { events, id: events.find((event) => event.event === 'done')?.deployment };
+    };
+    // Count R2 reads per key.
+    const countKeyReads = () => {
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      const reads = new Map<string, number>();
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((key, options) => {
+        reads.set(key, (reads.get(key) ?? 0) + 1);
+        return get(key, options);
+      });
+      return {
+        of: (key: string) => reads.get(key) ?? 0,
+        store: () =>
+          [...reads]
+            .filter(([key]) => key.startsWith(`worker-modules/${project.id}/`))
+            .reduce((sum, [, count]) => sum + count, 0),
+      };
+    };
+    const changedChunks = { ...chunks(6), 'chunk-2.js': 'export const chunk2 = 22;' };
+    // The second release's pack holds its modules in upload order.
+    const expectPackOf = async (id: string) => {
+      const modules = await loadStoredWorkerModules(env, project.id, id);
+      const expected = await Promise.all(
+        modules.map(async (module) => new Response(await module.open()).text()),
+      );
+      expect(await (await env.STATIC_ASSETS_R2.get(packKey(id)))!.text()).toBe(expected.join(''));
+    };
+
+    it('uploads a redeploy from the previous release pack and reads only changed modules', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      expect(first.id).toBeDefined();
+      const reads = countKeyReads();
+      const second = await deployFromStore('one', changedChunks);
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      // The application upload: one base pack read and one store read for the
+      // changed chunk. The cutover replays the host from the new pack.
+      expect(reads.of(packKey(first.id!))).toBe(1);
+      expect(reads.store()).toBe(1);
+      expect(reads.of(storeKey('export const chunk2 = 22;'))).toBe(1);
+      expect(reads.of(packKey(second.id!))).toBe(1);
+      const application = writes.filter((write) => !write.name.startsWith('void-do-')).at(-1)!;
+      expect(application.modules['chunk-2.js']).toBe('export const chunk2 = 22;');
+      expect(application.modules['chunk-5.js']).toBe('export const chunk5 = 5;');
+      expect((await hostModules())['chunk-2.js']).toBe('export const chunk2 = 22;');
+      vi.restoreAllMocks();
+      await expectPackOf(second.id!);
+      // Both packs still replay their own release.
+      expect((await rollback(first.id!)).status).toBe(200);
+      expect((await hostModules())['chunk-2.js']).toBe('export const chunk2 = 2;');
+      expect((await rollback(second.id!)).status).toBe(200);
+      expect((await hostModules())['chunk-2.js']).toBe('export const chunk2 = 22;');
+    });
+
+    it('uploads from the store when a slice of the previous release pack differs', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const pack = await (await env.STATIC_ASSETS_R2.get(packKey(first.id!)))!.text();
+      // Same length, different bytes.
+      await env.STATIC_ASSETS_R2.put(packKey(first.id!), pack.replace('chunk4 = 4', 'chunk4 = 9'));
+      const reads = countKeyReads();
+      const second = await deployFromStore('one', changedChunks);
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      // The first attempt read the base; the second read every module from the store.
+      expect(reads.of(packKey(first.id!))).toBe(1);
+      expect(reads.store()).toBe(1 + 7);
+      const application = writes.filter((write) => !write.name.startsWith('void-do-')).at(-1)!;
+      expect(application.modules['chunk-4.js']).toBe('export const chunk4 = 4;');
+      // The pack differs from its release, so it goes; the store stays.
+      expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).toBeNull();
+      expect(await env.STATIC_ASSETS_R2.head(storeKey('export const chunk4 = 4;'))).not.toBeNull();
+      vi.restoreAllMocks();
+      await expectPackOf(second.id!);
+    });
+
+    it('uploads from the store when the previous release pack read stalls', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      let readingPack = false;
+      let storeReads = 0;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((key, options) => {
+        if (key === packKey(first.id!)) {
+          readingPack = true;
+          return new Promise<never>(() => {});
+        }
+        if (key.startsWith(`worker-modules/${project.id}/`)) {
+          storeReads++;
+        }
+        return get(key, options);
+      });
+      // The in-process provider parses uploads locally. Honor the signal like a real fetch.
+      const providerFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+        untilAborted(providerFetch(input, init), init?.signal ?? undefined),
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const result = deployFromStore('one', changedChunks);
+        await vi.waitFor(() => expect(readingPack).toBe(true));
+        await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_IDLE_MS);
+        const second = await result;
+        expect(second.id).toBeDefined();
+        expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+        // The stalled attempt opened the changed chunk ahead; the next one
+        // read all seven modules from the store.
+        expect(storeReads).toBe(1 + 7);
+      } finally {
+        vi.useRealTimers();
+      }
+      // A stall proves nothing about the bytes, so the pack stays.
+      expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
+    });
+
     it('deploys when the pack cannot be stored', async () => {
       const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
       vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
