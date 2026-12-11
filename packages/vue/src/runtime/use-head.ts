@@ -1,6 +1,6 @@
 import { addClientHead, clientHeadOrder } from 'void/pages-client';
 import type { ClientHead, ClientHeadEntry } from 'void/pages-client';
-import { onMounted, onUnmounted, toValue, watch } from 'vue';
+import { onActivated, onDeactivated, onMounted, onUnmounted, toValue, watch } from 'vue';
 import type { MaybeRefOrGetter } from 'vue';
 
 /**
@@ -15,14 +15,20 @@ export function useHead(head: MaybeRefOrGetter<ClientHead>): void {
   // Compare contents, so a new object with the same values does not touch the head.
   const key = () => JSON.stringify(toValue(head));
 
-  onMounted(() => {
-    entry = addClientHead(JSON.parse(key()) as ClientHead, order);
-  });
-  watch(key, (next) => {
-    entry?.update(JSON.parse(next) as ClientHead);
-  });
-  onUnmounted(() => {
+  const add = () => {
+    entry ??= addClientHead(JSON.parse(key()) as ClientHead, order);
+  };
+  const remove = () => {
     entry?.dispose();
     entry = null;
+  };
+
+  onMounted(add);
+  // A component cached by `<KeepAlive>` leaves the page without unmounting.
+  onActivated(add);
+  onDeactivated(remove);
+  onUnmounted(remove);
+  watch(key, (next) => {
+    entry?.update(JSON.parse(next) as ClientHead);
   });
 }

@@ -508,6 +508,7 @@ export function registerSharedClientTests({
   it('useHead replaces the title and icons, and the loader head returns without duplicates', async () => {
     const page = await newPage();
     const loaderIcons = ['/favicon.ico', '/app.svg'];
+    const parentIcon = ['/parent.png'];
     const avatar = ['/avatars/ada.png'];
     const icons = () =>
       page.evaluate(() =>
@@ -538,8 +539,8 @@ export function registerSharedClientTests({
       expect(await icons()).toEqual(avatar);
 
       await page.getByRole('button', { name: 'Hide', exact: true }).click();
-      await waitForTitle('~ada | Head Demo');
-      expect(await icons()).toEqual(loaderIcons);
+      await waitForTitle('Ada | Head Demo');
+      expect(await icons()).toEqual(parentIcon);
 
       await page.getByRole('button', { name: 'Show', exact: true }).click();
       await waitForTitle('~ada · Ada Lovelace | Head Demo');
@@ -557,7 +558,9 @@ export function registerSharedClientTests({
       const iconSets = await page.evaluate(
         () => (window as unknown as { __iconSets: Array<string> }).__iconSets,
       );
-      expect(new Set(iconSets)).toEqual(new Set([avatar.join(), loaderIcons.join()]));
+      expect(new Set(iconSets)).toEqual(
+        new Set([avatar.join(), parentIcon.join(), loaderIcons.join()]),
+      );
     } finally {
       await page.context().close();
     }
@@ -1298,7 +1301,8 @@ export const head = pageHead('Next');
 `,
 };
 
-// Each Profile learns the name after it mounts, as it would from a client-side cache.
+// Each Profile learns the name after it mounts, as it would from a client-side cache. The page
+// sets its own head too: Profile, its child, must win even though its effects run first.
 const HEAD_OVERRIDE_PAGES: Record<PagesFramework, Record<string, string>> = {
   react: {
     'next.tsx': `export default function Page() { return <h1>Next</h1>; }
@@ -1315,6 +1319,7 @@ function Profile() {
   return <h1>{name ?? '~ada'}</h1>;
 }
 export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
   const [shown, setShown] = useState(true);
   return <>
     {shown && <Profile />}
@@ -1343,8 +1348,9 @@ useHead(() => ({
 `,
     'index.vue': `<script setup lang="ts">
 import { ref } from 'vue';
-import { Link } from '@void/vue';
+import { Link, useHead } from '@void/vue';
 import Profile from './_Profile.vue';
+useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
 const shown = ref(true);
 </script>
 <template>
@@ -1372,8 +1378,9 @@ const shown = ref(true);
 <h1>{name ?? '~ada'}</h1>
 `,
     'index.svelte': `<script lang="ts">
-  import { Link } from '@void/svelte';
+  import { Link, useHead } from '@void/svelte';
   import Profile from './_Profile.svelte';
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
   let shown = $state(true);
 </script>
 {#if shown}<Profile />{/if}
@@ -1396,6 +1403,7 @@ function Profile() {
   return <h1>{name() ?? '~ada'}</h1>;
 }
 export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
   const [shown, setShown] = createSignal(true);
   return <>
     <Show when={shown()}><Profile /></Show>
