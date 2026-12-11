@@ -17,9 +17,9 @@ After [validator middleware](../../integrations/hono.md#third-party-middleware),
 
 ### `c.isClientNavigation()` / `c.isPrefetch()` {#c-isclientnavigation-c-isprefetch}
 
-Tell how a page was requested. `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch. Both return `false` outside Pages, such as in a [server route](../../guide/server-routing.md).
+Tell how a page was requested. `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch. Both answer only in a page's loader and the middleware passed to its `defineHandler()`. Elsewhere, such as in global middleware or a [server route](../../guide/server-routing.md), they return `false`.
 
-Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Call either method before the loader returns. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches).
+Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Call either method before the loader returns, not in a deferred prop. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches).
 
 ```ts
 interface CloudContext {

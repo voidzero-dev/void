@@ -238,6 +238,11 @@ export function registerSharedClientTests({
       expect(
         decodePageData<{ props: { kind: string } }>(await prefetchResponse.json()).props.kind,
       ).toBe('prefetch');
+      // A second hover within cacheFor reuses that prefetch.
+      await page.hover('[data-testid="navigation-link"]');
+      await page.hover('[data-testid="prefetch-link"]');
+      await page.waitForTimeout(300);
+      expect(pageDataRequests).toEqual(['?navigation prefetch', '?prefetch prefetch']);
       await page.click('[data-testid="prefetch-link"]');
       await page.waitForURL(BASE + '/request-kind?prefetch');
       await expect.poll(() => pageDataRequests.includes('?prefetch visit')).toBe(true);
