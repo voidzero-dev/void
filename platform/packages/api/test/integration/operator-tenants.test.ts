@@ -1266,6 +1266,38 @@ describe('operator tenant mutations', () => {
     expect((await req(`/projects/${project.id}`)).status).toBe(404);
   });
 
+  test.each(['project', 'user'] as const)(
+    'resumes operator %s deletion after a Sandbox batch',
+    async (kind) => {
+      const user = await createTestUser(env.db, 'sandbox-owner');
+      const project = await createTestProject(env.db, user.id, 'many-sandboxes');
+      await env.db.insert(deployments).values(
+        Array.from({ length: 61 }, (_, i) => ({
+          id: `dpl_sandbox${i}`,
+          project_id: project.id,
+          status: 'live' as const,
+          manifest: JSON.stringify({ sandbox: { runtime: { protocol: 2 } } }),
+        })),
+      );
+      mockCfApi();
+      const id = kind === 'user' ? user.id : project.id;
+      const path = `/${kind}s/${id}/delete`;
+      const first = await req(path, {});
+      expect(first.status).toBe(409);
+      expect(await first.json()).toMatchObject({
+        message: expect.stringContaining(`void platform ${kind} delete ${id}`),
+        details: {
+          partial: true,
+          target: { id },
+          ...(kind === 'user' && { currentProject: project.id }),
+        },
+      });
+      const resumed = await req(path, {});
+      expect(resumed.status).toBe(200);
+      expect(await resumed.json()).toMatchObject({ deleted: true, target: { id } });
+    },
+  );
+
   test('deletes a user with many projects across requests within the subrequest limit', async () => {
     skipOrphanSweepDelay();
     const user = await createTestUser(env.db, 'many-projects-user');

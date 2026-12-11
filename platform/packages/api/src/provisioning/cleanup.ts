@@ -331,7 +331,7 @@ async function cleanupCriticalResources(
   });
   if (remaining > 0) {
     throw new ProjectOperationInProgressError(
-      `Project deletion is still removing Sandbox deployments (${remaining} left). Retry project deletion to continue.`,
+      `Project deletion is still removing Sandbox deployments (${remaining} left). Retry to continue.`,
     );
   }
   if (inFlightDeploymentIds.length === 0) {
@@ -736,7 +736,7 @@ async function lockAndMarkDeleting(
     }
     if (await getPendingDeploymentOperation(tx, projectId)) {
       throw new ProjectOperationInProgressError(
-        'Deployment execution is still settling. Cancel it or wait for its result, then retry project deletion.',
+        'Deployment execution is still settling. Cancel it or wait for its result, then retry.',
       );
     }
     const owner = await getUser(tx, lockedProject.user_id);

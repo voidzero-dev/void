@@ -51,7 +51,7 @@ import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
 import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
-import { teardownProject } from '../provisioning/cleanup.ts';
+import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
   getRequestsDataset,
@@ -1195,6 +1195,14 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
     const { warnings } = await teardownProject(context, id, project);
     return { action: 'project.delete', target, deleted: true, warnings };
   } catch (error) {
+    if (error instanceof ProjectOperationInProgressError) {
+      throw new OperatorError(
+        409,
+        `\`void platform project delete ${id}\` paused. ${error.message}`,
+        'partial_failure',
+        { partial: true, target },
+      );
+    }
     console.error('[admin] project delete failed', { projectId: id, error });
     throw new OperatorError(
       500,
@@ -1227,12 +1235,17 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
   const warnings: Array<string> = [];
   let currentProject: string | undefined;
   const incomplete = (error: unknown) => {
-    console.error('[admin] user delete failed', { userId: id, error });
+    const inProgress = error instanceof ProjectOperationInProgressError;
+    if (!inProgress) {
+      console.error('[admin] user delete failed', { userId: id, error });
+    }
     return new OperatorError(
-      500,
-      'User deletion incomplete. Some projects or resources may already be removed. ' +
-        (user.role === 'admin' ? 'Administrator access remains revoked. ' : '') +
-        'Inspect the user before retrying.',
+      inProgress ? 409 : 500,
+      inProgress
+        ? `\`void platform user delete ${id}\` paused. ${error.message}`
+        : 'User deletion incomplete. Some projects or resources may already be removed. ' +
+            (user.role === 'admin' ? 'Administrator access remains revoked. ' : '') +
+            'Inspect the user before retrying.',
       'partial_failure',
       {
         partial: true,
