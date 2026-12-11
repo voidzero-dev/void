@@ -6,6 +6,7 @@ import {
   createPagesPlugin,
   generateComponentManifest,
   resolveEffectiveLayoutChain,
+  prefetchContextLoader,
   resolvePrefetchConfig,
 } from 'void/pages';
 import type {
@@ -59,6 +60,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         staticPageData,
         options?.scrollRestoration,
         routingRules,
+        prefetchContextLoader(options?.prefetch, root),
       );
     },
     async config({ isDev, scan }) {
@@ -226,6 +228,7 @@ function generateClientEntry(
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
   routingRules: Array<ClientRoutingRule> = [],
+  prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -241,6 +244,8 @@ function generateClientEntry(
   boundaryManifest,
   dev: import.meta.env.DEV,
 	  matchRoute,
+	  matchRouteParams,
+	  prefetchContext: ${prefetchContext},
 	  routingRules: ${JSON.stringify(routingRules)},
 	  staticPageData: ${!!staticPageData?.enabled},
 	  staticPageDataFastPath: ${!!staticPageData?.fastPath},

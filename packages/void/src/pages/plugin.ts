@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'pathslash';
+import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
@@ -36,6 +36,11 @@ export type PrefetchConfig = {
   defaultStrategy?: LinkPrefetchValue;
   hoverDelay?: number;
   cacheFor?: CacheForInput;
+  /**
+   * A browser module whose default export becomes the `context` each page's `prefetch`
+   * receives. A relative path resolves from the project root; a bare specifier names a package.
+   */
+  context?: string;
 };
 
 /** Options of a framework adapter's pages plugin. */
@@ -61,7 +66,7 @@ export type PagesPluginOptions = {
  */
 export function resolvePrefetchConfig(
   prefetch: PrefetchConfig | undefined,
-): Required<PrefetchConfig> {
+): Required<Omit<PrefetchConfig, 'context'>> {
   const defaultStrategy = prefetch?.defaultStrategy ?? false;
   assertLinkPrefetchValue(defaultStrategy, 'prefetch.defaultStrategy');
   return {
@@ -69,6 +74,27 @@ export function resolvePrefetchConfig(
     hoverDelay: prefetch?.hoverDelay ?? 75,
     cacheFor: prefetch?.cacheFor ?? '30s',
   };
+}
+
+/**
+ * The client entry's `prefetchContext` option as code: a lazy import of `prefetch.context`,
+ * loaded the first time a page's `prefetch` runs, or `undefined` when it isn't set.
+ */
+export function prefetchContextLoader(prefetch: PrefetchConfig | undefined, root: string): string {
+  const context = prefetch?.context;
+  if (context === undefined) {
+    return 'undefined';
+  }
+  if (typeof context !== 'string' || context === '') {
+    throw new Error(
+      'prefetch.context: Expected the path of a module, such as "./src/prefetch-context.ts".',
+    );
+  }
+  const id =
+    context.startsWith('.') || isAbsolute(context)
+      ? normalizePath(resolve(root, context))
+      : context;
+  return `() => import(${JSON.stringify(id)})`;
 }
 
 type CreatePagesPluginOptions = {
