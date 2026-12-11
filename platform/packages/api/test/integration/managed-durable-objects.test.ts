@@ -360,8 +360,9 @@ describe('managed native Durable Objects', () => {
       setTimeout(resolve, 700);
     });
     expect(result.events.at(-1)).toMatchObject({ event: 'error', step: 'worker_upload' });
-    // The copies already started when it failed, and no more.
-    expect(copied.length).toBeLessThanOrEqual(2 + DURABLE_SNAPSHOT_COPY_CONCURRENCY);
+    // The copies already started when it failed, and no more: the first wave,
+    // plus one from each other worker that finished alongside the failing copy.
+    expect(copied.length).toBeLessThanOrEqual(2 * DURABLE_SNAPSHOT_COPY_CONCURRENCY - 1);
     expect(applicationUploads()).toBe(0);
   });
 

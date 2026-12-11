@@ -166,7 +166,7 @@ notes on token generations. For a forced rollback, an operator command
 `void platform system materialize-durable-snapshots` copies each stored v2 snapshot's modules to
 `worker-bundles/{p}/{d}/durable/modules/{name}`. v1 readers ignore the extra `key` and
 `size` fields, so a materialized v2 `snapshot.json` restores under old code without
-rewriting it. Run it on the newer release before rolling back. Each call copies three
+rewriting it. Run it on the newer release before rolling back. Each call copies six
 modules at a time and starts no copy after four minutes, inside the CLI's 300-second
 operator request timeout, or once its R2 calls could pass the 10,000 subrequests a Workers
 Paid invocation may make. It reads up to six releases at once. It returns the release it stopped in as `nextCursor`, so a

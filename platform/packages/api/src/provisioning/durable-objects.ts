@@ -9,7 +9,7 @@ import {
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
-import { uploadPool } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -442,11 +442,15 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
 }
 
 /**
- * Release snapshot module copies in flight at once. Each holds two of the six
- * connections a Worker invocation may have open, an R2 read streaming into an
- * R2 write, so more would only queue.
+ * Release snapshot module copies in flight at once. An invocation may have six
+ * connections waiting for response headers, and one stops counting once its
+ * headers arrive (https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
+ * A copy's read gets its headers before the write starts, so a streaming copy
+ * holds about one of the six. On a test platform copying 2,611-module
+ * releases, six copies at once moved about 20.7 modules a second against
+ * about 13 for three.
  */
-export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = 3;
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = R2_CONCURRENCY;
 
 /**
  * R2 calls one module copy can make: each of its attempts reads the source,
