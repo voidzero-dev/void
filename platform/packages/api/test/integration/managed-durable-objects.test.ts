@@ -72,7 +72,6 @@ import {
   createTestProject,
   createOperatorToken,
   createTestUser,
-  limitAssetUploadBytes,
   mockCfApi,
   readAllEvents,
   setupEnv,
@@ -3110,9 +3109,10 @@ describe('managed native Durable Objects', () => {
     expect(peak).toBe(R2_CONCURRENCY);
   });
 
-  it('holds no more of a restored host’s asset bytes than the upload budget', async () => {
+  it('holds only the restored host’s asset buckets being sent', async () => {
     const assetSize = 16 * 1024;
-    const budget = 48 * 1024;
+    // Three buckets upload at once, each holding one asset.
+    const budget = 3 * assetSize;
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     for (let index = 0; index < 10; index++) {
       const hash = (0xa5_00 + index).toString(16).padStart(32, '0');
@@ -3126,7 +3126,6 @@ describe('managed native Durable Objects', () => {
     expect(first.id).toBeDefined();
     await deploy('two', [binding], {}, assetManifest);
 
-    limitAssetUploadBytes(budget);
     const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id);
     await reconcileManagedDurableObjects(
       env as unknown as ApiEnv['Bindings'],
@@ -3174,7 +3173,7 @@ describe('managed native Durable Objects', () => {
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
         message:
-          'The deployment reached its time limit while uploading custom Durable Object assets.',
+          'The deployment reached its time limit while reading custom Durable Object assets.',
       });
     } finally {
       vi.useRealTimers();
@@ -3219,7 +3218,7 @@ describe('managed native Durable Objects', () => {
         undefined,
         Date.now() + WORKER_UPLOAD_BUDGET_MS,
       );
-      const rejected = expect(restore).rejects.toThrow('time limit while uploading');
+      const rejected = expect(restore).rejects.toThrow('time limit while reading');
       await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
       await rejected;

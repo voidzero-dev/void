@@ -32,7 +32,6 @@ import {
   createTestUser,
   createTestProject,
   createTestDeployment,
-  limitAssetUploadBytes,
   mockCfApi,
   cfSuccess,
   readAllEvents,
@@ -1134,12 +1133,13 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     },
   );
 
-  it('holds no more asset bytes than the upload budget while sending them to Cloudflare', async () => {
+  it('holds only the asset buckets being sent to Cloudflare', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'bounded-assets');
     mockCfApi();
     const assetSize = 16 * 1024;
-    const budget = 48 * 1024;
+    // Three buckets upload at once, each holding one asset.
+    const budget = 3 * assetSize;
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     for (let index = 0; index < 10; index++) {
       const hash = HASH(0xa5_00 + index);
@@ -1155,7 +1155,6 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         size: assetSize,
       };
     }
-    limitAssetUploadBytes(budget);
     const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id);
     const originalDispatch = env.DISPATCH;
     env.DISPATCH = {

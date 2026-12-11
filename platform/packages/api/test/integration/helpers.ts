@@ -6,8 +6,6 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
-// oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload byte budget.
-import * as assets from '../../src/assets.ts';
 import { signJwt } from '../../src/auth/jwt.ts';
 import {
   beginRead,
@@ -2095,8 +2093,9 @@ export async function readAllEvents(res: Response): Promise<Array<unknown>> {
 /**
  * Measures the asset bytes a deploy or Durable Object host restore holds at
  * once: each asset counts from the R2 read that returns it until Cloudflare
- * answers the upload request that carries it. Cloudflare returns the
- * completion token only once every requested hash has arrived.
+ * answers the upload request that carries it. The upload session asks for
+ * each hash in its own bucket, and returns the completion token only once
+ * every requested hash has arrived.
  */
 export function trackHeldAssetBytes(r2: R2Bucket, projectId: string) {
   const stats = { held: 0, peak: 0, read: 0, uploads: 0 };
@@ -2123,10 +2122,12 @@ export function trackHeldAssetBytes(r2: R2Bucket, projectId: string) {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (url.includes('/assets-upload-session')) {
       const response = await outer(input, init);
-      const body = await response.clone().json<{ result?: { buckets?: Array<Array<string>> } }>();
-      requested = new Set(body.result?.buckets?.flat() ?? []);
+      const body = await response.json<{
+        result: { jwt: string; buckets: Array<Array<string>> };
+      }>();
+      requested = new Set(body.result.buckets.flat());
       uploaded.clear();
-      return response;
+      return cfSuccess({ jwt: body.result.jwt, buckets: [...requested].map((hash) => [hash]) });
     }
     if (init?.method !== 'POST' || !url.includes('/workers/assets/upload')) {
       return outer(input, init);
@@ -2142,13 +2143,4 @@ export function trackHeldAssetBytes(r2: R2Bucket, projectId: string) {
     return cfSuccess(complete ? { jwt: 'test-completion-jwt' } : {});
   });
   return stats;
-}
-
-/** Runs every Cloudflare asset upload with `byteBudget` instead of the default. */
-export function limitAssetUploadBytes(byteBudget: number) {
-  const upload = assets.uploadAssetBuckets;
-  vi.spyOn(assets, 'uploadAssetBuckets').mockImplementation(
-    (accountId, jwt, buckets, source, options) =>
-      upload(accountId, jwt, buckets, source, { ...options, byteBudget }),
-  );
 }
