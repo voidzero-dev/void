@@ -75,27 +75,33 @@ Add `voidPlugin()` only to the root `vite.config.ts`.
 
 The Worker handles unmatched requests. Set [`routing.notFound`](../reference/config.md#routing-notfound) to serve the generator's `404.html` for those requests:
 
-```json
-{ "routing": { "notFound": "404-page" } }
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({ routing: { notFound: '404-page' } });
 ```
 
 To deploy only the static output, set:
 
-```json
-{ "inference": { "appType": "static" } }
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({ inference: { appType: 'static' } });
 ```
 
 ## Explicit Configuration
 
 To lock the app type and skip auto-detection, set `inference.appType` in [`void.config.ts`](../reference/config.md):
 
-```json
-{
-  "inference": {
-    "appType": "static",
-    "outputDir": ".vitepress/dist"
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  inference: {
+    appType: 'static',
+    outputDir: '.vitepress/dist',
+  },
+});
 ```
 
 - `inference.appType`: `"void"`, `"framework"`, `"spa"`, or `"static"`

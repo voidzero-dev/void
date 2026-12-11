@@ -49,7 +49,7 @@ async function backfillQuery(db: Db, policy: SecurityPolicy, now: number) {
   if (policy.mode === 'disabled') {
     throw new OperatorError(
       409,
-      'Security audits are off, so there is nothing to backfill. Set a scan mode first: void platform security policy public',
+      'Security audits are off, so there is nothing to backfill. Set a scan mode first: void platform security policy selected (or public/all)',
       'security_not_in_scope',
     );
   }

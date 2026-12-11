@@ -3,6 +3,17 @@ import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
 import { assertNoninteractivePlatformMutationAcknowledged } from '../../src/cli/platform-lifecycle.ts';
 
 describe('platform args', () => {
+  it('accepts a first API hostname during upgrade', () => {
+    expect(
+      parsePlatformArgs(['upgrade', 'example', '--control-plane-domain', 'API.example.com.']),
+    ).toMatchObject({ selector: 'example', controlPlaneDomain: 'api.example.com' });
+    expect(() =>
+      parsePlatformArgs(['upgrade', '--control-plane-domain', 'https://api.example.com/']),
+    ).toThrow('Invalid domain');
+    expect(() =>
+      parsePlatformArgs(['repair', '--control-plane-domain', 'api.example.com']),
+    ).toThrow();
+  });
   it('accepts --storage-location only for install and upgrade', () => {
     for (const command of ['install', 'upgrade']) {
       for (const location of ['apac', 'eeur', 'enam', 'weur', 'wnam', 'oc', 'automatic']) {

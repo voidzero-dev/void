@@ -4,6 +4,7 @@ import {
   desc,
   asc,
   eq,
+  gt,
   ne,
   inArray,
   ilike,
@@ -14,7 +15,7 @@ import {
   getTableColumns,
 } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
-import { lockAuthSettings } from '../auth/configuration.ts';
+import { guardAuthenticationLifecycleMutation, lockAuthSettings } from '../auth/configuration.ts';
 import { generateId } from '../id.ts';
 import {
   requestProxyTokenRotation,
@@ -27,9 +28,12 @@ import {
   projectInvitations,
   projectOwnershipPeriods,
   deployments,
+  domains,
   platformEvents,
   invitations,
   githubConnections,
+  operatorSessions,
+  platformHumanSessions,
   platformLoginConnections,
   platformLoginIdentities,
 } from '../schema.ts';
@@ -139,18 +143,23 @@ export class LastAdminError extends Error {
 }
 
 /** Keep this transaction limited to database work, never external cleanup. */
-async function withAdminRemovalGuard<T>(
+async function withAdminChangeGuard<T>(
   db: Db,
   id: string,
   change: (db: Db, user: User | null) => Promise<T>,
+  { removesAdmin = true, changesAuthentication = false } = {},
 ): Promise<T> {
   return db.transaction(async (tx) => {
+    if (changesAuthentication) {
+      // The installer can still restore the prior Workers during cutover.
+      await guardAuthenticationLifecycleMutation(tx);
+    }
     // Serialize the check and access change with other removals and bootstrap.
     // A count outside this lock lets two administrators remove each other.
     const authSettings = await lockAuthSettings(tx);
     await tx.execute(sql`LOCK TABLE ${users} IN SHARE ROW EXCLUSIVE MODE`);
     const user = await getUser(tx, id);
-    if (user?.role === 'admin') {
+    if (removesAdmin && user?.role === 'admin') {
       const others = authSettings?.sessions_required
         ? await tx
             .select({ suspended_reason: users.suspended_reason })
@@ -195,7 +204,7 @@ export async function prepareUserRemoval(
   action: { kind: 'delete' } | { kind: 'suspend'; reason: string },
   dryRun = false,
 ): Promise<User | null> {
-  return withAdminRemovalGuard(db, id, async (tx, user) => {
+  return withAdminChangeGuard(db, id, async (tx, user) => {
     if (user?.role === 'admin' && !dryRun) {
       await tx
         .update(users)
@@ -211,12 +220,64 @@ export async function prepareUserRemoval(
   });
 }
 
+export class UserRoleChangeForbiddenError extends Error {
+  constructor() {
+    super('An active administrator session is required to change a platform role.');
+    this.name = 'UserRoleChangeForbiddenError';
+  }
+}
+
+export function changeUserRole(
+  db: Db,
+  actor: Pick<User, 'id' | 'admin_session_generation'>,
+  id: string,
+  role: User['role'],
+  dryRun = false,
+): Promise<User | null> {
+  return withAdminChangeGuard(
+    db,
+    id,
+    async (tx, user) => {
+      const currentActor = actor.id === id ? user : await getUser(tx, actor.id);
+      if (
+        currentActor?.role !== 'admin' ||
+        isAdminSuspended(currentActor.suspended_reason) ||
+        currentActor.admin_session_generation !== actor.admin_session_generation
+      ) {
+        throw new UserRoleChangeForbiddenError();
+      }
+      if (user && user.role !== role && !dryRun) {
+        // A new grant must not revive any tokens issued before this role change.
+        await tx
+          .update(users)
+          .set({ role, admin_session_generation: crypto.randomUUID() })
+          .where(eq(users.id, id));
+        if (role === 'user') {
+          await tx.delete(operatorSessions).where(eq(operatorSessions.user_id, id));
+          await tx
+            .update(platformHumanSessions)
+            .set({ revoked_at: sql`now()` })
+            .where(
+              and(
+                eq(platformHumanSessions.user_id, id),
+                eq(platformHumanSessions.audience, 'admin'),
+                isNull(platformHumanSessions.revoked_at),
+              ),
+            );
+        }
+      }
+      return user;
+    },
+    { removesAdmin: role === 'user', changesAuthentication: !dryRun },
+  );
+}
+
 export async function suspendUser(db: Db, id: string, reason: string): Promise<void> {
   const suspend = async (target: Db) => {
     await target.update(users).set({ suspended_reason: reason }).where(eq(users.id, id));
   };
   if (isAdminSuspended(reason)) {
-    await withAdminRemovalGuard(db, id, async (tx) => {
+    await withAdminChangeGuard(db, id, async (tx) => {
       await suspend(tx);
       await requestRotationsForAdminSuspension(tx, id);
     });
@@ -246,7 +307,7 @@ export async function unsuspendUser(db: Db, id: string): Promise<void> {
 }
 
 export async function deleteUser(db: Db, id: string): Promise<ReadonlyArray<TerminatedBuild>> {
-  return withAdminRemovalGuard(db, id, async (tx) => {
+  return withAdminChangeGuard(db, id, async (tx) => {
     const cancelledBuilds: Array<TerminatedBuild> = [];
     // Discover every project from one statement snapshot. Separate reads could
     // miss an invitation accepted between the membership and invitation reads.
@@ -432,11 +493,37 @@ export async function getFirstAdmin(db: Db) {
   return row ?? null;
 }
 
-export async function updateUserProviderId(db: Db, id: string, providerId: string): Promise<void> {
-  await db.update(users).set({ provider_id: providerId }).where(eq(users.id, id));
+export async function backfillSeededUserProviderId(db: Db, id: string, providerId: string) {
+  const [user] = await db
+    .update(users)
+    .set({ provider_id: providerId })
+    .where(and(eq(users.id, id), isNull(users.admin_session_generation)))
+    .returning();
+  return user ?? null;
 }
 
-export async function getUsersWithProjectsBatch(db: Db, limit: number, offset: number) {
+/**
+ * One keyset page of the users the usage rollover visits, in id order after
+ * `after`: users who own a project, or owned one and still have a counter to
+ * reconcile. `reasons` keeps only users suspended for one of them. Projects
+ * carry their domain counts so the caller can bound the KV operations a user needs.
+ */
+export async function getUsageRolloverBatch(
+  db: Db,
+  options: Readonly<{ after: string | null; limit: number; reasons?: ReadonlyArray<string> }>,
+) {
+  const conditions = [
+    or(
+      sql`exists (select 1 from ${projects} where ${projects.user_id} = ${users.id})`,
+      sql`exists (select 1 from ${projectOwnershipPeriods} where ${projectOwnershipPeriods.owner_user_id} = ${users.id})`,
+    ),
+  ];
+  if (options.after !== null) {
+    conditions.push(gt(users.id, options.after));
+  }
+  if (options.reasons) {
+    conditions.push(inArray(users.suspended_reason, [...options.reasons]));
+  }
   const userRows = await db
     .select({
       id: users.id,
@@ -445,47 +532,59 @@ export async function getUsersWithProjectsBatch(db: Db, limit: number, offset: n
       suspended_reason: users.suspended_reason,
     })
     .from(users)
+    .where(and(...conditions))
     .orderBy(asc(users.id))
-    .limit(limit)
-    .offset(offset);
-
+    .limit(options.limit);
   if (userRows.length === 0) {
     return [];
   }
 
-  const userIds = userRows.map((u) => u.id);
-  const [projectRows, ownershipRows] = await Promise.all([
-    db
-      .select({
-        id: projects.id,
-        slug: projects.slug,
-        user_id: projects.user_id,
-        created_at: projects.created_at,
-      })
-      .from(projects)
-      .where(inArray(projects.user_id, userIds)),
-    db
-      .selectDistinct({ user_id: projectOwnershipPeriods.owner_user_id })
-      .from(projectOwnershipPeriods)
-      .where(inArray(projectOwnershipPeriods.owner_user_id, userIds)),
-  ]);
-
-  const projectsByUser = new Map<string, typeof projectRows>();
-  for (const p of projectRows) {
-    const list = projectsByUser.get(p.user_id) ?? [];
-    list.push(p);
-    projectsByUser.set(p.user_id, list);
+  const projectRows = await db
+    .select({
+      id: projects.id,
+      slug: projects.slug,
+      user_id: projects.user_id,
+      created_at: projects.created_at,
+    })
+    .from(projects)
+    .where(
+      inArray(
+        projects.user_id,
+        userRows.map((user) => user.id),
+      ),
+    );
+  const domainRows =
+    projectRows.length === 0
+      ? []
+      : await db
+          .select({ project_id: domains.project_id, status: domains.status })
+          .from(domains)
+          .where(
+            inArray(
+              domains.project_id,
+              projectRows.map((project) => project.id),
+            ),
+          );
+  const domainCounts = new Map<string, { domains: number; activeDomains: number }>();
+  for (const domain of domainRows) {
+    const counts = domainCounts.get(domain.project_id) ?? { domains: 0, activeDomains: 0 };
+    counts.domains += 1;
+    counts.activeDomains += domain.status === 'active' ? 1 : 0;
+    domainCounts.set(domain.project_id, counts);
   }
-
-  const usersWithOwnership = new Set(ownershipRows.map((row) => row.user_id));
-  return userRows.map((user) => {
-    const projects = projectsByUser.get(user.id) ?? [];
-    return {
-      user,
-      projects,
-      needsUsageReconciliation: projects.length > 0 || usersWithOwnership.has(user.id),
-    };
-  });
+  const projectsByUser = new Map<
+    string,
+    Array<(typeof projectRows)[number] & { domains: number; activeDomains: number }>
+  >();
+  for (const project of projectRows) {
+    const list = projectsByUser.get(project.user_id) ?? [];
+    list.push({
+      ...project,
+      ...(domainCounts.get(project.id) ?? { domains: 0, activeDomains: 0 }),
+    });
+    projectsByUser.set(project.user_id, list);
+  }
+  return userRows.map((user) => ({ user, projects: projectsByUser.get(user.id) ?? [] }));
 }
 
 function emailMatchesEntry(email: string, entry: AllowlistEntry): boolean {

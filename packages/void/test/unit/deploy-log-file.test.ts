@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -11,7 +19,7 @@ vi.mock('node:os', async (importOriginal) => {
   return { ...actual, homedir: () => home.dir };
 });
 
-const { openDeployLog } = await import('../../src/cli/log-file.ts');
+const { DEPLOY_LOGS_KEPT, openDeployLog } = await import('../../src/cli/log-file.ts');
 
 describe('openDeployLog', () => {
   beforeEach(() => {
@@ -21,6 +29,30 @@ describe('openDeployLog', () => {
   afterEach(() => {
     vi.useRealTimers();
     rmSync(home.dir, { recursive: true, force: true });
+  });
+
+  it('keeps only the newest deploy logs and their build logs', async () => {
+    const logs = join(home.dir, '.void', 'logs');
+    mkdirSync(logs, { recursive: true });
+    const old = (index: number) =>
+      `deploy-2020-01-01T00-00-00-${String(index).padStart(3, '0')}Z-1-abc`;
+    for (let index = 0; index < DEPLOY_LOGS_KEPT + 4; index++) {
+      writeFileSync(join(logs, `${old(index)}.jsonl`), '');
+      writeFileSync(join(logs, `${old(index)}.build.log`), '');
+    }
+    writeFileSync(join(logs, 'notes.txt'), '');
+
+    const logger = openDeployLog();
+    await logger.close();
+
+    const names = readdirSync(logs);
+    expect(names.filter((name) => name.endsWith('.jsonl'))).toHaveLength(DEPLOY_LOGS_KEPT);
+    // The new log and the newest old ones stay; the five oldest go, build logs included.
+    expect(names).toContain(logger.path!.split(/[\\/]/).at(-1));
+    expect(names).not.toContain(`${old(4)}.jsonl`);
+    expect(names).not.toContain(`${old(4)}.build.log`);
+    expect(names).toContain(`${old(5)}.jsonl`);
+    expect(names).toContain('notes.txt');
   });
 
   // Two deploys started at the same moment (for example two apps deployed in

@@ -12,6 +12,7 @@ import {
   compileNodeServer,
 } from '../../src/router/compile.ts';
 import type { CompileOptions } from '../../src/router/compile.ts';
+import { ISR_BUILD_ID_PLACEHOLDER } from '../../src/router/isr-build-id.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { VoidAssetRewriteError } from '../../src/runtime/handler/index.ts';
 import {
@@ -85,7 +86,7 @@ describe('compileRouteTable', () => {
     expect(code).toContain('const withRuntimeEnv = (_env, fn) => fn();');
   });
 
-  it('adds SSR fallback handler when ssr entry is provided', () => {
+  it.each([true, false])('adds a tracked SSR fallback (managed dispatch %s)', (managedDispatch) => {
     const code = compileRouteTable(
       emptyScan,
       '/routes',
@@ -96,7 +97,7 @@ describe('compileRouteTable', () => {
         serverEntryPath: '/src/main.ssr.ts',
         clientEntryRelativePath: 'src/main.client.tsx',
       },
-      testOptions,
+      { ...testOptions, managedDispatch },
     );
 
     expect(code).toContain('app.notFound(__routingRuntime.trackNotFound(__createSsrFallback(');
@@ -109,21 +110,18 @@ describe('compileRouteTable', () => {
     expect(compile()).not.toContain('/__void/queue');
   });
 
-  it('exports __VOID_BUILD_KEY as a unique UUID for build-time auth', () => {
+  it('compiles the same build route table every time, with no per-build secret', () => {
     const scan: ScanResult = {
       ...emptyScan,
       jobs: [{ filePath: 'sync.ts', name: 'sync', crons: ['0 * * * *'] }],
+      queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
     };
 
-    const code1 = compile({}, scan);
-    const code2 = compile({}, scan);
-
-    expect(code1).toContain('export const __VOID_BUILD_KEY =');
-    const match1 = code1.match(/__VOID_BUILD_KEY = "([^"]+)"/);
-    const match2 = code2.match(/__VOID_BUILD_KEY = "([^"]+)"/);
-    expect(match1).toBeTruthy();
-    expect(match2).toBeTruthy();
-    expect(match1![1]).not.toBe(match2![1]);
+    const code = compile({ devTriggerToken: 'dev-token-1' }, scan);
+    expect(compile({ devTriggerToken: 'dev-token-2' }, scan)).toBe(code);
+    expect(code).not.toContain('dev-token-1');
+    expect(code).not.toContain('__VOID_BUILD_KEY');
+    expect(code).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
   });
 
   it('generates websocket durable object exports and proxy routes', () => {
@@ -294,6 +292,41 @@ function installVoidWrappers(app: Hono): void {
   runtimeByApp.set(app, runtime);
   app.use(runtime.contextMiddleware);
 }
+
+it('marks only genuine managed Pages asset misses after middleware runs', async () => {
+  const app = new Hono();
+  const routing = createRoutingRuntime(app, { managedDispatch: true });
+  app.use(routing.contextMiddleware);
+  app.get('/assets/rewritten.js', (c) => (c as RoutingContext).rewrite('/missing'));
+  app.get('/assets/hidden.js', (c) => c.notFound());
+  app.use('/assets/replaced.js', async (c, next) => {
+    await next();
+    c.res = c.text('custom 404', 404);
+  });
+  app.notFound(
+    routing.trackNotFound(
+      createPagesFallback({
+        routing,
+        errors: createErrorRenderer({ projectRoot: '/app', homeDir: '/home' }),
+      }),
+    ),
+  );
+  const env = { ASSETS: { fetch: async () => new Response(null, { status: 404 }) } };
+  for (const [file, marker] of [
+    ['missing.js', '1'],
+    ['hidden.js', null],
+    ['replaced.js', null],
+    ['rewritten.js', null],
+  ] as const) {
+    const res = await app.fetch(
+      new Request('https://app.test/assets/' + file),
+      env,
+      {} as ExecutionContext,
+    );
+    expect(res.status).toBe(404);
+    expect(res.headers.get('X-Void-Asset-Miss'), file).toBe(marker);
+  }
+});
 
 describe('c.redirect runtime wrapper', () => {
   it.each([
@@ -1355,15 +1388,26 @@ describe('compileWorkerEntry — ISR wiring', () => {
 
     expect(code).toContain(
       'async function handleScheduled(controller, env, ctx) {\n' +
-        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __VOID_ISR_DEPLOYMENT_ID;\n' +
+        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);\n' +
         '  const userEnv = __filterInternalBindings(env);',
     );
     expect(code).toContain(
       'async function __voidQueue(batch, env, ctx) {\n' +
-        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __VOID_ISR_DEPLOYMENT_ID;\n' +
+        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);\n' +
         '  const userEnv = __filterInternalBindings(env);',
     );
     expect(code).not.toContain('env.__VOID_ISR_HOST ??= new URL(controller');
+  });
+
+  it('keys the ISR cache by the Worker version id when the build has version metadata', () => {
+    const code = compileWorkerEntry({
+      isr: { runtimePath: 'void/isr' },
+      versionMetadataBinding: '__VOID_VERSION_METADATA',
+    });
+    expect(code).toContain(
+      'const __voidIsrDeploymentId = (env) => env["__VOID_VERSION_METADATA"]?.id ?? __VOID_ISR_DEPLOYMENT_ID;',
+    );
+    expect(code).toContain('deploymentId: __voidIsrDeploymentId(env), queryAllowlist');
   });
 
   it('does NOT stamp the deployment id in scheduled/queue handlers when isr is absent', () => {
@@ -1380,18 +1424,12 @@ describe('compileWorkerEntry — ISR wiring', () => {
 });
 
 describe('compileRouteTable — baked ISR consts', () => {
-  it('emits __VOID_ISR_DEPLOYMENT_ID as a compile-time string literal (never crypto.randomUUID())', () => {
+  it('emits __VOID_ISR_DEPLOYMENT_ID as the build id placeholder literal', () => {
     const code = compile();
-    expect(code).toMatch(/export const __VOID_ISR_DEPLOYMENT_ID = "[0-9a-f-]{36}";/);
+    expect(code).toContain(
+      `export const __VOID_ISR_DEPLOYMENT_ID = ${JSON.stringify(ISR_BUILD_ID_PLACEHOLDER)};`,
+    );
     expect(code).not.toContain('__VOID_ISR_DEPLOYMENT_ID = crypto.randomUUID()');
-  });
-
-  it('bakes a fresh deployment id per compilation (one shared id per deploy)', () => {
-    const a = compile();
-    const b = compile();
-    const idA = a.match(/__VOID_ISR_DEPLOYMENT_ID = "([^"]+)"/)![1];
-    const idB = b.match(/__VOID_ISR_DEPLOYMENT_ID = "([^"]+)"/)![1];
-    expect(idA).not.toBe(idB);
   });
 
   it('emits the merged revalidate config verbatim (undefined | number | path map)', () => {
@@ -1529,7 +1567,8 @@ describe('typed runtime metadata wiring', () => {
     expect(code).toContain('const __voidFetch = __createWorkerFetch({');
     expect(code).toContain('validateEnv: _validateEnvOnce');
     expect(code).toContain('internalRoute: __voidHandleInternalRoute');
-    expect(code).toContain('deploymentId: __VOID_ISR_DEPLOYMENT_ID');
+    expect(code).toContain('isr: { deploymentId: __voidIsrDeploymentId,');
+    expect(code).toContain('const __voidIsrDeploymentId = (env) => __VOID_ISR_DEPLOYMENT_ID;');
     expect(code).toContain('queryAllowlist: {"/search":["q"]}');
     expect(code).toContain(
       'const serveWithAssets = __createAssetFallback({"assetsDir":"assets","serveSpaFallback":false,"notFound":"none"})',

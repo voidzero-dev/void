@@ -44,6 +44,8 @@ import type {
   DeployEvent,
   DeployUploadPayload,
   DeployWorkerModule,
+  DeployWorkerStoreModule,
+  DeployWorkerStoreUploadResponse,
   DeployWorkerUploadRequest,
   DeployWorkerUploadResponse,
 } from './types.ts';
@@ -76,13 +78,13 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
 /**
  * What public discovery says about the platform version:
  * - `version`: the reported `platformVersion`, and whether the platform
- *   accepts Worker modules uploaded straight to R2
+ *   keeps Worker modules in its content-addressed module store
  * - `missing`: discovery answered 404, so the platform predates discovery
  * - `unknown`: no usable answer (network error, timeout, disabled platform,
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string }
+  | { kind: 'version'; version: string; workerModuleStore: boolean }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -155,6 +157,19 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
 }
 
+/**
+ * A finalize was refused because another deployment or rollback of the project
+ * is running. `deploymentId` names it.
+ */
+export class DeployConflictError extends Error {
+  readonly deploymentId: string;
+  constructor(deploymentId: string, message: string) {
+    super(message);
+    this.name = 'DeployConflictError';
+    this.deploymentId = deploymentId;
+  }
+}
+
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
@@ -168,6 +183,50 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.error ?? parsed?.message;
   }
+}
+
+/**
+ * Admission refused a `store: true` Worker input because the module store
+ * lost some of its modules after the upload URLs were issued. `missing` holds
+ * their SHA-256 hashes, so the caller can upload them again and resubmit.
+ */
+export class WorkerModulesMissingError extends PlatformApiError {
+  readonly missing: ReadonlyArray<string>;
+
+  constructor(body: string, missing: ReadonlyArray<string>, permission?: ProjectPermission) {
+    super('Deploy failed', 409, body, permission);
+    this.name = 'WorkerModulesMissingError';
+    this.missing = missing;
+  }
+}
+
+/** A SHA-256 digest as the platform names Worker modules: 64 lowercase hex characters. */
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads the hashes from a `409 { error: 'worker_modules_missing', missing }`
+ * answer to a deploy, or null for any other body.
+ */
+function readWorkerModulesMissing(body: string): Array<string> | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    return null;
+  }
+  const { error, missing } = json as Record<string, unknown>;
+  if (
+    error !== 'worker_modules_missing' ||
+    !Array.isArray(missing) ||
+    missing.length === 0 ||
+    !missing.every((hash): hash is string => typeof hash === 'string' && SHA256_HEX.test(hash))
+  ) {
+    return null;
+  }
+  return missing;
 }
 
 async function throwPlatformApiError(
@@ -741,7 +800,8 @@ const DEPLOY_EVENT_MAX_BYTES = 1024 * 1024;
 
 // Heartbeats carry no `seq`. Pipeline streams can omit `status`; observation
 // pages omit `heartbeat` when paging through a completed operation's events.
-// `recoveryAt` is sent only while an execution lease exists.
+// `recoveryAt` is sent only while an execution lease exists, and `quietMs` only
+// by platforms that record the executor's heartbeats.
 type SequencedDeployEvent = DeployEvent & { seq?: number };
 class DeploymentProtocolError extends Error {}
 class DeploymentObservationTimeoutError extends Error {
@@ -771,7 +831,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
           !['queued', 'running', 'recovering'].includes(event.status)) ||
         (event.recoveryAt !== undefined &&
           (typeof event.recoveryAt !== 'string' ||
-            !Number.isFinite(Date.parse(event.recoveryAt)))))) ||
+            !Number.isFinite(Date.parse(event.recoveryAt)))) ||
+        (event.quietMs !== undefined &&
+          (typeof event.quietMs !== 'number' ||
+            !Number.isFinite(event.quietMs) ||
+            event.quietMs < 0)))) ||
     (event.event === 'done' &&
       (typeof event.deployment !== 'string' ||
         typeof event.url !== 'string' ||
@@ -783,7 +847,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.workers < 0 ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
-      (typeof event.message !== 'string' || typeof event.step !== 'string'))
+      (typeof event.message !== 'string' ||
+        typeof event.step !== 'string' ||
+        (event.causes !== undefined &&
+          (!Array.isArray(event.causes) ||
+            !event.causes.every((cause) => typeof cause === 'string')))))
   ) {
     throw new DeploymentProtocolError('Invalid deployment result from platform.');
   }
@@ -854,6 +922,16 @@ export class PlatformClient {
     const probe = this.probePlatformVersion();
     platformVersionProbes.set(this.baseUrl, probe);
     return probe;
+  }
+
+  /**
+   * Whether discovery says the platform keeps Worker modules in its module
+   * store. False when discovery omits the field or gave no usable answer:
+   * every platform this CLI supports accepts the per-module upload.
+   */
+  async supportsWorkerModuleStore(): Promise<boolean> {
+    const probe = await this.platformProbe();
+    return probe.kind === 'version' && probe.workerModuleStore;
   }
 
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
@@ -944,7 +1022,11 @@ export class PlatformClient {
     }
     try {
       const discovery = await readPlatformDiscoveryResponse(this.baseUrl, response);
-      return { kind: 'version', version: discovery.platformVersion };
+      return {
+        kind: 'version',
+        version: discovery.platformVersion,
+        workerModuleStore: discovery.workerModuleStore === true,
+      };
     } catch {
       return { kind: 'unknown' };
     }
@@ -1641,26 +1723,7 @@ export class PlatformClient {
     projectId: string,
     modules: Array<DeployWorkerModule>,
   ): Promise<DeployWorkerUploadResponse> {
-    const url = `${this.baseUrl}/projects/${projectId}/deploy/worker-upload-urls`;
-    this.cliLog?.info('worker_upload_urls_post', { url, moduleCount: modules.length });
-
-    const request: DeployWorkerUploadRequest = { modules };
-    const res = await this.request(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...this.authHeaders,
-      },
-      body: JSON.stringify(request),
-    });
-    this.cliLog?.info('worker_upload_urls_response', {
-      status: res.status,
-      cfRay: res.headers.get('cf-ray'),
-    });
-
-    if (!res.ok) {
-      await throwPlatformApiError('Failed to request worker upload URLs', res, 'deploy');
-    }
+    const res = await this.postWorkerUploadRequest(projectId, { modules });
 
     // Module i uploads to urls[i], so a short or malformed list must not start.
     const json = await res.json<Partial<DeployWorkerUploadResponse> | null>();
@@ -1677,6 +1740,75 @@ export class PlatformClient {
       throw new Error('Invalid worker upload URLs from platform.');
     }
     return { id: json.id, urls: json.urls };
+  }
+
+  /**
+   * Requests presigned R2 PUTs into the project's Worker module store. Only
+   * platforms that advertise `workerModuleStore` accept this. The answer holds
+   * one PUT per distinct SHA-256 the store does not hold yet, and none for
+   * modules it already has. The platform refuses a Worker over Cloudflare's
+   * size limit here too.
+   */
+  async requestWorkerStoreUploadUrls(
+    projectId: string,
+    modules: Array<DeployWorkerStoreModule>,
+  ): Promise<DeployWorkerStoreUploadResponse> {
+    const res = await this.postWorkerUploadRequest(projectId, { modules, store: true });
+
+    // Each URL is signed for one hash, so an entry for a hash the CLI did not
+    // ask for, or one without a URL, must not start.
+    const json = await res.json<Partial<DeployWorkerStoreUploadResponse> | null>();
+    const requested = new Set(modules.map((module) => module.sha256));
+    const uploads = json?.uploads;
+    if (
+      typeof json?.id !== 'string' ||
+      !json.id ||
+      typeof uploads !== 'object' ||
+      uploads === null ||
+      Array.isArray(uploads) ||
+      !Object.entries(uploads).every(
+        ([sha256, entry]) =>
+          requested.has(sha256) &&
+          typeof entry?.url === 'string' &&
+          typeof entry.headers === 'object' &&
+          entry.headers !== null &&
+          !Array.isArray(entry.headers) &&
+          Object.values(entry.headers).every((value) => typeof value === 'string'),
+      )
+    ) {
+      throw new Error('Invalid worker upload URLs from platform.');
+    }
+    return { id: json.id, uploads };
+  }
+
+  private async postWorkerUploadRequest(
+    projectId: string,
+    request: DeployWorkerUploadRequest,
+  ): Promise<Response> {
+    const url = `${this.baseUrl}/projects/${projectId}/deploy/worker-upload-urls`;
+    this.cliLog?.info('worker_upload_urls_post', {
+      url,
+      moduleCount: request.modules.length,
+      store: request.store === true,
+    });
+
+    const res = await this.request(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...this.authHeaders,
+      },
+      body: JSON.stringify(request),
+    });
+    this.cliLog?.info('worker_upload_urls_response', {
+      status: res.status,
+      cfRay: res.headers.get('cf-ray'),
+    });
+
+    if (!res.ok) {
+      await throwPlatformApiError('Failed to request worker upload URLs', res, 'deploy');
+    }
+    return res;
   }
 
   async *finalizeDeploy(
@@ -1745,15 +1877,22 @@ export class PlatformClient {
             deploymentId: parsed.deployment,
             error: parsed.error,
           });
-          yield {
-            event: 'error',
-            step: 'finalize',
-            message:
-              `${platformErrorMessage(parsed) ?? platformErrorMessage({ message: parsed.error }) ?? 'deploy in progress'}: deployment ${parsed.deployment} — ` +
-              'it may be an earlier attempt of this deploy or a concurrent one; ' +
-              'inspect with `void project status` before redeploying',
-          };
-          return;
+          throw new DeployConflictError(
+            parsed.deployment,
+            platformErrorMessage(parsed) ??
+              platformErrorMessage({ message: parsed.error }) ??
+              'deploy in progress',
+          );
+        }
+        // The module store lost uploaded modules before admission.
+        const missing = readWorkerModulesMissing(body);
+        if (missing) {
+          cliLog?.warn('deploy_worker_modules_missing', { url, missingCount: missing.length });
+          throw new WorkerModulesMissingError(
+            body,
+            missing,
+            isCloudflareAccessChallenge(res) ? undefined : 'deploy',
+          );
         }
       }
       throw new PlatformApiError(

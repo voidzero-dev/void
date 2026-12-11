@@ -32,7 +32,7 @@ Save the tokens in your password manager and paste them into the masked CLI prom
 
 Browser login can authorize workers.dev setup with the default API hostname. It also works for a domain installation with an existing proxied `*.<application domain>` record. If Void cannot read the account's Access requirements, it asks for a scoped Access token.
 
-Configuring Access requires a management token, including on workers.dev. Protected apps and public apps under Default-Deny also need an ongoing app-management token, which Void stores encrypted. Skip zone permissions until you add a domain.
+Configuring Access requires a management token, including on workers.dev. Protected apps and public apps under Default-Deny also need an ongoing app-management token, which Void stores encrypted. Under Default-Deny, the installer uses the same token to create public Access applications for the platform's own hostnames; see [Default-Deny accounts](./maintenance#default-deny). Skip zone permissions until you add a domain.
 
 Browser login does not grant AI Gateway access. Include **Account → AI Gateway → Edit** on the runtime token so Void can verify and create that resource.
 

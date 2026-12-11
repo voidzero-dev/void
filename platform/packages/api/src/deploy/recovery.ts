@@ -1,4 +1,4 @@
-import { sql as drizzleSql } from 'drizzle-orm';
+import { and, desc, eq, ne, sql as drizzleSql } from 'drizzle-orm';
 import { hmacSignState } from '../auth/hmac.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
@@ -8,6 +8,7 @@ import {
   getDeployment,
   cancelDeployment,
   updateDeploymentStatus,
+  releaseDeploymentCompensation,
   deleteRollbackLease,
   updateRollbackLeaseState,
   getDomainsByProjectId,
@@ -31,8 +32,10 @@ import {
 } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
+import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
 import { projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
+import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
@@ -76,11 +79,11 @@ export async function commitCutoverLive(
     cutoverOwnerId: string;
     deployBuild: string | undefined;
     projectType: Project['type'];
-    env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>;
+    env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES' | 'STATIC_ASSETS_R2'>;
   }>,
 ): Promise<SecurityScanEnqueued | null> {
   const { projectId, deploymentId, cutoverOwnerId } = input;
-  return db.transaction(async (tx) => {
+  const { scan, outgoingId } = await db.transaction(async (tx) => {
     await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const lockedProject = await getProject(tx, projectId);
     if (!lockedProject || lockedProject.status === 'deleting') {
@@ -114,8 +117,68 @@ export async function commitCutoverLive(
     await requestRotationIfReplacingUntrustedCode(tx, projectId, deploymentId);
     await setActiveDeployment(tx, projectId, deploymentId);
     await markDeploymentRetained(tx, deploymentId, true);
-    return enqueueSecurityScanInTx(tx, input.env, { projectId, deploymentId, trigger: 'deploy' });
+    const scan = await enqueueSecurityScanInTx(tx, input.env, {
+      projectId,
+      deploymentId,
+      trigger: 'deploy',
+    });
+    return { scan, outgoingId: lockedProject.active_deployment_id };
   });
+
+  await publishRecentAssetDeployments(db, input.env, projectId, deploymentId, outgoingId);
+  return scan;
+}
+
+export async function publishRecentAssetDeployments(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  deploymentId: string,
+  outgoingId: string | null,
+): Promise<void> {
+  // Publish only committed history. Serialize the snapshot with the next cutover and project deletion.
+  try {
+    await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select({ active: projects.active_deployment_id, status: projects.status })
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .for('update');
+      if (current?.active !== deploymentId || current.status === 'deleting') {
+        return;
+      }
+      const recent = await tx
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(
+          and(
+            eq(deployments.project_id, projectId),
+            eq(deployments.retained, true),
+            eq(deployments.status, 'live'),
+            ne(deployments.asset_hashes, '{}'),
+          ),
+        )
+        .orderBy(
+          drizzleSql`CASE WHEN ${deployments.id} = ${deploymentId} THEN 0 WHEN ${deployments.id} = ${outgoingId} THEN 1 ELSE 2 END`,
+          desc(deployments.created_at),
+          desc(deployments.id),
+        )
+        .limit(RECENT_ASSET_DEPLOYMENT_LIMIT);
+      await env.STATIC_ASSETS_R2.put(
+        recentAssetDeploymentsKey(projectId),
+        JSON.stringify({ deployments: recent.map((row) => row.id) }),
+      );
+    });
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'recent-asset-deployment-record-failed',
+        projectId,
+        deploymentId,
+        error: error instanceof Error ? error.message : String(error),
+      }),
+    );
+  }
 }
 
 export async function requireActiveDeployAccess(db: Db, projectId: string, actorUserId: string) {
@@ -585,11 +648,9 @@ export async function settleDeploymentForSandboxDrain(
       );
       return { state: 'terminal' } as const;
     }
-    if (
-      !options.expiredInvocation &&
-      deployment.status === 'cutover' &&
-      ageMs < CUTOVER_RECOVERY_STALE_MS
-    ) {
+    // A fresh compensation moves Durable Object hosts back outside the
+    // project lock; wait for it as for a fresh cutover.
+    if (!options.expiredInvocation && ageMs < CUTOVER_RECOVERY_STALE_MS) {
       return { state: 'waiting' } as const;
     }
 
@@ -642,6 +703,8 @@ export async function settleDeploymentForSandboxDrain(
         options.reason ?? 'Sandbox drain cutover compensation incomplete',
         { force: true },
       );
+      // This recovery wrote only under the lock: the next one may retry at once.
+      await releaseDeploymentCompensation(tx, deployment.id);
       return { state: 'recovery_incomplete' } as const;
     }
     await updateDeploymentStatus(

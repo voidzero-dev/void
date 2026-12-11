@@ -302,7 +302,7 @@ Deploy target runtime. Defaults to `"cloudflare"`.
 | `"bun"`        | Bun, using `Bun.serve()`                                  |
 | `"deno"`       | Deno, using `Deno.serve()`                                |
 
-Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
+Non-CF targets disable CF binding imports (`void/db`, `void/kv`, `void/auth`, `void/storage`, `void/ai`, `void/sandbox`, `void/flags`, `void/env`). Importing any of these with a non-CF target produces a compile-time error. File-based routing, middleware, and `void/client` all work normally.
 
 WebSocket route files (`*.ws.ts`) require Cloudflare. The browser client can use `connect()` from `void/ws` with any server target.
 
@@ -376,6 +376,14 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
+Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own resources for what your app uses, so it ignores the IDs and other details in `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers`:
+
+- When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. The deploy warns about configured binding names missing from the app's deployment manifest.
+- Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy. An authored `cloudflare.ai.binding` is available only on direct Cloudflare deploys.
+- It provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox. It drops other `durable_objects` bindings.
+
+Every other key, such as `analytics_engine_datasets`, `services`, `vars`, or `routes`, applies only to `void deploy --platform cloudflare`. `void deploy` warns and names each key and binding a Void platform ignores. Use [`worker.vars`](#worker) for variables on both.
+
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 
 If you need to remove a value that Void previously generated, remove it from the `resolved` object in `void.lock.json`. Void refreshes the generated Cloudflare file on the next command. Put ongoing custom settings in `cloudflare` in `void.config.ts`.
@@ -433,7 +441,7 @@ The default is `false`, which writes `posts.html`. API routes keep their URLs, a
 
 #### `routing.typedRoutes`
 
-Check URL strings against your app's routes in links, router methods, redirects, rewrites, island forms, cache revalidation, and stream clients. This changes TypeScript checks only; navigation at runtime stays the same.
+Check URL strings against your app's routes in links, router methods, redirects, rewrites, island forms, cache revalidation, and stream clients. URLs that a [`routing.rewrites`](#routing-rewrites) source matches also count. This changes TypeScript checks only; navigation at runtime stays the same.
 
 ```ts
 routing: {

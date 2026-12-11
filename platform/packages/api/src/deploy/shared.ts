@@ -33,7 +33,10 @@ export const MAX_WORKER_FILE_BYTES = 32 * 1024 * 1024;
 // counting every module except source maps. Cloudflare limits source maps
 // separately and enforces that limit itself.
 // https://developers.cloudflare.com/workers/platform/limits/#worker-size
-const CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+// No single module can be larger either: a source map has its own limit of
+// 60 MiB uncompressed.
+// https://developers.cloudflare.com/workers/observability/source-maps/#limits
+export const CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 // A finalize accepts direct Worker uploads at most this old. The stale-input
 // sweep (`dispatchPendingDeployments`) removes unclaimed inputs after 24 hours,
@@ -98,6 +101,37 @@ export function sanitizeDeployErrorMessage(message: string): string {
     return 'asset upload returned an unexpected Cloudflare response';
   }
   return message;
+}
+
+const MAX_DEPLOY_ERROR_CAUSES = 4;
+const MAX_DEPLOY_ERROR_CAUSE_LENGTH = 200;
+
+/**
+ * The `cause` chain under a deploy error, outermost to root, for the error
+ * event's `causes`. Each entry is the first line of one error's message: a
+ * Drizzle query error keeps its SQL but not the `params:` line after it.
+ */
+export function deployErrorCauses(error: unknown, message: string): Array<string> {
+  const causes: Array<string> = [];
+  const seen = new Set([message]);
+  let cursor = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; depth < 8 && cursor !== undefined && cursor !== null; depth++) {
+    const text = cursor instanceof Error ? cursor.message : String(cursor);
+    const line = sanitizeDeployErrorMessage(text.split('\n', 1)[0]).trim();
+    const cause =
+      line.length > MAX_DEPLOY_ERROR_CAUSE_LENGTH
+        ? `${line.slice(0, MAX_DEPLOY_ERROR_CAUSE_LENGTH - 1)}…`
+        : line;
+    if (cause && !seen.has(cause)) {
+      seen.add(cause);
+      causes.push(cause);
+      if (causes.length === MAX_DEPLOY_ERROR_CAUSES) {
+        break;
+      }
+    }
+    cursor = cursor instanceof Error ? cursor.cause : undefined;
+  }
+  return causes;
 }
 
 // Bounded concurrency for the R2 head check that verifies declared assets
@@ -203,8 +237,16 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** One Worker module the CLI uploads to R2 before it finalizes a deploy. */
 export type WorkerUploadModule = Readonly<{ name: string; size: number; sha256: string }>;
 
-/** A direct Worker upload the CLI finished before calling the deploy endpoint. */
-export type WorkerInput = Readonly<{ id: string; modules: ReadonlyArray<WorkerUploadModule> }>;
+/**
+ * A direct Worker upload the CLI finished before calling the deploy endpoint.
+ * With `store`, modules are in the project's content-addressed module store
+ * instead of under the upload's own prefix.
+ */
+export type WorkerInput = Readonly<{
+  id: string;
+  modules: ReadonlyArray<WorkerUploadModule>;
+  store?: true;
+}>;
 
 export type WorkerUploadProblem = Readonly<{
   status: 400 | 413;
@@ -281,12 +323,15 @@ export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
     return { status: 400, message: 'workerInput must be an object with id and modules' };
   }
-  const { id, modules } = value as Record<string, unknown>;
+  const { id, modules, store } = value as Record<string, unknown>;
   if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
     return {
       status: 400,
       message: 'workerInput.id must be the id returned by /deploy/worker-upload-urls',
     };
+  }
+  if (store !== undefined && store !== true) {
+    return { status: 400, message: 'workerInput.store must be true when present' };
   }
   return workerUploadModulesProblem(modules, 'workerInput.modules');
 }

@@ -2267,7 +2267,11 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
     // Seed slug routing so the project has been deployed.
     await env.ROUTING.put(
       project.slug,
-      JSON.stringify({ workerName: 'user-fast-young-activate', projectId: project.id }),
+      JSON.stringify({
+        workerName: 'user-fast-young-activate',
+        projectId: project.id,
+        userId: user.id,
+      }),
     );
 
     const controller = {
@@ -2288,6 +2292,7 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
     expect(domainRouting).toEqual({
       workerName: 'user-fast-young-activate',
       projectId: project.id,
+      userId: user.id,
     });
   });
 
@@ -2796,7 +2801,11 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
 
     await env.ROUTING.put(
       project.slug,
-      JSON.stringify({ workerName: 'user-isolation-project', projectId: project.id }),
+      JSON.stringify({
+        workerName: 'user-isolation-project',
+        projectId: project.id,
+        userId: user.id,
+      }),
     );
 
     const controller = {
@@ -2823,6 +2832,7 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
     expect(domainRouting).toEqual({
       workerName: 'user-isolation-project',
       projectId: project.id,
+      userId: user.id,
     });
   });
 
@@ -2899,7 +2909,11 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
     });
     await env.ROUTING.put(
       project.slug,
-      JSON.stringify({ workerName: 'user-usage-suspended-activate', projectId: project.id }),
+      JSON.stringify({
+        workerName: 'user-usage-suspended-activate',
+        projectId: project.id,
+        userId: user.id,
+      }),
     );
 
     const controller = { scheduledTime: nowMs, cron: FAST_CRON } as ScheduledController;
@@ -2914,6 +2928,7 @@ describe('scheduled() — cron-driven auto-activation reconciliation', () => {
     expect(domainRouting).toEqual({
       workerName: 'user-usage-suspended-activate',
       projectId: project.id,
+      userId: user.id,
     });
   });
 

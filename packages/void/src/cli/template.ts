@@ -47,6 +47,14 @@ export const SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES: Readonly<
   'vite-plus': vitePlus.version,
 };
 
+// `vp check` formats, lints, and typechecks; `lint` and `format` run one half and
+// accept their own flags, such as `--fix`.
+export const SCAFFOLD_VITE_PLUS_SCRIPTS = {
+  check: 'vp check',
+  lint: 'vp lint',
+  format: 'vp fmt',
+} as const;
+
 export const SCAFFOLD_TOOLCHAIN_OPTIONS: ReadonlyArray<{
   value: ScaffoldToolchain;
   label: string;
@@ -247,6 +255,8 @@ export function createPagesStarterTemplate(options: {
       dev: toolchain === 'vite-plus' ? 'vp dev' : 'vite',
       build: toolchain === 'vite-plus' ? 'vp build' : 'vite build',
       preview: toolchain === 'vite-plus' ? 'vp preview' : 'vite preview',
+      // Plain Vite starters ship no formatter or linter to run.
+      ...(toolchain === 'vite-plus' ? SCAFFOLD_VITE_PLUS_SCRIPTS : {}),
       // `.void/` is gitignored, so fresh clones and new scaffolds need the
       // generated types before the editor opens tsconfig.json.
       postinstall: 'void prepare',
@@ -299,6 +309,7 @@ import { defineConfig } from "vite-plus";`
   const lint =
     toolchain === 'vite-plus'
       ? `  lint: {
+    options: { typeAware: true, typeCheck: true },
     extends: [cloudflare],
     env: cloudflare.env,
     ignorePatterns: [
@@ -309,6 +320,9 @@ import { defineConfig } from "vite-plus";`
       "**/.cloudflare/**",
     ],
 ${overrides}  },
+  fmt: {
+    ignorePatterns: ["db/migrations/meta/**"],
+  },
 `
       : '';
   if (framework === 'react') {

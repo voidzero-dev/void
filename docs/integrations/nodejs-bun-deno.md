@@ -5,19 +5,18 @@ outline: deep
 
 # Node.js, Bun, and Deno
 
-Set `target` in `void.config.ts` to build for Node.js, Bun, or Deno. You can run the resulting server on your own machine, in a container, or with a hosting provider.
-
-```json
-{ "target": "node" }
-```
+Build a Void app for Node.js, Bun, or Deno and run it on your own machine, in a container, or with a hosting provider.
 
 ## Getting Started
 
 ### 1. Configure the target
 
-```json
-// void.config.ts
-{ "target": "node" }
+In `void.config.ts`, set `target` to `node`, `bun`, or `deno` to match the server runtime.
+
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({ target: 'node' });
 ```
 
 ### 2. Install the server dependency (Node.js only)
@@ -121,6 +120,7 @@ The following imports are **not available** with a non-CF target and produce a c
 | `void/auth`    | Void-managed Better Auth |
 | `void/ai`      | Workers AI               |
 | `void/sandbox` | Cloudflare Sandboxes     |
+| `void/flags`   | Cloudflare feature flags |
 | `void/env`     | Typed environment schema |
 
 If you need a database or storage, use an external provider and connect via standard Node.js libraries.

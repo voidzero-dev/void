@@ -35,6 +35,18 @@ import {
   readPackageJson,
 } from '../shared/package-json.ts';
 import type { PackageDependencyField } from '../shared/package-json.ts';
+import {
+  DEFAULT_PACKAGE_MANAGER,
+  hasLocalLockfile,
+  isPackageManager,
+  LOCKFILE_NAMES,
+  lockfilePackageManager,
+  PACKAGE_MANAGER_NAMES,
+  PACKAGE_MANAGERS,
+  parsePackageManagerField,
+  workspaceFilePackageManager,
+} from '../shared/package-managers.ts';
+import type { PackageManager } from '../shared/package-managers.ts';
 import { findViteConfig } from '../shared/vite-config.ts';
 import { detectAgents, getOwnVersion, getPackageDir } from './agents.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
@@ -44,7 +56,6 @@ import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
-import { runBehindSpinner } from './init-subprocess.ts';
 import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -53,6 +64,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
+import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,
@@ -64,22 +76,13 @@ import {
   SCAFFOLD_GITIGNORE_LINES,
   SCAFFOLD_SVELTE_CONFIG,
   SCAFFOLD_TOOLCHAIN_OPTIONS,
+  SCAFFOLD_VITE_PLUS_SCRIPTS,
 } from './template.ts';
 import type { ScaffoldFramework, ScaffoldStarterMode, ScaffoldToolchain } from './template.ts';
 import { patchViteConfigWithVoidPlugin } from './vite-config-patch.ts';
-import {
-  findWorkspaceMemberRoot,
-  findWorkspaceRoot,
-  parsePackageManagerField,
-  stripYamlLineComment,
-} from './workspace.ts';
+import { findWorkspaceMemberRoot, findWorkspaceRoot, stripYamlLineComment } from './workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE, writeProvisionedWranglerConfig } from './wrangler.ts';
-import {
-  buildDrizzleKitSpawnEnv,
-  drizzleKitBin,
-  findInstalledYarnPnpRuntime,
-  hasLocalLockfile,
-} from './yarn-pnp.ts';
+import { buildDrizzleKitSpawnEnv, drizzleKitBin, findInstalledYarnPnpRuntime } from './yarn-pnp.ts';
 
 export type InitArgs = {
   tsconfig: boolean;
@@ -114,24 +117,17 @@ function parseChoice<T extends string>(
   return value as T;
 }
 
-function readDelegatedPackageManager(): ProjectState['packageManager'] | undefined {
+function readDelegatedPackageManager(): PackageManager | undefined {
   const packageManager = process.env.VOID_PACKAGE_MANAGER;
   if (!packageManager) {
     return undefined;
   }
-
-  const supportedPackageManagers: ReadonlyArray<ProjectState['packageManager']> = [
-    'npm',
-    'pnpm',
-    'yarn',
-    'bun',
-  ];
-  if (!supportedPackageManagers.includes(packageManager as ProjectState['packageManager'])) {
+  if (!isPackageManager(packageManager)) {
     throw new Error(
-      `init: VOID_PACKAGE_MANAGER must be one of ${supportedPackageManagers.join(', ')}.`,
+      `init: VOID_PACKAGE_MANAGER must be one of ${PACKAGE_MANAGER_NAMES.join(', ')}.`,
     );
   }
-  return packageManager as ProjectState['packageManager'];
+  return packageManager;
 }
 
 export function parseInitArgs(args: Array<string>): InitArgs {
@@ -195,11 +191,7 @@ const EMPTY_PROJECT_ALLOWED_ENTRIES = new Set([
   '.cloudflare',
   'node_modules',
   'package.json',
-  'package-lock.json',
-  'pnpm-lock.yaml',
-  'yarn.lock',
-  'bun.lock',
-  'bun.lockb',
+  ...LOCKFILE_NAMES,
   'tsconfig.json',
   '.agents',
   '.claude',
@@ -279,6 +271,9 @@ const EMPTY_PROJECT_ALLOWED_SCRIPTS = {
   dev: new Set(['vite', 'vp dev']),
   build: new Set(['vite build', 'vp build']),
   preview: new Set(['vite preview', 'vp preview']),
+  check: new Set(['vp check']),
+  lint: new Set(['vp lint']),
+  format: new Set(['vp fmt']),
   postinstall: new Set(['void prepare']),
 } satisfies Record<string, Set<string> | undefined>;
 const EMPTY_PROJECT_STARTER_SCRIPT_COMMANDS = new Set(
@@ -719,7 +714,7 @@ type ProjectState = {
   hasRoutes: boolean;
   hasMigrations: boolean;
   hasPages: boolean;
-  packageManager: 'pnpm' | 'yarn' | 'bun' | 'npm';
+  packageManager: PackageManager;
   typescriptWanted: boolean;
 };
 
@@ -740,7 +735,7 @@ function isPnpmProject(root: string, pkg: JsonObject): boolean {
     return true;
   }
 
-  if (localPm === 'bun' || localPm === 'yarn' || localPm === 'npm') {
+  if (localPm !== undefined) {
     return false;
   }
   if (hasLocalLockfile(root)) {
@@ -834,7 +829,7 @@ function resolveWorkspaceDeferral(
     return undefined;
   }
   const localPm = parsePackageManagerField(pkg);
-  if (localPm === 'bun' || localPm === 'yarn' || localPm === 'npm') {
+  if (localPm !== undefined && localPm !== 'pnpm') {
     return undefined;
   }
   return { workspaceRoot };
@@ -842,7 +837,7 @@ function resolveWorkspaceDeferral(
 
 export function detectProjectState(
   root: string,
-  fallbackPackageManager?: ProjectState['packageManager'],
+  fallbackPackageManager?: PackageManager,
 ): ProjectState {
   let hasTypescript = false;
   let pkg: unknown;
@@ -858,25 +853,18 @@ export function detectProjectState(
     // no package.json
   }
 
-  let packageManager: ProjectState['packageManager'] | undefined;
-  if (existsSync(join(root, 'pnpm-lock.yaml'))) {
-    packageManager = 'pnpm';
-  } else if (existsSync(join(root, 'yarn.lock'))) {
-    packageManager = 'yarn';
-  } else if (existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))) {
-    packageManager = 'bun';
-  } else if (existsSync(join(root, 'pnpm-workspace.yaml'))) {
-    // A fresh pnpm workspace has no lockfile yet; npm would reject its
-    // `workspace:` specs.
-    packageManager = 'pnpm';
-  } else {
-    const field = parsePackageManagerField(pkg);
-    if (field === 'pnpm' || field === 'yarn' || field === 'bun') {
-      packageManager = field;
-    } else {
-      packageManager = fallbackPackageManager ?? 'npm';
-    }
-  }
+  // A lockfile wins over a workspace file, which wins over a package.json pin.
+  // A fresh pnpm workspace has no lockfile yet; npm would reject its
+  // `workspace:` specs. A marker for the default manager counts as no marker,
+  // so the manager that started init decides.
+  const packageManager =
+    [
+      lockfilePackageManager(root),
+      workspaceFilePackageManager(root),
+      parsePackageManagerField(pkg),
+    ].find((found) => found !== undefined && found !== DEFAULT_PACKAGE_MANAGER) ??
+    fallbackPackageManager ??
+    DEFAULT_PACKAGE_MANAGER;
 
   const paths = readProjectPaths(root);
   return {
@@ -1481,23 +1469,20 @@ function getDevCommand(root: string, framework?: DetectedFramework): string {
   }
 }
 
-// Lines for a setup-node `with:` block, indented to match the templates below.
+// The setup-node step, with the `cache` input when the manager has one.
 // Without check-latest, setup-node reuses any cached release that matches a
 // partial version (`lts/*`, or `24` in .node-version), which can be older than
 // the CLI's minimum and then fails its runtime check. An exact pin is unaffected.
-function getNodeVersionLine(root: string): string {
+function getSetupNodeStep(root: string, cache: string | undefined): string {
   const version = existsSync(join(root, '.node-version'))
     ? 'node-version-file: .node-version'
     : 'node-version: lts/*';
-  return `${version}\n          check-latest: true`;
+  const step = `- uses: actions/setup-node@v6
+  with:
+    ${version}
+    check-latest: true`;
+  return cache ? `${step}\n    cache: ${cache}` : step;
 }
-
-const projectVoidRunner: Record<ProjectState['packageManager'], string> = {
-  npm: 'npx void',
-  pnpm: 'pnpm exec void',
-  yarn: 'yarn void',
-  bun: 'bunx void',
-};
 
 /** Use the major that wrote the lockfile when the checked-out project has no pnpm pin. */
 function getPnpmFallback(root: string): string {
@@ -1513,65 +1498,53 @@ function getPnpmFallback(root: string): string {
   return 'latest';
 }
 
+/** `pnpm/action-setup` needs a version when the project pins none, so a step picks one first. */
+function getPnpmSetupSteps(root: string, action: string): Array<string> {
+  return [
+    `- name: Select pnpm version
+  id: pnpm
+  shell: node {0}
+  env:
+    PNPM_FALLBACK: '${getPnpmFallback(root)}'
+  run: |
+    const { readFileSync, appendFileSync } = require('node:fs');
+    const { packageManager, devEngines } = JSON.parse(readFileSync('package.json', 'utf8'));
+    const manager = devEngines?.packageManager;
+    const pinned = typeof packageManager === 'string' && packageManager.startsWith('pnpm@');
+    if (!pinned && !(manager?.name === 'pnpm' && manager.version)) {
+      appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + process.env.PNPM_FALLBACK + '\\n');
+    }`,
+    `- uses: ${action}
+  with:
+    version: \${{ steps.pnpm.outputs.version }}`,
+  ];
+}
+
+/** Indent steps written from column 0 to sit under the job's `steps:`. */
+function indentWorkflowSteps(steps: Array<string>): string {
+  return steps
+    .join('\n')
+    .split('\n')
+    .map((line) => `      ${line}`)
+    .join('\n');
+}
+
 // Per-package-manager install + setup steps. `void deploy` always runs through
 // the package-manager-appropriate runner in the deploy step below.
-function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager']) {
-  const nodeVersion = getNodeVersionLine(root);
-  switch (pm) {
-    case 'pnpm':
-      return {
-        setup: `      - name: Select pnpm version
-        id: pnpm
-        shell: node {0}
-        env:
-          PNPM_FALLBACK: '${getPnpmFallback(root)}'
-        run: |
-          const { readFileSync, appendFileSync } = require('node:fs');
-          const { packageManager, devEngines } = JSON.parse(readFileSync('package.json', 'utf8'));
-          const manager = devEngines?.packageManager;
-          const pinned = typeof packageManager === 'string' && packageManager.startsWith('pnpm@');
-          if (!pinned && !(manager?.name === 'pnpm' && manager.version)) {
-            appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + process.env.PNPM_FALLBACK + '\\n');
-          }
-      - uses: pnpm/action-setup@v6
-        with:
-          version: \${{ steps.pnpm.outputs.version }}
-      - uses: actions/setup-node@v6
-        with:
-          ${nodeVersion}
-          cache: pnpm`,
-        install: '      - run: pnpm install --frozen-lockfile',
-        runner: projectVoidRunner[pm],
-      };
-    case 'yarn':
-      return {
-        setup: `      - uses: actions/setup-node@v6
-        with:
-          ${nodeVersion}
-          cache: yarn`,
-        install: '      - run: yarn install --immutable',
-        runner: projectVoidRunner[pm],
-      };
-    case 'bun':
-      return {
-        // bunx runs the CLI with the `node` on PATH, so pin a supported Node too.
-        setup: `      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v6
-        with:
-          ${nodeVersion}`,
-        install: '      - run: bun install --frozen-lockfile',
-        runner: projectVoidRunner[pm],
-      };
-    default:
-      return {
-        setup: `      - uses: actions/setup-node@v6
-        with:
-          ${nodeVersion}
-          cache: npm`,
-        install: '      - run: npm ci',
-        runner: projectVoidRunner[pm],
-      };
-  }
+function getWorkflowSetupSteps(root: string, pm: PackageManager) {
+  const { setupAction, setupNodeCache, ciInstall, voidRunner } = PACKAGE_MANAGERS[pm];
+  const managerSteps =
+    setupAction === undefined
+      ? []
+      : pm === 'pnpm'
+        ? getPnpmSetupSteps(root, setupAction)
+        : [`- uses: ${setupAction}`];
+  return {
+    // Bun's runner starts the CLI with the `node` on PATH, so every workflow sets up Node.
+    setup: indentWorkflowSteps([...managerSteps, getSetupNodeStep(root, setupNodeCache)]),
+    install: indentWorkflowSteps([`- run: ${ciInstall}`]),
+    runner: voidRunner,
+  };
 }
 
 /**
@@ -1581,7 +1554,7 @@ function getWorkflowSetupSteps(root: string, pm: ProjectState['packageManager'])
  */
 export function getWorkflowYaml(
   root: string,
-  pm: ProjectState['packageManager'],
+  pm: PackageManager,
   slug: string | null,
   platform: 'cloudflare' | 'void' = 'void',
   platformApiUrl?: string,
@@ -1924,8 +1897,8 @@ function ensurePnpmAllowBuilds(root: string, pkg: JsonObject, report: InitReport
 /** The tool that installs a project: `vp` when it uses Vite+, else its package manager. */
 function projectInstaller(
   pkg: ReturnType<typeof readPackageJson>,
-  packageManager: ProjectState['packageManager'],
-): 'vp' | ProjectState['packageManager'] {
+  packageManager: PackageManager,
+): 'vp' | PackageManager {
   return pkg !== null && hasPackageDependency(pkg, 'vite-plus') ? 'vp' : packageManager;
 }
 
@@ -1941,16 +1914,16 @@ export type ProjectInstall = {
 /** Decide how to install the project's dependencies. */
 export function resolveProjectInstall(
   root: string,
-  packageManager: ProjectState['packageManager'],
+  packageManager: PackageManager,
 ): ProjectInstall {
   const pkg = readPackageJson(root);
   const installer = projectInstaller(pkg, packageManager);
   // Init has just changed the manifest. Refresh the lockfile even when pnpm
   // detects a CI host; subsequent CI builds can use frozen installs normally.
   const args =
-    installer === 'vp' || packageManager === 'pnpm'
+    installer === 'vp'
       ? ['install', '--no-frozen-lockfile']
-      : ['install'];
+      : [...PACKAGE_MANAGERS[packageManager].initInstallArgs];
   const manualArgs = args.join(' ');
   const install: ProjectInstall = {
     installer,
@@ -2099,6 +2072,24 @@ export async function installProjectDependencies(
   return result.durationMs;
 }
 
+/**
+ * Format a new Vite+ starter so its `check` script passes before the first edit.
+ * Init's generators do not match the formatter's output. A failure is not
+ * reported: `vp check` names the files and the fix.
+ */
+function formatVitePlusStarter(root: string): void {
+  if (asRecord(readPackageJson(root)?.scripts)?.format !== SCAFFOLD_VITE_PLUS_SCRIPTS.format) {
+    return;
+  }
+  try {
+    const require = createRequire(join(root, 'package.json'));
+    const vp = join(dirname(require.resolve('vite-plus/package.json')), 'bin/vp');
+    spawnSync(process.execPath, [vp, 'fmt'], { cwd: root, stdio: 'ignore', timeout: 30_000 });
+  } catch {
+    // Vite+ is not installed.
+  }
+}
+
 /** Generate the first migration for the schema that a starter or the demo created. */
 export async function generateStarterMigration(
   root: string,
@@ -2130,7 +2121,7 @@ export async function generateStarterMigration(
 
 function scaffoldPagesApp(
   root: string,
-  packageManager: ProjectState['packageManager'],
+  packageManager: PackageManager,
   framework: ScaffoldFramework,
   starterMode: ScaffoldStarterMode,
   toolchain: ScaffoldToolchain,
@@ -2179,6 +2170,12 @@ function scaffoldPagesApp(
     const existing = scripts[name];
     if (typeof existing !== 'string' || isStarterScriptCommand(existing)) {
       scripts[name] = command;
+    }
+  }
+  // A starter left from the other toolchain: plain Vite has no `vp` to run.
+  for (const [name, command] of Object.entries(SCAFFOLD_VITE_PLUS_SCRIPTS)) {
+    if (!(name in template.scripts) && scripts[name] === command) {
+      delete scripts[name];
     }
   }
 
@@ -3046,7 +3043,7 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
       ? process.platform === 'win32'
         ? String.raw`.\node_modules\.bin\void.cmd`
         : './node_modules/.bin/void'
-      : projectVoidRunner[state.packageManager];
+      : PACKAGE_MANAGERS[state.packageManager].voidRunner;
   const manualMigration = `${voidRunner} db generate`;
   if (scaffoldAddedDependencies && initArgs?.install === false) {
     const install = resolveProjectInstall(root, state.packageManager);
@@ -3079,6 +3076,10 @@ async function runInitSteps(root: string, report: InitReport, initArgs?: InitArg
     report.done('Generated the initial database migration');
   }
   report.unfinished = undefined;
+  // After every step that writes project files.
+  if (didScaffoldStarter && !workspaceSubpackageSkip && initArgs?.install !== false) {
+    formatVitePlusStarter(root);
+  }
 
   if (!targeted && deploymentPlatform === 'void') {
     const linked = await maybeSetupDeployProject(root);

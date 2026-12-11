@@ -128,6 +128,7 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
   if (hasRouteTypes) {
     const { dts } = generateRouteTypes(scan, paths.routesDir, outDir, paths.pagesDir, {
       typedRoutes: config.routing?.typedRoutes,
+      rewrites: config.routing?.rewrites,
     });
     writeGeneratedFile(outDir, 'routes.d.ts', dts, written);
   } else {

@@ -70,6 +70,38 @@ describe('deploy security notice', () => {
     expect(text).not.toContain('src/a.ts');
   });
 
+  it('stays quiet about scans for a project Selected projects only leaves out', async () => {
+    const policy = {
+      mode: 'selected',
+      applies: false,
+      reason: 'the platform scans selected projects only',
+      publicGate: false,
+      override: 'inherit' as const,
+    };
+    // This deploy's own row is skipped as not selected.
+    const skipped = {
+      ...status().lastScan!,
+      status: 'skipped' as const,
+      statusReason: 'not_selected',
+    };
+    expect((await run(async () => status({ policy, lastScan: skipped }))).lines).toEqual([]);
+    // A deploy from before the mode changed has no row: the newest scan is of an earlier one.
+    const lastScan = {
+      ...status().lastScan!,
+      deploymentId: 'dpl_old',
+      status: 'succeeded' as const,
+    };
+    expect((await run(async () => status({ policy, lastScan }))).lines).toEqual([]);
+    const text = (await run(async () => status({ policy, lastScan, urgent: urgent(1) }))).lines;
+    expect(text.join('\n')).toContain('urgent security finding');
+    expect(text.join('\n')).not.toContain('Security scan queued');
+    // A chosen project gets its queued line.
+    const chosen = { ...policy, applies: true, override: 'always' as const };
+    expect((await run(async () => status({ policy: chosen }))).lines).toContain(
+      '  Check it:  void project security status',
+    );
+  });
+
   it.each([
     ['500', () => Promise.reject(new PlatformApiError('boom', 500, ''))],
     ['network error', () => Promise.reject(new TypeError('fetch failed'))],

@@ -25,9 +25,12 @@ import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetc
 import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
+import { resolveRoutingRules } from './routing-rules.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
+import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
 import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
 
 /**
@@ -110,6 +113,8 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
+  /** Static `routing` rules the server applies before it routes, in its order. */
+  routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData?: boolean;
   staticPageDataFastPath?: boolean;
   viewTransitions: boolean;
@@ -380,8 +385,7 @@ type FetchPurpose = 'prefetch';
  */
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
-function getStaticPageDataUrl(url: string): string {
-  const { pathname } = new URL(url || '/', window.location.origin);
+function getStaticPageDataUrl(pathname: string): string {
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
 }
@@ -394,6 +398,7 @@ export async function createPageNavigationEngine<Component>(
     components,
     layoutTree,
     routeMeta,
+    routingRules = [],
     staticPageData: STATIC_PAGE_DATA_ENABLED = false,
     staticPageDataFastPath: STATIC_PAGE_DATA_FAST_PATH = STATIC_PAGE_DATA_ENABLED,
     prefetchHoverDelay: PREFETCH_HOVER_DELAY,
@@ -403,11 +408,17 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const matchRoute = (url: string) =>
-    config.matchRoute(decodePagePath(new URL(url, 'http://x').pathname));
+  const resolvePathname = (url: string) =>
+    resolveRoutingRules(new URL(url, window.location.origin), routingRules);
+  const matchPathname = (pathname: string | null) =>
+    pathname === null ? null : config.matchRoute(decodePagePath(pathname));
+  const matchRoute = (url: string) => matchPathname(resolvePathname(url));
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
+  // Page data belongs to the session that loaded it. Signing in or out in this tab
+  // must not show the previous session's pages from memory.
+  window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => _prefetchCache.flushAll());
   const uncachedPayloads = new WeakSet<object>();
   // Prefetched URLs that another deployment answered, with that build. The visit
   // that consumes one spends the same single reload as an ordinary navigation.
@@ -650,8 +661,8 @@ export async function createPageNavigationEngine<Component>(
   >();
 
   /** Route id for a non-island page that static page data can serve, or null. */
-  function matchStaticPageId(fetchUrl: string): string | null {
-    const matchedId = matchRoute(fetchUrl || window.location.pathname + window.location.search);
+  function matchStaticPageId(pathname: string | null): string | null {
+    const matchedId = matchPathname(pathname);
     return matchedId &&
       !routeMeta[matchedId]?.island &&
       routeMeta[matchedId]?.prerender !== false &&
@@ -666,8 +677,9 @@ export async function createPageNavigationEngine<Component>(
     purpose?: FetchPurpose,
     followup = false,
   ): Promise<StaticPageDataResult | null> {
-    const matchedId = matchStaticPageId(fetchUrl);
-    if (!matchedId) {
+    const pathname = resolvePathname(fetchUrl || window.location.pathname);
+    const matchedId = matchStaticPageId(pathname);
+    if (pathname === null || !matchedId) {
       return null;
     }
 
@@ -680,7 +692,7 @@ export async function createPageNavigationEngine<Component>(
       ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
     };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(pathname), { headers, signal });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
@@ -707,7 +719,7 @@ export async function createPageNavigationEngine<Component>(
       return null;
     }
 
-    const matchedId = matchStaticPageId(fetchUrl);
+    const matchedId = matchStaticPageId(resolvePathname(fetchUrl || window.location.pathname));
     if (!matchedId) {
       return null;
     }
@@ -778,7 +790,9 @@ export async function createPageNavigationEngine<Component>(
           );
         }
         const data = decodePageData<PageData>(await r.json());
-        if (!r.ok || /no-store/i.test(r.headers.get('Cache-Control') ?? '')) {
+        // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
+        // signed-in pages, which the server marks no-store, can still be reused.
+        if (!r.ok || data.deferredErrors) {
           uncachedPayloads.add(data);
         }
         return data;
@@ -1132,7 +1146,6 @@ export async function createPageNavigationEngine<Component>(
         CACHE_VISITED_PAGE_DATA &&
         method === 'GET' &&
         response?.ok &&
-        !/no-store/i.test(response.headers.get('Cache-Control') ?? '') &&
         response.headers.get('X-VoidPages') &&
         pageData?.component === matchRoute(fetchUrl) &&
         !pageData.deferredKeys

@@ -1,4 +1,12 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -40,7 +48,7 @@ function bypassFacts(overrides: Partial<AssetWorkerBypassFacts>): AssetWorkerByp
     publicEdgeFiles: false,
     patterns: ['/'],
     assetsDir: 'assets',
-    immutableFiles: [],
+    clientAssets: [],
     ...overrides,
   };
 }
@@ -48,6 +56,9 @@ let directory: string;
 let runtime: Miniflare | undefined;
 let clientAsset: string;
 let cssAsset: string;
+let fontAsset: string;
+let hostScopedAsset: string;
+let removedHeaderAsset: string;
 let privateAsset: string;
 let customAsset: string;
 let uncachedAsset: string;
@@ -65,15 +76,44 @@ beforeAll(async () => {
   };
   mkdirSync(clientRoot);
   writeFileSync(join(clientRoot, 'package.json'), '{"type":"module"}');
-  writeFileSync(join(clientRoot, 'client.js'), 'import "./client.css"; window.value = 1;');
-  writeFileSync(join(clientRoot, 'client.css'), 'body { color: red; }');
+  writeFileSync(
+    join(clientRoot, 'client.js'),
+    `
+    import "./client.css";
+    import host from "./host scoped.svg?no-inline";
+    import removed from "./removed.svg?no-inline";
+    window.value = [host, removed];
+  `,
+  );
+  for (const name of ['host scoped', 'removed']) {
+    writeFileSync(join(clientRoot, name + '.svg'), `<svg><title>${name}</title></svg>`);
+  }
+  writeFileSync(
+    join(clientRoot, 'client.css'),
+    '@font-face { font-family: test; src: url("./client café.woff2"); } body { color: red; }',
+  );
+  writeFileSync(join(clientRoot, 'client café.woff2'), new Uint8Array(4097));
   for (const file of ['private', 'custom', 'uncached', 'app-settings']) {
     writeFileSync(join(clientRoot, `${file}.js`), `window.${file.replace('-', '_')} = 1;`);
   }
   mkdirSync(join(clientRoot, 'public'));
+  mkdirSync(join(clientRoot, 'public/static'));
+  writeFileSync(
+    join(clientRoot, 'public/static/copied-abc12345.svg'),
+    '<svg xmlns="http://www.w3.org/2000/svg"/>',
+  );
   writeFileSync(
     join(clientRoot, 'public/_headers'),
-    '/static/uncached-*\n  Cache-Control: public, max-age=0, must-revalidate\n',
+    [
+      '/static/uncached-*',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      'https://app.test/static/host%20scoped-*',
+      '  Cache-Control: public, max-age=0, must-revalidate',
+      '  X-Host-Rule: matched',
+      '/static/removed-*',
+      '  ! Cache-Control',
+      '',
+    ].join('\n'),
   );
   await build({
     root: clientRoot,
@@ -116,11 +156,14 @@ beforeAll(async () => {
   const manifest = JSON.parse(readFileSync(join(assets, '.vite/manifest.json'), 'utf8'));
   clientAsset = manifest['client.js'].file;
   cssAsset = manifest['client.js'].css[0];
+  fontAsset = manifest['client café.woff2'].file;
+  hostScopedAsset = manifest['host scoped.svg'].file;
+  removedHeaderAsset = manifest['removed.svg'].file;
   privateAsset = manifest['private.js'].file;
   customAsset = manifest['custom.js'].file;
   uncachedAsset = manifest['uncached.js'].file;
   expect(manifest['uncached.js']).not.toHaveProperty('immutableFiles');
-  expect(manifest['client.js'].immutableFiles).toEqual([clientAsset]);
+  expect(manifest['client.js'].immutableFiles).toContain(clientAsset);
   expect(manifest['app.css'].file).toBe('static/app-settings.css');
   expect(manifest['app.css']).not.toHaveProperty('immutableFiles');
   expect(manifest['app-settings.js'].file).toBe('static/app-settings.js');
@@ -184,9 +227,9 @@ beforeAll(async () => {
       file.endsWith('.html') ? '<html>asset</html>' : 'export const value = 1;',
     );
   }
-  writeFileSync(
+  appendFileSync(
     join(assets, '_headers'),
-    `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n/${uncachedAsset}\n  Cache-Control: public, max-age=0, must-revalidate\n`,
+    `/${privateAsset}\n  Cache-Control: private, no-store\n/${customAsset}\n  Cache-Control: public, max-age=120\n`,
   );
   const entry = join(directory, 'worker.ts');
   writeFileSync(
@@ -204,11 +247,22 @@ beforeAll(async () => {
       const app = new Hono();
       const routing = createRoutingRuntime(app, {});
       app.use(routing.contextMiddleware);
+      app.use(routing.routingMiddleware([{
+        source: '/stylesheet.css',
+        destination: '/' + ${JSON.stringify(cssAsset)},
+        status: 200,
+      }]));
       if (mode === 'headers') {
-        app.use(routing.headerMiddleware([{ pattern: '/static/*', headers: [
-          ['Cache-Control', 'public, max-age=31536000, immutable'],
-          ['X-Void-Header', 'configured'],
-        ] }]));
+        app.use(routing.headerMiddleware([
+          { pattern: '/static/*.js', headers: [
+            ['Cache-Control', 'public, max-age=31536000, immutable'],
+            ['X-Void-Header', 'configured'],
+          ] },
+          { pattern: '/static/*.css', headers: [
+            ['Cache-Control', 'public, max-age=75'],
+            ['X-Void-Header', 'configured'],
+          ] },
+        ]));
         app.get('/health', (c) => c.text('healthy', 200, { 'cache-control': 'private, no-store' }));
       }
       app.notFound(routing.trackNotFound(pages
@@ -349,10 +403,44 @@ describe('native asset cache policy in real Workers', () => {
         expect(await response.text()).toContain('value');
       }
       const css = await runtime!.dispatchFetch(`https://app.test/${cssAsset}?mode=${mode}`);
-      expect(css.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+      expect(css.status).toBe(200);
+      expect(css.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       expect(await css.text()).toContain('color');
     },
   );
+
+  it('caches an encoded font URL and revalidates a copied public file in Pages', async () => {
+    expect(fontAsset).toMatch(/^static\/client café-.*\.woff2$/);
+    const font = await runtime!.dispatchFetch(`https://app.test/${encodeURI(fontAsset)}`);
+    expect(font.status).toBe(200);
+    expect(font.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect((await font.arrayBuffer()).byteLength).toBe(4097);
+
+    const copied = await runtime!.dispatchFetch('https://app.test/static/copied-abc12345.svg');
+    expect(copied.status).toBe(200);
+    expect(copied.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+    await copied.arrayBuffer();
+  });
+
+  it('revalidates a stable Pages URL rewritten to a fingerprinted stylesheet', async () => {
+    const response = await runtime!.dispatchFetch('https://app.test/stylesheet.css');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+    expect(await response.text()).toContain('color');
+  });
+
+  it('preserves a host-scoped cache policy on a fingerprinted asset', async () => {
+    const response = await runtime!.dispatchFetch(`https://app.test/${encodeURI(hostScopedAsset)}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-host-rule')).toBe('matched');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+  });
+
+  it('preserves the no-store fallback when _headers removes Cache-Control', async () => {
+    const response = await runtime!.dispatchFetch(`https://app.test/${removedHeaderAsset}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
 
   it.each(['pages', 'ssr', 'static', 'outer'])(
     'preserves authored privacy, unhashed/HTML defaults and missing files in %s',
@@ -381,20 +469,19 @@ describe('native asset cache policy in real Workers', () => {
     },
   );
 
-  it.each(['css', 'javascript'])(
-    'overrides an existing ASSETS cache policy for %s',
-    async (kind) => {
-      const file = kind === 'css' ? cssAsset : uncachedAsset;
-      const response = await runtime!.dispatchFetch(`https://app.test/${file}?mode=headers`);
-      expect(response.status).toBe(200);
-      expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
-      expect(response.headers.get('x-void-header')).toBe('configured');
-      expect(response.headers.get('content-type')).toContain(
-        kind === 'css' ? 'text/css' : 'javascript',
-      );
-      expect(await response.text()).toContain(kind === 'css' ? 'color' : 'uncached');
-    },
-  );
+  it.each(['css', 'javascript'])('uses authored Cache-Control for %s', async (kind) => {
+    const file = kind === 'css' ? cssAsset : uncachedAsset;
+    const response = await runtime!.dispatchFetch(`https://app.test/${file}?mode=headers`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe(
+      kind === 'css' ? 'public, max-age=75' : 'public, max-age=31536000, immutable',
+    );
+    expect(response.headers.get('x-void-header')).toBe('configured');
+    expect(response.headers.get('content-type')).toContain(
+      kind === 'css' ? 'text/css' : 'javascript',
+    );
+    expect(await response.text()).toContain(kind === 'css' ? 'color' : 'uncached');
+  });
 
   it('applies matching headers to real asset misses and preserves unmatched responses', async () => {
     const missing = await runtime!.dispatchFetch(
@@ -437,10 +524,11 @@ describe('native asset Worker bypass in real Workers', () => {
     for (const file of ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js']) {
       writeFileSync(join(assets, 'static', file), 'export const value = 1;');
     }
+    const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
     const plan = resolveAssetWorkerBypass(
       bypassFacts({
         assetsDir: 'static',
-        immutableFiles: ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'],
+        clientAssets: chunks.map((file) => ({ file, chunk: true })),
       }),
     )!;
     writeFileSync(join(assets, '_headers'), plan.headers!);
@@ -713,6 +801,8 @@ describe('native output: "static" pages in real Workers', () => {
     // The `/proxy/*` route also answers `/proxy`, so this file must not.
     writeFileSync(join(assets, 'proxy.html'), '<h1>proxy file</h1>');
     writeFileSync(join(assets, 'assets/app-abcdefgh.js'), 'export const value = 1;');
+    writeFileSync(join(assets, 'assets/app-abcdefgh.css'), 'body { color: red; }');
+    writeFileSync(join(assets, 'assets/Café Sans-abcdefgh.woff2'), 'font bytes');
     // `/items/tags/:tag` and `/api/hello` sit under the rules of `/items/:id` and
     // `/api/:name`. Miniflare rejects a list that names them too, as Cloudflare does.
     const serverPatterns = [
@@ -727,7 +817,11 @@ describe('native output: "static" pages in real Workers', () => {
     const plan = resolveAssetWorkerBypass(
       bypassFacts({
         patterns: ['/', '/about', ...serverPatterns],
-        immutableFiles: ['assets/app-abcdefgh.js'],
+        clientAssets: [
+          { file: 'assets/app-abcdefgh.js', chunk: true },
+          { file: 'assets/app-abcdefgh.css', chunk: false },
+          { file: 'assets/Café Sans-abcdefgh.woff2', chunk: false },
+        ],
         serverPatterns,
       }),
     )!;
@@ -783,6 +877,24 @@ describe('native output: "static" pages in real Workers', () => {
     expect(chunk.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
     expect(chunk.headers.has('x-void-worker')).toBe(false);
     await chunk.arrayBuffer();
+  });
+
+  it('serves the listed stylesheet directly with immutable caching', async () => {
+    const stylesheet = await hybrid!.dispatchFetch('https://app.test/assets/app-abcdefgh.css');
+    expect(stylesheet.status).toBe(200);
+    expect(stylesheet.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(stylesheet.headers.has('x-void-worker')).toBe(false);
+    expect(await stylesheet.text()).toBe('body { color: red; }');
+  });
+
+  it('serves the encoded font URL directly with immutable caching', async () => {
+    const font = await hybrid!.dispatchFetch(
+      'https://app.test/assets/Caf%C3%A9%20Sans-abcdefgh.woff2',
+    );
+    expect(font.status).toBe(200);
+    expect(font.headers.has('x-void-worker')).toBe(false);
+    expect(font.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(await font.text()).toBe('font bytes');
   });
 
   it('sends pages with server code, routes, misses and /__void to the Worker', async () => {

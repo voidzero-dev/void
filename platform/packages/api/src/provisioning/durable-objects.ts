@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -8,6 +9,8 @@ import {
   resolveAssetContentTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import type { R2CallBudget } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -18,27 +21,47 @@ import { encryptPlatformCredential, decryptPlatformCredential } from '../project
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import {
+  listStoredWorkerModules,
+  workerModuleKey,
+  workerModuleKeyHash,
+  writeWorkerModuleIndex,
+} from '../worker-modules.ts';
+import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   blobWorkerModule,
+  consumeStream,
   listR2Objects,
   r2WorkerModule,
-  streamSha256,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
   workerUploadDeadline,
 } from '../worker-upload.ts';
-import type { WorkerModule } from '../worker-upload.ts';
+import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
-import { putDurableSnapshotModule, putDurableSnapshotObject } from './durable-snapshot.ts';
+import {
+  putDurableSnapshotModule,
+  putDurableSnapshotObject,
+  readSnapshotAsset,
+  untilAborted,
+  SNAPSHOT_PUT_ATTEMPTS,
+} from './durable-snapshot.ts';
+import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
+import type { ReleasePackEntry } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
 type Binding = Record<string, unknown> & { type: string; name: string };
+/**
+ * Version 1 files live under the deployment's snapshot prefix by name.
+ * Version 2 files name their content-addressed store `key` and `size`
+ * (design doc 0097); version 1 readers ignore both fields.
+ */
 type Snapshot = {
+  version?: 2;
   metadata: Record<string, unknown> & { bindings: Array<Binding> };
-  files: Array<{ name: string; contentType: string; sha256: string }>;
+  files: Array<{ name: string; contentType: string; sha256: string; key?: string; size?: number }>;
 };
 type Credential = Awaited<ReturnType<typeof encryptPlatformCredential>>;
 const OWNER = '__VOID_DURABLE_OWNER';
@@ -104,6 +127,31 @@ async function readBindings(
   }
 }
 
+/** Waits between binding reads while Cloudflare does not show a write yet. */
+const BINDING_READ_DELAYS_MS = [250, 500, 1000];
+
+/**
+ * Read a host's bindings again while `ready` rejects them. A script that was
+ * just created can read back as missing or empty for a second or two. No wait
+ * starts that would end past `deadline`.
+ */
+async function readBindingsUntil(
+  env: DispatchWorkerEnv,
+  worker: string,
+  ready: (bindings: Array<Binding> | undefined) => boolean,
+  deadline?: number,
+): Promise<Array<Binding> | undefined> {
+  let bindings = await readBindings(env, worker);
+  for (const wait of BINDING_READ_DELAYS_MS) {
+    if (ready(bindings) || (deadline !== undefined && Date.now() + wait >= deadline)) {
+      break;
+    }
+    await delay(wait);
+    bindings = await readBindings(env, worker);
+  }
+  return bindings;
+}
+
 export function verifyManagedDurableObjectOwnership(
   env: Pick<Env, 'DISPATCH_NAMESPACE'>,
   projectId: string,
@@ -159,12 +207,13 @@ async function upload(
   modules: ReadonlyArray<WorkerModule>,
   create = false,
   runDeadline?: number,
+  replay?: { deadline: number; pack?: { reading: boolean } },
 ): Promise<void> {
   // A release sends the application's modules again in one attempt, so it
   // gets as long as the application upload had, but never past the end of a
   // queued deployment run's uploads. A stalled one is still cut by the idle
   // and response limits.
-  const deadline = workerUploadDeadline(runDeadline);
+  const deadline = workerUploadDeadline(replay?.deadline ?? runDeadline);
   const runLimited = deadline === runDeadline;
   // A release replays the application's modules; stream them like the
   // application upload so the whole bundle is never held in memory.
@@ -176,6 +225,9 @@ async function upload(
   });
   const failed = (error: unknown) => {
     const timeout = watchdog.fired();
+    if (timeout === 'idle' && watchdog.stalledOn() === 'storage' && replay?.pack?.reading) {
+      return new ReleasePackError('The release pack stopped providing bytes.', false);
+    }
     return (
       body.failure() ??
       (timeout
@@ -326,7 +378,7 @@ export async function prepareManagedDurableObjects(
       if (!bindings) {
         const initial = idle(env, projectId, binding.className, true);
         await upload(env, worker, initial.metadata, initial.modules, true);
-        bindings = await readBindings(env, worker);
+        bindings = await readBindingsUntil(env, worker, (value) => Boolean(value?.length));
       }
       if (!bindings) {
         throw new Error('Custom Durable Object was not visible after provisioning.');
@@ -422,6 +474,23 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/durable/modules/`;
 }
 
+/**
+ * Release snapshot module copies in flight at once. An invocation may have six
+ * connections waiting for response headers, and one stops counting once its
+ * headers arrive (https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
+ * A copy's read gets its headers before the write starts, so a streaming copy
+ * holds about one of the six. On a test platform copying 2,611-module
+ * releases, six copies at once moved about 20.7 modules a second against
+ * about 13 for three.
+ */
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = R2_CONCURRENCY;
+
+/**
+ * R2 calls one module copy can make: each of its attempts reads the source,
+ * writes the copy and, unless the write is acknowledged, reads it back.
+ */
+const DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS = SNAPSHOT_PUT_ATTEMPTS * 3;
+
 /** Store the exact code and encrypted bindings before any namespace code can change. */
 export async function storeDurableObjectSnapshot(
   env: Env,
@@ -431,54 +500,172 @@ export async function storeDurableObjectSnapshot(
   metadata: Snapshot['metadata'],
   modules: ReadonlyArray<WorkerModule>,
   assetsByHash: ReadonlyMap<string, { bytes: Uint8Array }> = new Map(),
+  limit?: SnapshotLimit,
 ): Promise<void> {
   if (modules.some((module) => module.name === ENTRY)) {
     throw new Error('Reserved custom Durable Object module name.');
   }
-  const files: Snapshot['files'] = [];
-  for (const [path, asset] of Object.entries(
-    (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
-  )) {
-    if (!path.startsWith('/.void-deploy/')) {
-      continue;
+  // Every write checks the deadline before it starts, and the timer ends a
+  // write that does not return.
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const timer =
+    limit === undefined
+      ? undefined
+      : setTimeout(() => controller.abort(limit.timeout), Math.max(0, limit.deadline - Date.now()));
+  const checkDeadline = () => {
+    if (limit !== undefined && Date.now() >= limit.deadline) {
+      controller.abort(limit.timeout);
     }
-    const bytes = assetsByHash.get(asset.hash)?.bytes;
-    if (!bytes) {
-      throw new Error('Custom Durable Object deployment asset is missing.');
+    signal.throwIfAborted();
+  };
+  try {
+    for (const [path, asset] of Object.entries(
+      (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
+    )) {
+      if (!path.startsWith('/.void-deploy/')) {
+        continue;
+      }
+      const bytes = assetsByHash.get(asset.hash)?.bytes;
+      if (!bytes) {
+        throw new Error('Custom Durable Object deployment asset is missing.');
+      }
+      checkDeadline();
+      await putDurableSnapshotObject(
+        env.STATIC_ASSETS_R2,
+        `worker-bundles/${projectId}/${deploymentId}/durable/assets/${asset.hash}`,
+        bytes,
+        undefined,
+        signal,
+      );
     }
+    // Stored input modules carry their verified digest; inline modules are
+    // hashed from memory, with the MD5 a store object's ETag is compared to.
+    const hashes: Array<string> = [];
+    const md5s = new Map<string, string>();
+    for (const module of modules) {
+      checkDeadline();
+      if (module.sha256 !== undefined) {
+        hashes.push(module.sha256);
+        continue;
+      }
+      const digests = await untilAborted(
+        module.open().then((stream) => streamDigests(stream, signal)),
+        signal,
+      );
+      hashes.push(digests.sha256);
+      md5s.set(digests.sha256, digests.md5);
+    }
+    // Admission already indexed store uploads under the project lock.
+    const toPromote = new Map<string, WorkerModule>();
+    modules.forEach((module, index) => {
+      const key = workerModuleKey(projectId, hashes[index]);
+      if (module.key !== key) {
+        toPromote.set(hashes[index], module);
+      }
+    });
+    if (toPromote.size > 0) {
+      // A collector that read the old index must finish deleting before we
+      // decide which modules to reuse. Later collectors will see this index.
+      checkDeadline();
+      await untilAborted(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          checkDeadline();
+          await untilAborted(
+            writeWorkerModuleIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, hashes),
+            signal,
+          );
+        }),
+        signal,
+      );
+      checkDeadline();
+      const stored = await untilAborted(
+        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
+        signal,
+      );
+      // A stored object of another size, or another MD5 when the bytes were
+      // hashed here, holds wrong bytes: overwrite that exact object. A staged
+      // module of the same size is not read again to compare (design doc 0097).
+      const copies: Array<{ sha256: string; module: WorkerModule; replace?: string }> = [];
+      for (const [sha256, module] of toPromote) {
+        const object = stored.get(sha256);
+        const md5 = md5s.get(sha256);
+        if (!object) {
+          copies.push({ sha256, module });
+        } else if (object.size !== module.size || (md5 !== undefined && object.etag !== md5)) {
+          copies.push({ sha256, module, replace: object.etag });
+        }
+      }
+      // Copies run a few at a time. The first failure aborts the others
+      // rather than letting them copy the rest.
+      await uploadPool(
+        copies,
+        DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+        async ({ sha256, module, replace }) => {
+          try {
+            checkDeadline();
+            await putDurableSnapshotModule(
+              env.STATIC_ASSETS_R2,
+              workerModuleKey(projectId, sha256),
+              module,
+              sha256,
+              signal,
+              replace,
+            );
+          } catch (error) {
+            controller.abort(error);
+            throw error;
+          }
+        },
+      );
+    }
+    const files: Snapshot['files'] = modules.map((module, index) => ({
+      name: module.name,
+      contentType: module.type,
+      sha256: hashes[index],
+      key: workerModuleKey(projectId, hashes[index]),
+      size: module.size,
+    }));
+    const credential = await encryptPlatformCredential(
+      env,
+      projectId,
+      `durable:${deploymentId}`,
+      JSON.stringify({ version: 2, metadata, files } satisfies Snapshot),
+    );
+    checkDeadline();
     await putDurableSnapshotObject(
       env.STATIC_ASSETS_R2,
-      `worker-bundles/${projectId}/${deploymentId}/durable/assets/${asset.hash}`,
-      bytes,
+      snapshotKey(projectId, deploymentId),
+      JSON.stringify(credential),
+      undefined,
+      signal,
     );
+  } catch (error) {
+    // An aborted backoff rejects with its own AbortError; report the deadline.
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  for (const module of modules) {
-    // Stored input modules carry their verified digest; inline modules are
-    // hashed from memory. The bytes then stream into the release copy.
-    const sha256 = module.sha256 ?? (await streamSha256(await module.open()));
-    files.push({ name: module.name, contentType: module.type, sha256 });
-    await putDurableSnapshotModule(
-      env.STATIC_ASSETS_R2,
-      `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
-      module,
-      sha256,
-    );
-  }
-  const credential = await encryptPlatformCredential(
-    env,
-    projectId,
-    `durable:${deploymentId}`,
-    JSON.stringify({ metadata, files } satisfies Snapshot),
-  );
-  await putDurableSnapshotObject(
-    env.STATIC_ASSETS_R2,
-    snapshotKey(projectId, deploymentId),
-    JSON.stringify(credential),
-  );
   await db
     .update(deployments)
     .set({ bundle_stored: true })
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
+}
+
+/** Lowercase hex SHA-256 and MD5 of a stream, read once. */
+async function streamDigests(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<{ sha256: string; md5: string }> {
+  const sha256 = createHash('sha256');
+  const md5 = createHash('md5');
+  await consumeStream(stream, signal, (chunk) => {
+    sha256.update(chunk);
+    md5.update(chunk);
+  });
+  return { sha256: sha256.digest('hex'), md5: md5.digest('hex') };
 }
 
 /**
@@ -496,49 +683,165 @@ export async function loadStoredWorkerModules(
   return (await loadSnapshot(env, projectId, deploymentId)).modules;
 }
 
+type SnapshotEnv = Pick<
+  Env,
+  'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+>;
+
+async function readSnapshot(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Snapshot | undefined> {
+  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
+  if (!object) {
+    return undefined;
+  }
+  const credential = JSON.parse(await object.text()) as Credential;
+  return JSON.parse(
+    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
+  ) as Snapshot;
+}
+
+/**
+ * The modules of a release's pack, in pack order, from its version 2
+ * snapshot: the upload body wrote the pack from the same module list.
+ * Undefined for a release without one; the pack is then not used.
+ */
+export async function releasePackEntries(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Array<ReleasePackEntry> | undefined> {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (snapshot?.version !== 2) {
+    return undefined;
+  }
+  const entries: Array<ReleasePackEntry> = [];
+  for (const file of snapshot.files) {
+    if (file.size === undefined) {
+      return undefined;
+    }
+    entries.push({ sha256: file.sha256, size: file.size });
+  }
+  return entries;
+}
+
 async function loadSnapshot(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (!snapshot) {
+    throw new Error('Custom Durable Object release snapshot is missing.');
+  }
+  const errors = {
+    missing: 'Custom Durable Object release module is missing.',
+    changed: 'Custom Durable Object release module changed.',
+  };
+  // A version 1 release keeps its modules under its own prefix, and one
+  // listing gives every module's size, which the streamed upload declares
+  // before it starts. Version 2 records the store key and size. Bytes are
+  // checked against the recorded digest as they stream.
+  const prefix = snapshotModulePrefix(projectId, deploymentId);
+  let legacy: Awaited<ReturnType<typeof listR2Objects>> | undefined;
+  const modules: Array<WorkerModule> = [];
+  for (const file of snapshot.files) {
+    let key = file.key;
+    let size = file.size;
+    if (key === undefined || size === undefined) {
+      legacy ??= await listR2Objects(env.STATIC_ASSETS_R2, prefix);
+      key = `${prefix}${file.name}`;
+      size = legacy.get(key)?.size;
+      if (size === undefined) {
+        throw new Error(errors.missing);
+      }
+    } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
+      throw new Error(errors.changed);
+    }
+    modules.push(
+      r2WorkerModule(
+        env.STATIC_ASSETS_R2,
+        { name: file.name, key, type: file.contentType, size, sha256: file.sha256 },
+        errors,
+      ),
+    );
+  }
+  return { snapshot, modules };
+}
+
+/** One module of a version 2 release missing from its own prefix. */
+export type DurableSnapshotCopy = Readonly<{
+  deploymentId: string;
+  target: string;
+  module: WorkerModule;
+  sha256: string;
+}>;
+
+/**
+ * List what a version 2 release lacks under its own prefix, where releases
+ * before the module store look for its modules (design doc 0097). Version 1
+ * readers ignore the store `key` and `size`, so the snapshot itself stays as
+ * it is. Costs the snapshot read and the prefix listing, one after the other.
+ */
+export async function planDurableSnapshotMaterialize(
   env: Pick<
     Env,
     'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
   >,
   projectId: string,
   deploymentId: string,
-): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
-  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
-  if (!object) {
-    throw new Error('Custom Durable Object release snapshot is missing.');
-  }
-  const credential = JSON.parse(await object.text()) as Credential;
-  const snapshot = JSON.parse(
-    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
-  ) as Snapshot;
-  // One listing gives every module's size, which the streamed upload
-  // declares before it starts. Bytes are checked against the recorded
-  // digest as they stream.
+): Promise<{ modules: number; pending: Array<DurableSnapshotCopy> }> {
+  const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
   const prefix = snapshotModulePrefix(projectId, deploymentId);
-  const stored = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
-  const errors = {
-    missing: 'Custom Durable Object release module is missing.',
-    changed: 'Custom Durable Object release module changed.',
-  };
-  const modules = snapshot.files.map((file) => {
-    const module = stored.get(`${prefix}${file.name}`);
-    if (!module) {
-      throw new Error(errors.missing);
-    }
-    return r2WorkerModule(
-      env.STATIC_ASSETS_R2,
-      {
-        name: file.name,
-        key: `${prefix}${file.name}`,
-        type: file.contentType,
-        size: module.size,
-        sha256: file.sha256,
-      },
-      errors,
-    );
+  const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
+  const pending = snapshot.files.flatMap((file, index) => {
+    const target = `${prefix}${file.name}`;
+    const module = modules[index];
+    return file.key === undefined || legacy.get(target)?.size === module.size
+      ? []
+      : [{ deploymentId, target, module, sha256: file.sha256 }];
   });
-  return { snapshot, modules };
+  return { modules: snapshot.files.length, pending };
+}
+
+/**
+ * Copy modules a plan found missing, `DURABLE_SNAPSHOT_COPY_CONCURRENCY` at a
+ * time. None starts after `deadline` (except the first, so every call makes
+ * progress) or once `budget` cannot hold its most R2 calls. Returns which
+ * copies finished and the releases whose copies failed.
+ */
+export async function copyDurableSnapshotModules(
+  r2: Pick<R2Bucket, 'put' | 'get'>,
+  copies: ReadonlyArray<DurableSnapshotCopy>,
+  options: { deadline?: number; budget?: R2CallBudget } = {},
+) {
+  const { deadline, budget } = options;
+  const copied = new Set<DurableSnapshotCopy>();
+  const errors = new Map<string, unknown>();
+  let started = 0;
+  await uploadPool(copies, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
+    if (
+      errors.has(copy.deploymentId) ||
+      (started > 0 && deadline !== undefined && Date.now() >= deadline)
+    ) {
+      return;
+    }
+    if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
+      return;
+    }
+    started++;
+    try {
+      await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
+      copied.add(copy);
+    } catch (error) {
+      errors.set(copy.deploymentId, error);
+    } finally {
+      budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
+    }
+  });
+  return { copied, errors };
 }
 
 async function restoreObject(
@@ -625,19 +928,70 @@ async function restoreObject(
       const hashes = [...new Set(session.buckets.flat())];
       const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
       const bytesByHash = new Map<string, { bytes: Uint8Array; contentType: string }>();
-      for (const hash of hashes) {
-        const object =
-          (await env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`)) ??
-          (await env.STATIC_ASSETS_R2.get(
-            `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
-          ));
-        if (!object) {
-          throw new Error('Custom Durable Object release asset is missing.');
+      // The bucket upload needs every requested asset in memory at once, so
+      // parallel reads hold no more bytes than a serial loop would. Reads end
+      // at the release deadline rather than spending the upload's time.
+      const controller = new AbortController();
+      const timer =
+        deadline === undefined
+          ? undefined
+          : setTimeout(
+              () =>
+                controller.abort(
+                  new Error(
+                    'The deployment reached its time limit while reading custom Durable Object assets.',
+                  ),
+                ),
+              Math.max(0, deadline - Date.now()),
+            );
+      const { signal } = controller;
+      // Once the restore has failed, nothing new starts: no fallback read, and
+      // a read that answers late has its body cancelled rather than read.
+      const read = async (key: string) => {
+        signal.throwIfAborted();
+        const pending = env.STATIC_ASSETS_R2.get(key);
+        let object: R2ObjectBody | null;
+        try {
+          object = await untilAborted(pending, signal);
+        } catch (error) {
+          pending.then((late) => late?.body.cancel()).catch(() => {});
+          throw error;
         }
-        bytesByHash.set(hash, {
-          bytes: new Uint8Array(await object.arrayBuffer()),
-          contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-        });
+        if (object && signal.aborted) {
+          void object.body.cancel(signal.reason).catch(() => {});
+        }
+        signal.throwIfAborted();
+        if (!object) {
+          return null;
+        }
+        return readSnapshotAsset(object, signal);
+      };
+      try {
+        await uploadPool(
+          hashes,
+          R2_CONCURRENCY,
+          async (hash) => {
+            try {
+              const bytes =
+                (await read(`assets/${projectId}/${hash}`)) ??
+                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              if (!bytes) {
+                throw new Error('Custom Durable Object release asset is missing.');
+              }
+              bytesByHash.set(hash, {
+                bytes,
+                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
+              });
+            } catch (error) {
+              // The first failure is the one reported; stop the other reads.
+              controller.abort(error);
+              throw error;
+            }
+          },
+          signal,
+        );
+      } finally {
+        clearTimeout(timer);
       }
       const jwt = await uploadAssetBuckets(
         env.CF_ACCOUNT_ID,
@@ -650,45 +1004,70 @@ async function restoreObject(
         (originalAssets as ReturnType<typeof buildAssetMetadata>)?.config,
       );
     }
-    await upload(
-      env,
-      resource.cf_id,
-      {
-        ...base,
-        // A saved release keeps the Workers Logs setting it was deployed with;
-        // the installation's current setting wins.
-        observability: projectObservability(env),
-        ...(assets ? { assets } : {}),
-        main_module: ENTRY,
-        tags: [`void-project:${snapshot.metadata.logProject}`, `void-deployment:${deploymentId}`],
-        bindings: [
-          ...bindings,
-          { type: 'plain_text', name: OWNER, text: marker(env, projectId, resource.binding_name) },
-          { type: 'plain_text', name: RELEASE, text: deploymentId },
-        ],
-      },
-      [
-        ...modules,
-        blobWorkerModule(
-          ENTRY,
-          new Blob(
-            [
-              `export {${resource.binding_name}} from ${JSON.stringify('./' + main)};\nexport default {fetch(){return new Response(null,{status:404});}};`,
-            ],
-            { type: 'application/javascript+module' },
-          ),
-        ),
+    const metadata = {
+      ...base,
+      // A saved release keeps the Workers Logs setting it was deployed with;
+      // the installation's current setting wins.
+      observability: projectObservability(env),
+      ...(assets ? { assets } : {}),
+      main_module: ENTRY,
+      tags: [`void-project:${snapshot.metadata.logProject}`, `void-deployment:${deploymentId}`],
+      bindings: [
+        ...bindings,
+        { type: 'plain_text', name: OWNER, text: marker(env, projectId, resource.binding_name) },
+        { type: 'plain_text', name: RELEASE, text: deploymentId },
       ],
-      false,
-      deadline,
+    };
+    const entry = blobWorkerModule(
+      ENTRY,
+      new Blob(
+        [
+          `export {${resource.binding_name}} from ${JSON.stringify('./' + main)};\nexport default {fetch(){return new Response(null,{status:404});}};`,
+        ],
+        { type: 'application/javascript+module' },
+      ),
     );
+    // One read of the release pack instead of one per module (design doc 0098).
+    const packKey = releasePackKey(projectId, deploymentId);
+    const progress = { reading: false };
+    const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
+    const replayDeadline = workerUploadDeadline(deadline);
+    try {
+      await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
+        deadline: replayDeadline,
+        pack: progress,
+      });
+    } catch (error) {
+      if (!(error instanceof ReleasePackError)) {
+        throw error;
+      }
+      // The body stopped before its closing boundary, so Cloudflare saved
+      // nothing and the asset token is unused. Replay from the store.
+      if (error.corrupt) {
+        await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
+      }
+      await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline, {
+        deadline: replayDeadline,
+      });
+    }
   }
-  const after = await readBindings(env, resource.cf_id);
-  if (
-    !after ||
-    verify(env, projectId, resource, after) !== namespaceId ||
-    release(after) !== deploymentId
-  ) {
+  const published = (after: Array<Binding> | undefined): after is Array<Binding> =>
+    after !== undefined &&
+    verify(env, projectId, resource, after) === namespaceId &&
+    release(after) === deploymentId;
+  const after = await readBindingsUntil(
+    env,
+    resource.cf_id,
+    (value) => {
+      try {
+        return published(value);
+      } catch {
+        return false;
+      }
+    },
+    deadline,
+  );
+  if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
   }
 }
@@ -698,6 +1077,8 @@ async function restoreObject(
  * `deadline` (epoch ms) is when a queued deployment run's uploads must end,
  * the uploads that undo this pass included. The recorded undo gets no
  * deadline: compensation runs it in the time this pass leaves.
+ * `beforeHost` runs before each host move; a caller moving hosts outside the
+ * lock throws from it to stop once it no longer owns the operation.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -708,6 +1089,7 @@ export async function reconcileManagedDurableObjects(
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
   projectResources?: ReadonlyArray<Resource>,
+  beforeHost?: () => Promise<void>,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -740,6 +1122,7 @@ export async function reconcileManagedDurableObjects(
     if (previous === next) {
       continue;
     }
+    await beforeHost?.();
     recordUndo?.(() => restoreObject(env, projectId, resource, previous));
     const started = Date.now();
     await restoreObject(

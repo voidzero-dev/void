@@ -1,4 +1,4 @@
-import { redirectToHttps } from '@void/edge';
+import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
@@ -106,7 +106,10 @@ export function createAssetCachePolicy(
         );
       }
     }
-    return applyAssetCachePolicy(request, asset, assetsDir, files?.has(path.slice(1)));
+    const encoded = path.includes('%');
+    const decodedPath = encoded ? safeDecodePathname(path) : path;
+    const fingerprinted = (!encoded || decodedPath !== path) && files?.has(decodedPath.slice(1));
+    return applyAssetCachePolicy(request, asset, assetsDir, fingerprinted);
   };
 }
 
@@ -204,7 +207,8 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
-    deploymentId: string;
+    /** The Worker version id on a native deploy, else the build's id. */
+    deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
       request: Request,
       env: RuntimeEnvironment,
@@ -252,7 +256,7 @@ export function createWorkerFetch(
         ? options.remoteEnv(originalEnv)
         : originalEnv;
     if (options.isr) {
-      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId;
+      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId(env);
       env.__VOID_ISR_HOST = url.hostname;
     }
     return options.withRawEnv(env, () =>

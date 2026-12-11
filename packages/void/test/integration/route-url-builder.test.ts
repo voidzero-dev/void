@@ -58,6 +58,15 @@ const hrefs: Array<Href> = [
   '/café/42',
   '/caf%C3%A9/42',
   '/api/users/42',
+  '/~ada',
+  \`/~\${dynamic}\`,
+  '/api/posts/7.json',
+  // routing.rewrites sources
+  '/@ada',
+  '/blog/hello.html',
+  '/go/a/b',
+  '/men%C3%BC/heute',
+  '/menü/heute',
   '?page=2',
   '#details',
   'https://vite.dev/guide',
@@ -72,6 +81,15 @@ const hrefs: Array<Href> = [
 const unknown: Href = '/unknown';
 // @ts-expect-error unchecked strings are rejected
 const unchecked: Href = dynamic;
+// @ts-expect-error fixed text around a param is part of the route
+const wrongSuffix: Href = '/api/posts/7.xml';
+// @ts-expect-error a rewrite source keeps its fixed text
+const wrongRewrite: RouteUrl = '/blog/hello.htm';
+// @ts-expect-error a rewrite that matches every path doesn't make every URL a route
+const everyPath: RouteUrl = '/anything';
+// @ts-expect-error rewrite sources are URLs, not route patterns
+routeUrl('/@:handle');
+void [wrongSuffix, wrongRewrite, everyPath];
 // @ts-expect-error relative paths are rejected
 const relative: Href = '../about';
 // @ts-expect-error protocol-relative URLs are rejected
@@ -349,6 +367,9 @@ async function createFixture({
     'pages/users/[id].tsx': 'export default function Page() { return null; }',
     'pages/files/[...path].tsx': 'export default function Page() { return null; }',
     'pages/wild/[...].tsx': 'export default function Page() { return null; }',
+    'pages/~[username].tsx': 'export default function Page() { return null; }',
+    'routes/api/posts/[id].json.ts':
+      "import { defineHandler } from 'void/handler'; export const GET = defineHandler(() => ({ ok: true }));",
     'check.ts': `import type { Context, MiddlewareHandler } from 'hono';
 import { getCookie } from 'hono/cookie';
 import {
@@ -371,6 +392,13 @@ routeUrl('/wild/*', { params: { '*': 'a/b' } });
 routeUrl('/users/[id]', { params: { id: 123 } });
 routeUrl('/files/[...path]', { params: { path: 'docs/start' } });
 routeUrl('/wild/[...]', { params: { '*': 'a/b' } });
+const profile: string = routeUrl('/~[username]', { params: { username: 'ada' } });
+routeUrl('/api/posts/[id].json', { params: { id: 7 } });
+// @ts-expect-error fixed text around a param still requires the param
+routeUrl('/~[username]');
+// @ts-expect-error params next to fixed text are checked
+routeUrl('/~[username]', { params: { name: 'ada' } });
+void profile;
 // @ts-expect-error bracket patterns require params
 routeUrl('/users/[id]');
 // @ts-expect-error bracket catch-all patterns require params
@@ -448,7 +476,16 @@ defineMiddleware(async c => c.redirect(destination));
     join(root, 'routes'),
     join(root, '.void'),
     join(root, 'pages'),
-    { typedRoutes },
+    {
+      typedRoutes,
+      rewrites: {
+        '/@:handle': '/users/:handle',
+        'https://www.example.com/blog/:slug.html': '/about',
+        '/go/*': '/about',
+        '/menü/heute': '/about',
+        '/:slug': '/about',
+      },
+    },
   );
   mkdirSync(join(root, '.void'));
   writeFileSync(join(root, '.void/routes.d.ts'), dts);
@@ -496,6 +533,31 @@ function typecheck(
 }
 
 describe('standalone routeUrl utility', () => {
+  it('typechecks rewrite sources after running void prepare', async () => {
+    const root = await createFixture({
+      extraFiles: {
+        'void.config.ts':
+          "export default { routing: { typedRoutes: true, rewrites: { '/profile-:username': '/users/:username' } } };",
+        'prepared.ts': `import type { RouteUrl } from 'void/routes';
+const profile: RouteUrl = '/profile-ada';
+// @ts-expect-error the rewrite does not match this path
+const unknown: RouteUrl = '/unknown/path';
+void [profile, unknown];`,
+      },
+    });
+    rmSync(join(root, '.void'), { recursive: true });
+    const prepared = spawnSync(
+      process.execPath,
+      [join(packageRoot, 'dist/cli/cli.mjs'), 'prepare'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+      },
+    );
+    expect(prepared.status, prepared.stderr).toBe(0);
+    expect(typecheck(root, 'generated', ['prepared.ts'])).toEqual({ output: '', status: 0 });
+  });
+
   it.each(['generated', 'package'] as const)(
     'preserves HTTP, WebSocket and page action contracts for both syntaxes through %s declarations',
     async (declarations) => {

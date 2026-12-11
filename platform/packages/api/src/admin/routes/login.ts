@@ -19,7 +19,7 @@ import {
   getUserByOAuthAccount,
   getUserByEmail,
   getOAuthAccountIdForUser,
-  updateUserProviderId,
+  backfillSeededUserProviderId,
   createOAuthAccount,
   storeOAuthNonce,
   consumeOAuthNonce,
@@ -238,12 +238,17 @@ export async function handleAdminOAuthCallback(context: Context<ApiEnv>): Promis
     // provider. Never replace or add to an identity the account already linked.
     if (
       byEmail &&
+      byEmail.admin_session_generation === null &&
       byEmail.provider === provider &&
       (await getOAuthAccountIdForUser(db, byEmail.id, provider)) === null
     ) {
-      await updateUserProviderId(db, byEmail.id, providerId);
-      await createOAuthAccount(db, byEmail.id, provider, providerId);
-      user = byEmail;
+      user = await db.transaction(async (tx) => {
+        const seeded = await backfillSeededUserProviderId(tx, byEmail.id, providerId);
+        if (seeded) {
+          await createOAuthAccount(tx, seeded.id, provider, providerId);
+        }
+        return seeded;
+      });
     }
   }
 
@@ -266,7 +271,15 @@ export async function handleAdminOAuthCallback(context: Context<ApiEnv>): Promis
     return adminAccessRejected(context, 'suspended');
   }
 
-  const jwt = await signJwt({ sub: user.id, login, aud: 'admin' }, context.env.JWT_SECRET);
+  const jwt = await signJwt(
+    {
+      sub: user.id,
+      login,
+      aud: 'admin',
+      adminSessionGeneration: user.admin_session_generation ?? undefined,
+    },
+    context.env.JWT_SECRET,
+  );
 
   setCookie(context, 'admin_token', jwt, {
     httpOnly: true,

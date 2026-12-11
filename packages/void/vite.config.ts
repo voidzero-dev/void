@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite-plus';
+import packageJson from './package.json' with { type: 'json' };
 
 const WORKERS_TYPES_REFERENCE = '/// <reference types="@cloudflare/workers-types" />';
 
@@ -193,30 +194,12 @@ export default defineConfig({
         '@cloudflare/sandbox',
         '@cloudflare/containers',
       ],
-      onlyBundle: [
-        // Ship the standalone converter without the project migration CLI and its dependencies.
-        '@cloudflare/autoconfig',
-        'fdir',
-        'picomatch',
-        'tinyglobby',
-        'estree-walker',
-        'magic-string',
-        '@jridgewell/sourcemap-codec',
-        '@voidzero-dev/vite-plus-prompts',
-        '@clack/core',
-        'fast-string-truncated-width',
-        'fast-string-width',
-        'fast-wrap-ansi',
-        'sisteransi',
-        'picocolors',
-        'ofetch',
-        'pathslash',
-        // Only package.json is imported, to embed the tested starter toolchain.
-        'vite-plus',
-        // Dependency-free; bundled so the CLI interactivity gate (`isWranglerNonInteractiveOrCI`)
-        // adds no runtime dependency.
-        'ci-info',
-      ],
+      // Ship the standalone @cloudflare/autoconfig converter without the project migration CLI
+      // and its dependencies.
+      // Import only vite-plus/package.json to embed the tested starter toolchain.
+      // Bundle dependency-free ci-info so the CLI interactivity gate (isWranglerNonInteractiveOrCI)
+      // adds no runtime dependency.
+      onlyBundle: [...packageJson.inlinedDependencies, ...packageJson.manifestOnlyDependencies],
     },
   },
 });

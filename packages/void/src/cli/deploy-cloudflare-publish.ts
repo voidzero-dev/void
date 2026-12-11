@@ -19,11 +19,11 @@ import type { CloudflareMigration } from './deploy-cloudflare-migrate.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { readCloudflareEnvApiToken } from './deploy-cloudflare-token.ts';
 import { log } from './deploy-helpers.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
-import { formatDeploySummary } from './deploy-summary.ts';
+import { printDeploySummary } from './deploy-summary.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
-import { note } from './output.ts';
 import { reconfirmWorkersBuildsPlaceholder, writeDeployOutputEntry } from './workers-builds.ts';
 import type { WorkersBuildsContext } from './workers-builds.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
@@ -47,6 +47,8 @@ export async function publishCloudflareWorker(input: {
   readonly deployOutputFile: string | null | undefined;
   /** Workers Builds as recorded before project code ran. */
   readonly workersBuilds: WorkersBuildsContext | null | undefined;
+  /** Times the publish for the deploy's estimate. */
+  readonly progress?: DeployProgress;
 }): Promise<void> {
   const { root, deps, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
@@ -172,6 +174,7 @@ export async function publishCloudflareWorker(input: {
         ? { candidateSecrets: { [BETTER_AUTH_SECRET_NAME]: initialAuthSecret } }
         : {}),
     },
+    input.progress,
   );
   if (!execution.ok) {
     if (
@@ -211,8 +214,8 @@ export async function publishCloudflareWorker(input: {
     },
     (message) => log.warn(message),
   );
-  note(
-    formatDeploySummary({
+  printDeploySummary(
+    {
       workerName,
       migrations: appliedMigrations,
       d1MigrationsCurrent: applyMigrations !== undefined && d1MigrateToken !== undefined,
@@ -220,7 +223,7 @@ export async function publishCloudflareWorker(input: {
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
       framework: detectedFramework?.name,
-    }),
+    },
     execution.previewUrl,
   );
 }

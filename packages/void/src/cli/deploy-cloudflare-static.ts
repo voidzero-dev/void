@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
@@ -38,6 +37,7 @@ import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import {
   discoverRootWranglerConfig,
@@ -60,11 +60,11 @@ import {
   hasNonPageBackend,
   resolveFullDeployBuildCommand,
   log,
-  getExitCode,
 } from './deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
+import { DeployProgress } from './deploy-progress.ts';
 import { deriveWorkerName } from './deploy-resources.ts';
-import { formatDeploySummary, printDeployContext, printDeploySuccess } from './deploy-summary.ts';
+import { printDeployContext, printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -73,7 +73,7 @@ import {
 import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedAssetHeadersFile } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { getErrorMessage, note } from './output.ts';
+import { getErrorMessage } from './output.ts';
 import { buildStaticManifest, readWranglerHtmlHandling } from './package.ts';
 import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
@@ -474,8 +474,11 @@ export async function runCloudflareStaticDeploy(
     options.preview === undefined ? 'Cloudflare' : `Cloudflare Preview ${options.preview}`,
   );
   const rootConfigBeforeBuild = existsSync(configPath) ? readFileSync(configPath, 'utf8') : null;
-  if (preset.buildCommand && !options.skipBuild) {
-    log.step('Building...');
+  // Timing starts after the account checks above, which can wait on the user's answers.
+  const builds = Boolean(preset.buildCommand) && !options.skipBuild;
+  const progress = DeployProgress.forCloudflare(root, { build: builds });
+  if (preset.buildCommand && builds) {
+    progress.start('build');
     const buildChildEnv = scrubManagedDeployBuildMarkers(
       scrubWranglerAuthCredentials(deployChildEnv(accountId, apiBaseUrl)),
     );
@@ -483,16 +486,19 @@ export async function runCloudflareStaticDeploy(
     buildChildEnv.NODE_ENV = 'production';
     const runStaticBuild =
       deps.runStaticBuild ??
-      ((command: string, env: NodeJS.ProcessEnv) => {
-        execSync(command, { cwd: root, stdio: 'inherit', env });
-      });
-    try {
-      runStaticBuild(preset.buildCommand, buildChildEnv);
-    } catch (error) {
-      log.error(`deploy: build failed — ${getErrorMessage(error)}`);
-      return exit(getExitCode(error));
-    }
+      ((command: string, env: NodeJS.ProcessEnv) =>
+        runDeployBuild({
+          command,
+          label: command,
+          cwd: root,
+          env,
+          cliLog,
+          usualMs: progress.usual('build'),
+        }));
+    const command = preset.buildCommand;
+    await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
   }
+  progress.start('prepare');
   log.step('Preparing deployment...');
   if (!existsSync(preset.outputDir)) {
     log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
@@ -649,6 +655,7 @@ export async function runCloudflareStaticDeploy(
     reporter,
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
+  // A Preview uploads without activating, so it is neither estimated nor saved.
   if (options.preview !== undefined) {
     return runCloudflareStaticPreview({
       runWrangler: activationRunner,
@@ -666,6 +673,7 @@ export async function runCloudflareStaticDeploy(
       exit,
     });
   }
+  progress.start('publish');
   const execution = await activateCloudflareVersionWithProgress(
     deps.activateVersion ?? activateCloudflareVersion,
     {
@@ -711,6 +719,7 @@ export async function runCloudflareStaticDeploy(
         ? { adoptPlaceholderVersionId: buildsWorker.placeholderVersionId }
         : {}),
     },
+    progress,
   ).finally(() => cfOutput?.dispose());
   if (!execution.ok) {
     if (
@@ -747,6 +756,7 @@ export async function runCloudflareStaticDeploy(
     },
     (message) => log.warn(message),
   );
-  note(formatDeploySummary({ workerName, typeLabel }), execution.previewUrl);
+  progress.save();
+  printDeploySummary({ workerName, typeLabel }, execution.previewUrl);
   printDeploySuccess();
 }

@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from 'vite-plus/test';
 import { getProjectResources } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
+import app from '../../src/index.ts';
 import {
   resolveWorkflowTarget,
   releaseWorkflowSlot,
@@ -21,6 +22,8 @@ import {
   createTestDeployment,
   createTestProject,
   createTestUser,
+  mockCfApi,
+  readAllEvents,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -274,13 +277,20 @@ it('provisions one owned native binding, restores settings at cutover, and refus
   expect(registration).toBeUndefined();
 });
 
-function mockWorkflowProvider() {
+function mockWorkflowProvider(fetchOtherRequests?: typeof fetch) {
   const scripts = new Map<string, unknown>();
   const registrations = new Map<string, unknown>();
   const instances = new Map<string, Array<{ status: string }>>();
   const status = { failRegistration: false };
   const apiFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const { pathname, searchParams } = new URL(String(input));
+    if (
+      fetchOtherRequests &&
+      !pathname.includes('/workflows/') &&
+      !pathname.includes('/workers/scripts/void-wf-')
+    ) {
+      return fetchOtherRequests(input, init);
+    }
     if (pathname.endsWith('/instances')) {
       expect(searchParams.get('per_page')).toBe('1');
       return cfSuccess(instances.get(pathname.split('/').at(-2)!) ?? []);
@@ -513,6 +523,50 @@ it('recovers the definition quota and permits plain deploys after a failed first
   expect(registrations.size).toBe(1);
 });
 
+it('guides a Free project through replacing a Workflow at its definition limit', async () => {
+  const owner = await createTestUser(env.db, 'workflow-replacement-owner');
+  const project = await createTestProject(env.db, owner.id);
+  mockCfApi({ uploadWorker: () => cfSuccess({}) });
+  mockWorkflowProvider(globalThis.fetch);
+
+  async function deploy(names: Array<string>) {
+    const request = new Request(`http://localhost/projects/${project.id}/deploy`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${owner.jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest: {
+          version: 7,
+          assetManifestVersion: 2,
+          type: 'void',
+          bindings: {},
+          workflows: names.map((name) => ({
+            bindingName: 'WORKFLOW_' + name.toUpperCase(),
+            className: name + 'Workflow',
+          })),
+        },
+        assetManifest: {},
+        workerFiles: {
+          'index.js': btoa('export default { fetch() { return new Response("ok"); } }'),
+        },
+      }),
+    });
+    const response = await app.fetch(request, env);
+    expect(response.status).toBe(200);
+    return (await readAllEvents(response)).at(-1);
+  }
+
+  const removed = ['Alpha', 'Beta'];
+  const replaced = [...removed, 'Delta'];
+  expect(await deploy([...removed, 'Gamma'])).toMatchObject({ event: 'done' });
+  expect(await deploy(removed)).toMatchObject({ event: 'done' });
+  expect(await deploy(replaced)).toMatchObject({
+    event: 'error',
+    message: expect.stringContaining('Deploy again without it'),
+  });
+  expect(await deploy(removed)).toMatchObject({ event: 'done' });
+  expect(await deploy(replaced)).toMatchObject({ event: 'done' });
+});
+
 it('reclaims only enough retired definitions and preserves rollback and unfinished instances', async () => {
   const { db } = env;
   const project = await createTestProject(
@@ -554,7 +608,7 @@ it('reclaims only enough retired definitions and preserves rollback and unfinish
     prepareManagedWorkflows(bindings, db, project.id, next.id, names.map(definition));
   await expect(provision(['Delta'])).rejects.toThrow('instance history');
   instances.delete(gamma);
-  await expect(provision(['Delta', 'Echo'])).rejects.toThrow('rollback retention');
+  await expect(provision(['Delta', 'Echo'])).rejects.toThrow('no retained deployment uses it');
   expect(registrations.size).toBe(3);
   expect(apiFetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(0);
   await provision(['Delta']);

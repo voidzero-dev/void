@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
 import type {
+  ClientRoutingRule,
   PageScanResult,
   PagesPluginOptions,
   PrefetchConfig,
@@ -51,7 +52,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     generateRenderer(scan) {
       return generateRendererModule(scan, pagesDir);
     },
-    generateClient(scan, staticPageData) {
+    generateClient(scan, staticPageData, routingRules) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -59,6 +60,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.prefetch,
         staticPageData,
         options?.scrollRestoration,
+        routingRules,
       );
     },
     config({ isDev }) {
@@ -149,6 +151,7 @@ function generateClientEntry(
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
+  routingRules: Array<ClientRoutingRule> = [],
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -199,6 +202,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       },
     },
     components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},
     staticPageDataFastPath: ${!!staticPageData?.fastPath},
     viewTransitions: ${!!viewTransitions},

@@ -1792,6 +1792,79 @@ describe('UsageCounter ownership changes', () => {
     );
   });
 
+  it.each(['ai', 'browser'] as const)(
+    'wakes an idle counter to lift its %s block at the billing boundary',
+    async (service) => {
+      const period = '2026-01-01T00:00:00.000Z';
+      const nextPeriod = '2026-02-01T00:00:00.000Z';
+      vi.mocked(getUser).mockResolvedValue({
+        id: 'u1',
+        plan: 'free',
+        billing_cycle_start: period,
+      } as never);
+      // A browser-only plan has no AI polling to keep the alarm alive.
+      vi.mocked(resolvePlanLimits).mockResolvedValue({
+        ...getPlanLimits('free'),
+        aiNeuronsPerMonth: service === 'ai' ? 100 : 0,
+      });
+      vi.mocked(queryProjectAiUsage).mockImplementation(
+        async (_account, _token, _gateway, _secret, _id, since) => ({
+          neurons: since.toISOString() === period ? 100 : 0,
+        }),
+      );
+      const projectSlugs = { p1: 'app' };
+      const { counter, storage, kv } = makeCounter({
+        projectSlugs,
+        billingPeriodStart: period,
+        aiSuspended: service === 'ai',
+        browserSuspended: service === 'browser',
+      });
+      const key = `${service}-block:p1`;
+      kv.store.set(key, '1');
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime('2026-01-31T23:35:00Z');
+        // An upgraded counter may already be blocked with no alarm scheduled.
+        await counter.fetch(
+          new Request('https://do/init', {
+            method: 'POST',
+            body: JSON.stringify({
+              userId: 'u1',
+              plan: 'free',
+              billingPeriodStart: period,
+              projectSlugs,
+            }),
+          }),
+        );
+        expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+
+        vi.setSystemTime('2026-01-31T23:50:00Z');
+        await storage.deleteAlarm();
+        await counter.alarm();
+        expect(kv.store.get(key)).toBe('1');
+        const nextAlarm = await storage.getAlarm();
+        expect(nextAlarm).toBeGreaterThanOrEqual(Date.parse(nextPeriod));
+        expect(nextAlarm).toBeLessThanOrEqual(Date.parse(nextPeriod) + 60 * 60 * 1000);
+
+        vi.setSystemTime(nextAlarm!);
+        await storage.deleteAlarm();
+        await counter.alarm();
+        expect(kv.store.has(key)).toBe(false);
+        expect(storage.data.get('state')).toMatchObject({
+          billingPeriodStart: nextPeriod,
+          aiSuspended: false,
+          browserSuspended: false,
+        });
+        if (service === 'browser') {
+          expect(await storage.getAlarm()).toBeNull();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   describe('detached window lifecycle', () => {
     const billingPeriodStart = '2026-01-01T00:00:00.000Z';
     const ownershipEndedAt = '2026-01-20T00:00:00.000Z';

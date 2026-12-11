@@ -31,6 +31,11 @@ export default function UsersPage({ users }: Props) {
           </li>
         ))}
       </ul>
+      <p>
+        <Link href="/~1" prefetch="hover">
+          Alice&apos;s profile
+        </Link>
+      </p>
 
       <h2>Add User</h2>
       <Form form={form}>

@@ -68,3 +68,17 @@ Before enabling production email, verify the native and platform paths with live
 - Confirm that provider acceptance, forwarding and reply outcomes, blocked actions, lost responses, and crashes around attempt recording remain visible without replaying a successful recipient.
 - Exercise scoped tokens, routing and Sending permissions, plan refusals, real MIME and recipient limits, and original-event failure behavior against Cloudflare.
 - Confirm native Workers Free routing and verified sends, plus the paid Sending opt-in. Apps without email must emit no paid binding or entitlement probe.
+
+## AI Gateway logging
+
+On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.
+
+- **A.** In `metadata` mode, exercise both Workers AI binding methods, `run` and `toMarkdown`. Confirm that each has a gateway log entry with neither a request nor a response body.
+- **B.** In `off` mode, confirm that the binding call still appears in `aiGatewayRequestsAdaptiveGroups` with the metadata and cost used for metering.
+- For provider-native calls, check that `full` records a body, `metadata` records an entry without bodies, and `off` records no log entry.
+
+Allow up to five minutes for log entries and fifteen minutes for analytics before evaluating the result. Record the evidence with the release. The [policy decision table](./design-docs/0094-ai-gateway-logging-policy.md#live-checks-a-and-b) describes the consequences of each binding result.
+
+## Security audits
+
+Use the [staging smoke procedure](../scripts/security-smoke-test.md) for a live scan. Check the workflow result for the candidate and environment in question. A successful default-model scan covers only that model and credential path. Verify provider-specific paths separately when changing them, including copying full-size engine images to an operator registry, Unified Billing and BYOK, and the disposable runtime copy. Keep provider and distribution signoff with the release owner, including image and binary redistribution, notices, naming, and customer data terms.

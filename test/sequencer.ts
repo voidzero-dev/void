@@ -1,5 +1,5 @@
 import type { BaseSequencer, TestSpecification, Vitest } from 'vite-plus/test/node';
-import { integrationTimings } from './integration-timings.ts';
+import { integrationDuration } from './integration-timings.ts';
 import { balanceTests, compareKeys, shuffleTests, testFileKey } from './test-sharding.ts';
 
 /** Balance shards and schedule each phase by cost across project boundaries. */
@@ -22,7 +22,7 @@ export class SuiteSequencer {
   }
 
   private duration(test: TestSpecification): number {
-    return integrationTimings[this.key(test)] ?? 5000;
+    return integrationDuration(this.key(test));
   }
 
   async shard(tests: Array<TestSpecification>): Promise<Array<TestSpecification>> {

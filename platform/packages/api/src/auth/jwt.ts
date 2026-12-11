@@ -26,6 +26,8 @@ export type JwtPayload = Readonly<{
   /** Dedicated, revocable operator session; never accepted by application APIs. */
   jti?: string;
   operatorOrigin?: string;
+  /** Binds administrator access to the account's current platform role grant. */
+  adminSessionGeneration?: string;
   /** Revocable human session; never used for project-scoped build credentials. */
   sid?: string;
   /** Delegated application deployment, accepted only by the OAuth-aware runtime. */

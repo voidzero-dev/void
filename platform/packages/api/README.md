@@ -12,7 +12,7 @@ It owns platform auth, projects, deployments, domains, secrets, provisioning, ro
 - **Application D1 replication**: provisioning applies explicit `database.readReplication` values from the deploy manifest: true enables replicas and false disables them. Omitted leaves existing replication unchanged; new databases default to off.
 - **Admin UI**: React pages under `/admin/*`, server-rendered for first load and backed by a private Fate endpoint
 - **Lifecycle status**: `/admin/status` and its GET JSON endpoint project display fields from the installer-owned PostgreSQL checkpoint. Maintenance admits these routes and administrator sign-in through normal Access and admin authentication. Keep the exception narrow, retain existing Sandbox drain operator access, and keep the Fate POST endpoint and administrator writes gated.
-- **Self-hosted owner setup**: dashboard OAuth and normal signup share the first-user transaction and configured GitHub identity check. Dashboard login can create the first owner without a CLI login; it never promotes existing users. Void Cloud keeps its existing admin-only login behavior.
+- New installations use a single-use setup code and the identity provider selected during installation to confirm the first platform administrator. Installations still using deployment-time authentication retain the GitHub bootstrap path. See [platform login methods](../../meta/design-docs/0080-platform-login-methods.md).
 - **Background work**:
   - `scheduled()` for periodic usage enforcement and rollover checks
   - `queue()` for usage-event ingestion
@@ -75,10 +75,11 @@ container/
   Dockerfile                  # node:26.12.1-slim + pinned corepack + bun build image
   build-agent.mjs             # Downloads source tarball, installs deps, runs `npx void deploy`
 drizzle/
-  0000_*.sql
+  0000_*.sql                  # Append-only migrations, generated with `db:generate`
   ...
-  0027_github_deploy.sql      # builds, github_connections, github_installations tables
-  0028_check_runs.sql         # builds.check_run_id
+  compatibility.json          # Runtimes verified against the current schema
+  meta/_journal.json          # Migration order
+  meta/snapshot.json          # Newest schema snapshot; `db:generate` replaces it
 ```
 
 ## Main Route Groups
@@ -237,7 +238,7 @@ A successful login signs a JWT and redirects back:
 
 - dashboard redirects receive a short-lived `?code=...` for `POST /auth/exchange`
 - new CLI redirects with `code_challenge_method=S256` receive a short-lived `?code=...` for `POST /auth/cli/token`
-- legacy localhost CLI redirects still receive `?token=...`
+- the legacy deployment-time auth path also accepts localhost redirects without PKCE and returns `?token=...`. Configurable login requires PKCE
 
 The CLI entrypoint is `void auth login`, not `void login`.
 
@@ -263,17 +264,18 @@ older `receipt` markers. No additional R2 write or analytics binding is needed.
 
 1. validate the actor's deploy capability and the owner's deploy limits
 2. provision bindings and queues from the manifest
-3. upload worker modules and assets to CF via `assets-upload-session`
-4. also mirror assets to platform `STATIC_ASSETS`/`STATIC_ASSETS_R2` and write a serving manifest to `ROUTING` (safety net for CF asset dedupe poisoning — see `meta/design-docs/0066`)
+3. upload the Worker’s static assets through the Cloudflare asset upload session
+4. verify the project-scoped R2 mirror and write the serving manifest to `ROUTING` for the [dispatch fallback](../../meta/design-docs/0066-wfp-asset-r2-fallback.md)
 5. upload a versioned worker: `user-{slug}-{deploymentId}`
-6. call `POST /__void/migrate` on that new worker
-7. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
-8. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window)
+6. call `POST /__void/migrate` on that new worker, with each request bounded by the time left in a queued run
+7. prewarm up to 1,000 ISR pages, skipping any page that takes over 30 seconds or is still waiting at the run deadline
+8. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
+9. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window). Evicted ISR entries are bulk-deleted after `done`
 
 ### Static/SPA deploys
 
 1. content-address assets by hash
-2. issue presigned uploads that store every new asset directly in `STATIC_ASSETS_R2` (`STATIC_ASSETS` KV is retained for carry-forward assets from legacy multipart deploys)
+2. issue presigned uploads for missing project-scoped R2 objects and verify placement before publication
 3. write a manifest to `ROUTING`
 4. point routing at `staticDeploymentId` instead of a worker
 
@@ -362,7 +364,13 @@ Every admin write is additionally same-origin checked in `admin/middleware/auth.
   bindings. Workers deployed by older platform versions may still have the
   dormant producer binding; their unsigned SDK frames are ignored. Redeploying
   removes those legacy bindings but is not required for trusted gate metering.
-- **Scheduled enforcement** runs hourly from the worker cron and reconciles request/AI usage against plan limits.
+- **Scheduled rollover** advances each usage counter's billing period, lifts expired
+  request suspensions and refreshes the counter's project set
+  (`src/usage-rollover.ts`). Each slice spends at most 200 KV operations and 300
+  subrequests and saves its cursor in platform settings. The hourly pass visits users
+  suspended for request or sandbox usage. A counter with an AI or Browser Run block
+  checks its billing period on its own alarm. Every user is visited once a day. A pass
+  that does not fit the hourly slice keeps the two-minute tier armed until it finishes.
 - **Per-request runtime limits** are carried in routing data and enforced by `dispatch`.
 - **The two-minute cron is idle unless armed.** It returns before opening a
   database connection when the `fast-maintenance` marker is absent from routing

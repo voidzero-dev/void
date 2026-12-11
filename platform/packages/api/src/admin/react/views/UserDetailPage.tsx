@@ -54,10 +54,6 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
               <TableCell>{user.email ?? '-'}</TableCell>
             </TableRow>
             <TableRow>
-              <TableHeaderCell>Role</TableHeaderCell>
-              <TableCell>{user.role}</TableCell>
-            </TableRow>
-            <TableRow>
               <TableHeaderCell>Status</TableHeaderCell>
               <TableCell>
                 {user.suspended_reason ? `suspended: ${user.suspended_reason}` : 'active'}
@@ -69,6 +65,27 @@ export function UserDetailPage({ path, platformName, username }: AdminPageProps)
             </TableRow>
           </TableBody>
         </Table>
+      </SectionStack>
+
+      <SectionStack>
+        <h2>Platform role</h2>
+        <p>Administrators can manage all users, projects, and platform settings.</p>
+        <form
+          method="post"
+          action={`/admin/users/${user.id}/role`}
+          className="void-admin-inline-form"
+        >
+          <FormSelector
+            label="Role"
+            name="role"
+            initialValue={user.role}
+            options={[
+              { value: 'user', label: 'User' },
+              { value: 'admin', label: 'Administrator' },
+            ]}
+          />
+          <Button type="submit" label="Save role" />
+        </form>
       </SectionStack>
 
       <SectionStack>

@@ -35,14 +35,17 @@ export type ParsedRedirects = {
  *   - Non-indented lines = path pattern (starts a new block)
  *   - Indented lines = `Header-Name: value` (split on first `:`)
  *   - Lines starting with `#` are comments
- *   - `! Header-Name` unset directives are skipped (last-match-wins handles this)
+ *   - Cloudflare applies `! Header-Name` itself. Track cache unsets for the client manifest.
  *
  * Output is sorted by pattern length ascending (shortest first) so that
  * more-specific patterns come last — matching dispatch's last-match-wins semantics.
  *
  * Returns `undefined` if the file doesn't exist or yields no valid rules.
  */
-export function parseHeadersFile(dir: string): Array<HeaderRule> | undefined {
+export function parseHeadersFile(
+  dir: string,
+  cacheControlUnsets?: Set<string>,
+): Array<HeaderRule> | undefined {
   const filePath = join(dir, '_headers');
   if (!existsSync(filePath)) {
     return undefined;
@@ -65,8 +68,10 @@ export function parseHeadersFile(dir: string): Array<HeaderRule> | undefined {
         continue;
       }
       const stripped = trimmed.trimStart();
-      // Skip unset directives (! Header-Name)
       if (stripped.startsWith('!')) {
+        if (stripped.slice(1).trim().toLowerCase() === 'cache-control') {
+          cacheControlUnsets?.add(current.pattern);
+        }
         continue;
       }
       const colonIdx = stripped.indexOf(':');
@@ -255,6 +260,7 @@ export function splitRedirectRulesByForce(
 
 type MergedRoutingRules = {
   headerRules: Array<HeaderRule>;
+  cacheControlPatterns: Array<string>;
   redirectRules: Array<DevRedirectRule>;
   fallbackRules: Array<DevRedirectRule> | undefined;
   redundantForceOn3xx: number;
@@ -273,7 +279,9 @@ export function mergeRoutingRules(opts: {
   // file-based rule reads but still merge config-based rules below.
   const fileDir = dir !== null && existsSync(dir) ? dir : null;
 
-  const fileHeaders = fileDir !== null ? parseHeadersFile(fileDir) : undefined;
+  const cacheControlPatterns = new Set<string>();
+  const fileHeaders =
+    fileDir !== null ? parseHeadersFile(fileDir, cacheControlPatterns) : undefined;
   const fileParsed = fileDir !== null ? parseRedirectsFile(fileDir) : undefined;
   const { always: fileAlways, fallbacks: fileFallbacks } = splitRedirectRulesByForce(
     fileParsed?.rules,
@@ -286,6 +294,11 @@ export function mergeRoutingRules(opts: {
 
   // Header rules are last-match-wins, so config rules go last to override `_headers`.
   const headerRules: Array<HeaderRule> = [...(fileHeaders ?? []), ...(cfgHeaders ?? [])];
+  for (const rule of headerRules) {
+    if (rule.headers.some(([name]) => name.toLowerCase() === 'cache-control')) {
+      cacheControlPatterns.add(rule.pattern);
+    }
+  }
   // Routing rules are first-match-wins, so config rules go first to override
   // `_redirects`.
   const redirectRules: Array<DevRedirectRule> = [
@@ -298,6 +311,7 @@ export function mergeRoutingRules(opts: {
 
   return {
     headerRules,
+    cacheControlPatterns: [...cacheControlPatterns],
     redirectRules,
     fallbackRules,
     redundantForceOn3xx: fileParsed?.redundantForceOn3xx ?? 0,

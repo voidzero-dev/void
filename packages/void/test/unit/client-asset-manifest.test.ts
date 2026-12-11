@@ -1,11 +1,16 @@
+import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 
-function chunk(fileName: string, preliminaryFileName: string): Rolldown.OutputChunk {
-  return { type: 'chunk', fileName, preliminaryFileName } as Rolldown.OutputChunk;
+function chunk(fileName: string, immutable: boolean): Rolldown.OutputChunk {
+  return { type: 'chunk', fileName, immutable } as Rolldown.OutputChunk;
+}
+
+function asset(fileName: string, immutable: boolean, source = ''): Rolldown.OutputAsset {
+  return { type: 'asset', fileName, immutable, source } as Rolldown.OutputAsset;
 }
 
 function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
@@ -14,43 +19,40 @@ function fakeBundle(manifestSource?: string): Rolldown.OutputBundle {
       file: 'assets/main-abcdefgh.js',
       isEntry: true,
       css: ['assets/main-12345678.css'],
+      assets: ['assets/local-12345678.woff2'],
     },
     '_shared.js': { file: 'assets/shared-12345678.js' },
     'stable.js': { file: 'assets/stable.js', immutableFiles: ['assets/stable.js'] },
     'covered.js': { file: 'assets/covered-abcdefgh.js' },
     'main.css': { file: 'assets/main-12345678.css' },
+    'local.woff2': { file: 'assets/local-12345678.woff2' },
   };
   return {
-    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', 'assets/main-!~{001}~.js'),
-    'assets/shared-12345678.js': chunk('assets/shared-12345678.js', 'assets/shared-!~{002}~.js'),
-    'assets/stable.js': chunk('assets/stable.js', 'assets/stable.js'),
-    'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', 'assets/covered-!~{003}~.js'),
-    'assets/main-12345678.css': {
-      type: 'asset',
-      fileName: 'assets/main-12345678.css',
-      source: 'body{}',
-    },
-    [MANIFEST]: {
-      type: 'asset',
-      fileName: MANIFEST,
-      source: manifestSource ?? JSON.stringify(manifest),
-    },
-  } as unknown as Rolldown.OutputBundle;
+    'assets/main-abcdefgh.js': chunk('assets/main-abcdefgh.js', true),
+    'assets/shared-12345678.js': chunk('assets/shared-12345678.js', false),
+    'assets/stable.js': chunk('assets/stable.js', false),
+    'assets/covered-abcdefgh.js': chunk('assets/covered-abcdefgh.js', true),
+    'assets/main-12345678.css': asset('assets/main-12345678.css', true, 'body{}'),
+    'assets/local-12345678.woff2': asset('assets/local-12345678.woff2', true),
+    [MANIFEST]: asset(MANIFEST, false, manifestSource ?? JSON.stringify(manifest)),
+  };
 }
 
 describe('stampClientAssetCachePolicy', () => {
-  it('returns the sorted hashed chunks it marks immutable', () => {
+  it('returns one record for each stamped path', () => {
     const bundle = fakeBundle();
-    const files = stampClientAssetCachePolicy(bundle, MANIFEST, [
-      { pattern: '/assets/covered-*', headers: [['Cache-Control', 'public, max-age=60']] },
+    const files = stampClientAssetCachePolicy(bundle, MANIFEST, ['/assets/covered-*']);
+    const manifest = JSON.parse(
+      String((bundle[MANIFEST] as Rolldown.OutputAsset).source),
+    ) as ClientManifest;
+    expect(files).toEqual([
+      { file: 'assets/main-abcdefgh.js', chunk: true },
+      { file: 'assets/main-12345678.css', chunk: false },
+      { file: 'assets/local-12345678.woff2', chunk: false },
     ]);
-    expect(files).toEqual(['assets/main-abcdefgh.js', 'assets/shared-12345678.js']);
-    const manifest = JSON.parse(String((bundle[MANIFEST] as Rolldown.OutputAsset).source));
-    const stamped = Object.values(manifest)
-      .flatMap((entry) => (entry as { immutableFiles?: Array<string> }).immutableFiles ?? [])
-      .sort();
-    expect(stamped).toEqual(files);
-    expect(manifest['stable.js']).not.toHaveProperty('immutableFiles');
+    expect(Object.values(manifest).flatMap((entry) => entry.immutableFiles ?? [])).toEqual(
+      files.map(({ file }) => file),
+    );
   });
 
   it('returns no files without a manifest', () => {
@@ -69,11 +71,11 @@ describe('stampClientAssetCachePolicy', () => {
 
     stampClientAssetCachePolicy(bundle, MANIFEST);
 
-    expect(JSON.parse(String(asset.source))['main.js']).toEqual({
+    expect(JSON.parse(String(asset.source))['main.js']).toMatchObject({
       file: 'assets/main-abcdefgh.js',
       isEntry: true,
       css: ['assets/main-12345678.css'],
-      immutableFiles: ['assets/main-abcdefgh.js'],
+      assets: ['assets/local-12345678.woff2'],
     });
   });
 

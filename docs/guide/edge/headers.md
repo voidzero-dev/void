@@ -7,16 +7,18 @@ outline: deep
 
 Define custom response headers in [`void.config.ts`](../../reference/config) using the `routing.headers` field. Keys are URL patterns, values are arrays of `"Name: value"` strings.
 
-```json
-{
-  "routing": {
-    "headers": {
-      "/assets/*": ["Cache-Control: public, max-age=31536000, immutable"],
-      "/*": ["X-Frame-Options: DENY", "X-Content-Type-Options: nosniff"],
-      "/*.html": ["Cache-Control: no-cache"]
-    }
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    headers: {
+      '/assets/*': ['Cache-Control: public, max-age=31536000, immutable'],
+      '/*': ['X-Frame-Options: DENY', 'X-Content-Type-Options: nosniff'],
+      '/*.html': ['Cache-Control: no-cache'],
+    },
+  },
+});
 ```
 
 ## Rules

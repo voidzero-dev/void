@@ -20,10 +20,12 @@ Before enabling remote mode, you need:
 
 ### In `void.config.ts` (persistent)
 
-```json
-{
-  "remote": true
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  remote: true,
+});
 ```
 
 ### Via environment variable (one-off)
@@ -32,7 +34,7 @@ Before enabling remote mode, you need:
 VOID_REMOTE=1 vite dev
 ```
 
-`VOID_REMOTE=0` disables remote mode even if `void.config.ts` has `"remote": true`.
+`VOID_REMOTE=0` disables remote mode even if `void.config.ts` has `remote: true`.
 
 ## Supported Bindings
 

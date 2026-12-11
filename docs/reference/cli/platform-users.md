@@ -14,22 +14,29 @@ void platform user list [--search <text>] [--page <n>] [--limit <n>]
 void platform user show <id>
 ```
 
-Use the same ID to change a plan, suspend or restore the account, or delete it:
+Use the same ID to change a platform role or plan, suspend or restore the account, or delete it:
 
 ```sh
+void platform user role <id> <admin|user> [--plan | --yes]
 void platform user plan <id> <plan-id>
 void platform user suspend <id> [--reason <text>]
 void platform user restore <id>
 void platform user delete <id>
 ```
 
+Use `role` to give an existing user administrator access or remove it. The
+command previews the role change and asks for confirmation. After a promotion,
+the user can sign in to the admin dashboard or run `void platform auth login`.
+Removing administrator access ends existing dashboard admin and operator sessions
+for that account. The user can still use their apps and ordinary account session.
+
 Changing a user's plan updates their resource limits and their projects' [AI Gateway logging default](#ai-gateway-logging). An administrator suspension stays in effect. The command updates AI logging for up to 100 projects per run; if it reports unfinished work, repeat the same command to continue.
 
 Suspending a user blocks their apps, scheduled jobs, and queue consumers. While suspended, each queue message is retried about once an hour. Each attempt uses one of the queue's retries. Messages are dropped when retries run out: after about 3 hours with the default of 3 retries, or immediately with `maxRetries: 0`. Restore an account suspended by mistake promptly; delivery resumes within about an hour.
 
-Deleting a user also deletes their project resources.
+Deleting a user also deletes their projects and project resources. The command deletes up to 8 projects per run; if it reports projects remaining, repeat the same command to continue. The account is deleted after its last project.
 
-The last active administrator cannot be deleted or suspended. Both previews and
+The last active administrator cannot be deleted, suspended, or demoted. Both previews and
 actual mutations enforce this rule, including in the browser admin UI. Allowed
 administrator removals revoke administrator access before resource cleanup; if
 cleanup fails, access stays revoked and the partial result reports it.

@@ -64,6 +64,8 @@ import {
   readWranglerAuthToken,
 } from './deploy-cloudflare-auth.ts';
 import { log } from './deploy-helpers.ts';
+import { withDeployEstimate } from './deploy-progress.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { deployChildEnv, resolveDeployTransport } from './deploy-transport.ts';
 import type { CloudflareDeployDeps, DeployWranglerRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
@@ -579,8 +581,9 @@ export async function reportCloudflareActivationFailure(
 export async function activateCloudflareVersionWithProgress(
   activate: typeof activateCloudflareVersion,
   options: Parameters<typeof activateCloudflareVersion>[0],
+  estimate?: DeployProgress,
 ): ReturnType<typeof activateCloudflareVersion> {
-  const progress = createSpinner();
+  const progress = estimate ? withDeployEstimate(createSpinner(), estimate) : createSpinner();
   progress.start('Checking the current Worker deployment...');
   try {
     const result = await activate({
@@ -653,7 +656,7 @@ function formatCloudflareActivationFailure(
         if (result.beforeActivation || result.rollback === 'not-needed') {
           return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${diagnostic}`;
         }
-        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.`;
+        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.${diagnostic}`;
       }
       return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.`;
     case 'deployment-changed':

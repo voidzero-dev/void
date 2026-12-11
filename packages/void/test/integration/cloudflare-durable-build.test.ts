@@ -32,7 +32,10 @@ const external = {
   script_name: 'external-owner',
   environment: 'production',
 };
-const history = [{ tag: 'custom-v1', new_sqlite_classes: ['HistoryDurableObject'] }];
+const history = [
+  { tag: 'custom-v1', new_sqlite_classes: ['Archive'] },
+  { tag: 'custom-v2', renamed_classes: [{ from: 'Archive', to: 'HistoryDurableObject' }] },
+];
 
 describe('real Cloudflare Durable Object configuration merge', () => {
   it.each([

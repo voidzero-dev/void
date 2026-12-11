@@ -1367,6 +1367,7 @@ vi.mock('../../src/cli/client', () => ({
 
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
   return {
     spawnSync: (...args: Parameters<typeof mockSpawnSync>) => mockSpawnSync(...args),
     // Init runs installs and drizzle-kit with `spawn`, behind a spinner. Answer
@@ -1377,16 +1378,31 @@ vi.mock('node:child_process', async () => {
         // No process has this id, so a signal to it reaches nothing.
         pid: result?.hang ? HANGING_COMMAND_PID : undefined,
       });
-      const { stdio } = args[2] as { stdio: ['ignore', number, number] };
-      if (result?.stdout) {
-        writeSync(stdio[1], result.stdout);
-      }
-      if (result?.stderr) {
-        writeSync(stdio[2], result.stderr);
+      const { stdio } = args[2] as { stdio?: ['ignore', number, number] | Array<'pipe'> };
+      // Cloudflare operations read their output from pipes; other commands write to a file.
+      const piped = stdio?.[1] === 'pipe';
+      const pipes = {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      };
+      if (piped) {
+        Object.assign(child, pipes);
+      } else {
+        if (result?.stdout) {
+          writeSync(stdio![1] as number, result.stdout);
+        }
+        if (result?.stderr) {
+          writeSync(stdio![2] as number, result.stderr);
+        }
       }
       const finish = (): void => {
         if (result?.error) {
           child.emit('error', result.error);
+        } else if (piped) {
+          pipes.stdout.end(result?.stdout);
+          pipes.stderr.end(result?.stderr);
+          setImmediate(() => child.emit('close', result?.status ?? null, null));
         } else {
           child.emit('exit', result?.status ?? null);
         }
@@ -2312,6 +2328,9 @@ describe('isScaffoldableEmptyProject', () => {
               dev: 'vp dev',
               build: 'vp build',
               preview: 'vp preview',
+              check: 'vp check',
+              lint: 'vp lint',
+              format: 'vp fmt',
               postinstall: 'void prepare',
             },
             dependencies: {
@@ -2348,6 +2367,9 @@ describe('isScaffoldableEmptyProject', () => {
               dev: 'vp dev',
               build: 'vp build',
               preview: 'vp preview',
+              check: 'vp check',
+              lint: 'vp lint',
+              format: 'vp fmt',
             },
           },
           null,
@@ -2368,6 +2390,9 @@ describe('isScaffoldableEmptyProject', () => {
         build: 'vite build',
         preview: 'vite preview',
       });
+      expect(pkg.scripts.check).toBeUndefined();
+      expect(pkg.scripts.lint).toBeUndefined();
+      expect(pkg.scripts.format).toBeUndefined();
       expect(pkg.devDependencies.vite).toBe('^8.0.10');
       expect(pkg.devDependencies['vite-plus']).toBeUndefined();
       expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBeUndefined();
@@ -2485,6 +2510,9 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.scripts.dev).toBe('vp dev');
       expect(pkg.scripts.build).toBe('vp build');
       expect(pkg.scripts.preview).toBe('vp preview');
+      expect(pkg.scripts.check).toBe('vp check');
+      expect(pkg.scripts.lint).toBe('vp lint');
+      expect(pkg.scripts.format).toBe('vp fmt');
       expect(pkg.scripts.postinstall).toBe('void prepare');
 
       const reactViteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');

@@ -18,6 +18,8 @@ export type WorkerModule = Readonly<{
   size: number;
   /** Lowercase hex SHA-256, when known before the bytes are read. */
   sha256?: string;
+  /** The R2 key the bytes are read from, for a stored module. */
+  key?: string;
   open(): Promise<ReadableStream<Uint8Array>>;
 }>;
 
@@ -66,6 +68,43 @@ export function workerUploadDeadline(runDeadline: number | undefined): number {
   return Math.min(now + WORKER_UPLOAD_BUDGET_MS, runDeadline);
 }
 
+/**
+ * The release snapshot of a Worker with custom Durable Objects gets this long.
+ * It copies every module, so its time grows with the module count, not with
+ * the bytes the upload sends: it has its own budget rather than a share of
+ * `WORKER_UPLOAD_BUDGET_MS`.
+ */
+export const DURABLE_SNAPSHOT_BUDGET_MS = 240_000;
+
+/** When a release snapshot must end (epoch ms), and the error it then fails with. */
+export type SnapshotLimit = Readonly<{ deadline: number; timeout: Error }>;
+
+/**
+ * When the release snapshot must end (epoch ms), and the error that ends it:
+ * `DURABLE_SNAPSHOT_BUDGET_MS` from now, or, in a deployment run, early enough
+ * to leave the Worker upload one attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`). A
+ * snapshot that finishes therefore never leaves the upload too little time to start.
+ */
+export function durableSnapshotDeadline(runDeadline: number | undefined): SnapshotLimit {
+  const budgetEndsAt = Date.now() + DURABLE_SNAPSHOT_BUDGET_MS;
+  const runEndsAt =
+    runDeadline === undefined ? Infinity : runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  if (runEndsAt < budgetEndsAt) {
+    return {
+      deadline: runEndsAt,
+      timeout: new Error(
+        'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+      ),
+    };
+  }
+  return {
+    deadline: budgetEndsAt,
+    timeout: new Error(
+      `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+    ),
+  };
+}
+
 /** How far a tracked stream has got. Counts and times only. */
 export type UploadProgress = Readonly<{
   /** Bytes enqueued so far, and the total the stream will produce. */
@@ -77,6 +116,8 @@ export type UploadProgress = Readonly<{
   sourceWaitMs: number;
   /** Whether the stream is waiting for a source right now. */
   pulling: boolean;
+  /** Whether the stream is waiting for its module copy to take a chunk. */
+  copying: boolean;
   lastProgressAt: number;
   done: boolean;
   doneAt: number | undefined;
@@ -96,7 +137,27 @@ export type TrackedStream = Readonly<{
   progress(): UploadProgress;
 }>;
 
-type Source = Readonly<{ size: number; open(): Promise<ReadableStream<Uint8Array>> }>;
+type Source = Readonly<{
+  size: number;
+  open(): Promise<ReadableStream<Uint8Array>>;
+  /** Whether the source's bytes also go to the stream's copy. */
+  copy?: boolean;
+}>;
+
+/**
+ * A second destination for the module bytes of an upload body, written in
+ * step with it. The body waits for each write, so the copy holds about one
+ * chunk. A copy that fails gives up on its own: `write` never rejects. A
+ * write that does not return counts against the upload's idle limit, and the
+ * watchdog reports it as a stall on the copy.
+ */
+export type ModuleCopy = Readonly<{
+  write(chunk: Uint8Array): Promise<void>;
+  /** The body ended after its last byte. */
+  close(): void;
+  /** The body stopped early. */
+  abort(reason?: unknown): void;
+}>;
 
 const noop = () => {};
 
@@ -109,7 +170,12 @@ export function blobWorkerModule(name: string, content: Blob): WorkerModule {
   };
 }
 
-/** A module stored in R2, checked against its size and digest as it streams. */
+/**
+ * A module stored in R2, checked against its size and digest as it streams.
+ * A store object with wrong bytes is left in place: R2 deletes take no
+ * condition, so a delete could remove a repair that lands first. The next
+ * deploy replaces it with an ETag-conditional PUT (design doc 0097).
+ */
 export function r2WorkerModule(
   bucket: Pick<R2Bucket, 'get'>,
   module: Readonly<{ name: string; key: string; type: string; size: number; sha256: string }>,
@@ -120,6 +186,7 @@ export function r2WorkerModule(
     type: module.type,
     size: module.size,
     sha256: module.sha256,
+    key: module.key,
     async open() {
       const object = await bucket.get(module.key);
       if (!object) {
@@ -170,15 +237,40 @@ function verifiedStream(
 }
 
 /** Lowercase hex SHA-256 of a stream, read in chunks. */
-export async function streamSha256(stream: ReadableStream<Uint8Array>): Promise<string> {
+export async function streamSha256(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash('sha256');
+  await consumeStream(stream, signal, (chunk) => hash.update(chunk));
+  return hash.digest('hex');
+}
+
+/** Cancel the upstream reader directly so a stalled read releases its connection in workerd. */
+export async function consumeStream(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  onChunk: (chunk: Uint8Array) => void,
+): Promise<void> {
   const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return hash.digest('hex');
+  const cancel = () => reader.cancel(signal?.reason).catch(noop);
+  if (signal?.aborted) {
+    void cancel();
+  } else {
+    signal?.addEventListener('abort', cancel, { once: true });
+  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        return;
+      }
+      onChunk(value);
     }
-    hash.update(value);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
 }
 
@@ -198,12 +290,16 @@ export async function streamSha256(stream: ReadableStream<Uint8Array>): Promise<
 function sequence(
   pieces: ReadonlyArray<Uint8Array | Source>,
   readAhead: ReadAhead = { modules: 0, bytes: 0 },
+  copy?: ModuleCopy,
 ): TrackedStream {
   let failure: unknown;
   let canceled = false;
   let releaseReason: unknown;
+  let streamController: ReadableStreamDefaultController<Uint8Array>;
   let index = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  // Whether the bytes `reader` yields go to `copy` too.
+  let copying = false;
   // Sources opened before their turn, in order.
   const ahead: Array<{ index: number; size: number; opened: Promise<ReadableStream<Uint8Array>> }> =
     [];
@@ -224,6 +320,7 @@ function sequence(
   let sourcesStarted = 0;
   let sourceWaitMs = 0;
   let pulling = false;
+  let copyWaiting = false;
   let lastProgressAt = Date.now();
   let doneAt: number | undefined;
 
@@ -247,11 +344,14 @@ function sequence(
   };
 
   const release = (reason?: unknown) => {
-    if (canceled) {
+    if (canceled || doneAt !== undefined) {
       return;
     }
     canceled = true;
     releaseReason = reason;
+    copy?.abort(reason);
+    // End pending body reads even when the current source is still opening.
+    streamController.error(released());
     reader?.cancel(reason).catch(noop);
     reader = undefined;
     for (const entry of ahead) {
@@ -290,11 +390,15 @@ function sequence(
       sourcesTotal,
       sourceWaitMs,
       pulling,
+      copying: copyWaiting,
       lastProgressAt,
       done: doneAt !== undefined,
       doneAt,
     }),
     stream: new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
       async pull(controller) {
         try {
           for (;;) {
@@ -307,12 +411,22 @@ function sequence(
               if (!done) {
                 enqueue(controller, value);
                 fill();
+                if (copying && copy) {
+                  // Bounded by the upload's idle limit, like a storage read.
+                  copyWaiting = true;
+                  try {
+                    await copy.write(value);
+                  } finally {
+                    copyWaiting = false;
+                  }
+                }
                 return;
               }
               reader = undefined;
             } else if (index === pieces.length) {
               controller.close();
               doneAt = Date.now();
+              copy?.close();
               return;
             } else {
               const at = index++;
@@ -340,6 +454,7 @@ function sequence(
                 throw released();
               }
               reader = stream.getReader();
+              copying = piece.copy === true;
               fill();
             }
           }
@@ -375,12 +490,14 @@ function quoted(value: string): string {
  * Blob without a filename is named "blob"). Modules open in order, a few
  * ahead of the one being sent (see `readAhead`), and each one's bytes are read
  * only when the body reaches it. A module failure stops the body before the
- * closing boundary, so the receiver never gets a complete form.
+ * closing boundary, so the receiver never gets a complete form. With `copy`,
+ * the module bytes, without part headers or metadata, also go there in order.
  */
 export function workerUploadBody(
   metadata: unknown,
   modules: ReadonlyArray<WorkerModule>,
   readAhead: ReadAhead = WORKER_UPLOAD_READ_AHEAD,
+  copy?: ModuleCopy,
 ): TrackedStream & Readonly<{ contentType: string; length: number }> {
   const encoder = new TextEncoder();
   const boundary = `----VoidWorkerUpload${crypto.randomUUID().replaceAll('-', '')}`;
@@ -392,6 +509,7 @@ export function workerUploadBody(
       type: 'application/json',
       size: metadataBytes.byteLength,
       open: async () => new Blob([metadataBytes]).stream() as ReadableStream<Uint8Array>,
+      copy: false,
     },
     ...modules.map((module) => ({
       name: module.name,
@@ -399,6 +517,7 @@ export function workerUploadBody(
       type: module.type,
       size: module.size,
       open: () => module.open(),
+      copy: true,
     })),
   ];
   const pieces: Array<Uint8Array | Source> = [];
@@ -406,10 +525,14 @@ export function workerUploadBody(
     const header = encoder.encode(
       `--${boundary}\r\nContent-Disposition: form-data; name="${quoted(part.name)}"; filename="${quoted(part.filename)}"\r\nContent-Type: ${part.type}\r\n\r\n`,
     );
-    pieces.push(header, { size: part.size, open: part.open }, new Uint8Array([13, 10]));
+    pieces.push(
+      header,
+      { size: part.size, open: part.open, copy: part.copy },
+      new Uint8Array([13, 10]),
+    );
   }
   pieces.push(encoder.encode(`--${boundary}--\r\n`));
-  const tracked = sequence(pieces, readAhead);
+  const tracked = sequence(pieces, readAhead, copy);
   return {
     ...tracked,
     contentType: `multipart/form-data; boundary=${boundary}`,
@@ -417,14 +540,17 @@ export function workerUploadBody(
   };
 }
 
+/** What an idle upload was waiting on: a storage read, its module copy, or Cloudflare. */
+export type UploadStall = 'storage' | 'copy' | 'cloudflare';
+
 /** Which limit ended an upload: no progress, no answer, or the overall deadline. */
 export type UploadTimeout = 'idle' | 'response' | 'deadline';
 
 export type UploadWatchdog = Readonly<{
   signal: AbortSignal;
   fired(): UploadTimeout | undefined;
-  /** For an idle timeout: whether the body was waiting on storage or on Cloudflare when it fired. */
-  stalledOn(): 'storage' | 'cloudflare' | undefined;
+  /** For an idle timeout: what the body was waiting on when it fired. */
+  stalledOn(): UploadStall | undefined;
   dispose(): void;
 }>;
 
@@ -438,17 +564,18 @@ export type UploadWatchdog = Readonly<{
  */
 export function uploadWatchdog(
   progress: () => UploadProgress,
-  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number }>,
+  /** `deadline` may move later while the upload runs; it is read at each check. */
+  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number | (() => number) }>,
 ): UploadWatchdog {
   const controller = new AbortController();
   let fired: UploadTimeout | undefined;
-  let stalledOn: 'storage' | 'cloudflare' | undefined;
+  let stalledOn: UploadStall | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
     timer = undefined;
     const state = progress();
     let kind: UploadTimeout = 'deadline';
-    let at = limits.deadline;
+    let at = typeof limits.deadline === 'function' ? limits.deadline() : limits.deadline;
     const limit: [UploadTimeout, number] =
       state.done && state.doneAt !== undefined
         ? ['response', state.doneAt + limits.responseMs]
@@ -463,7 +590,7 @@ export function uploadWatchdog(
     }
     fired = kind;
     if (kind === 'idle') {
-      stalledOn = state.pulling ? 'storage' : 'cloudflare';
+      stalledOn = state.copying ? 'copy' : state.pulling ? 'storage' : 'cloudflare';
     }
     controller.abort(new DOMException(`The upload reached its ${kind} limit.`, 'TimeoutError'));
   };

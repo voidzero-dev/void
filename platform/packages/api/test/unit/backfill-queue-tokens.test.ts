@@ -3,7 +3,7 @@ import { backfillQueueTokens } from '../../src/admin/backfill-queue-tokens.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
 import type { ProxyTokenLookup } from '../../src/provisioning/cloudflare-api.ts';
 
-function createMockKV(initial: Record<string, string> = {}) {
+function createMockKV(initial: Record<string, string> = {}, pageSize = 2) {
   const store = new Map<string, string>(Object.entries(initial));
   return {
     store,
@@ -23,20 +23,26 @@ function createMockKV(initial: Record<string, string> = {}) {
     delete: vi.fn(async (key: string) => {
       store.delete(key);
     }),
-    list: vi.fn(async ({ prefix, cursor }: { prefix?: string; cursor?: string } = {}) => {
-      const all = Array.from(store.keys())
-        .filter((k) => !prefix || k.startsWith(prefix))
-        .sort();
-      const start = cursor ? all.indexOf(cursor) + 1 : 0;
-      const page = all.slice(start, start + 2);
-      const last = all.indexOf(page.at(-1) ?? '');
-      const hasMore = last >= 0 && last < all.length - 1;
-      return {
-        keys: page.map((name) => ({ name })),
-        list_complete: !hasMore,
-        ...(hasMore ? { cursor: page.at(-1) } : {}),
-      };
-    }),
+    list: vi.fn(
+      async ({
+        prefix,
+        cursor,
+        limit,
+      }: { prefix?: string; cursor?: string; limit?: number } = {}) => {
+        const all = Array.from(store.keys())
+          .filter((k) => !prefix || k.startsWith(prefix))
+          .sort();
+        const start = cursor ? all.indexOf(cursor) + 1 : 0;
+        const page = all.slice(start, start + Math.min(pageSize, limit ?? pageSize));
+        const last = all.indexOf(page.at(-1) ?? '');
+        const hasMore = last >= 0 && last < all.length - 1;
+        return {
+          keys: page.map((name) => ({ name })),
+          list_complete: !hasMore,
+          ...(hasMore ? { cursor: page.at(-1) } : {}),
+        };
+      },
+    ),
   } as unknown as KVNamespace & { store: Map<string, string> };
 }
 
@@ -76,7 +82,14 @@ describe('backfillQueueTokens', () => {
 
     const result = await backfillQueueTokens(kv, makeOpts());
 
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, raced: 0, errored: 0 });
+    expect(result).toEqual({
+      scanned: 1,
+      updated: 1,
+      skipped: 0,
+      raced: 0,
+      errored: 0,
+      complete: true,
+    });
     const patched = JSON.parse(kv.store.get('queue:proj-a-emails')!);
     expect(patched.proxyToken).toBe('baked-token-for-user-a-dpl_1');
   });
@@ -95,7 +108,14 @@ describe('backfillQueueTokens', () => {
       makeOpts({ fetchToken: async () => ({ kind: 'missing' }) }),
     );
 
-    expect(result).toEqual({ scanned: 1, updated: 1, skipped: 0, raced: 0, errored: 0 });
+    expect(result).toEqual({
+      scanned: 1,
+      updated: 1,
+      skipped: 0,
+      raced: 0,
+      errored: 0,
+      complete: true,
+    });
     const expected = await hmacSignState('proj_legacy', JWT_SECRET);
     const patched = JSON.parse(kv.store.get('queue:proj-legacy-emails')!);
     expect(patched.proxyToken).toBe(expected);
@@ -113,7 +133,14 @@ describe('backfillQueueTokens', () => {
 
     const result = await backfillQueueTokens(kv, makeOpts());
 
-    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 1, raced: 0, errored: 0 });
+    expect(result).toEqual({
+      scanned: 1,
+      updated: 0,
+      skipped: 1,
+      raced: 0,
+      errored: 0,
+      complete: true,
+    });
     const patched = JSON.parse(kv.store.get('queue:proj-a-emails')!);
     expect(patched.proxyToken).toBe('already-set');
   });
@@ -138,7 +165,14 @@ describe('backfillQueueTokens', () => {
         }),
       );
 
-      expect(result).toEqual({ scanned: 1, updated: 0, skipped: 0, raced: 0, errored: 1 });
+      expect(result).toEqual({
+        scanned: 1,
+        updated: 0,
+        skipped: 0,
+        raced: 0,
+        errored: 1,
+        complete: true,
+      });
       // Value must be untouched — writing a re-derived token on a transient
       // CF failure would permanently mask the incident as a successful migration.
       expect(kv.store.get('queue:proj-rl-emails')).toBe(original);
@@ -175,7 +209,14 @@ describe('backfillQueueTokens', () => {
 
     const result = await backfillQueueTokens(kv, makeOpts());
 
-    expect(result).toEqual({ scanned: 3, updated: 3, skipped: 0, raced: 0, errored: 0 });
+    expect(result).toEqual({
+      scanned: 3,
+      updated: 3,
+      skipped: 0,
+      raced: 0,
+      errored: 0,
+      complete: true,
+    });
     expect(kv.list).toHaveBeenCalledTimes(2);
   });
 
@@ -205,7 +246,14 @@ describe('backfillQueueTokens', () => {
 
     const result = await backfillQueueTokens(kv, makeOpts());
 
-    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 1, raced: 0, errored: 0 });
+    expect(result).toEqual({
+      scanned: 1,
+      updated: 0,
+      skipped: 1,
+      raced: 0,
+      errored: 0,
+      complete: true,
+    });
     expect(JSON.parse(kv.store.get('queue:bogus')!)).toEqual({
       projectId: 'proj_x',
       queueName: 'emails',
@@ -248,10 +296,56 @@ describe('backfillQueueTokens', () => {
 
     const result = await backfillQueueTokens(kv, makeOpts());
 
-    expect(result).toEqual({ scanned: 1, updated: 0, skipped: 0, raced: 1, errored: 0 });
+    expect(result).toEqual({
+      scanned: 1,
+      updated: 0,
+      skipped: 0,
+      raced: 1,
+      errored: 0,
+      complete: true,
+    });
     // The concurrent writer's value must survive — backfill must not overwrite.
     const patched = JSON.parse(kv.store.get('queue:proj-a-emails')!);
     expect(patched.workerName).toBe('user-a-dpl_2');
     expect(patched.proxyToken).toBe('written-by-concurrent-deploy');
+  });
+
+  it('bounds the keys one run examines and resumes from its cursor', async () => {
+    const entries = Object.fromEntries(
+      Array.from({ length: 600 }, (_, index) => [
+        `queue:proj-${String(index).padStart(4, '0')}-jobs`,
+        JSON.stringify({ workerName: `user-p${index}-dpl`, projectId: `proj_${index}` }),
+      ]),
+    );
+    const kv = createMockKV(entries, 1000);
+    const fetchToken = vi.fn(async (workerName: string): Promise<ProxyTokenLookup> => ({
+      kind: 'found',
+      token: `baked-token-for-${workerName}`,
+    }));
+    const subrequests = () =>
+      [kv.get, kv.put, kv.list, fetchToken].reduce(
+        (total, fn) => total + vi.mocked(fn).mock.calls.length,
+        0,
+      );
+
+    let cursor: string | undefined;
+    let updated = 0;
+    for (let run = 0; run < 10; run++) {
+      const before = subrequests();
+      const result = await backfillQueueTokens(kv, { ...makeOpts({ fetchToken }), cursor });
+      // One invocation may make at most 1,000 subrequests.
+      expect(subrequests() - before).toBeLessThan(1000);
+      updated += result.updated;
+      if (result.complete) {
+        expect(result.nextCursor).toBeUndefined();
+        break;
+      }
+      expect(result.nextCursor).toEqual(expect.any(String));
+      cursor = result.nextCursor;
+    }
+    expect(updated).toBe(600);
+    for (const raw of kv.store.values()) {
+      expect(JSON.parse(raw).proxyToken).toEqual(expect.stringMatching(/^baked-token-for-/));
+    }
   });
 });

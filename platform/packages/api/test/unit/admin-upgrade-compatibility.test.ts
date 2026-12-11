@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { expect, it } from 'vite-plus/test';
+import { createTestPostgres } from '../../../../../test/postgres.ts';
 
 it('upgrades the OAuth schema without elevating existing grants or changing production projects', async () => {
   const root = resolve(import.meta.dirname, '../../drizzle');
@@ -26,7 +26,7 @@ it('upgrades the OAuth schema without elevating existing grants or changing prod
   for (const platformVersion of ['0.28.0', '1.0.0', '1.1.0']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
   }
-  const db = new PGlite();
+  const db = await createTestPostgres();
   try {
     for (const entry of previous) {
       await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));
@@ -85,7 +85,7 @@ it('normalizes worker project modes without changing deployment pointers and ret
       })),
     ),
   });
-  const db = new PGlite();
+  const db = await createTestPostgres();
   try {
     for (const entry of previous) {
       await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
@@ -329,7 +329,7 @@ it('upgrades the 1.1.11 through 1.2.1 schema to outbound-only email routes', asy
   for (const platformVersion of ['1.1.11', '1.1.12', '1.2.0', '1.2.1']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
   }
-  const db = new PGlite();
+  const db = await createTestPostgres();
   const route = (id: string, domain: string, addressing: string, project: string | null) =>
     `INSERT INTO email_domain_routes (id, domain, connection_id, project_id, addressing, managed_by) VALUES ('${id}', '${domain}', 'connection', ${project ? `'${project}'` : 'NULL'}, '${addressing}', 'admin');`;
   try {
@@ -369,7 +369,7 @@ it('upgrades the 1.1.11 through 1.2.1 schema to project email aliases', async ()
   };
   const released = journal.entries.filter((entry) => entry.idx < 61);
   expect(journal.entries.find((entry) => entry.idx === 62)?.tag).toBe('0062_project_email_alias');
-  const db = new PGlite();
+  const db = await createTestPostgres();
   const project = (id: string, slug: string) =>
     `INSERT INTO projects (id, user_id, slug) VALUES ('${id}', 'migration-user', '${slug}');`;
   try {
@@ -431,7 +431,7 @@ it('upgrades the 1.3.0 through 1.5.0 schema to OAuth refresh tokens', async () =
   for (const platformVersion of ['1.3.0', '1.4.0', '1.5.0']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
   }
-  const db = new PGlite();
+  const db = await createTestPostgres();
   const grant = (id: string, user: string, expires: string) =>
     `INSERT INTO oauth_grants (id, client_id, user_id, session, token_hash, expires_at) VALUES ('${id}', 'client', '${user}', '{}', '${id}-hash', ${expires});`;
   const refreshToken = (id: string, grantId: string) =>
@@ -513,7 +513,7 @@ it('upgrades the 1.6.x and 1.8.0 through 1.11.0 schemas to security audits', asy
       schemaDigest: digest64,
     });
   }
-  const db = new PGlite();
+  const db = await createTestPostgres();
   const seedSecurity = (p: string, u: string) =>
     `INSERT INTO project_security_settings (project_id) VALUES ('${p}');` +
     `INSERT INTO security_scans (id, project_id, deployment_id, status, trigger) VALUES ('scan-${p}', '${p}', 'dep-${p}', 'succeeded', 'deploy');` +
@@ -589,7 +589,7 @@ it('upgrades the 1.13.x schema to project analytics settings', async () => {
   for (const platformVersion of ['1.13.0', '1.13.1']) {
     expect(compatibility.rollbackSafeFrom).toContainEqual({ platformVersion, schemaDigest });
   }
-  const db = new PGlite();
+  const db = await createTestPostgres();
   try {
     for (const entry of previous) {
       await db.exec(readFileSync(resolve(root, entry.tag + '.sql'), 'utf8'));

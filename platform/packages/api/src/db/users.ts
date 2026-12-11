@@ -138,8 +138,9 @@ export async function getUserByEmail(db: Db, email: string): Promise<User | null
   return row ?? null;
 }
 
-export async function getUser(db: Db, id: string): Promise<User | null> {
-  const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+export async function getUser(db: Db, id: string, lock?: 'share' | 'update'): Promise<User | null> {
+  const query = db.select().from(users).where(eq(users.id, id)).limit(1);
+  const [row] = await (lock ? query.for(lock) : query);
   return row ?? null;
 }
 

@@ -17,6 +17,7 @@ import { dryRun, OperatorError, pagination, readBody, stringField } from './comm
 import { normalizeOperatorProject } from './project-normalization.ts';
 import {
   changeOperatorUserPlan,
+  changeOperatorUserRole,
   deleteOperatorProject,
   deleteOperatorUser,
   getOperatorProject,
@@ -56,6 +57,12 @@ tenantRoutes.get('/users', async (context) =>
 tenantRoutes.get('/users/:id', async (context) =>
   context.json(await getOperatorUser(context, context.req.param('id'))),
 );
+tenantRoutes.post('/users/:id/role', async (context) => {
+  const body = await readBody(context);
+  return context.json(
+    await changeOperatorUserRole(context, context.req.param('id'), body.role, dryRun(body)),
+  );
+});
 tenantRoutes.post('/users/:id/plan', async (context) => {
   const body = await readBody(context);
   return context.json(

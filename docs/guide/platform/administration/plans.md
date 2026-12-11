@@ -75,7 +75,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `subRequestsPerInvocation`       | Subrequests per invocation                                                                  |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
-| `retainedDeployments`            | Retained Worker deployments                                                                 |
+| `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
 | `sandboxRuntimeSecondsPerMonth`  | Sandbox runtime seconds per account billing month                                           |
 | `sandboxMaxConcurrentInstances`  | Simultaneous Sandbox instances                                                              |
 | `workflowsPerProject`            | Provisioned Workflow definitions per project                                                |
@@ -99,7 +99,7 @@ Say a project on the Free plan schedules five posts for tomorrow. If all five Wo
 
 The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
 
-To replace a definition when a project is at its limit, raise the limit or deploy the removal first. Void can reuse the slot once active and retained deployments no longer reference the old Workflow and its Cloudflare instances and results have expired.
+To replace a Workflow at the definition limit, remove it and deploy. On the default Free plan, deploy once more without it so the last version that used it leaves rollback retention. Plans that keep more versions may need more deploys. Once no retained version uses the old Workflow and its Cloudflare instances and results have expired, deploy the replacement. If your plan retains every deployment, you can raise the definition limit instead.
 
 ### Build and runtime limits
 

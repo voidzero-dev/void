@@ -3051,6 +3051,95 @@ describe('Cloudflare version activation', () => {
     expect(cleared).toEqual(['nightly']);
   });
 
+  describe('a deployment status that lags behind the activation', () => {
+    const stagedStatus = {
+      id: 'staging-deployment',
+      versions: [
+        { version_id: CURRENT, percentage: 100 },
+        { version_id: NEXT, percentage: 0 },
+      ],
+    };
+    const activatedStatus = {
+      id: 'activation-deployment',
+      versions: [{ version_id: NEXT, percentage: 100 }],
+    };
+    const stabilize = (
+      statuses: Array<Record<string, unknown>>,
+      extra: Partial<Parameters<typeof stabilizeCloudflareVersionTriggers>[0]> = {},
+    ) => {
+      let reads = 0;
+      const triggerPublications: Array<string> = [];
+      const sleep = vi.fn(async () => {});
+      const result = stabilizeCloudflareVersionTriggers({
+        workerName: 'app',
+        targetVersionId: NEXT,
+        targetTriggerConfig: triggersWith(),
+        knownTriggerConfigs: { [NEXT]: triggersWith(), [CURRENT]: triggersWith() },
+        staleDeploymentIds: ['staging-deployment'],
+        statusRetryDelaysMs: [1, 1, 1],
+        sleep,
+        runWrangler: async (operation) => {
+          if (operation.type === 'deployments.status') {
+            const status = statuses[Math.min(reads++, statuses.length - 1)];
+            return { ...ok(), data: status };
+          }
+          if (operation.type === 'triggers.deploy') {
+            triggerPublications.push('triggers');
+          }
+          return ok();
+        },
+        ...extra,
+      });
+      return { result, sleep, triggerPublications };
+    };
+
+    it('waits for the status to show the activation before publishing triggers', async () => {
+      const { result, sleep, triggerPublications } = stabilize([
+        stagedStatus,
+        stagedStatus,
+        activatedStatus,
+      ]);
+      expect(await result).toEqual({ ok: true, activeVersionId: NEXT, targetOwnsTraffic: true });
+      expect(sleep).toHaveBeenCalledTimes(2);
+      expect(triggerPublications).toHaveLength(1);
+    });
+
+    it('waits when the read after the trigger publication still shows the old deployment', async () => {
+      const { result, sleep } = stabilize([activatedStatus, stagedStatus, activatedStatus]);
+      expect(await result).toEqual({ ok: true, activeVersionId: NEXT, targetOwnsTraffic: true });
+      expect(sleep).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { phase: 'before', statuses: [stagedStatus], publications: 0 },
+      { phase: 'after', statuses: [activatedStatus, stagedStatus], publications: 1 },
+    ])(
+      'fails closed when status stays stale $phase trigger publication',
+      async ({ statuses, publications }) => {
+        const { result, sleep, triggerPublications } = stabilize(statuses);
+        expect(await result).toMatchObject({
+          ok: false,
+          reason: 'status-failed',
+          diagnostic: expect.stringContaining(stagedStatus.id),
+        });
+        expect(sleep).toHaveBeenCalledTimes(3);
+        expect(triggerPublications).toHaveLength(publications);
+      },
+    );
+
+    it('does not wait out a deployment that another writer made', async () => {
+      const rollback = { ...stagedStatus, id: 'someone-elses-rollback' };
+      const { result, sleep } = stabilize([rollback, rollback, rollback], { attempts: 1 });
+      // The previous version owns traffic under an unrelated deployment: no wait.
+      expect(await result).toEqual({
+        ok: true,
+        activeVersionId: CURRENT,
+        targetOwnsTraffic: false,
+      });
+      expect(sleep).not.toHaveBeenCalled();
+    });
+  });
+
   it('publishes an explicit empty set when removing the final custom domain', async () => {
     const publishEmptyCustomDomains = vi.fn(async () => ok());
     const result = await deployCloudflareVersionTriggers({
@@ -4256,6 +4345,11 @@ describe('Cloudflare version activation', () => {
     const previous = status('before-staging', { version_id: CURRENT, percentage: 100 });
     const concurrent = status('concurrent', { version_id: CONCURRENT, percentage: 100 });
     const staging = [`${CURRENT}@100`, `${NEXT}@0`];
+    const staged = status(
+      'deployment-1',
+      { version_id: CURRENT, percentage: 100 },
+      { version_id: NEXT, percentage: 0 },
+    );
 
     function stagedActivation(...statusReads: Array<CloudflareCommandResult>) {
       const base = runner({ upload: ok(`Worker Version ID: ${NEXT}`) });
@@ -4292,6 +4386,39 @@ describe('Cloudflare version activation', () => {
         },
       };
     }
+
+    it.each([false, true])(
+      'waits out known older deployments after activation (preserveTriggers: %s)',
+      async (preserveTriggers) => {
+        const { options, runWrangler, sleep } = stagedActivation(staged, previous, staged);
+        const result = await activateCloudflareVersion({ ...options, preserveTriggers });
+
+        expect(result).toMatchObject({ ok: true, versionId: NEXT });
+        expect(sleep.mock.calls).toEqual([[17], [29]]);
+        expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'triggers')).toHaveLength(
+          preserveTriggers ? 0 : 1,
+        );
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+      },
+    );
+
+    it.each([false, true])(
+      'leaves ownership unconfirmed on stale status timeout (preserveTriggers: %s)',
+      async (preserveTriggers) => {
+        const { options, runWrangler, sleep } = stagedActivation(staged, staged, staged, staged);
+        const result = await activateCloudflareVersion({ ...options, preserveTriggers });
+
+        expect(result).toMatchObject({
+          ok: false,
+          versionId: NEXT,
+          activeVersionId: null,
+          diagnostic: expect.stringContaining('deployment-1'),
+        });
+        expect(runWrangler.mock.calls.filter(([args]) => args[0] === 'triggers')).toHaveLength(0);
+        expect(deployRequests(runWrangler)).toEqual([staging, [`${NEXT}@100`]]);
+        expect(sleep.mock.calls).toEqual([[17], [29]]);
+      },
+    );
 
     it('skips staging cleanup when failed status reads are followed by a different deployment ID', async () => {
       const { options, runWrangler } = stagedActivation(

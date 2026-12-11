@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "admin_session_generation" text;

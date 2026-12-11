@@ -11,9 +11,13 @@ as `/docs/*` can then cache a more-specific page that never opted into ISR.
 The cache must resolve the same winning route as the application before
 choosing its policy.
 
-This refines the original [ISR](./0008-isr.md) and
-[prerendering](./0020-prerender.md) designs. Current behavior is described in
-the [revalidation guide](../../../docs/guide/edge/revalidation.md).
+Managed deployments store renders in R2. After a purge, falling back to an older
+KV entry could bring deleted HTML back for its original TTL. Legacy KV entries
+therefore participate only in cleanup. Native Cloudflare deployments use their
+own ISR KV namespace. Both scope renders to the deployment and routing variant.
+
+See the [revalidation guide](../../../docs/guide/edge/revalidation.md) for cache
+configuration and the [platform store](../../packages/api/src/isr-store.ts) for purge handling.
 
 ## Ordered page table
 

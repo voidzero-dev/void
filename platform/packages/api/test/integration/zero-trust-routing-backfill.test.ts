@@ -357,9 +357,9 @@ describe('legacy routing owner backfill', () => {
       const newOwner = await createTestUser(env.db, 'backfill-new-owner');
       const project = await createTestProject(env.db, owner.id, 'backfill-stale-project');
       const { domainKey, route } = await seedRoutes(project);
-      const getBatch = database.getUsersWithProjectsBatch;
+      const getBatch = database.getUsageRolloverBatch;
       let changed = false;
-      vi.spyOn(database, 'getUsersWithProjectsBatch').mockImplementation(async (...args) => {
+      vi.spyOn(database, 'getUsageRolloverBatch').mockImplementation(async (...args) => {
         const batch = await getBatch(...args);
         if (!changed && batch.some((item) => item.projects.some((p) => p.id === project.id))) {
           changed = true;
@@ -369,7 +369,9 @@ describe('legacy routing owner backfill', () => {
             .set(change === 'transfer' ? { user_id: newOwner.id } : { status: 'deleting' })
             .where(eq(projects.id, project.id));
         }
-        return batch;
+        // Only the stale snapshot may reach the project: the new owner's own
+        // visit would legitimately backfill the route.
+        return batch.filter((item) => item.user.id !== newOwner.id);
       });
       await runHourly();
       expect(changed).toBe(true);

@@ -1,4 +1,4 @@
-import { PGlite } from '@electric-sql/pglite';
+import type { PGlite } from '@electric-sql/pglite';
 import {
   getPlatformRuntimeDirectory,
   platformDatabaseSchemaDigest,
@@ -6,6 +6,7 @@ import {
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { createTestPostgres } from '../../../../test/postgres.ts';
 import {
   inspectPlatformDatabaseStateConnection,
   preparePlatformDatabaseConnection,
@@ -21,11 +22,61 @@ afterEach(async () => {
 // Each case applies the whole packaged schema in PGlite (under a second alone). Under a
 // full `vp run test`, with every PGlite worker busy, the first case passed 5 seconds.
 describe('platform database migrations', { timeout: 20_000 }, () => {
+  it.each([
+    { lastMigration: 69, policyMode: 'public' },
+    { lastMigration: 70, policyMode: 'selected' },
+  ])(
+    'upgrades a 1.14.0 source build at migration $lastMigration',
+    async ({ lastMigration, policyMode }) => {
+      database = await createTestPostgres();
+      const { database: target } = readPlatformRuntimeManifest();
+      const directory = getPlatformRuntimeDirectory();
+      const connection = database as unknown as Parameters<
+        typeof preparePlatformDatabaseConnection
+      >[0];
+      const migrations = target.migrations.filter(({ index }) => index <= lastMigration);
+      const previous = {
+        ...target,
+        migrations,
+        schemaDigest: platformDatabaseSchemaDigest(target.lineage, migrations),
+      };
+      await preparePlatformDatabaseConnection(connection, directory, previous, null, false);
+      await database.exec(`
+        INSERT INTO users (id, login) VALUES ('owner', 'owner');
+        INSERT INTO projects (id, user_id, slug) VALUES ('project', 'owner', 'project');
+        INSERT INTO deployment_operations
+          (id, project_id, actor_id, idempotency_key, input_digest, input_prefix, payload)
+          VALUES ('op', 'project', 'owner', 'key', 'digest', 'prefix', '{}');
+      `);
+      await database.query(
+        `INSERT INTO security_scans (id, project_id, deployment_id, status, trigger, policy_mode_at_enqueue)
+         VALUES ('scan', 'project', 'deployment', 'queued', 'deploy', $1)`,
+        [policyMode],
+      );
+
+      const upgrade = await preparePlatformDatabaseConnection(
+        connection,
+        directory,
+        target,
+        '1.14.0',
+        true,
+      );
+      expect(upgrade.appliedMigrations).toBe(target.migrations.length - migrations.length);
+      const scans = await database.query('SELECT policy_mode_at_enqueue FROM security_scans');
+      expect(scans.rows).toEqual([{ policy_mode_at_enqueue: policyMode }]);
+      const operations = await database.query(
+        'SELECT status, progress_step, progress_at FROM deployment_operations',
+      );
+      expect(operations.rows).toEqual([
+        { status: 'queued', progress_step: null, progress_at: null },
+      ]);
+    },
+  );
+
   it.each(['1.6.0', '1.7.0'])(
     'upgrades a released %s database before applying project AI logging policies',
     async (version) => {
-      database = new PGlite();
-      await database.waitReady;
+      database = await createTestPostgres();
       const runtime = readPlatformRuntimeManifest();
       const connection = database as unknown as Parameters<
         typeof preparePlatformDatabaseConnection
@@ -72,8 +123,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   );
 
   it('applies and recognizes the complete packaged PostgreSQL schema', async () => {
-    database = new PGlite();
-    await database.waitReady;
+    database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
     const connection = database as unknown as Parameters<
       typeof preparePlatformDatabaseConnection
@@ -110,8 +160,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
   }, 30_000);
 
   it('applies an attested forward upgrade from an exact schema prefix', async () => {
-    database = new PGlite();
-    await database.waitReady;
+    database = await createTestPostgres();
     const runtime = readPlatformRuntimeManifest();
     const connection = database as unknown as Parameters<
       typeof preparePlatformDatabaseConnection

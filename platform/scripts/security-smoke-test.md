@@ -40,16 +40,18 @@ script stops after reading the operator session and changes nothing.
 
 ## Changes and cleanup
 
-| Step                                              | Undo (always runs, each step on its own)               |
-| ------------------------------------------------- | ------------------------------------------------------ |
-| Mints an operator session                         | Logs it out                                            |
-| Creates the scratch project                       | Deletes it                                             |
-| Sets the project rule to `always`, ceiling `$5`   | Gone with the project                                  |
-| Sets the policy mode Off to `public`, only if Off | Sets it back to Off, only if nobody changed it         |
-| Scans other projects while the mode is `public`   | Cancels them (see below), after turning the policy Off |
-| Deploys the fixture                               | Gone with the project; the local copy is removed       |
+| Step                                                       | Undo (always runs, each step on its own)               |
+| ---------------------------------------------------------- | ------------------------------------------------------ |
+| Mints an operator session                                  | Logs it out                                            |
+| Creates the scratch project                                | Deletes it                                             |
+| Sets the project rule to `always`, ceiling `$5`            | Gone with the project                                  |
+| Sets the policy mode Off to `selected`, only if Off        | Sets it back to Off, only if nobody changed it         |
+| Scans other `always` projects while the mode is `selected` | Cancels them (see below), after turning the policy Off |
+| Deploys the fixture                                        | Gone with the project; the local copy is removed       |
 
-If the mode is already `public` or `all`, the policy is not touched. If someone changed any
+The script turns on `selected` (Selected projects only), not `public`, so only projects with
+the rule `always`, its own included, are scanned at deploy. If the mode is already
+`selected`, `public` or `all`, the policy is not touched. If someone changed any
 policy setting during the run, the script leaves the policy as is and says so. If the call that
 turns scanning on fails, the script cannot tell whether the server applied it, so it leaves the
 policy alone and prints the manual step. If the script loses the response when it creates a project, it looks up the slug during cleanup.
@@ -61,13 +63,14 @@ Known side effects:
 
 - Turning the mode on from Off sets up the installation scanner. Turning it Off again does
   not remove it.
-- While the mode is `public`, other projects on that platform that are not behind Zero Trust
-  are scanned on deploy too. Only one scan runs at a time per `@cf` model, so such a scan can
-  hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep,
-  exposure and recovery scans of other projects that start during its run, while its own scan
-  waits and again after it turns the policy Off. Gate, rescan, local, backfill and fallback scans
-  are left alone, and so is every scan once someone else changes the policy. It also prints any
-  other running scan its scan may wait for.
+- While the mode is `selected`, other projects on that platform with the rule `always` are
+  scanned on deploy too. The run leaves the public gate off: a policy that was Off has the
+  gate off, and the run changes only the mode. Only one scan runs at a time per `@cf` model,
+  so such a scan can hold up the smoke's own scan for as long as it runs. The script cancels the deploy, sweep, exposure and recovery scans of other
+  projects that start during its run, while its own scan waits and again after it turns the
+  policy Off. Gate, rescan, local, backfill and fallback scans are left alone, and so is every
+  scan once someone else changes the policy. It also prints any other running scan its scan may
+  wait for.
 - Turning the mode Off cancels every queued scan on the platform, not only the smoke's.
 - `void connect` saves the platform in your local CLI config.
 
@@ -84,6 +87,38 @@ The scan itself usually takes 8 to 15 minutes. Each `@cf` model call waits for t
 rate guard of 10 calls a minute per model, and a full first scan of the fixture makes about 90
 to 150 calls. In CI the job first waits for any running staging deploy, so the platform is not
 replaced during the scan.
+
+## When it fails
+
+Once the scan exists, any failure prints a `Diagnosis for scan <id>` block before cleanup
+deletes the project (and with it the scan's raw output):
+
+```
+Diagnosis for scan ss_…:
+  status, error class · engine, model, tier · files scanned and input files
+  model calls, tokens, cost · coverage notes
+  sessions: one line per runner session (phase, index, outcome, detail, turns, calls)
+  findings: every open finding, leads too (id, file:line, severity, verdict, state, title)
+  likely cause: plain-language lines from the signals above
+```
+
+The failure line repeats the first likely cause. The data comes from
+`GET /operator/v1/security/scans/:id`, which reads the row and the scan's `status.json` and
+`scope.json` in R2. An API without that route (an older Worker during a rollout), or a failed
+read of it, gives the operator list row only, and the block says the sessions are unknown and
+why. The findings are printed either way.
+
+| Likely cause                    | Signal                                                                                                                       |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| No Worker source maps           | coverage note `no-source-maps` (at least one module without a map), no `routes/api/users/search.ts` in a complete input list |
+| Reported under a bundled name   | a finding in a file like `_worker/assets/search-<hash>.js`                                                                   |
+| A session failed                | session outcome `bad_output`, `stopped`, `refused`, `infrastructure`…                                                        |
+| The hunt marked its run partial | `incomplete:run_incomplete` while every session sent a report                                                                |
+| A limit stopped the scan        | `turn_cap`, `call_cap`, `token_cap`, `spend_cap`, `wall_clock`, …                                                            |
+
+When the running scan's whole input is known and holds no `routes/api/users/search.ts`, the
+script cancels its scan at once and fails with the cause, instead of waiting for a scan that
+cannot report the planted bug.
 
 ## Manual cleanup
 

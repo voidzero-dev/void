@@ -38,6 +38,10 @@ import { openDeployLog } from './log-file.ts';
 import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
+import {
+  findIgnoredManagedCloudflareSettings,
+  formatIgnoredManagedCloudflareWarning,
+} from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
 import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
@@ -45,7 +49,7 @@ import type { FrameworkPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
 import { getRequestedProjectSlug } from './resolve-project.ts';
-import type { DeployTarget } from './types.ts';
+import type { DeployManifest, DeployTarget } from './types.ts';
 import { withRecordedWorkersBuildsEnv } from './workers-builds.ts';
 
 export function resolveDeploymentPlatform(
@@ -182,6 +186,7 @@ async function runManagedDeploy(
   const requestedProjectSlug = getRequestedProjectSlug(options);
   let reauthenticated = false;
   let displayedProject: string | undefined;
+  let warnedIgnoredCloudflare = false;
   while (true) {
     try {
       // Project IDs and implicit slugs belong to the platform that issued them.
@@ -314,6 +319,18 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
+      function warnIgnoredCloudflare(manifest: DeployManifest): void {
+        if (warnedIgnoredCloudflare) {
+          return;
+        }
+        warnedIgnoredCloudflare = true;
+        const ignored = findIgnoredManagedCloudflareSettings(voidConfig, manifest);
+        const warning = formatIgnoredManagedCloudflareWarning(ignored);
+        if (warning) {
+          cliLog.info('managed_cloudflare_settings_ignored', { settings: ignored.join(', ') });
+          log.warn(warning);
+        }
+      }
 
       let preset = resolveStaticDeployPreset(root, voidConfig, options);
       // Check for known framework after static overrides.
@@ -353,6 +370,7 @@ async function runManagedDeploy(
             gitMetadata,
             cliLog,
             options.skipMigrations,
+            warnIgnoredCloudflare,
           );
         } else {
           // Class A: preset is optional (e.g. vinext probes at runtime)
@@ -367,6 +385,7 @@ async function runManagedDeploy(
             detected,
             cliLog,
             options.skipMigrations,
+            warnIgnoredCloudflare,
           );
         }
         return;
@@ -405,6 +424,7 @@ async function runManagedDeploy(
           undefined,
           voidConfig.routing,
           cliLog,
+          warnIgnoredCloudflare,
         );
       } else {
         await runFullDeploy(
@@ -418,6 +438,7 @@ async function runManagedDeploy(
           undefined,
           cliLog,
           options.skipMigrations,
+          warnIgnoredCloudflare,
         );
       }
       return;

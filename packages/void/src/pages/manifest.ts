@@ -1,4 +1,4 @@
-import { routeSegmentKind } from '../router/route-order.ts';
+import { parseRouteSegment } from '../shared/route-segment.ts';
 import { createBoundaryManifest } from './boundary-plans.ts';
 import { resolveLayoutIds, toLayoutId } from './layout-resolution.ts';
 import type { PageScanResult } from './types.ts';
@@ -133,21 +133,32 @@ for (const [pattern, id, load, chain] of __voidDynamicRoutes) {
 
 const REGEX_SYNTAX = '.*+?^${}()|[]\\';
 
-/** The capture group for `*`, `:name{.+}` and `:name`; other segments match as written. */
-function captureGroup(segment: string): string | undefined {
-  switch (routeSegmentKind(segment)) {
+function escapeRegex(text: string): string {
+  let literal = '';
+  for (const char of text) {
+    literal += REGEX_SYNTAX.includes(char) ? '\\' + char : char;
+  }
+  return literal;
+}
+
+/** The RegExp source for one pattern segment; fixed text matches as written. */
+function segmentRegex(segment: string): string {
+  const parsed = parseRouteSegment(segment);
+  switch (parsed.kind) {
     case 'rest':
-      return segment === '*' ? '(.*)' : '(.+)';
+      return parsed.name === undefined ? '(.*)' : '(.+)';
     case 'param':
       return String.raw`([^\/]+)`;
+    case 'mixed':
+      return escapeRegex(parsed.prefix) + String.raw`([^\/]+)` + escapeRegex(parsed.suffix);
     case 'static':
-      return undefined;
+      return escapeRegex(segment);
   }
 }
 
 /** Whether `patternToRegex` matches only the pattern's own text. */
 function isStaticPattern(pattern: string): boolean {
-  return pattern.split('/').every((segment) => routeSegmentKind(segment) === 'static');
+  return pattern.split('/').every((segment) => parseRouteSegment(segment).kind === 'static');
 }
 
 /** The RegExp literal a page pattern matches with, the same on the client and the server. */
@@ -156,17 +167,7 @@ export function patternToRegex(pattern: string): string {
   const trailingWildcard = pattern.endsWith('/*/');
   const regexSource = (trailingWildcard ? pattern.slice(0, -2) : pattern)
     .split('/')
-    .map((segment) => {
-      const group = captureGroup(segment);
-      if (group) {
-        return group;
-      }
-      let literal = '';
-      for (const char of segment) {
-        literal += REGEX_SYNTAX.includes(char) ? '\\' + char : char;
-      }
-      return literal;
-    })
+    .map(segmentRegex)
     .join(String.raw`\/`);
   return `/^${regexSource}${trailingWildcard ? String.raw`(?:(.*)\/)?` : ''}$/`;
 }

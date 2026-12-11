@@ -33,8 +33,10 @@ controller ──stdin tar──► node runner.mjs --stdin-tar [--root /scan]
   `src/runner/report.ts`, checked by `validate-findings.ts` (≤ 5 MiB, ≤ 1,000 records,
   no unknown fields). The API repeats the check before ingest.
 - `status.json`: `status` (`succeeded` | `incomplete` | `failed` | `refused` |
-  `timed_out`), `reason`, `error_class`, `refusal_category`, per-session counts,
-  model calls and tokens (a cross-check; the proxy meters spend).
+  `timed_out`), `reason`, `error_class`, `refusal_category`, model calls and tokens
+  (a cross-check; the proxy meters spend), and `sessions`: one entry per session with
+  `phase`, `index`, `outcome`, `detail` (the bad-output kind, stop reason, error class or
+  refusal category, else `null`), `turns` and `model_calls`.
 
 ## Model proxy stops
 

@@ -1,0 +1,151 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
+import { runDeploy } from '../../src/cli/deploy.ts';
+import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { captureOutput } from '../helpers/cli-command.ts';
+import {
+  conflictScenario,
+  slowStepScenario,
+  durableSnapshotScenario,
+  stallScenario,
+  startFakePlatform,
+  successScenario,
+} from '../helpers/fake-platform.ts';
+import type { FakePlatform, FakePlatformScenario } from '../helpers/fake-platform.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
+
+let root: string;
+let platform: FakePlatform | undefined;
+let output: ReturnType<typeof captureOutput>;
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'void-fake-platform-app-'));
+  vi.stubEnv('VOID_TOKEN', 'fake-token');
+  output = captureOutput();
+});
+
+afterEach(async () => {
+  output.restore();
+  await platform?.close();
+  platform = undefined;
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+/** Start the fake platform, link the app to it and return it with the site folder to deploy. */
+async function linkFakePlatform(
+  scenario: FakePlatformScenario,
+): Promise<{ fake: FakePlatform; site: string }> {
+  // A hundredth of the scenario's real-time pacing.
+  const fake = await startFakePlatform({ scenario, timeScale: 0.01 });
+  platform = fake;
+  vi.stubEnv('VOID_API_URL', fake.url);
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: fake.url,
+    applicationDomain: 'void.test',
+    displayName: 'Fake platform',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: fake.url,
+  });
+  mkdirSync(join(root, '.void'));
+  writeFileSync(
+    join(root, '.void', 'project.json'),
+    JSON.stringify({
+      projectId: fake.projectId,
+      slug: fake.projectSlug,
+      platformUrl: fake.url,
+    }),
+  );
+  const site = join(root, 'site');
+  mkdirSync(site);
+  for (let index = 0; index < 6; index++) {
+    writeFileSync(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
+  }
+  return { fake, site };
+}
+
+it('deploys a static site to the fake platform', async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const shown = stripVTControlCharacters(output.output());
+  expect(shown).toContain('Successfully deployed');
+  expect(shown).toContain('https://react-pages.void.test');
+  const paths = new Set(fake.requests);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/preflight`);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+  expect(paths).toContain(`POST /projects/${fake.projectId}/deploy`);
+  expect([...paths].some((request) => request.startsWith('PUT /__r2/assets/'))).toBe(true);
+});
+
+it("keeps each successful deploy's phase times for the next estimate", async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const runs = readDeployHistory(`${fake.url}#${fake.projectId}`);
+  expect(runs).toHaveLength(2);
+  // --skip-build leaves the build out, so it does not count as a 0s build.
+  expect(Object.keys(runs[0].phases)).toEqual(['check', 'package', 'upload', 'platform']);
+});
+
+it('explains which deployment is in the way when it cannot ask', async () => {
+  // Tests run without a terminal on stdin, as CI does.
+  const { site } = await linkFakePlatform(conflictScenario(undefined));
+
+  const failure = runDeploy(root, { dir: site, skipBuild: true });
+
+  await expect(failure).rejects.toThrow(
+    /Another deployment of this project is running: dpl_fakerunning1 \(4f9c2e1\), uploading, started 3 min ago\./,
+  );
+  await expect(failure).rejects.toThrow('`void project cancel dpl_fakerunning1`');
+});
+
+it('warns when the executor goes quiet and names the step that failed', async () => {
+  const { site } = await linkFakePlatform(stallScenario());
+
+  await expect(runDeploy(root, { dir: site, skipBuild: true })).rejects.toThrow(
+    /The database connection closed during a transaction, so it was rolled back\nCaused by: Connection terminated unexpectedly/,
+  );
+
+  // Without a terminal, long lines wrap at 80 columns.
+  const shown = stripVTControlCharacters(output.output()).replaceAll(/\s+/g, ' ');
+  expect(shown).toMatch(
+    /has not heard from the platform's executor for \d+s \(last step: uploading the Worker\)/,
+  );
+  expect(shown).toContain('Deploy failed while running migrations');
+  // A failed deploy says nothing about how long the next one takes.
+  expect(existsSync(deployTimingsPath())).toBe(false);
+});
+
+it('says when the platform saves a release snapshot before the Worker upload', async () => {
+  const { site } = await linkFakePlatform(durableSnapshotScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const shown = stripVTControlCharacters(output.output());
+  expect(shown).toContain('Saving release snapshot (120 modules)...');
+  expect(shown).toContain('Successfully deployed');
+});
+
+it('does not warn about a long step while the executor reports', async () => {
+  const { site } = await linkFakePlatform(slowStepScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const shown = stripVTControlCharacters(output.output());
+  expect(shown).toContain('Successfully deployed');
+  expect(shown).not.toContain('has not heard');
+  expect(shown).not.toContain('has not reported');
+});

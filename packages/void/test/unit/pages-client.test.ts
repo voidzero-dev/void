@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { mergeRoutingRules } from '../../src/cli/headers.ts';
 import { pageActionTargetId } from '../../src/pages/action-key.ts';
 import {
   createActionClient,
@@ -22,8 +23,10 @@ import {
 import type { VoidRouterConfig } from '../../src/pages/client.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
+import { clientRoutingRules } from '../../src/pages/plugin.ts';
 import { parseCacheFor } from '../../src/pages/prefetch.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
+import { resolveRoutingRules } from '../../src/pages/routing-rules.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
@@ -1544,46 +1547,54 @@ describe('createVoidRouter', () => {
     },
   );
 
-  it('rejects a failed deferred group from a prefetched payload', async () => {
-    stubClientGlobals();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        pageJson({
-          component: 'users',
-          props: { stats: { count: 1 } },
-          deferredKeys: { stats: 'stats', usage: 'usage' },
-          deferredErrors: { usage: 'Internal Server Error' },
-        }),
-      ),
-    );
-    const applyUpdate = vi.fn();
-    const { router } = await createTestRouter({
-      adapter: {
-        applyUpdate,
-        createDeferred: () => ({ loading: true, value: null, error: null }),
-        isLoading: (ref) => (ref as { loading: boolean }).loading,
-        resolveDeferred: (_ref, value) => ({ loading: false, value, error: null }),
-        rejectDeferred: (_ref, error) => ({ loading: false, value: null, error }),
-      },
-      components: { home: loadComponent, users: loadComponent },
-      matchRoute: () => 'users',
-    });
-    try {
-      await router.prefetch('/users');
-      await router.visit('/users');
-
-      const rendered = applyUpdate.mock.calls.at(-1)![0];
-      expect(rendered.props.stats).toEqual({ loading: false, value: { count: 1 }, error: null });
-      expect(rendered.props.usage).toEqual({
-        loading: false,
-        value: null,
-        error: 'Internal Server Error',
+  it.each(['prefetch', 'background refresh'])(
+    'does not reuse deferred failures from a %s',
+    async (mode) => {
+      stubClientGlobals();
+      const failed = pageJson({
+        component: 'users',
+        props: {},
+        deferredKeys: { usage: 'usage' },
+        deferredErrors: { usage: 'Temporarily unavailable' },
       });
-    } finally {
-      router.flushAll();
-    }
-  });
+      const fetchMock = vi.fn();
+      if (mode === 'background refresh') {
+        fetchMock.mockResolvedValueOnce(
+          pageJson({ component: 'users', props: { version: 'cached' } }),
+        );
+      }
+      fetchMock
+        .mockResolvedValueOnce(failed)
+        .mockImplementation(async () =>
+          pageJson({ component: 'users', props: { version: 'recovered' } }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        prefetchDefaultCacheFor: { stale: 0, expires: 60_000 },
+      });
+      try {
+        await router.prefetch('/users');
+        if (mode === 'background refresh') {
+          await router.visit('/users');
+          await vi.waitFor(() => expect(failed.bodyUsed).toBe(true));
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
+          await expect(router.prefetch('/users')).resolves.toMatchObject({
+            props: { version: 'cached' },
+          });
+        } else {
+          await expect(router.visit('/users')).resolves.toMatchObject({
+            props: { version: 'recovered' },
+          });
+        }
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
 
   it('serves revalidated data after a stale-while-revalidate refresh', async () => {
     stubClientGlobals();
@@ -1614,6 +1625,167 @@ describe('createVoidRouter', () => {
     });
     // The next read must return the revalidated v:2, not the discarded-refresh stale v:1.
     await expect(router.prefetch('/users')).resolves.toMatchObject({ props: { v: 2 } });
+  });
+
+  describe('signed-in responses with Cache-Control: no-store', () => {
+    function noStorePageJson(body: unknown, init?: ResponseInit): Response {
+      return Response.json(body, {
+        ...init,
+        headers: { 'X-VoidPages': 'true', 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+      });
+    }
+
+    describe('when the Void auth client changes the session', () => {
+      async function setup() {
+        stubClientGlobals();
+        const events = new EventTarget();
+        Object.assign(window, {
+          addEventListener: events.addEventListener.bind(events),
+          removeEventListener: events.removeEventListener.bind(events),
+          dispatchEvent: events.dispatchEvent.bind(events),
+        });
+        const pageRequests: Array<string> = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: RequestInfo | URL) => {
+            const url = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+            if (url.pathname.startsWith('/api/auth/')) {
+              return Response.json(url.pathname === '/api/auth/get-session' ? null : {});
+            }
+            pageRequests.push(url.pathname);
+            return noStorePageJson({ component: 'account', props: {} });
+          }),
+        );
+        const { createAuthClient } = await import('../../src/runtime/auth/client.ts');
+        const auth = createAuthClient({ baseURL: 'http://localhost/api/auth' });
+        const { router } = await createTestRouter({
+          components: { home: loadComponent, account: loadComponent },
+          matchRoute: () => 'account',
+          cacheVisitedPageData: true,
+        });
+        return { auth, router, pageRequests };
+      }
+
+      it('refetches a prefetched page after sign-out', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.prefetch('/account');
+          await auth.signOut();
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account', '/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+
+      it('refetches a visited page after sign-in', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.visit('/account');
+          await auth.signIn.email({ email: 'b@example.com', password: 'password' });
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account', '/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+
+      it('keeps the cache when only reading the session', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.prefetch('/account');
+          await auth.getSession();
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+    });
+
+    it('reuses a prefetched page on the next visit', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () => noStorePageJson({ component: 'users', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+      });
+      try {
+        await router.prefetch('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('reuses visited page data when cacheVisitedPageData is on', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () => noStorePageJson({ component: 'users', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        cacheVisitedPageData: true,
+      });
+      try {
+        await router.visit('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('stores the stale-while-revalidate refresh', async () => {
+      stubClientGlobals();
+      let n = 0;
+      const fetchMock = vi.fn(async () => {
+        n += 1;
+        return noStorePageJson({ component: 'users', props: { v: n } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        prefetchDefaultCacheFor: parseCacheFor(['5ms', '10s']),
+      });
+      try {
+        await router.prefetch('/users');
+        await new Promise((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        await router.visit('/users');
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        await expect(router.prefetch('/users')).resolves.toMatchObject({ props: { v: 2 } });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('still refetches a prefetch that failed', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () =>
+        noStorePageJson({ component: 'users', props: { error: { status: 500 } } }, { status: 500 }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+      });
+      try {
+        await router.prefetch('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        router.flushAll();
+      }
+    });
   });
 
   it('reloads the destination when another deployment returns an unknown boundary plan', async () => {
@@ -2696,6 +2868,142 @@ describe('createVoidRouter', () => {
     await slowVisit;
 
     expect(resolveDeferred).not.toHaveBeenCalled();
+  });
+});
+
+describe('static routing rules in the client router', () => {
+  const page = (componentId: string, pattern: string): PageDefinition => ({
+    componentId,
+    componentPath: `${componentId}.tsx`,
+    pattern,
+    params: [],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+  });
+  const source = generateComponentManifest(
+    { pages: [page('people/[username]', '/people/:username')], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const matchRoute = new Function(`${source}\nreturn matchRoute;`)() as (
+    path: string,
+  ) => string | null;
+  const profiles = { rewrites: { '/~:username': '/people/:username' } };
+
+  async function createRouter(routing: Parameters<typeof clientRoutingRules>[0], origin?: string) {
+    stubClientGlobals(origin);
+    const fetch = vi.fn(async (url: string) =>
+      pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const loadPerson = vi.fn(loadComponent);
+    const { router } = await createTestRouter({
+      components: { home: loadComponent, 'people/[username]': loadPerson },
+      matchRoute,
+      routingRules: clientRoutingRules(routing),
+    });
+    return { router, fetch, loadPerson };
+  }
+
+  it('prefetches the destination page and reuses it on the visit', async () => {
+    const { router, fetch, loadPerson } = await createRouter(profiles);
+
+    await router.prefetch('/~ada');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe('/~ada');
+    expect(loadPerson).toHaveBeenCalled();
+    await router.visit('/~ada');
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/~ada');
+  });
+
+  it('starts loading the destination page alongside the data on a visit', async () => {
+    const { router, fetch, loadPerson } = await createRouter(profiles);
+    let loadedBeforeData = false;
+    fetch.mockImplementationOnce(async (url: string) => {
+      loadedBeforeData = loadPerson.mock.calls.length > 0;
+      return pageJson({ component: 'people/[username]', props: {}, url, query: {} });
+    });
+
+    await router.visit('/~ada');
+
+    expect(loadedBeforeData).toBe(true);
+  });
+
+  it.each([
+    ['a rewrite to an asset', { rewrites: { '/logo': '/logo.svg' } }, '/logo'],
+    ['a rewrite to an API route', { rewrites: { '/~:id': '/api/users/:id' } }, '/~ada'],
+    ['a redirect ahead of a rewrite', { ...profiles, redirects: { '/~admin': '/' } }, '/~admin'],
+  ])('does not prefetch %s', async (_case, routing, url) => {
+    const { router, fetch } = await createRouter(routing);
+
+    await router.prefetch(url);
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['http://localhost', 0],
+    ['https://people.example.com', 1],
+  ])('matches a host-specific rewrite against the page origin (%s)', async (origin, requests) => {
+    const { router, fetch } = await createRouter(
+      { rewrites: { 'https://people.example.com/~:username': '/people/:username' } },
+      origin,
+    );
+
+    await router.prefetch('/~ada');
+
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  });
+
+  const routing = {
+    redirects: { '/~admin': '/about', 'https://other.test/*': '/' },
+    rewrites: {
+      '/~:username': '/people/:username',
+      '/+:team': '/teams/:team',
+      '/docs/*': '/guide/:splat',
+      '/chain': '/~ada',
+      '/café': '/people/café',
+      '/about': '/people/about',
+      'https://app.test/host-only': '/people/host',
+    },
+  };
+
+  // [URL, the pathname the server routes it to, or null when it redirects]
+  it.each([
+    ['https://app.test/~ada', '/people/ada'],
+    ['https://app.test/~ada%20lovelace', '/people/ada%20lovelace'],
+    ['https://app.test/%7Eada', '/%7Eada'],
+    ['https://app.test/~a%2Fb', '/people/a%2Fb'],
+    ['https://app.test/~', '/~'],
+    ['https://app.test/+core', '/teams/core'],
+    ['https://app.test/docs/a/b', '/guide/a/b'],
+    ['https://app.test/docs/', '/guide/'],
+    ['https://app.test/chain', '/~ada'],
+    ['https://app.test/café', '/caf%C3%A9'],
+    ['https://app.test/about', '/people/about'],
+    ['https://app.test/~admin', null],
+    ['https://app.test/host-only', '/people/host'],
+    ['https://other.test/host-only', null],
+    ['https://other.test/~ada', null],
+    ['https://app.test/people/ada', '/people/ada'],
+  ])('resolves %s to %s, as the server does', async (url, expected) => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    app.use(runtime.routingMiddleware(mergeRoutingRules({ dir: null, routing }).redirectRules));
+    app.get('*', (c) => c.text(new URL(c.req.url).pathname));
+
+    const response = await app.fetch(new Request(url));
+
+    expect(response.status === 200 ? await response.text() : null).toBe(expected);
+    expect(resolveRoutingRules(new URL(url), clientRoutingRules(routing))).toBe(expected);
   });
 });
 

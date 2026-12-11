@@ -9,6 +9,10 @@ export type BackfillQueueTokensOptions = Readonly<{
   jwtSecret: string;
   /** Validate every candidate without writing to KV. */
   dryRun?: boolean;
+  /** Continue after the keys an earlier run returned `nextCursor` for. */
+  cursor?: string;
+  /** Keys to examine in this run. Defaults to {@link QUEUE_TOKEN_KEYS_PER_RUN}. */
+  maxKeys?: number;
   /**
    * Override for tests. When set, replaces the live CF API call that
    * reads `__VOID_PROXY_TOKEN` from the target worker's bindings.
@@ -36,7 +40,18 @@ export type BackfillQueueTokensResult = Readonly<{
    * cannot masquerade as a successful migration.
    */
   errored: number;
+  /** Whether every `queue:` key has been examined. */
+  complete: boolean;
+  /** Pass as `cursor` to continue when the run is not complete. */
+  nextCursor?: string;
 }>;
+
+/**
+ * Keys one run examines. A key needing repair costs up to four subrequests
+ * (two reads, a binding lookup and a write), so a run stays within the
+ * per-invocation limit of 1,000.
+ */
+export const QUEUE_TOKEN_KEYS_PER_RUN = 200;
 
 type QueueRoutingEntry = Readonly<{
   workerName?: string;
@@ -47,7 +62,7 @@ type QueueRoutingEntry = Readonly<{
 }>;
 
 /**
- * Iterate every `queue:*` KV entry and stamp `proxyToken` on any entry
+ * Iterate `queue:*` KV entries and stamp `proxyToken` on any entry
  * written before the dispatch relay started forwarding
  * `x-void-internal`. The stamped token is read from the target worker's
  * `__VOID_PROXY_TOKEN` binding so it survives `JWT_SECRET` rotation —
@@ -81,9 +96,16 @@ export async function backfillQueueTokens(
   let raced = 0;
   let errored = 0;
 
-  let cursor: string | undefined;
+  // Each run examines a bounded number of keys and stops at a page boundary,
+  // so the KV cursor it returns resumes exactly where it stopped.
+  const maxKeys = opts.maxKeys ?? QUEUE_TOKEN_KEYS_PER_RUN;
+  let cursor = opts.cursor;
   do {
-    const page = await routing.list({ prefix: 'queue:', ...(cursor ? { cursor } : {}) });
+    const page = await routing.list({
+      prefix: 'queue:',
+      limit: Math.min(1000, maxKeys - scanned),
+      ...(cursor ? { cursor } : {}),
+    });
     for (const { name } of page.keys) {
       scanned++;
       const snapshotRaw = await routing.get(name);
@@ -145,7 +167,16 @@ export async function backfillQueueTokens(
       updated++;
     }
     cursor = page.list_complete ? undefined : page.cursor;
-  } while (cursor);
+  } while (cursor && scanned < maxKeys);
 
-  return { scanned, updated, skipped, raced, errored, ...(opts.dryRun ? { wouldUpdate } : {}) };
+  return {
+    scanned,
+    updated,
+    skipped,
+    raced,
+    errored,
+    ...(opts.dryRun ? { wouldUpdate } : {}),
+    complete: cursor === undefined,
+    ...(cursor ? { nextCursor: cursor } : {}),
+  };
 }

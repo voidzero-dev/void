@@ -286,7 +286,7 @@ export async function installPlatform(
   const workerKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
     ? ['api', 'proxy', 'emailGateway', 'tail', 'dispatch']
     : ['api', 'proxy', 'tail', 'dispatch'];
-  if (plan.deployment.authentication.configurable && runtime.authenticationProtocolVersion !== 1) {
+  if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
     );
@@ -350,7 +350,7 @@ export async function installPlatform(
   const authenticationProtocolTransition =
     hadPriorWorkers &&
     existing?.deployment.authentication.configurable !== true &&
-    runtime.authenticationProtocolVersion === 1;
+    runtime.authenticationProtocolVersion !== undefined;
   let restoredPublicEndpoints = previousPublicEndpoints;
   let workerTrafficGuarded = false;
   let manifest: PlatformInstallationManifest;

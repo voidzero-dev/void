@@ -68,6 +68,15 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'user',
+    action: 'role',
+    description: 'Grant or remove platform administrator access',
+    path: '/users/:id/role',
+    positional: ['id', 'role'],
+    usage: ['void platform user role <id> <admin|user> [options]'],
+    method: 'POST',
+  },
+  {
+    group: 'user',
     action: 'plan',
     description: 'Change a user plan',
     path: '/users/:id/plan',
@@ -391,6 +400,15 @@ export const operatorCommands: Array<OperatorCommand> = [
     action: 'backfill-queue-tokens',
     description: 'Repair missing queue authentication tokens',
     path: '/system/backfill-queue-tokens',
+    method: 'POST',
+    values: { cursor: 'Opaque cursor returned by the previous run' },
+  },
+  {
+    group: 'system',
+    action: 'materialize-durable-snapshots',
+    description: 'Copy Durable Object releases back to the layout older platforms read',
+    path: '/system/materialize-durable-snapshots',
+    values: { cursor: 'Opaque cursor returned by the previous run' },
     method: 'POST',
   },
   {

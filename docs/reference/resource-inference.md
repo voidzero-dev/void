@@ -78,12 +78,14 @@ Regardless of mode, these are always checked:
 
 If your project organizes code in non-standard directories, you can override which directories are scanned:
 
-```json
-{
-  "inference": {
-    "scanDirs": ["src", "lib", "workers"]
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  inference: {
+    scanDirs: ['src', 'lib', 'workers'],
+  },
+});
 ```
 
 Paths are relative to the project root. When `inference.scanDirs` is set, it replaces the default directories entirely. The SSR entry and application source scan still apply.

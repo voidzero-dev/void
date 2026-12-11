@@ -9,6 +9,7 @@ import type { PlatformDeploymentManifest } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import {
   ensurePlatformAccessHealthChecks,
+  platformPublicAccessCandidates,
   verifyPlatformAccessHealthChecks,
 } from './platform-access-health.ts';
 import { verifyInstalledPlatformAccessProtection } from './platform-access-preflight.ts';
@@ -66,7 +67,7 @@ function applyInstallationAuthentication(
 ): void {
   if (liveAuthentication) {
     state.authenticationEnforcementActive = liveAuthentication.sessionsRequired;
-    if (liveAuthentication.sessionsRequired && runtime.authenticationProtocolVersion !== 1) {
+    if (liveAuthentication.sessionsRequired && !runtime.authenticationProtocolVersion) {
       throw new Error(
         'platform: This runtime cannot enforce the active authentication configuration. Use an authentication-compatible runtime.',
       );
@@ -174,6 +175,16 @@ export async function preflightInstallationAuthentication(
         plan: preview.state.plan,
         checkpoint: secretCheckpoint(preview.state.secrets, preview.state.workerSecretUpdateIntent),
       });
+    }
+  } else if (!input.dependencies.prepareHealthAccess) {
+    // Stop before changes when this upgrade adds a hostname that Default-Deny would block.
+    const checkpoint = secretCheckpoint(
+      preview.state.secrets,
+      preview.state.workerSecretUpdateIntent,
+    );
+    const target = { manifest: preview.state.manifest, plan: preview.state.plan, checkpoint };
+    if (platformPublicAccessCandidates(target).targets.length) {
+      await verifyPlatformAccessHealthChecks({ ...target, client: preview.dependencies.client });
     }
   }
   return liveAuthentication;
@@ -367,7 +378,12 @@ export async function prepareInstallationAuthentication(
     state.plan.deployment.authentication.accessProtection ||
     (appAccessSetupRequired &&
       state.secrets.appAccessSetupJson &&
-      (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true)
+      (JSON.parse(state.secrets.appAccessSetupJson) as { managed?: unknown }).managed === true) ||
+    platformPublicAccessCandidates({
+      manifest: state.manifest,
+      plan: state.plan,
+      checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
+    }).targets.length
   ) {
     dependencies.onProgress?.('Preparing Access for authenticated platform health checks');
     try {
@@ -376,6 +392,7 @@ export async function prepareInstallationAuthentication(
         manifest: state.manifest,
         plan: state.plan,
         checkpoint: secretCheckpoint(state.secrets, workerSecretUpdateIntent),
+        notify: (message) => dependencies.onProgress?.(message),
         save: (accessHealthProvisioningJson) => {
           state.secrets = { ...state.secrets, accessHealthProvisioningJson };
           state.manifest = checkpointAuthenticationResources(state.manifest, state.secrets, now());

@@ -155,6 +155,9 @@ function auditTarget(
     });
   }
   if (segments[0] === 'users' && id) {
+    if (segments[2] === 'role') {
+      return JSON.stringify({ userId: id, role: boundedExactString(body.role, 16) });
+    }
     if (segments[2] === 'plan') {
       return JSON.stringify({ userId: id, plan: boundedString(body.plan, 512) });
     }

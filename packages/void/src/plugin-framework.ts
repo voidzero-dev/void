@@ -344,17 +344,19 @@ export function createFrameworkPlugins(input: {
         return handlerFile;
       },
     },
-    transform(code, id) {
-      if (detected.class !== 'b') {
-        return;
-      }
-      if (
-        !id.includes('.svelte-kit/generated/server/internal') &&
-        !id.includes('.svelte-kit/generated/dev/server.js')
-      ) {
-        return;
-      }
-      return injectSvelteKitHooks(code, id, frameworkTriggersDispatchPath(root));
+    transform: {
+      filter: {
+        id: [
+          /\.svelte-kit\/generated\/server\/internal/,
+          /\.svelte-kit\/generated\/dev\/server\.js/,
+        ],
+      },
+      handler(code, id) {
+        if (detected.class !== 'b') {
+          return;
+        }
+        return injectSvelteKitHooks(code, id, frameworkTriggersDispatchPath(root));
+      },
     },
   };
 
@@ -503,14 +505,16 @@ ${wrapped}
               build: { rolldownOptions: { platform: 'neutral' } },
             };
           },
-          transform(code, id) {
-            if (
-              !id.includes('.svelte-kit/generated/server/internal') &&
-              !id.includes('.svelte-kit/generated/build/server.js')
-            ) {
-              return;
-            }
-            return injectSvelteKitBuildHooks(code, id, envModuleFile);
+          transform: {
+            filter: {
+              id: [
+                /\.svelte-kit\/generated\/server\/internal/,
+                /\.svelte-kit\/generated\/build\/server\.js/,
+              ],
+            },
+            handler(code, id) {
+              return injectSvelteKitBuildHooks(code, id, envModuleFile);
+            },
           },
         }
       : undefined;

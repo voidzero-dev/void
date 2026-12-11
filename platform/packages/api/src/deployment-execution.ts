@@ -82,6 +82,10 @@ export async function getDeploymentOperation(db: DbOrTx, id: string) {
       lease_expires_at: sql<string | null>`to_char(
         ${deploymentOperations.lease_expires_at} AT TIME ZONE current_setting('TimeZone') AT TIME ZONE 'UTC',
         'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`,
+      // Both sides use the database clock, so a Worker's clock cannot skew it.
+      progress_quiet_ms: sql<
+        number | null
+      >`round(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - ${deploymentOperations.progress_at})) * 1000)::double precision`,
     })
     .from(deploymentOperations)
     .where(eq(deploymentOperations.id, id));
@@ -353,14 +357,21 @@ export async function appendDeploymentEvent(
   event: DeployEvent,
 ): Promise<void> {
   if (event.event === 'heartbeat') {
+    // A heartbeat is not an event. It records that the executor is alive and
+    // the step it is on, so an observer can tell a long step from a stopped run.
+    await db.execute(sql`UPDATE deployment_operations SET
+      progress_step = ${event.step},
+      progress_at = LOCALTIMESTAMP
+      WHERE id = ${id} AND owner_id = ${ownerId} AND status <> 'terminal'`);
     return;
   }
   const terminal = event.event === 'done' || event.event === 'error';
-  // Heartbeats and excessive intermediate events are omitted. The terminal
-  // result always gets a sequence and is committed with the terminal state.
+  // Excessive intermediate events are omitted. The terminal result always
+  // gets a sequence and is committed with the terminal state.
   await db.execute(sql`UPDATE deployment_operations SET
     events = events || jsonb_build_array(jsonb_build_object('seq', last_seq + 1, 'event', ${JSON.stringify(event)}::jsonb)),
     last_seq = last_seq + 1,
+    progress_at = LOCALTIMESTAMP,
     status = CASE WHEN ${terminal} THEN 'terminal' ELSE status END
     WHERE id = ${id} AND owner_id = ${ownerId} AND status <> 'terminal'
       AND (${terminal} OR last_seq < ${MAX_PROGRESS_EVENTS})`);
@@ -381,8 +392,11 @@ export function deploymentEventPage(operation: DeploymentOperation, since: numbe
         step:
           operation.status === 'recovering'
             ? 'recovery'
-            : (operation.events.at(-1)?.event.event ?? 'queued'),
+            : (operation.progress_step ?? operation.events.at(-1)?.event.event ?? 'queued'),
         status: operation.status,
+        ...(typeof operation.progress_quiet_ms === 'number' && {
+          quietMs: Math.max(0, operation.progress_quiet_ms),
+        }),
         ...(operation.lease_expires_at && {
           recoveryAt: new Date(operation.lease_expires_at).toISOString(),
         }),
@@ -601,6 +615,9 @@ export async function processDeploymentBatch(
       .set({
         owner_id: ownerId,
         lease_expires_at: sql`now() + (${DEPLOYMENT_EXECUTION_LEASE_MS} * interval '1 millisecond')`,
+        // The executor reports from here on; until its first heartbeat, the
+        // claim is its last sign of life.
+        progress_at: sql`LOCALTIMESTAMP`,
         status: sql`CASE WHEN status = 'queued' THEN 'running' ELSE 'recovering' END`,
       })
       .where(and(eq(deploymentOperations.id, id), claimableOperation()))

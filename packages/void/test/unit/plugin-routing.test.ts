@@ -176,6 +176,28 @@ describe('routingPlugin', () => {
     expect(readFileSync(typesPath)).toEqual(prepared);
   });
 
+  it('preserves an entry another process scans during initial config resolution', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'build');
+    await runBuildStart(plugin);
+    const entry = join(root, '.void', 'entry.ts');
+    const scanned = readFileSync(entry, 'utf8');
+    expect(scanned).toContain('export { ChatWs };');
+    rmSync(entry);
+
+    createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      getVersionMetadataBinding() {
+        // The other process finishes its scan while this one compiles its initial entry.
+        writeFileSync(entry, scanned);
+        return undefined;
+      },
+    });
+    expect(readFileSync(entry, 'utf8')).toBe(scanned);
+  });
+
   it('enables the worker SPA fallback for websocket-only routes', async () => {
     const root = createTempRoot();
     writeFileSync(
@@ -401,7 +423,13 @@ describe('routingPlugin', () => {
   });
 
   it('refuses to load the route table in the client environment', async () => {
-    const plugin = createRoutingPlugin(createBareTempRoot(), {
+    const root = createBareTempRoot();
+    mkdirSync(join(root, 'crons'));
+    writeFileSync(
+      join(root, 'crons', 'heartbeat.ts'),
+      "export const cron = '* * * * *'; export default () => {};",
+    );
+    const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
       devTriggerToken: 'secret-dev-token',
     });
@@ -713,6 +741,19 @@ describe('routingPlugin', () => {
     writeFileSync(routePath, 'export const GET = () => new Response("updated");');
     await emit('change', routePath);
     expect(invalidated).toEqual(['virtual:void-routes']);
+  });
+
+  it('types routing.rewrites sources as route URLs', async () => {
+    const root = createTempRoot();
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      routing: { rewrites: { '/@:handle': '/users/:handle' } },
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    expect(readFileSync(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
+      '"/@:handle": `/@${string}`;',
+    );
   });
 
   it('regenerates a reverted edit after the update before it failed', async () => {
@@ -1127,6 +1168,29 @@ describe('routingPlugin', () => {
     },
   );
 
+  // A plugin instance created later must not replace the dev server's WebSocket exports.
+  it('keeps the scanned Worker entry when another plugin instance is created', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes', 'presence.ws.ts'), 'export default defineWebSocket({});\n');
+    const entryPath = join(root, '.void', 'entry.ts');
+    const options = {
+      isAuthEnabled: () => false,
+      live: { bindingName: 'VOID_LIVE', className: 'VoidLiveStreamDurableObject' },
+    };
+    const plugin = createRoutingPlugin(root, options);
+    runConfig(plugin, { command: 'serve', mode: 'development' });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    const scanned = readFileSync(entryPath, 'utf8');
+    expect(scanned).toContain('export { PresenceWs };');
+    expect(scanned).toContain('__setLiveDev(true);');
+
+    // Another dev server, `void prepare` or an editor integration loads the same config.
+    createRoutingPlugin(root, options);
+
+    expect(readFileSync(entryPath, 'utf8')).toBe(scanned);
+  });
+
   // void/live sends the real error message only from the dev server's entry.
   it.each([
     { command: 'serve' as const, isPreview: false, dev: true },
@@ -1275,7 +1339,7 @@ describe('routingPlugin native asset Worker bypass', () => {
 
   function clientBundle(): Record<string, unknown> {
     return {
-      [CHUNK]: { type: 'chunk', fileName: CHUNK, preliminaryFileName: 'assets/main-!~{001}~.js' },
+      [CHUNK]: { type: 'chunk', fileName: CHUNK, immutable: true },
       '.vite/manifest.json': {
         type: 'asset',
         fileName: '.vite/manifest.json',

@@ -117,7 +117,8 @@ function inCharset(value: unknown, max: number, extra: string): value is string 
   );
 }
 
-function securityLabel(value: unknown, max = 80): string | null {
+/** A short runner label (an error class or a version), else `null`. */
+export function securityLabel(value: unknown, max = 80): string | null {
   return inCharset(value, max, '._:/ @-+') ? value : null;
 }
 

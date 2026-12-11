@@ -149,6 +149,29 @@ describe('platform registry', () => {
     expect(listInstallationManifests(directory)).toEqual([manifest]);
   });
 
+  it('keeps an installed platform selectable by slug after changing its API origin', () => {
+    const directory = temporaryRegistry();
+    const manifest = exampleInstallation();
+    writeInstallationManifest(manifest, directory);
+    const old = savePlatformConnection(
+      {
+        accountId: manifest.account.id,
+        installationId: manifest.id,
+        displayName: 'Example',
+        kind: 'installed',
+        apiUrl: 'https://old.example.org',
+        applicationDomain: null,
+        proxyUrl: null,
+      },
+      directory,
+    );
+    const current = savePlatformConnection(
+      { ...old, apiUrl: 'https://new.example.org' },
+      directory,
+    );
+    expect(findPlatformConnections('example', directory)).toEqual([current]);
+  });
+
   it('resolves a local installation slug for selection without changing the default on lookup', () => {
     const directory = temporaryRegistry();
     const manifest = exampleInstallation();

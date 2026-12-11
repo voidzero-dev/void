@@ -27,6 +27,7 @@ import {
 import { resolveDistDir, resolveWorkerDirName } from './cli/build-output-dir.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
+import type { ClientAsset } from './client-asset-manifest.ts';
 import { removeAuthTypesIfPresent, syncAuthTypesFile } from './codegen/auth-types.ts';
 import { findEnvFileForPaths } from './codegen/env-types.ts';
 import { syncAuthTypesInProjectTsconfig } from './codegen/project-tsconfig.ts';
@@ -54,9 +55,11 @@ import type {
   PagesCompileOptions,
   WorkerEntryOptions,
 } from './router/compile.ts';
+import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import { writeFileAtomic } from './shared/atomic-write.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
@@ -248,6 +251,7 @@ export function routingPlugin(
     }
     const { dts } = generateRouteTypes(scan, routesDir, outDir, pagesDir, {
       typedRoutes: options.routing?.typedRoutes,
+      rewrites: options.routing?.rewrites,
     });
     writeFileIfChanged(join(outDir, 'routes.d.ts'), dts);
   }
@@ -336,10 +340,12 @@ export function routingPlugin(
 
   // Vite's default until `configResolved` reads the real value; null when `publicDir: false`.
   let publicDir: string | null = join(root, 'public');
+  let cacheControlPatterns: Array<string>;
   function reloadFileRules(): void {
     // Config rules still apply without a public dir, and stale preload rules are cleared.
     const merged = mergeRoutingRules({ dir: publicDir, routing: options.routing });
     lintRoutingPhases(merged);
+    cacheControlPatterns = merged.cacheControlPatterns;
     compileOptions.headerRules = merged.headerRules.length > 0 ? merged.headerRules : undefined;
     compileOptions.redirectRules =
       merged.redirectRules.length > 0 ? merged.redirectRules : undefined;
@@ -548,7 +554,7 @@ export function routingPlugin(
   }
 
   // Immutable files stamped into the current client build's manifest.
-  let clientImmutableFiles: Array<string> = [];
+  let clientAssets: Array<ClientAsset> = [];
 
   /**
    * The generated `_headers` text when this build can skip the Worker for its
@@ -620,7 +626,7 @@ export function routingPlugin(
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
-      immutableFiles: clientImmutableFiles,
+      clientAssets,
       serverPatterns:
         output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
@@ -721,6 +727,8 @@ export function routingPlugin(
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
+      // Replace the inode even if another process still has the initial entry open for writing.
+      writeFileAtomic,
     );
   }
 
@@ -731,25 +739,33 @@ export function routingPlugin(
   // so generated types (.void/routes.d.ts) are discovered automatically.
   const outDir = join(root, '.void');
   mkdirSync(outDir, { recursive: true });
-  // Write initial entry — will be re-written with hasQueues once scan completes
+  // Write an initial entry only when none exists; buildStart writes the complete one from the
+  // scan. Every dev server, editor integration and `void prepare` in the project creates a plugin
+  // and shares this file. Replacing a complete entry here would drop its WebSocket exports while
+  // another dev server reads the Worker's exports at startup.
+  const entryPath = join(outDir, 'entry.ts');
   if (options.target) {
     writeNodeEntries(options.target);
-  } else {
-    writeFileIfChanged(
-      join(outDir, 'entry.ts'),
-      compileWorkerEntry({
-        versionMetadataBinding: options.getVersionMetadataBinding?.(),
-        remote,
-        webSocketClasses: options.websocketTombstones,
-        runtimeEnvPath: compileOptions.runtimeEnvPath,
-        runtimeEmailPath,
-        envSchemaModule: getEnvSchemaModule(),
-        sandbox: sandboxEntry,
-        live: options.live,
-        durableObjects: options.durableObjects,
-        workflows: options.workflows,
-      }),
-    );
+  } else if (!existsSync(entryPath)) {
+    const initialEntry = compileWorkerEntry({
+      versionMetadataBinding: options.getVersionMetadataBinding?.(),
+      remote,
+      webSocketClasses: options.websocketTombstones,
+      runtimeEnvPath: compileOptions.runtimeEnvPath,
+      runtimeEmailPath,
+      envSchemaModule: getEnvSchemaModule(),
+      sandbox: sandboxEntry,
+      live: options.live,
+      durableObjects: options.durableObjects,
+      workflows: options.workflows,
+    });
+    try {
+      writeFileSync(entryPath, initialEntry, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
   }
 
   return {
@@ -872,12 +888,15 @@ export function routingPlugin(
       order: 'post',
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
+        if (this.environment.name !== 'client') {
+          stampIsrBuildId(bundle);
+        }
         if (this.environment.name === 'client') {
-          clientImmutableFiles = manifest
+          clientAssets = manifest
             ? stampClientAssetCachePolicy(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
-                compileOptions.headerRules,
+                cacheControlPatterns,
               )
             : [];
         }

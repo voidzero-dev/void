@@ -10,7 +10,11 @@ import {
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 vi.mock('@cloudflare/vite-plugin', () => ({
-  cloudflare: vi.fn(() => [{ name: 'vite-plugin-cloudflare', config() {} }]),
+  cloudflare: vi.fn(() => [
+    { name: 'vite-plugin-cloudflare', config() {} },
+    // Void wraps this hook to default Worker source maps on.
+    { name: 'vite-plugin-cloudflare:config', config() {} },
+  ]),
 }));
 
 afterEach(() => {

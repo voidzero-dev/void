@@ -72,12 +72,12 @@ try {
   rmSync(runtimeRoot, { force: true, recursive: true });
   mkdirSync(runtimeRoot, { recursive: true });
   const adminClientAsset = join(runtimeRoot, PLATFORM_ADMIN_CLIENT_ASSET_PATH);
-  mkdirSync(dirname(adminClientAsset), { recursive: true });
-  cpSync(join(apiRoot, 'dist', 'admin-assets', 'admin', 'client.js'), adminClientAsset);
+  // Includes the public files, such as the favicon, beside the client script and styles.
+  cpSync(join(apiRoot, 'dist', 'admin-assets', 'admin'), dirname(adminClientAsset), {
+    recursive: true,
+  });
   const adminClientContents = readFileSync(adminClientAsset);
-  const adminStyleAsset = join(runtimeRoot, PLATFORM_ADMIN_STYLE_ASSET_PATH);
-  cpSync(join(apiRoot, 'dist', 'admin-assets', 'admin', 'style.css'), adminStyleAsset);
-  const adminStyleContents = readFileSync(adminStyleAsset);
+  const adminStyleContents = readFileSync(join(runtimeRoot, PLATFORM_ADMIN_STYLE_ASSET_PATH));
   const artifacts = {};
   const controller = buildSandboxController(temporaryRoot);
   const scannerController = await buildSecurityScannerController(temporaryRoot);
@@ -142,7 +142,7 @@ try {
   cpSync(drizzleRoot, join(runtimeRoot, 'drizzle'), {
     recursive: true,
     // Drizzle snapshots support authoring new migrations, not applying them.
-    filter: (source) => !/^\d{4}_snapshot\.json$/.test(basename(source)),
+    filter: (source) => !/^(?:\d+_)?snapshot\.json$/.test(basename(source)),
   });
   const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   const database = buildDatabaseManifest();
@@ -164,7 +164,7 @@ try {
     privatePreviews: 1,
     flagship: 1,
     managedWorkflows: 1,
-    authenticationProtocolVersion: 1,
+    authenticationProtocolVersion: 2,
     deploymentExecution: 1,
     appAccessSetup: 1,
     runtimeLogs: 1,

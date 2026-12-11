@@ -3,6 +3,7 @@ import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
 import { isrObjectPrefix } from './isr-store.ts';
+import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
 
 class AssetUploadError extends Error {
@@ -709,7 +710,7 @@ function workerBundlePrefix(projectId: string, deploymentId: string): string {
 export const PENDING_UPLOAD_PROTECTION_SECONDS = 3600;
 
 /** Maximum keys per R2 list/delete call. Per the R2 S3 compatibility limits. */
-const R2_DELETE_BATCH = 1000;
+export const R2_DELETE_BATCH = 1000;
 
 /**
  * Walk every R2 object under `prefix` and delete it in batches of 1000.
@@ -759,14 +760,20 @@ export async function deleteWorkerBundle(
  * Delete every R2 object under `assets/{projectId}/...`. Used by project
  * teardown to sweep the entire static-asset keyspace for the project — both
  * hashes referenced by retained deployments AND orphans uploaded via the
- * direct-to-R2 presigned PUTs that never finalized into a live deploy.
+ * direct-to-R2 presigned PUTs that never finalized into a live deploy — and
+ * the project's other R2 prefixes, including every stored Worker bundle.
  *
  * Idempotent — listing returns no objects for projects that never uploaded
  * any assets.
  */
 export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Promise<void> {
   await paginatedR2Delete(r2, `assets/${projectId}/`);
+  await r2.delete(recentAssetDeploymentsKey(projectId));
   await paginatedR2Delete(r2, `deployment-inputs/${projectId}/`);
+  // Every deployment's stored Worker bundle, in one prefix walk.
+  await paginatedR2Delete(r2, `worker-bundles/${projectId}/`);
+  // The project's content-addressed Worker module store (design doc 0097).
+  await paginatedR2Delete(r2, `worker-modules/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
   await paginatedR2Delete(r2, `security-scans/${projectId}/`);

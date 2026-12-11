@@ -72,7 +72,7 @@ function scopedStep(step: WorkflowStep, env: RuntimeEnv): WorkflowStep {
 export function createWorkflowEntrypoint(
   Workflow: WorkflowClass<unknown, RuntimeEnv>,
   options: {
-    isrDeploymentId?: string;
+    isrDeploymentId?: (env: RuntimeEnv) => string;
     validateEnv?: (env: RuntimeEnv) => Promise<void>;
     remoteEnv?: (env: RuntimeEnv) => RuntimeEnv;
   },
@@ -85,7 +85,7 @@ export function createWorkflowEntrypoint(
     override async run(event: Readonly<WorkflowEvent<unknown>>, step: WorkflowStep) {
       const env = this.env;
       if (options.isrDeploymentId !== undefined) {
-        env.__VOID_ISR_DEPLOYMENT_ID ??= options.isrDeploymentId;
+        env.__VOID_ISR_DEPLOYMENT_ID ??= options.isrDeploymentId(env);
       }
       if (options.validateEnv) {
         await options.validateEnv(env);

@@ -60,6 +60,85 @@ import {
 // globals, and Vitest clears every mock's call history whenever another test starts.
 const it = serialIt.concurrent;
 
+serialIt(
+  'shares the prebuilt operation deadline across commands and starts a fresh one per operation',
+  async () => {
+    const prepared = await output();
+    const minute = 60_000;
+    let now = 0;
+    const timeouts: Array<number | undefined> = [];
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const runner = createCfVersionRunner({
+      output: prepared,
+      workerName: 'void-test',
+      runCf: (args, options) => {
+        timeouts.push(options.timeoutMs);
+        now += 2 * minute;
+        const versions = Array.from({ length: 10 }, (_, i) => ({ id: String(i), number: i }));
+        return { status: 0, stdout: '', stderr: '', data: args.at(-1) === '1' ? versions : [] };
+      },
+      verifyResources: async () => {
+        now += minute;
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    try {
+      await runner({ type: 'versions.list', workerName: 'void-test' }, { capture: true });
+      await runner(
+        { type: 'previews.deploy', workerName: 'void-test', previewName: 'feature' },
+        { capture: true },
+      );
+      expect(timeouts).toEqual([10 * minute, 8 * minute, 29 * minute]);
+    } finally {
+      await prepared.dispose();
+    }
+  },
+);
+
+serialIt.each([false, true])(
+  'does not start a prebuilt upload after verification uses its entire deadline (pinned secrets=%s)',
+  async (pinned) => {
+    const prepared = await output();
+    if (pinned) {
+      prepared.activeSecrets = { versionId: '11111111-1111-4111-8111-111111111111', bindings: [] };
+    }
+    let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('Unexpected HTTP request'));
+    const runCf = vi.fn(() => ({ status: 0, stdout: '', stderr: '' }));
+    const runner = createCfVersionRunner({
+      output: prepared,
+      workerName: 'void-test',
+      runCf,
+      pinnedUpload: {
+        accountId: 'account-id',
+        apiBaseUrl: 'http://127.0.0.1:9/client/v4',
+        getToken: async () => ({ ok: true, token: 'test-token' }),
+        verifyUploader: () => true,
+      },
+      verifyResources: async () => {
+        now += 30 * 60_000;
+        return { status: 0, stdout: '', stderr: '' };
+      },
+    });
+    try {
+      const result = await runner(
+        { type: 'versions.upload', workerName: 'void-test' },
+        { capture: true },
+      );
+      expect(runCf).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('versions.upload');
+      expect(result.stderr).toContain('30 minutes');
+    } finally {
+      await prepared.dispose();
+    }
+  },
+);
+
 serialIt.each([false, true])(
   'matches cf package versions and honors the opt-out when preserving secrets (atomic=%s)',
   async (atomic) => {

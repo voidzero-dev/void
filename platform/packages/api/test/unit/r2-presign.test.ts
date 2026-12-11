@@ -78,4 +78,16 @@ describe('presignAssetPut', () => {
     expect(headerNames).toContain('content-type');
     expect(headerNames).toContain('host');
   });
+
+  it('signs If-Match with the quoted ETag of the object a PUT may replace', async () => {
+    const etag = '900150983cd24fb0d6963f7d28e17f72';
+    const out = await presignAssetPut({ ...BASE_OPTS, ifMatch: etag });
+    expect(out.headers['If-Match']).toBe(`"${etag}"`);
+    expect(out.headers['If-None-Match']).toBeUndefined();
+    const signed = new URL(out.url).searchParams.get('X-Amz-SignedHeaders') ?? '';
+    expect(signed.split(';')).toContain('if-match');
+    await expect(
+      presignAssetPut({ ...BASE_OPTS, ifMatch: etag, ifNoneMatch: '*' }),
+    ).rejects.toThrow('ifMatch and ifNoneMatch cannot both be set');
+  });
 });

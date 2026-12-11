@@ -3,12 +3,13 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { findMissingR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
-import { uploadPool } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
 import type { Db } from '../db.ts';
 import { handleManifestOnlyDeploy } from '../deploy/execute.ts';
 import { requireActiveDeployAccess } from '../deploy/recovery.ts';
 import {
+  CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
   HEX_32_REGEX,
   MAX_UPLOAD_URLS_BATCH,
   moduleContentType,
@@ -31,6 +32,13 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
+import {
+  checkStoredWorkerModule,
+  isWorkerModuleStoreKey,
+  listStoredWorkerModules,
+  workerModuleKey,
+} from '../worker-modules.ts';
+import type { StoredWorkerModule } from '../worker-modules.ts';
 import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
@@ -61,6 +69,19 @@ const UPLOAD_URL_TTL_SECONDS = 1800;
 // 50 in-flight is generous and keeps tail latency bounded without
 // fanning out to 5000 simultaneous async tasks.
 const PRESIGN_BATCH_CONCURRENCY = 50;
+
+/**
+ * How long worker-upload-urls may spend reading store objects it suspects,
+ * all of them together. Well inside the 100 seconds Cloudflare waits for a
+ * response before it answers 524.
+ */
+export const STORED_MODULE_CHECK_MS = 30_000;
+
+/**
+ * How many suspect store objects one worker-upload-urls request reads. The
+ * rest get no URL this time; the next request reads them.
+ */
+export const STORED_MODULE_CHECK_READS = 32;
 
 /**
  * Validate a single `assets[]` entry from `POST /:id/deploy/upload-urls`.
@@ -250,6 +271,13 @@ app.post('/:id/deploy/upload-urls', async (context) => {
  * they send modules inline, where their approval digest covers them.
  *
  * Returns `{ id, urls: [{ url, headers }] }`, with `urls` in `modules` order.
+ *
+ * With `store: true` (CLIs that see `workerModuleStore` in discovery), each
+ * module also declares its `md5`, and modules go to the project's
+ * content-addressed store at `worker-modules/${projectId}/${sha256}` (design
+ * doc 0097). Only hashes the store lacks get a URL, once per hash. Each URL
+ * signs Content-MD5, Content-Length and `If-None-Match: *`, so a stored module
+ * can never be replaced. Returns `{ id, uploads: { [sha256]: { url, headers } } }`.
  */
 app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const request = await beginUploadUrlsRequest(context);
@@ -269,6 +297,12 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const modules = body.modules as ReadonlyArray<WorkerUploadModule>;
   const id = crypto.randomUUID();
   const prefix = deploymentInputPrefix(projectId, id);
+  if (body.store !== undefined) {
+    if (body.store !== true) {
+      return context.json({ error: 'store must be true when present' }, 400);
+    }
+    return await storeWorkerUploadUrls(context, request, modules, id);
+  }
 
   logger.info('worker_upload_urls', 'request', { moduleCount: modules.length });
 
@@ -308,6 +342,136 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
 
   return context.json({ id, urls });
 });
+
+/** Presign the Worker modules a project's module store lacks. */
+async function storeWorkerUploadUrls(
+  context: Context<ApiEnv>,
+  request: Readonly<{ projectId: string; logger: DeployLogger; startedAt: number }>,
+  modules: ReadonlyArray<WorkerUploadModule>,
+  id: string,
+): Promise<Response> {
+  const { projectId, logger, startedAt } = request;
+  const byHash = new Map<string, Readonly<{ size: number; md5: string }>>();
+  for (const [index, module] of modules.entries()) {
+    const md5 = (module as { md5?: unknown }).md5;
+    if (typeof md5 !== 'string' || !HEX_32_REGEX.test(md5)) {
+      return context.json(
+        { error: `modules[${index}].md5 must be 32 lowercase hex characters` },
+        400,
+      );
+    }
+    const seen = byHash.get(module.sha256);
+    if (seen && (seen.size !== module.size || seen.md5 !== md5)) {
+      return context.json(
+        { error: `modules[${index}] has the sha256 of another module but a different size or md5` },
+        400,
+      );
+    }
+    byHash.set(module.sha256, { size: module.size, md5 });
+  }
+  // Admission checks again under the project lock; this only skips uploads.
+  const r2 = context.env.STATIC_ASSETS_R2;
+  const stored = await listStoredWorkerModules(r2, projectId);
+  // A missing hash gets a PUT that cannot overwrite. An object whose size or
+  // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
+  // replaces that exact object. Nothing is deleted here.
+  // A read cut by the deadline, or not started because the deadline passed or
+  // the request already read STORED_MODULE_CHECK_READS objects, leaves the
+  // object as it is and issues no URL for it: the CLI takes it as stored, so
+  // admission (another size) or the run's digest check (the same size)
+  // reports it, and the next request reads it again.
+  const missing: Array<[string, Readonly<{ size: number; md5: string; replace?: string }>]> = [];
+  const suspect: Array<[string, Readonly<{ size: number; md5: string }>, StoredWorkerModule]> = [];
+  for (const [sha256, module] of byHash) {
+    const object = stored.get(sha256);
+    if (!object) {
+      missing.push([sha256, module]);
+    } else if (object.size !== module.size || object.etag !== module.md5) {
+      suspect.push([sha256, module, object]);
+    }
+  }
+  let unchecked = 0;
+  let reads = 0;
+  if (suspect.length > 0) {
+    const deadline = new AbortController();
+    const timer = setTimeout(
+      () => deadline.abort(new DOMException('Store check timed out', 'TimeoutError')),
+      STORED_MODULE_CHECK_MS,
+    );
+    try {
+      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object]) => {
+        // An object too large for any module needs no read.
+        if (
+          object.size <= CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES &&
+          reads++ >= STORED_MODULE_CHECK_READS
+        ) {
+          unchecked++;
+          return;
+        }
+        const check = await checkStoredWorkerModule(
+          r2,
+          sha256,
+          object,
+          CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
+          deadline.signal,
+        );
+        if (check === 'missing') {
+          missing.push([sha256, module]);
+        } else if (check === 'unknown') {
+          unchecked++;
+        } else if (check !== 'intact') {
+          missing.push([sha256, { ...module, replace: check.replace }]);
+        }
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  logger.info('worker_upload_urls', 'request', {
+    moduleCount: modules.length,
+    store: true,
+    missingCount: missing.length,
+    ...(unchecked > 0 ? { uncheckedCount: unchecked } : {}),
+  });
+
+  const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
+  const failed = await presignUnderProjectLock(
+    context,
+    projectId,
+    logger,
+    { step: 'worker_upload_urls', moduleCount: modules.length },
+    async (_tx, signingKeyCache) => {
+      await uploadPool(missing, PRESIGN_BATCH_CONCURRENCY, async ([sha256, module]) => {
+        uploads[sha256] = await presignAssetPut(
+          {
+            accountId: context.env.CF_ACCOUNT_ID,
+            accessKeyId: context.env.R2_ACCESS_KEY_ID,
+            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+            key: workerModuleKey(projectId, sha256),
+            md5: module.md5,
+            contentType: 'application/octet-stream',
+            contentLength: module.size,
+            ...(module.replace === undefined ? { ifNoneMatch: '*' } : { ifMatch: module.replace }),
+            ttlSeconds: UPLOAD_URL_TTL_SECONDS,
+          },
+          signingKeyCache,
+        );
+      });
+    },
+  );
+  if (failed) {
+    return failed;
+  }
+
+  logger.info('worker_upload_urls', 'response', {
+    urlsIssued: missing.length,
+    durationMs: Date.now() - startedAt,
+  });
+
+  return context.json({ id, uploads });
+}
 
 /**
  * The shared start of the direct-upload URL routes: deploy capability, the
@@ -603,18 +767,30 @@ export async function executeQueuedDeployment(
   }
   // One listing confirms every staged module and its size before execution
   // touches provider state, and supplies sizes for inputs staged before they
-  // were recorded. Bytes stream from R2 during the Cloudflare upload and are
-  // checked against their digests there.
+  // were recorded. Modules in the content-addressed store (design doc 0097)
+  // are confirmed by one listing of the store. Bytes stream from R2 during
+  // the Cloudflare upload and are checked against their digests there.
   const workerFiles: Array<WorkerModule> = [];
-  const staged = operation.payload.modules.length
+  const modules = operation.payload.modules;
+  const fromStore = modules.some((module) => isWorkerModuleStoreKey(module.key));
+  const staged = modules.some((module) => !isWorkerModuleStoreKey(module.key))
     ? await listR2Objects(env.STATIC_ASSETS_R2, operation.input_prefix)
     : new Map<string, { size: number }>();
-  for (const module of operation.payload.modules) {
-    const object = staged.get(module.key);
+  const stored = fromStore
+    ? new Map(
+        [
+          ...(await listStoredWorkerModules(env.STATIC_ASSETS_R2, operation.project_id)).values(),
+        ].map((object) => [object.key, object]),
+      )
+    : new Map<string, StoredWorkerModule>();
+  for (const module of modules) {
+    const object = (isWorkerModuleStoreKey(module.key) ? stored : staged).get(module.key);
     if (!object) {
       throw new Error('Durable deployment input is missing');
     }
     if (module.size !== undefined && module.size !== object.size) {
+      // A store object of the wrong size stays: the next deploy's
+      // worker-upload-urls replaces it with an If-Match PUT (design doc 0097).
       throw new Error('Durable deployment input digest mismatch');
     }
     workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, object.size));

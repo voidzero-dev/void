@@ -75,7 +75,12 @@ export type ScanResultReport = Readonly<{
 /** `SecurityScanControl` in the API Worker, reached through the service binding. */
 type SecurityScanControlRpc = {
   heartbeat(scanId: string, attempt: number): Promise<ScanFence>;
-  input(scanId: string, attempt: number): Promise<ReadableStream<Uint8Array> | null>;
+  /** `timeoutMs`: how long this controller waits; an older API ignores it. */
+  input(
+    scanId: string,
+    attempt: number,
+    timeoutMs?: number,
+  ): Promise<ReadableStream<Uint8Array> | null>;
   model(scanId: string, attempt: number, request: Request): Promise<Response>;
   result(scanId: string, attempt: number, report: ScanResultReport): Promise<{ ok: boolean }>;
   /** M30: makes this attempt's runtime copy. An older API has no such method. */
@@ -667,7 +672,10 @@ export class ScannerController extends DurableObject<ControllerEnv> {
     await this.lockEgress({ scanId: state.scanId, attempt: state.attempt });
     await this.startContainer('standard-1', READY_TIMEOUT_MS);
     await this.installRunner();
-    const input = await bounded(this.control.input(state.scanId, state.attempt), INPUT_TIMEOUT_MS);
+    const input = await bounded(
+      this.control.input(state.scanId, state.attempt, INPUT_TIMEOUT_MS),
+      INPUT_TIMEOUT_MS,
+    );
     if (!input) {
       await this.end(state, {
         status: 'failed',

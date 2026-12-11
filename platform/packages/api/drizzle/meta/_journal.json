@@ -435,6 +435,27 @@
       "when": 1796559433826,
       "tag": "0068_project_analytics",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1796856759285,
+      "tag": "0069_platform_user_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1796891857954,
+      "tag": "0070_security_selected_mode",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1796930093795,
+      "tag": "0071_deployment_progress",
+      "breakpoints": true
     }
   ]
 }
