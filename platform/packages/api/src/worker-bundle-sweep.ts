@@ -8,6 +8,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { AI_LOGGING_SWEEP_KV_BUDGET } from './ai-logging-sweep.ts';
 import { R2_DELETE_BATCH } from './assets.ts';
+import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from './deployment-execution.ts';
 import { deployments, projects } from './schema.ts';
@@ -55,8 +56,25 @@ export const FAILED_BUNDLE_GRACE_MS = DEPLOYMENT_EXECUTION_LEASE_MS;
 
 const ENDED_STATUSES = ['failed', 'canceled'] as const;
 
-type Budget = { left: number };
-type Progress = { removed: number; complete: boolean };
+/**
+ * The calls a sweep has left. `take` checks and spends in one synchronous
+ * step, so concurrent tasks cannot spend past it between their awaits.
+ */
+class Budget {
+  constructor(private left: number) {}
+
+  take(calls: number): boolean {
+    if (this.left < calls) {
+      return false;
+    }
+    this.left -= calls;
+    return true;
+  }
+}
+
+/** A prefix to delete; `deploymentId` names a deployment row to update first. */
+type Target = Readonly<{ prefix: string; deploymentId?: string }>;
+type Plan = { targets: Array<Target>; complete: boolean };
 
 /**
  * Walk project prefixes and delete the bundles of deployments that ended
@@ -65,6 +83,11 @@ type Progress = { removed: number; complete: boolean };
  * gone go too. Each R2 or KV call spends one unit of
  * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`; what does not fit waits for the next
  * hourly run. Returns the number of objects deleted.
+ *
+ * Projects go in groups of `R2_CONCURRENCY`, the requests one invocation can
+ * have waiting at once: the group's listings, then its deletes, run that many
+ * at a time. The KV key holds the last project finished in order, so a run
+ * that stops partway resumes after it.
  */
 export async function sweepEndedDeploymentBundles(
   r2: R2Bucket,
@@ -72,81 +95,112 @@ export async function sweepEndedDeploymentBundles(
   db: Db,
   now = Date.now(),
 ): Promise<number> {
-  // The cursor read, the project listing and the closing cursor write.
-  const budget: Budget = { left: BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3 };
-  const cursor = await kv.get(SWEEP_KEY);
-  // Each project listed costs at least one more call.
+  // The resume point read, the project listing and the closing write.
+  const budget = new Budget(BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3);
+  const after = await kv.get(SWEEP_KEY);
   const page = await r2.list({
     prefix: ROOT,
     delimiter: '/',
-    limit: Math.max(1, Math.min(R2_DELETE_BATCH, budget.left)),
-    ...(cursor ? { cursor } : {}),
+    // Each project listed costs at least one more call.
+    limit: Math.min(R2_DELETE_BATCH, BUNDLE_SWEEP_SUBREQUEST_BUDGET),
+    // '0' follows '/' in byte order: this skips every key of that project and
+    // no other project.
+    ...(after ? { startAfter: `${ROOT}${after}0` } : {}),
   });
   const projectIds = page.delimitedPrefixes.map((prefix) => prefix.slice(ROOT.length, -1));
+  const rows =
+    projectIds.length === 0
+      ? []
+      : await db
+          .select({
+            id: projects.id,
+            status: projects.status,
+            active: projects.active_deployment_id,
+          })
+          .from(projects)
+          .where(inArray(projects.id, projectIds));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const ended = endedDeployment(now);
   let removed = 0;
-  let complete = true;
-  if (projectIds.length > 0) {
-    const rows = await db
-      .select({
-        id: projects.id,
-        status: projects.status,
-        active: projects.active_deployment_id,
-      })
-      .from(projects)
-      .where(inArray(projects.id, projectIds));
-    const byId = new Map(rows.map((row) => [row.id, row]));
-    for (const projectId of projectIds) {
+  let finished: string | null = null;
+  let stopped = false;
+  for (let start = 0; start < projectIds.length && !stopped; start += R2_CONCURRENCY) {
+    const group = projectIds.slice(start, start + R2_CONCURRENCY);
+    const plans: Array<Plan> = Array.from({ length: group.length });
+    await uploadPool(group, R2_CONCURRENCY, async (projectId, index) => {
       const project = byId.get(projectId);
-      if (project?.status === 'deleting') {
-        continue;
+      plans[index] =
+        project?.status === 'deleting'
+          ? { targets: [], complete: true }
+          : project
+            ? await planProject(r2, db, projectId, project.active, ended, budget)
+            : // A project row that is gone left a write that landed after teardown.
+              { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
+    });
+    const work = plans.flatMap((plan, index) => plan.targets.map((target) => ({ target, index })));
+    await uploadPool(work, R2_CONCURRENCY, async ({ target, index }) => {
+      if (target.deploymentId) {
+        // Clear the flag first: a delete whose response is lost leaves the
+        // prefix for the next pass to find, but nothing would find a flag
+        // left set on a prefix that is gone. Nothing reads an ended
+        // deployment's bundle, so its asset copies need no protection.
+        await db
+          .update(deployments)
+          .set({ bundle_stored: false })
+          .where(and(eq(deployments.id, target.deploymentId), ended));
       }
-      // A project row that is gone left a write that landed after teardown.
-      const result = project
-        ? await sweepProject(r2, db, projectId, project.active, now, budget)
-        : await deletePrefix(r2, `${ROOT}${projectId}/`, budget);
+      const result = await deletePrefix(r2, target.prefix, budget);
       removed += result.removed;
       if (!result.complete) {
-        complete = false;
+        plans[index].complete = false;
+      }
+    });
+    for (const [index, plan] of plans.entries()) {
+      if (!plan.complete) {
+        stopped = true;
         break;
       }
+      finished = group[index];
     }
   }
-  // Out of budget: list the same page again next time. Deleted prefixes no
-  // longer appear in it, so the walk still moves on.
-  if (!complete) {
-    return removed;
-  }
-  if (page.truncated) {
-    await kv.put(SWEEP_KEY, page.cursor);
-  } else if (cursor) {
-    await kv.delete(SWEEP_KEY);
+  if (!stopped && !page.truncated) {
+    // The walk reached the end: start again from the first project next time.
+    if (after) {
+      await kv.delete(SWEEP_KEY);
+    }
+  } else if (finished !== null) {
+    await kv.put(SWEEP_KEY, finished);
   }
   return removed;
 }
 
-async function sweepProject(
-  r2: R2Bucket,
-  db: Db,
-  projectId: string,
-  activeId: string | null,
-  now: number,
-  budget: Budget,
-): Promise<Progress> {
-  const prefix = `${ROOT}${projectId}/`;
+/** Whether a deployment ended without going live and no release needs it. */
+function endedDeployment(now: number) {
   const cutoff = new Date(now - FAILED_BUNDLE_GRACE_MS).toISOString();
-  // Whether the deployment ended without going live and no release needs it.
-  const ended = and(
+  return and(
     eq(deployments.retained, false),
     inArray(deployments.status, [...ENDED_STATUSES]),
     sql`${deployments.updated_at} < ${cutoff}::timestamptz`,
   );
-  let removed = 0;
+}
+
+/** List a project's deployment prefixes and pick the ones to delete. */
+async function planProject(
+  r2: R2Bucket,
+  db: Db,
+  projectId: string,
+  activeId: string | null,
+  ended: ReturnType<typeof endedDeployment>,
+  budget: Budget,
+): Promise<Plan> {
+  const prefix = `${ROOT}${projectId}/`;
+  const targets: Array<Target> = [];
   let cursor: string | undefined;
+  // Each page needs the previous page's cursor.
   do {
-    if (budget.left < 1) {
-      return { removed, complete: false };
+    if (!budget.take(1)) {
+      return { targets, complete: false };
     }
-    budget.left--;
     const listed = await r2.list({
       prefix,
       delimiter: '/',
@@ -166,41 +220,31 @@ async function sweepProject(
       const row = byId.get(deploymentId);
       // A deployment row exists before anything is written under its prefix,
       // so a prefix without one belongs to no deployment.
-      if (row && (deploymentId === activeId || !row.ended)) {
-        continue;
-      }
-      if (row) {
-        // Clear the flag first: a delete whose response is lost leaves the
-        // prefix for the next pass to find, but nothing would find a flag
-        // left set on a prefix that is gone. Nothing reads an ended
-        // deployment's bundle, so its asset copies need no protection.
-        await db
-          .update(deployments)
-          .set({ bundle_stored: false })
-          .where(
-            and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId), ended),
-          );
-      }
-      const result = await deletePrefix(r2, `${prefix}${deploymentId}/`, budget);
-      removed += result.removed;
-      if (!result.complete) {
-        return { removed, complete: false };
+      if (!row) {
+        targets.push({ prefix: `${prefix}${deploymentId}/` });
+      } else if (deploymentId !== activeId && row.ended) {
+        targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId });
       }
     }
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor !== undefined);
-  return { removed, complete: true };
+  return { targets, complete: true };
 }
 
-/** Delete a prefix one page at a time: a list and a delete per page. */
-async function deletePrefix(r2: R2Bucket, prefix: string, budget: Budget): Promise<Progress> {
+/**
+ * Delete a prefix one page at a time: a list and a delete per page, in order,
+ * since deleted keys leave the listing and each page starts from the front.
+ */
+async function deletePrefix(
+  r2: R2Bucket,
+  prefix: string,
+  budget: Budget,
+): Promise<{ removed: number; complete: boolean }> {
   let removed = 0;
   for (;;) {
-    if (budget.left < 2) {
+    if (!budget.take(2)) {
       return { removed, complete: false };
     }
-    budget.left -= 2;
-    // Deleted keys leave the listing, so each page starts from the front.
     const listed = await r2.list({ prefix, limit: R2_DELETE_BATCH });
     if (listed.objects.length > 0) {
       await r2.delete(listed.objects.map((object) => object.key));

@@ -15,6 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
   deploymentInputModule,
@@ -242,17 +243,24 @@ async function rollback(id: string) {
     { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
   );
 }
-/** Walk every bundle prefix, including those earlier tests left behind. */
+/**
+ * Sweep until a whole walk over every bundle prefix, including those earlier
+ * tests left behind, deletes nothing.
+ */
 async function sweepBundles(now?: number) {
+  let removedThisWalk = 0;
   for (let call = 0; call < 50; call++) {
-    const removed = await sweepEndedDeploymentBundles(
+    removedThisWalk += await sweepEndedDeploymentBundles(
       env.STATIC_ASSETS_R2,
       env.ROUTING,
       env.db,
       now,
     );
-    if (removed === 0 && (await env.ROUTING.get('worker-bundle-sweep:v1')) === null) {
-      return;
+    if ((await env.ROUTING.get('worker-bundle-sweep:v1')) === null) {
+      if (removedThisWalk === 0) {
+        return;
+      }
+      removedThisWalk = 0;
     }
   }
   throw new Error('The bundle sweep did not finish.');
@@ -819,7 +827,73 @@ describe('managed native Durable Objects', () => {
     expect(await loadStoredWorkerModules(env, project.id, live.id!)).toHaveLength(1);
   });
 
+  it('moves past a page of projects with nothing to delete', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    // Live releases whose listings leave one call of a run: too few for the
+    // list and delete of the orphan after them. A run spends three calls on
+    // its resume point and project listing.
+    for (let index = 0; index < BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3 - 1; index++) {
+      const other = await createTestProject(env.db, user.id);
+      const deployment = await createDeployment(env.db, other.id, '{}');
+      await env.db
+        .update(deployments)
+        .set({ status: 'live' })
+        .where(eq(deployments.id, deployment.id));
+      await r2.put(`worker-bundles/${other.id}/${deployment.id}/modules.json`, '{}');
+    }
+    // '~' sorts after every project id.
+    const orphan = 'worker-bundles/proj_~stall/dpl_gone/modules.json';
+    await r2.put(orphan, '{}');
+    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    expect(await r2.head(orphan)).toBeNull();
+  });
+
+  it('lists and deletes bundles a few at a time rather than one by one', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const keys: Array<string> = [];
+    for (let index = 0; index < 2 * R2_CONCURRENCY; index++) {
+      const deployment = await createDeployment(env.db, project.id, '{}');
+      await env.db
+        .update(deployments)
+        .set({ status: 'failed' })
+        .where(eq(deployments.id, deployment.id));
+      keys.push(
+        `worker-bundles/${project.id}/${deployment.id}/modules.json`,
+        `worker-bundles/prj_peak_${String(index).padStart(2, '0')}/dpl_gone/modules.json`,
+      );
+    }
+    for (const key of keys) {
+      await r2.put(key, '{}');
+    }
+    let inFlight = 0;
+    let peak = 0;
+    for (const method of ['list', 'delete'] as const) {
+      const original = r2[method].bind(r2) as (...args: Array<unknown>) => Promise<unknown>;
+      vi.spyOn(r2, method).mockImplementation((async (...args: Array<unknown>) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        try {
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 5);
+          });
+          return await original(...args);
+        } finally {
+          inFlight--;
+        }
+      }) as never);
+    }
+    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    expect(peak).toBe(R2_CONCURRENCY);
+    vi.restoreAllMocks();
+    for (const key of keys) {
+      expect(await r2.head(key)).toBeNull();
+    }
+  });
+
   it('clears a stored bundle flag even when the delete response is lost', async () => {
+    await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;
     const deployment = await createDeployment(env.db, project.id, '{}');
     await env.db
