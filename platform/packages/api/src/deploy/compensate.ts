@@ -406,6 +406,12 @@ export async function recoverFailedDeployment(input: {
         }
         await db.transaction(async (tx) => {
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          // Once this commits, no host write of this compensation is in flight
+          // and what follows touches only this deployment's own Worker and
+          // Sandbox controller. End the fence with the restore, so an isolate
+          // evicted before the marker put cannot hold other deploys out until
+          // the claim is stale. The next deploy then finishes the recovery.
+          await releaseDeploymentCompensation(tx, deployment.id);
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
             return;
@@ -484,28 +490,18 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    let latestAfterFailure: Awaited<ReturnType<typeof getDeployment>>;
-    try {
-      if (needsProtectedClaim) {
-        const compensatedKey = cutoverCompensatedKey(deployment.id);
-        try {
-          await context.env.ROUTING.put(compensatedKey, projectId);
-        } catch (markerError) {
-          const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
-          if (confirmed !== projectId) {
-            throw markerError;
-          }
+    if (needsProtectedClaim) {
+      const compensatedKey = cutoverCompensatedKey(deployment.id);
+      try {
+        await context.env.ROUTING.put(compensatedKey, projectId);
+      } catch (markerError) {
+        const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
+        if (confirmed !== projectId) {
+          throw markerError;
         }
       }
-      latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
-    } catch (error) {
-      // The restore is done; let the next deploy recover this one now rather
-      // than once the claim is stale.
-      if (needsProtectedClaim) {
-        await releaseDeploymentCompensation(context.get('db'), deployment.id).catch(() => {});
-      }
-      throw error;
     }
+    const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&
       CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);

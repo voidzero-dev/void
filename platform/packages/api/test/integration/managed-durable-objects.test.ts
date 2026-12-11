@@ -2843,6 +2843,47 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(next.id);
   });
 
+  it('lets the next deploy recover a compensation that dies before writing its marker', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    let dead = false;
+    let reachedMarker!: () => void;
+    const markerReached = new Promise<void>((resolve) => {
+      reachedMarker = resolve;
+    });
+    let evict!: (error: Error) => void;
+    const evicted = new Promise<never>((_, reject) => {
+      evict = reject;
+    });
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      if (key.startsWith('cutover-compensated:') && failed && !dead) {
+        // The isolate is evicted once the restore has committed under the
+        // lock, before the marker put: nothing after this point runs.
+        dead = true;
+        reachedMarker();
+        return evicted;
+      }
+      return put(key, value, options);
+    });
+
+    const broken = deploy('two');
+    await markerReached;
+    expect(currentRelease(worker)).toBe(first.id);
+    const next = await deploy('three');
+    evict(new Error('isolate evicted'));
+    await broken;
+
+    expect(next.response.status).toBe(200);
+    expect(next.id).toBeDefined();
+    expect(currentRelease(worker)).toBe(next.id);
+  });
+
   it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
     const first = await deploy();
     const second = await deploy('two');
