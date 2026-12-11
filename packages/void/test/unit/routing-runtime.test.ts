@@ -1542,6 +1542,29 @@ describe('typed Pages and SSR execution', () => {
     expect(await title('/admin/home')).toBe('My App | Q&A');
     expect(await title('/')).toBe('My App | Q&A');
   });
+  it('sends the title template that applied with the page head, for client-side titles', async () => {
+    const app = new Hono();
+    const page = (head?: ReturnType<typeof defineHead>) =>
+      createPageGetHandler({
+        ...pageOptions,
+        headConfig: { titleTemplate: '%s | My App' },
+        load: async () => ({ loader: () => ({}), ...(head && { head }) }),
+      });
+    app.get('/reports', page(defineHead(() => ({ title: 'Reports', titleTemplate: '%s - Team' }))));
+    app.get('/home', page(defineHead(() => ({ title: 'My App', titleTemplate: '' }))));
+    app.get('/plain', page());
+    const head = async (path: string) => {
+      const response = await app.fetch(
+        new Request('https://app.test' + path, {
+          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        }),
+      );
+      return decodePageData<{ head?: Record<string, unknown> }>(await response.json()).head;
+    };
+    expect(await head('/reports')).toEqual({ title: 'Reports - Team', titleTemplate: '%s - Team' });
+    expect(await head('/home')).toEqual({ title: 'My App' });
+    expect(await head('/plain')).toEqual({ titleTemplate: '%s | My App' });
+  });
   it('redirects extensionless Pages requests to trailing slashes without changing APIs or files', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app, { nodeTarget: true });

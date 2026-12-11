@@ -753,3 +753,9 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export {
+  addClientHead,
+  clientHeadOrder,
+  type ClientHead,
+  type ClientHeadEntry,
+} from './head-client.ts';
