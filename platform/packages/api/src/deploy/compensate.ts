@@ -19,6 +19,7 @@ import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
+import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
@@ -360,7 +361,33 @@ export async function recoverFailedDeployment(input: {
       await restoreTrackedCronState().catch((error: unknown) => compensationErrors.push(error));
     }
     if (needsProtectedClaim) {
-      await context.get('db').transaction(async (tx) => {
+      // Moving a custom Durable Object host back replays every module of the
+      // committed release onto it, which takes minutes for a large app: longer
+      // than a transaction holding the project lock keeps its connection. Move
+      // the hosts first, under this deployment's compensation claim. The
+      // reconcile under the lock then finds them on the committed release, and
+      // moves only a host that another operation changed in between.
+      const db = context.get('db');
+      const unlockedProject = await getProject(db, projectId);
+      const committedActive = unlockedProject?.active_deployment_id
+        ? await getDeployment(db, unlockedProject.active_deployment_id)
+        : null;
+      if (
+        unlockedProject &&
+        unlockedProject.status !== 'deleting' &&
+        (!committedActive || committedActive.manifest)
+      ) {
+        await reconcileManagedDurableObjects(
+          context.env,
+          db,
+          projectId,
+          committedActive?.id ?? null,
+          committedActive?.manifest
+            ? (JSON.parse(committedActive.manifest) as DeployManifest)
+            : null,
+        );
+      }
+      await db.transaction(async (tx) => {
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const lockedProject = await getProject(tx, projectId);
         if (!lockedProject || lockedProject.status === 'deleting') {
