@@ -3,6 +3,7 @@ import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
 import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
 import type {
+  ClientRoutingRule,
   PageScanResult,
   PagesPluginOptions,
   PrefetchConfig,
@@ -259,7 +260,7 @@ export function pagesPlugin(
       generateRenderer(scan) {
         return generateRendererModule(scan, pagesDir, appSetup);
       },
-      generateClient(scan, staticPageData) {
+      generateClient(scan, staticPageData, routingRules) {
         return generateClientEntry(
           scan,
           pagesDir,
@@ -268,6 +269,7 @@ export function pagesPlugin(
           options?.prefetch,
           staticPageData,
           options?.scrollRestoration,
+          routingRules,
         );
       },
       config({ isDev }): UserConfig | undefined {
@@ -378,6 +380,7 @@ function generateClientEntry(
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
+  routingRules: Array<ClientRoutingRule> = [],
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   const errorHandler = appSetup
@@ -443,6 +446,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       },
     },
     components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},
     staticPageDataFastPath: ${!!staticPageData?.fastPath},
     viewTransitions: ${!!viewTransitions},

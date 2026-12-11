@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -135,6 +135,38 @@ describe('shared Pages plugin scan lifecycle', () => {
       'removed.tsx',
     );
     expect(scanPages).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'rewrites, behind the redirects the server checks first',
+      `{
+        redirects: { '/~admin': '/about', 'https://other.test/old': '/' },
+        rewrites: { '/~:username': '/people/:username', 'https://app.test/+:team': '/teams/:team' },
+        fallbacks: { '/*': '/index.html' },
+      }`,
+      [
+        { source: '/~admin', destination: null },
+        { source: '/old', destination: null, host: 'other.test' },
+        { source: '/~:username', destination: '/people/:username' },
+        { source: '/+:team', destination: '/teams/:team', host: 'app.test' },
+      ],
+    ],
+    ['no rules without rewrites', `{ redirects: { '/old': '/new' } }`, []],
+  ])('sends the client entry %s', async (_case, routing, expected) => {
+    writeFileSync(join(root, 'void.config.ts'), `export default { routing: ${routing} };\n`);
+    vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
+    const plugin = createPagesPlugin(pagesDir, {
+      name: 'test:pages',
+      generateRenderer: () => '',
+      generateClient: (_scan, _staticPageData, routingRules) => JSON.stringify(routingRules),
+      config() {},
+    }) as unknown as PagesPluginHooks;
+    plugin.config({}, { command: 'serve' });
+
+    const client = await handler(plugin.load)('\0virtual:void-pages-client');
+
+    expect(JSON.parse(client!)).toEqual(expected);
   });
 });
 

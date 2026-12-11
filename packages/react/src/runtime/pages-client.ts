@@ -27,6 +27,7 @@ import {
 } from 'void/pages-client';
 import type {
   BoundaryManifest,
+  ClientRoutingRule,
   PageNavigationEngine,
   PageNavigationResource,
   PageNavigationResult,
@@ -62,6 +63,7 @@ export type ReactPagesConfig = Readonly<{
   routeMeta: Record<string, { island?: boolean; prerender?: boolean }>;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
+  routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
   viewTransitions: boolean;
@@ -871,6 +873,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     layoutTree: config.layoutTree,
     routeMeta: config.routeMeta,
     matchRoute: config.matchRoute,
+    routingRules: config.routingRules,
     staticPageData: config.staticPageData,
     staticPageDataFastPath: config.staticPageDataFastPath,
     viewTransitions: config.viewTransitions,
