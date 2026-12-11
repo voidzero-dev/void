@@ -430,7 +430,7 @@ describe('playground/node-static build (target: node, output: static)', () => {
   });
 });
 
-describe('playground/node-static redirects (target: node, output: static)', () => {
+describe('playground/node-static routing rules (target: node, output: static)', () => {
   let redirectedServer: Server | undefined;
   let externalServer: Server | undefined;
   let redirectedBase: string;
@@ -448,10 +448,28 @@ describe('playground/node-static redirects (target: node, output: static)', () =
             '/legacy': '/about',
             '/external-legacy': 'https://example.com/external',
           },
+          rewrites: { '/alias': '/about' },
         },
       }),
     );
 
+    writeFileSync(
+      join(fixture.root, 'pages/alias-start.tsx'),
+      `
+      import { Link } from '@void/react';
+      export default function Page() { return <Link href="/alias" prefetch>Alias</Link>; }
+    `,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/about.server.ts'),
+      `
+      import { defineHandler, defer } from 'void';
+      export const loader = defineHandler(() => ({
+        description: 'About this app',
+        details: defer(async () => 'Prerendered details'),
+      }));
+    `,
+    );
     // Clear the previous group's build.
     rmSync(join(fixture.root, 'dist'), { recursive: true, force: true });
     rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
@@ -485,7 +503,10 @@ describe('playground/node-static redirects (target: node, output: static)', () =
         return;
       }
 
-      const filePath = resolveStaticFile(clientDir, req.url || '/');
+      const filePath = resolveStaticFile(
+        clientDir,
+        url.pathname === '/alias' ? '/about' : url.pathname,
+      );
       if (!filePath) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
@@ -546,6 +567,33 @@ describe('playground/node-static redirects (target: node, output: static)', () =
       expect(await page.locator('[data-testid="legacy-title"]').count()).toBe(0);
     } finally {
       await page.close();
+      await browser.close();
+    }
+  });
+
+  it('prefetches rewritten deferred data and keeps the alias during navigation', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`${redirectedBase}/alias-start`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const alias = page.getByRole('link', { name: 'Alias', exact: true });
+      const [sidecar] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname.startsWith('/_void/pages/'),
+        ),
+        alias.hover(),
+      ]);
+      expect(new URL(sidecar.url()).pathname).toBe('/_void/pages/about.json');
+      expect(sidecar.ok()).toBe(true);
+      await alias.click();
+      await page.waitForSelector('[data-testid="about-title"]');
+      expect(page.url()).toBe(`${redirectedBase}/alias`);
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+    } finally {
       await browser.close();
     }
   });

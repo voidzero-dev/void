@@ -384,8 +384,7 @@ type FetchPurpose = 'prefetch';
  */
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
-function getStaticPageDataUrl(url: string): string {
-  const { pathname } = new URL(url || '/', window.location.origin);
+function getStaticPageDataUrl(pathname: string): string {
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
 }
@@ -408,11 +407,11 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const matchRoute = (url: string) => {
-    // Host-specific rules compare the page's hostname, as the server does.
-    const pathname = resolveRoutingRules(new URL(url, window.location.origin), routingRules);
-    return pathname === null ? null : config.matchRoute(decodePagePath(pathname));
-  };
+  const resolvePathname = (url: string) =>
+    resolveRoutingRules(new URL(url, window.location.origin), routingRules);
+  const matchPathname = (pathname: string | null) =>
+    pathname === null ? null : config.matchRoute(decodePagePath(pathname));
+  const matchRoute = (url: string) => matchPathname(resolvePathname(url));
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
@@ -658,8 +657,8 @@ export async function createPageNavigationEngine<Component>(
   >();
 
   /** Route id for a non-island page that static page data can serve, or null. */
-  function matchStaticPageId(fetchUrl: string): string | null {
-    const matchedId = matchRoute(fetchUrl || window.location.pathname + window.location.search);
+  function matchStaticPageId(pathname: string | null): string | null {
+    const matchedId = matchPathname(pathname);
     return matchedId &&
       !routeMeta[matchedId]?.island &&
       routeMeta[matchedId]?.prerender !== false &&
@@ -674,8 +673,9 @@ export async function createPageNavigationEngine<Component>(
     purpose?: FetchPurpose,
     followup = false,
   ): Promise<StaticPageDataResult | null> {
-    const matchedId = matchStaticPageId(fetchUrl);
-    if (!matchedId) {
+    const pathname = resolvePathname(fetchUrl || window.location.pathname);
+    const matchedId = matchStaticPageId(pathname);
+    if (pathname === null || !matchedId) {
       return null;
     }
 
@@ -688,7 +688,7 @@ export async function createPageNavigationEngine<Component>(
       ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
     };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(pathname), { headers, signal });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
@@ -715,7 +715,7 @@ export async function createPageNavigationEngine<Component>(
       return null;
     }
 
-    const matchedId = matchStaticPageId(fetchUrl);
+    const matchedId = matchStaticPageId(resolvePathname(fetchUrl || window.location.pathname));
     if (!matchedId) {
       return null;
     }
