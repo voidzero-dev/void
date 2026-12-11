@@ -88,7 +88,7 @@ export function decodePagePath(path: string): string {
   return decoded;
 }
 
-/** Resolves an href once for each href and base, so a router can share it between Links. */
+/** Every Link reads the router's current href, which changes only on navigation. */
 export function createHrefCache(): (href: string, base: string) => string {
   let lastHref: string | undefined;
   let lastBase: string | undefined;
@@ -103,17 +103,13 @@ export function createHrefCache(): (href: string, base: string) => string {
   };
 }
 
-/** The router's current href, without copying its URL when the router caches it. */
 export function currentRouterHref(router: VoidRouter): string {
   return router._currentHref ? router._currentHref() : router.url.href;
 }
 
 const currentUrls = new WeakMap<VoidRouter, URL>();
 
-/**
- * The router's current URL, parsed once for each href and shared between Links.
- * Only adapters receive it, and they must not modify it.
- */
+/** Shared between Links, so adapters must not modify it. */
 export function currentRouterUrl(router: VoidRouter): URL {
   if (!router._currentHref) {
     return router.url;

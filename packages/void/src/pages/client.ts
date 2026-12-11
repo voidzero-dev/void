@@ -120,7 +120,7 @@ export type VoidRouter = {
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
   _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
-  /** The current URL's href, resolved once for each route, so Links don't copy `url`. */
+  /** Lets Links share one parsed URL instead of each copying `url`. */
   _currentHref?(): string;
   readonly path: string;
   /** Raw query string values of the current URL, unparsed. */

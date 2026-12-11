@@ -162,7 +162,7 @@ function matchActive(
 let lastCurrentPathname: string | undefined;
 let lastCurrentPath = '';
 
-/** Decodes the current path once while Links share the router's current URL. */
+/** Every Link on a page decodes the same current path. */
 function currentPagePath(current: URL): string {
   const pathname = current.pathname;
   if (pathname !== lastCurrentPathname) {
@@ -173,9 +173,8 @@ function currentPagePath(current: URL): string {
 }
 
 /**
- * A root-relative path that URL parsing keeps as written: it doesn't start with `//`,
- * and has no dot segments, escapes or characters the parser encodes. Such a link is
- * same-origin, and its path compares without parsing the href.
+ * URL parsing keeps such a root-relative path as written, so the link is same-origin and its
+ * path compares without parsing the href.
  */
 const PLAIN_PATH = /^(?!\/\/)(?:\/(?!\.\.?(?:\/|$))[\w\-.~!$&'()*+,;=:@]*)+$/;
 
@@ -198,14 +197,11 @@ function pendingKey(url: URL, path = decodePagePath(url.pathname)): string {
   return `${url.protocol}//${url.host}${path}${url.search}${url.hash}`;
 }
 
-let lastDestinationHref: string | undefined;
-let lastDestinationPath = '';
-let lastDestinationKey = '';
+type Destination = { readonly href: string; readonly path: string; readonly key: string };
 
-/**
- * The destination path of a loading or submitting visit, which a Link's `pendingPath` must
- * equal for it to be pending. Stores use it to notify only the Links a visit can change.
- */
+let lastDestination: Destination | undefined;
+
+/** Stores use it to notify only the Links whose `pendingPath` a visit can make pending. */
 export function navigationPendingPath(
   navigation: NavigationState | null | undefined,
 ): string | undefined {
@@ -213,18 +209,17 @@ export function navigationPendingPath(
   if (!destination || navigation.state === 'idle') {
     return undefined;
   }
-  readDestination(destination);
-  return lastDestinationPath;
+  return readDestination(destination).path;
 }
 
-/** Reads a visit's destination once while every Link checks whether it is pending. */
-function readDestination(destination: URL): void {
+/** Every Link checks the same destination. */
+function readDestination(destination: URL): Destination {
   const href = destination.href;
-  if (href !== lastDestinationHref) {
-    lastDestinationPath = decodePagePath(destination.pathname);
-    lastDestinationKey = pendingKey(destination, lastDestinationPath);
-    lastDestinationHref = href;
+  if (lastDestination?.href !== href) {
+    const path = decodePagePath(destination.pathname);
+    lastDestination = { href, path, key: pendingKey(destination, path) };
   }
+  return lastDestination;
 }
 
 /** Reads the same current, active and pending state used by a Link with these props. */
@@ -259,10 +254,7 @@ export type LinkStatusMatch = {
   readonly active: boolean;
   /** Parses the link at most once, so adapters can call it for every navigation update. */
   pending(navigation: NavigationState | null | undefined): boolean;
-  /**
-   * The path a visit's destination must have, as `navigationPendingPath()` reads it, for the
-   * link to be pending. Undefined when the link is never pending.
-   */
+  /** Compared with `navigationPendingPath()`. Undefined when the link is never pending. */
   readonly pendingPath?: string;
 };
 
@@ -303,13 +295,13 @@ export function matchResolvedLink(
       if (!destination || navigation.state === 'idle' || navigation.method !== link.method) {
         return false;
       }
-      readDestination(destination);
+      const visit = readDestination(destination);
       // Most Links lead elsewhere, and the path tells them apart without parsing the link.
-      if (linkPath !== lastDestinationPath) {
+      if (linkPath !== visit.path) {
         return false;
       }
       key ??= pendingKey(resolveTarget(), linkPath);
-      return key === lastDestinationKey;
+      return key === visit.key;
     },
   };
 }

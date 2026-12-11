@@ -16,15 +16,12 @@ export const ParamsContext: Context<Record<string, string> | null> = createConte
   string
 > | null>(null);
 export const RouterContext: Context<VoidRouter | null> = createContext<VoidRouter | null>(null);
-/** Readers outside the router, and below no `NavigationContext` provider, read this. */
-export const defaultNavigation: NavigationState = idleNavigationState();
-// A provider gives the readers below it fixed navigation state instead of the router's.
-export const NavigationContext: Context<NavigationState> =
-  createContext<NavigationState>(defaultNavigation);
-// The router's navigation. The store never changes, so a visit re-renders only the readers
-// it notifies.
+// Only an override: the router publishes through the store so a visit re-renders only the
+// readers it changes instead of every context consumer.
+export const NavigationContext: Context<NavigationState | null> =
+  createContext<NavigationState | null>(null);
 export const NavigationStoreContext: Context<NavigationStore> = createContext<NavigationStore>(
-  createStaticNavigationStore(defaultNavigation),
+  createStaticNavigationStore(idleNavigationState()),
 );
 
 // Island renderers provide the page's Markdown frontmatter above its layouts.

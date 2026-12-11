@@ -42,8 +42,6 @@ type LinkEventHandlers = Pick<
   'onClick' | 'onFocus' | 'onMouseDown' | 'onMouseEnter' | 'onMouseLeave' | 'onTouchStart'
 >;
 
-const unsubscribeNever = () => {};
-
 export function useLinkStatus(
   href: BaseLinkProps['href'],
   { method, data, activeMatch }: LinkStatusOptions = {},
@@ -56,17 +54,13 @@ export function useLinkStatus(
   return useMatchedLinkStatus(status);
 }
 
-/**
- * Reads whether a visit is loading the link's destination, like `useNavigation()` reads the
- * navigation. In the router, a Link subscribes only to visits whose destination has its path,
- * so a visit doesn't check every Link on the page.
- */
+/** Subscribes by path so a visit doesn't check every Link on the page. */
 function useLinkPending(match: LinkStatusMatch): boolean {
   const store = useNavigationStore();
   const path = match.pendingPath;
   const subscribe = useCallback(
     (listener: () => void) =>
-      path === undefined ? unsubscribeNever : store.subscribePending(path, listener),
+      path === undefined ? undefined : store.subscribePending(path, listener),
     [path, store],
   );
   return useNavigationSelection(store, subscribe, (navigation) => match.pending(navigation));

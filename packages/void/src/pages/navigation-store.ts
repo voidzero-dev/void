@@ -1,47 +1,29 @@
 import type { NavigationState } from './client.ts';
 import { navigationPendingPath } from './link.ts';
 
-/**
- * Navigation state that adapters put in context. The store never changes, so a visit
- * re-renders only the readers it notifies: every `subscribe` listener, and the
- * `subscribePending` listeners of the paths the visit starts or stops loading.
- */
+/** The store itself never changes, so a visit re-renders only the readers it notifies. */
 export type NavigationStore = {
   getSnapshot: () => NavigationState;
-  /** The navigation the server rendered, which hydrating readers must match. */
+  /** Hydrating readers must match the server, which renders idle navigation. */
   getServerSnapshot: () => NavigationState;
   subscribe: (listener: () => void) => () => void;
   /**
-   * Calls `listener` when a visit whose destination has this `navigationPendingPath()`
-   * starts or stops. Other updates cannot change whether a Link with that path is pending.
+   * Only a visit to this `navigationPendingPath()` can change whether a Link with the path is
+   * pending, so a Link doesn't recheck on every visit.
    */
   subscribePending: (path: string, listener: () => void) => () => void;
 };
 
 export type RouterNavigationStore = NavigationStore & {
-  /**
-   * Reads `navigation` from now on, without notifying listeners. A router updates the store
-   * before readers the commit mounted check it, and notifies once they have.
-   */
-  update: (navigation: NavigationState) => void;
-  /** Notifies the listeners of the navigation `update` changed since the last notification. */
-  notify: () => void;
+  set: (navigation: NavigationState) => void;
 };
 
-const HYDRATION_NAVIGATION: NavigationState = {
-  state: 'idle',
-  location: null,
-  method: null,
-};
 const unsubscribeNever = () => {};
 
-/**
- * The router's store. The server renders idle navigation, so a page that hydrates
- * during a visit reads idle until it hydrates.
- */
 export function createNavigationStore(initial: NavigationState): RouterNavigationStore {
   let snapshot = initial;
-  let notified = initial;
+  let idle: NavigationState =
+    initial.state === 'idle' ? initial : { state: 'idle', location: null, method: null };
   const listeners = new Set<() => void>();
   const pendingListeners = new Map<string, Set<() => void>>();
   const notifyPending = (path: string | undefined) => {
@@ -54,7 +36,7 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
   };
   return {
     getSnapshot: () => snapshot,
-    getServerSnapshot: () => (snapshot.state === 'idle' ? snapshot : HYDRATION_NAVIGATION),
+    getServerSnapshot: () => (snapshot.state === 'idle' ? snapshot : idle),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -73,19 +55,19 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
         }
       };
     },
-    update(navigation) {
-      snapshot = navigation;
-    },
-    notify() {
-      if (notified === snapshot) {
+    set(navigation) {
+      if (navigation === snapshot) {
         return;
       }
-      const previousPath = navigationPendingPath(notified);
-      notified = snapshot;
+      const previousPath = navigationPendingPath(snapshot);
+      snapshot = navigation;
+      if (navigation.state === 'idle') {
+        idle = navigation;
+      }
       for (const listener of listeners) {
         listener();
       }
-      const nextPath = navigationPendingPath(snapshot);
+      const nextPath = navigationPendingPath(navigation);
       notifyPending(previousPath);
       if (nextPath !== previousPath) {
         notifyPending(nextPath);
@@ -94,7 +76,6 @@ export function createNavigationStore(initial: NavigationState): RouterNavigatio
   };
 }
 
-/** A store that always reads `navigation`, on the server and during hydration too. */
 export function createStaticNavigationStore(navigation: NavigationState): NavigationStore {
   return {
     getSnapshot: () => navigation,
