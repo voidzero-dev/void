@@ -351,3 +351,45 @@ describe('restartPlugin middlewares', () => {
     expect(dispatch('GET', '/__void/restart').status).toBe(405);
   });
 });
+
+describe('dev client module', () => {
+  /** Runs the module the browser loads, with a fake `import.meta.hot`. */
+  function runClientModule(terminalScreenShown: boolean) {
+    const listeners = new Map<string, Array<() => void>>();
+    const hot = {
+      on(event: string, listener: () => void) {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    };
+    const reload = vi.fn();
+    const querySelector = vi.fn((selector: string) =>
+      terminalScreenShown && selector === '[data-void-page-error]' ? {} : null,
+    );
+    const source = loadClientModule(restartPlugin()).replaceAll('import.meta.hot', 'hot');
+    const run = new Function('hot', 'document', 'location', source) as (
+      hot: unknown,
+      document: unknown,
+      location: unknown,
+    ) => void;
+    run(hot, { querySelector }, { reload });
+    const update = () => {
+      for (const listener of listeners.get('vite:beforeUpdate') ?? []) {
+        listener();
+      }
+    };
+    return { reload, update };
+  }
+
+  it('reloads the Pages terminal error screen on the next update', () => {
+    const { reload, update } = runClientModule(true);
+    expect(reload).not.toHaveBeenCalled();
+    update();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves updates to HMR while the app is rendered', () => {
+    const { reload, update } = runClientModule(false);
+    update();
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
