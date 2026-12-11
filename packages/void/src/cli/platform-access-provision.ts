@@ -444,6 +444,7 @@ export async function provisionPlatformAccess(
     save(state);
   }
   if (input.protection) {
+    const overlaps: Array<string> = [];
     for (const app of inventory) {
       if (
         app.id === input.protection.applicationId ||
@@ -453,10 +454,13 @@ export async function provisionPlatformAccess(
         continue;
       }
       if (platformAccessOverlapsOrigins(app, origins)) {
-        throw new Error(
-          'platform: An existing Access application overlaps a platform endpoint. Connect or reconcile it explicitly before provisioning protection.',
-        );
+        overlaps.push(`${app.name} (${app.id})`);
       }
+    }
+    if (overlaps.length) {
+      throw new Error(
+        `platform: These Access applications overlap a platform endpoint: ${overlaps.join(', ')}. Review them before provisioning protection.`,
+      );
     }
   }
   const output: PlatformAccessProvisionResult = { resources: [] };
