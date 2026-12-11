@@ -147,6 +147,11 @@ If the installer already configured the same health-check exception, Zero Trust
 reuses it. Disabling project Zero Trust leaves that existing exception in place
 so platform health checks continue to work.
 
+On an account with Default-Deny, the installer also creates one public
+application for each API, proxy, and email gateway hostname of a platform without
+Access protection. Count them as well. See
+[Default-Deny accounts](../installation/maintenance#default-deny).
+
 The number of applications Void needs is:
 
 ```text

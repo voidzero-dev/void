@@ -9,6 +9,8 @@ export function platformAccessFixture(): {
   tokens: Map<string, RecordValue>;
   identityProviders: Array<RecordValue>;
   policy: RecordValue;
+  /** The Access organization; set deny_unmatched_requests for Default-Deny. */
+  organization: RecordValue;
   loseNextApplicationResponse: () => void;
 } {
   const apps = new Map<string, RecordValue>();
@@ -23,6 +25,7 @@ export function platformAccessFixture(): {
     include: [{ email_domain: { domain: 'example.com' } }],
     require: [{ device_posture: { integration_uid: 'managed-devices' } }],
   };
+  const organization: RecordValue = { auth_domain: 'company.cloudflareaccess.com' };
   const calls: Array<{ method: string; path: string; body?: RecordValue }> = [];
   let loseApplicationResponse = false;
   let sequence = 0;
@@ -34,7 +37,7 @@ export function platformAccessFixture(): {
       calls.push({ method, path: target, body });
       let result: unknown;
       if (target === 'organizations') {
-        result = { auth_domain: 'company.cloudflareaccess.com' };
+        result = organization;
       } else if (target === 'identity_providers') {
         result = identityProviders;
       } else if (target === 'policies') {
@@ -99,6 +102,7 @@ export function platformAccessFixture(): {
     tokens,
     identityProviders,
     policy,
+    organization,
     loseNextApplicationResponse() {
       loseApplicationResponse = true;
     },
