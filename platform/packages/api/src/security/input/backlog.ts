@@ -1,15 +1,30 @@
 /**
  * Focus caps and the unscanned backlog (spec §7.4, edges #13, #36). A scan's focus is at
- * most 400 files, 2 MB (a file counts at most 256 KB): backlog first, then the new diff;
- * the rest goes to the backlog, which ingest keeps only when the scan succeeds.
+ * most 400 files, 2 MB (a file counts at most 256 KB): backlog first, at most one batch,
+ * then the new diff; the rest goes to the backlog, which ingest keeps only when the scan
+ * succeeds. A large first scan reviews one batch and leaves the rest in the backlog.
  */
 import { assertTarPath } from './tar.ts';
 
 const SECURITY_FOCUS_MAX_FILES = 400;
 const SECURITY_FOCUS_MAX_BYTES = 2 * 1024 * 1024;
 const SECURITY_FILE_MAX_BYTES = 256 * 1024;
-/** A backlog longer than this is cut (oldest kept): it is drained 400 files a scan. */
+/** A backlog longer than this is cut (oldest kept): it is drained one batch a scan. */
 export const SECURITY_BACKLOG_MAX_PATHS = 50_000;
+/** One batch: what one scan session can review in its turns. */
+export const SECURITY_BATCH_MAX_FILES = 25;
+export const SECURITY_BATCH_MAX_BYTES = 320 * 1024;
+
+export type SecurityBatchCaps = Readonly<{ maxFiles: number; maxBytes: number }>;
+
+/** The batch caps, halved for each scan in a row that ran out of turns (three at most). */
+export function securityBatchCaps(misses: number): SecurityBatchCaps {
+  const halvings = Math.min(Math.max(Math.trunc(misses), 0), 3);
+  return {
+    maxFiles: SECURITY_BATCH_MAX_FILES >> halvings,
+    maxBytes: SECURITY_BATCH_MAX_BYTES >> halvings,
+  };
+}
 
 export type SecurityFocusCandidate = Readonly<{ path: string; bytes: number }>;
 
@@ -26,6 +41,8 @@ function weight(bytes: number): number {
 /**
  * `diff` is in priority order. `available` holds every path in this scan's input
  * with its size: backlog paths no longer in the input (deleted files) are dropped.
+ * `maxBacklogFiles` / `maxBacklogBytes` cap the backlog share. The first file offered
+ * (and the first backlog file) is always taken, so the focus moves on every scan.
  */
 export function selectSecurityFocus(
   input: Readonly<{
@@ -34,15 +51,20 @@ export function selectSecurityFocus(
     available: ReadonlyMap<string, number>;
     maxFiles?: number;
     maxBytes?: number;
+    maxBacklogFiles?: number;
+    maxBacklogBytes?: number;
   }>,
 ): SecurityFocus {
   const maxFiles = input.maxFiles ?? SECURITY_FOCUS_MAX_FILES;
   const maxBytes = input.maxBytes ?? SECURITY_FOCUS_MAX_BYTES;
+  const maxBacklogFiles = input.maxBacklogFiles ?? Infinity;
+  const maxBacklogBytes = input.maxBacklogBytes ?? Infinity;
   const focus: Array<string> = [];
   const left: Array<string> = [];
   const seen = new Set<string>();
   let bytes = 0;
   let fromBacklog = 0;
+  let backlogBytes = 0;
 
   const offer = (path: string, size: number, isBacklog: boolean) => {
     if (seen.has(path)) {
@@ -50,10 +72,18 @@ export function selectSecurityFocus(
     }
     seen.add(path);
     const cost = weight(size);
-    if (focus.length < maxFiles && bytes + cost <= maxBytes) {
+    const drainFull =
+      isBacklog &&
+      fromBacklog > 0 &&
+      (fromBacklog >= maxBacklogFiles || backlogBytes + cost > maxBacklogBytes);
+    const fits = focus.length === 0 || (focus.length < maxFiles && bytes + cost <= maxBytes);
+    if (fits && !drainFull) {
       focus.push(path);
       bytes += cost;
-      fromBacklog += Number(isBacklog);
+      if (isBacklog) {
+        fromBacklog++;
+        backlogBytes += cost;
+      }
     } else {
       left.push(path);
     }

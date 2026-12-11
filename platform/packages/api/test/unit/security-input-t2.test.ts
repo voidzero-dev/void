@@ -4,6 +4,7 @@ import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { extractTar } from '../../../security-scanner/src/runner/extract.ts';
 import { parseTask } from '../../../security-scanner/src/runner/task.ts';
+import { securityBatchCaps } from '../../src/security/input/backlog.ts';
 import { buildSecurityScanInput } from '../../src/security/input/build.ts';
 import type { SecurityInputPlan } from '../../src/security/input/build.ts';
 import { bundleSources, sha256Hex } from '../../src/security/input/t2.ts';
@@ -95,6 +96,7 @@ function plan({ scan, ...overrides }: PlanOverrides = {}): SecurityInputPlan {
 }
 
 const DIFF = { tier: 'built_diff', fullReason: null } as const;
+const FULL = (fullReason: 'rescan' | 'sweep') => ({ tier: 'full', fullReason }) as const;
 
 /** A React base whose module hashes match the head. */
 const reactBase = () => ({ modules: new Map(REACT.map((m) => [m.name, m.sha256])), sources: null });
@@ -134,6 +136,10 @@ describe('buildSecurityScanInput', () => {
     ]);
     expect(parseTask(JSON.parse(files.get('task.json')!))).toMatchObject({ tier: 'full' });
     expect(built.coverage).toBe('complete');
+    // A small app is one whole-app scan, as before.
+    expect(built.task.changed_files).toEqual([]);
+    expect(built.notes).not.toContain('in-parts');
+    expect(built.filesScanned).toBe(3);
   });
 
   it('diffs against the base, ranks client assets after server code, redacts and finds reviewer text', async () => {
@@ -263,5 +269,146 @@ describe('buildSecurityScanInput limits', () => {
       // Counted as seen: the next diff does not take it as changed again.
       expect(built.sourceIndex.get('src/huge.ts')).toBe(sha256Hex(huge));
     }
+  });
+});
+
+/** `count` small project files, `src/f00.ts` on, in read order. */
+function appFiles(count: number, prefix = 'src/f'): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (let index = 0; index < count; index++) {
+    files[`${prefix}${String(index).padStart(2, '0')}.ts`] = `export const f${index} = ${index};`;
+  }
+  return files;
+}
+
+const app = (files: Record<string, string>) => ({
+  head: { modules: bundleOf(files), main: 'index.js' },
+});
+
+describe('buildSecurityScanInput in parts', () => {
+  const files = appFiles(60);
+  const names = Object.keys(files);
+
+  it('reviews a large first scan one batch at a time; the rest waits in the backlog', async () => {
+    const built = buildSecurityScanInput(plan(app(files)));
+    expect(built.tier).toBe('full');
+    expect(built.focus).toEqual(names.slice(0, 25));
+    expect(built.backlog).toEqual(names.slice(25));
+    expect(built.filesScanned).toBe(25);
+    expect(built.coverage).toBe('partial');
+    expect(built.notes).toEqual(expect.arrayContaining(['first-scan', 'in-parts']));
+    expect(built.notes.some((note) => note.startsWith('input-capped'))).toBe(false);
+    // Every file is sent for traces; only the batch counts as seen.
+    const unpacked = await unpack(tarStream(built.entries));
+    for (const name of names) {
+      expect(unpacked.has(`input/${name}`)).toBe(true);
+    }
+    expect([...built.sourceIndex.keys()].sort()).toEqual(names.slice(0, 25));
+    // The runner gets a batch as a diff of its files, so an older runner reviews just those.
+    expect(built.task).toMatchObject({ tier: 'built_diff', batch: true });
+    expect(parseTask(JSON.parse(unpacked.get('task.json')!))).toMatchObject({
+      tier: 'built_diff',
+      batch: true,
+      changedFiles: names.slice(0, 25),
+    });
+
+    // After two scans in a row ran out of turns, a quarter.
+    const smaller = buildSecurityScanInput(plan({ ...app(files), batch: securityBatchCaps(2) }));
+    expect(smaller.focus).toEqual(names.slice(0, 6));
+    expect(smaller.backlog).toHaveLength(54);
+  });
+
+  it('batches only project files; unverified packages stay for traces', () => {
+    const vendored = appFiles(500, 'node_modules/pkg/v');
+    const built = buildSecurityScanInput(plan(app({ ...files, ...vendored })));
+    expect(built.focus).toEqual(names.slice(0, 25));
+    expect(built.backlog).toEqual(names.slice(25));
+    expect(built.notes).toContain('third-party-unverified 500 files');
+    expect(built.entries.some((entry) => entry.path === 'input/node_modules/pkg/v499.ts')).toBe(
+      true,
+    );
+  });
+
+  it('reviews the old backlog first when the base is gone', () => {
+    const built = buildSecurityScanInput(
+      plan({
+        ...app(files),
+        tier: { tier: 'full', fullReason: 'no_usable_base' },
+        backlog: ['src/f59.ts', 'src/gone.ts', 'node_modules/pkg/v1.ts', 'src/f58.ts'],
+      }),
+    );
+    expect(built.focus).toEqual(['src/f59.ts', 'src/f58.ts', ...names.slice(0, 23)]);
+    expect(built.backlog).toEqual(names.slice(23, 58));
+    expect(built.notes).toEqual(expect.arrayContaining(['no-usable-base', 'in-parts']));
+  });
+
+  it('keeps an in-parts backlog through a whole-app rescan and a sweep', () => {
+    const backlog = names.slice(25);
+    for (const trigger of ['rescan', 'sweep'] as const) {
+      const built = buildSecurityScanInput(
+        plan({ ...app(files), scan: { trigger }, tier: FULL(trigger), backlog }),
+      );
+      expect(built.task.changed_files).toEqual([]);
+      expect(built.batched).toBe(false);
+      expect(built.backlog).toEqual(backlog);
+      expect(built.filesScanned).toBe(60);
+      expect(built.notes).not.toContain('in-parts');
+    }
+
+    // With no backlog, a rescan reads the whole app and leaves none.
+    const whole = buildSecurityScanInput(
+      plan({ ...app(files), scan: { trigger: 'rescan' }, tier: FULL('rescan') }),
+    );
+    expect(whole.task.changed_files).toEqual([]);
+    expect(whole.backlog).toEqual([]);
+  });
+
+  it('never batches a gate re-check of a baseline that is done', () => {
+    const modules = bundleOf(files);
+    const built = buildSecurityScanInput(
+      plan({
+        head: { modules, main: 'index.js' },
+        scan: { trigger: 'gate' },
+        tier: DIFF,
+        base: { modules: new Map(modules.map((m) => [m.name, m.sha256])), sources: null },
+      }),
+    );
+    expect(built.tier).toBe('full');
+    expect(built.notes).toContain('gate-recheck');
+    expect(built.notes).not.toContain('in-parts');
+    expect(built.task.changed_files).toEqual([]);
+    expect(built.backlog).toEqual([]);
+    expect(built.filesScanned).toBe(60);
+  });
+
+  it('drains one batch of the backlog next to a new change', () => {
+    const head = { ...files, 'src/new.ts': 'export const fresh = 1;' };
+    const modules = bundleOf(head);
+    const sources = new Map(
+      bundleSources(modules, 'index.js').files.map((file) => [file.path, file.sha256]),
+    );
+    sources.delete('src/new.ts');
+    const built = buildSecurityScanInput(
+      plan({
+        tier: DIFF,
+        head: { modules, main: 'index.js' },
+        base: { modules: new Map(modules.map((m) => [m.name, 'old'])), sources },
+        backlog: names,
+      }),
+    );
+    expect(built.focus).toEqual([...names.slice(0, 25), 'src/new.ts']);
+    expect(built.backlog).toEqual(names.slice(25));
+    expect(built.notes).toContain('in-parts');
+
+    // With nothing in the backlog, no note.
+    const plain = buildSecurityScanInput(
+      plan({
+        tier: DIFF,
+        head: { modules, main: 'index.js' },
+        base: { modules: new Map(modules.map((m) => [m.name, 'old'])), sources },
+      }),
+    );
+    expect(plain.focus).toEqual(['src/new.ts']);
+    expect(plain.notes).not.toContain('in-parts');
   });
 });

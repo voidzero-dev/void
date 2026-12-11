@@ -232,9 +232,12 @@ export function scanStatusCopy(status: ProjectSecurityStatus, projectId?: string
     return null;
   }
   const since = lastSuccessfulScan?.deploymentId ?? null;
-  const next = since
-    ? `The next scan covers changes since ${since}.`
-    : 'The next scan reviews the whole app.';
+  const left = status.backlogFiles;
+  const next = !since
+    ? 'The next scan reviews the whole app, in parts if it is large.'
+    : left > 0
+      ? `The next scan covers changes since ${since} and continues with the ${left} files not scanned yet.`
+      : `The next scan covers changes since ${since}.`;
   const reason = cleanLine(lastScan.statusReason ?? 'unknown');
   switch (lastScan.status) {
     case 'queued':
@@ -475,7 +478,7 @@ export function formatStatus(
       row(
         'Last scan',
         policy.applies && policy.mode !== 'disabled'
-          ? 'none yet. The first scan runs after your next deploy and reviews the whole app.'
+          ? 'none yet. The first scan runs after your next deploy and reviews the whole app, in parts if it is large.'
           : 'none',
       ),
     );

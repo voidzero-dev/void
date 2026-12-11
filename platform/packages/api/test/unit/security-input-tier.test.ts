@@ -79,3 +79,23 @@ it('says why a scan is partial', () => {
     }),
   ).toBe('full scan (rescan)');
 });
+
+it('counts the files of a scan in parts; older full scans read as before', () => {
+  const row = {
+    tier: 'full' as const,
+    coverage: 'partial' as const,
+    coverageNotes: ['first-scan', 'in-parts'],
+    filesScanned: 25,
+    backlogFiles: 169,
+  };
+  expect(securityCoverageLabel(row)).toBe(
+    'full scan (first scan) · 25 files · partial (backlog 169 files)',
+  );
+  expect(securityCoverageLabel({ ...row, coverageNotes: ['first-scan'] })).toBe(
+    'full scan (first scan) · partial (backlog 169 files)',
+  );
+  // A diff that took files from the backlog already shows its count.
+  expect(securityCoverageLabel({ ...row, tier: 'built_diff', coverageNotes: ['in-parts'] })).toBe(
+    'built-output diff · 25 files · partial (backlog 169 files)',
+  );
+});

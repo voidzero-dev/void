@@ -73,6 +73,25 @@ it('explains the per-scan spend limit in project status and scan history', () =>
   expect(checkResultLines('acme-web', check)[1]).toContain('incomplete (spend limit reached)');
 });
 
+it('says a large app is reviewed in parts and names the files not scanned yet', () => {
+  const lastRow = (value: typeof status) =>
+    formatStatus('acme-web', value).find((text) => text.startsWith('  Last scan'));
+  expect(lastRow(securityStatus({ lastScan: null }))).toBe(
+    '  Last scan  none yet. The first scan runs after your next deploy and reviews the whole app, in parts if it is large.',
+  );
+  const lastScan = scanSummary({ status: 'incomplete', statusReason: 'turn_limit' });
+  expect(scanStatusCopy(securityStatus({ lastScan }))).toBe(
+    'Last scan was partial (turn_limit). Confirmed findings it found are kept. The next scan reviews the whole app, in parts if it is large.',
+  );
+  const lastSuccessfulScan = scanSummary({ status: 'succeeded', deploymentId: 'dpl_7c20' });
+  expect(scanStatusCopy(securityStatus({ lastScan, lastSuccessfulScan, backlogFiles: 35 }))).toBe(
+    'Last scan was partial (turn_limit). Confirmed findings it found are kept. The next scan covers changes since dpl_7c20 and continues with the 35 files not scanned yet.',
+  );
+  expect(scanStatusCopy(securityStatus({ lastScan, lastSuccessfulScan }))).toContain(
+    'The next scan covers changes since dpl_7c20.',
+  );
+});
+
 it('calls the rescan cost an estimate, also from a platform that sends only worstCaseUsd', () => {
   const preview = {
     deploymentId: 'dep_1',

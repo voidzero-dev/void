@@ -9,7 +9,12 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { securityFindings, securityScanBypasses, securityScans } from '../../src/schema.ts';
+import {
+  deployments,
+  securityFindings,
+  securityScanBypasses,
+  securityScans,
+} from '../../src/schema.ts';
 import {
   enqueueSecurityScanInTx,
   finishSecurityScanEnqueue,
@@ -17,6 +22,7 @@ import {
 } from '../../src/security/enqueue.ts';
 import { SecurityApiError } from '../../src/security/errors.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
+import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { resolveSecurityFinding } from '../../src/security/project-findings.ts';
 import { bypassPublicRequest, recheckPublicRequest } from '../../src/security/public-gate-flow.ts';
 import { blobWorkerModule } from '../../src/worker-upload.ts';
@@ -40,6 +46,7 @@ import {
   ztRow,
 } from './security-gate-fixtures.ts';
 import type { GateSetup as Setup } from './security-gate-fixtures.ts';
+import { manyFileModules, stageDeploymentInput } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 beforeAll(async () => {
@@ -262,5 +269,94 @@ describe('public gate (I6)', () => {
       'needs_deploy',
     );
     expect((await ztRow(s)).desired_protected).toBe(true);
+  });
+});
+
+describe('public gate of a large app reviewed in parts', () => {
+  const cf = '@cf/zai-org/glm-5.3';
+
+  /** Runs a scan the scheduler claimed (or a new deploy scan), then judges the request. */
+  async function runScan(s: Setup, id: string, status: Record<string, unknown> = {}) {
+    await env.db
+      .update(securityScans)
+      .set({
+        status: 'running',
+        attempt: 1,
+        engine: 'void_loop',
+        model_requested: cf,
+        model_used: cf,
+        model_calls: 3,
+        lease_until: new Date(Date.now() + 60 * 60_000).toISOString(),
+        started_at: new Date().toISOString(),
+      })
+      .where(eq(securityScans.id, id));
+    const scanEnv = {
+      ...s.platform,
+      SECURITY_SCAN_SCHEDULER: schedulerStub({ forgetModelCalls: async () => 0 }),
+    };
+    expect(await prepareSecurityScanInput(scanEnv, env.db, id, 1)).not.toBeNull();
+    await ingestSecurityScanResult(
+      scanEnv,
+      env.db,
+      id,
+      1,
+      scanResult(id, [], { model: cf, ...status }),
+    );
+    const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, id));
+    return row;
+  }
+
+  it('queues one gate scan per batch and passes only once nothing is left', async () => {
+    const s = await setup();
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ type: 'void', workerMain: 'index.js' }) })
+      .where(eq(deployments.id, s.deployment.id));
+    // 80 project files and the deploy config: 81 to review.
+    const prefix = await stageDeploymentInput(
+      env,
+      s.project.id,
+      s.deployment.id,
+      manyFileModules(80),
+    );
+    await insertRunningScan(env, 'ss_first', s.project.id, s.deployment.id, {
+      input_prefix: prefix,
+    });
+    expect(await runScan(s, 'ss_first')).toMatchObject({ files_scanned: 25, backlog_files: 56 });
+
+    const asked = (await ask(s)).publicRequest;
+    expect(asked).toMatchObject({ state: 'waiting_scan', held_reason: 'backlog' });
+    expect((await ztRow(s)).desired_protected).toBe(true);
+    expect(await runScan(s, asked!.gate_scan_id!)).toMatchObject({
+      trigger: 'gate',
+      tier: 'built_diff',
+      files_scanned: 25,
+      backlog_files: 31,
+    });
+    const next = await recheckPublicRequest(s.platform, env.db, s.project.id);
+    expect(next).toMatchObject({ state: 'waiting_scan', held_reason: 'backlog' });
+
+    // A gate scan that ran out of turns is no result; asking again queues a smaller batch.
+    const ranOut = { status: 'incomplete', reason: 'run_incomplete' };
+    expect(await runScan(s, next!.gate_scan_id!, ranOut)).toMatchObject({ files_scanned: 25 });
+    expect(await recheckPublicRequest(s.platform, env.db, s.project.id)).toMatchObject({
+      state: 'held_no_result',
+    });
+    const again = (await ask(s)).publicRequest;
+    expect(again?.state).toBe('waiting_scan');
+    expect(await runScan(s, again!.gate_scan_id!)).toMatchObject({
+      files_scanned: 12,
+      backlog_files: 19,
+    });
+    const last = await recheckPublicRequest(s.platform, env.db, s.project.id);
+    expect(last).toMatchObject({ state: 'waiting_scan', held_reason: 'backlog' });
+    expect((await ztRow(s)).desired_protected).toBe(true);
+
+    expect(await runScan(s, last!.gate_scan_id!)).toMatchObject({
+      files_scanned: 19,
+      backlog_files: 0,
+    });
+    expect((await recheckPublicRequest(s.platform, env.db, s.project.id))?.state).toBe('passed');
+    expect((await ztRow(s)).desired_protected).toBe(false);
   });
 });
