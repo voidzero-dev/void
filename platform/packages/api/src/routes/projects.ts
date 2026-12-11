@@ -218,6 +218,15 @@ class RollbackError extends Error {
   }
 }
 
+async function rollbackLimits(db: Db, plan: string, manifest: DeployManifest | null) {
+  const limits = await resolvePlanLimits(db, plan);
+  const error = workflowScheduleLimitError(manifest?.workflows, limits);
+  if (error) {
+    throw new RollbackError(409, 'workflow schedule limit', undefined, error);
+  }
+  return limits;
+}
+
 async function getProjectAccessErrorBody(
   response: Response,
 ): Promise<{ error: string; message: string }> {
@@ -1095,7 +1104,12 @@ const app = new Hono<ApiEnv>()
                 if (!released) {
                   throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
                 }
-                return { id: activeDeploy.id, adopted: false, appliedResult: { migrationDiff } };
+                return {
+                  id: activeDeploy.id,
+                  adopted: false,
+                  appliedResult: { migrationDiff },
+                  ownerPlan: lockedAccess.owner.plan,
+                };
               }
               if (
                 lease.targetDeploymentId === deploymentId &&
@@ -1113,7 +1127,12 @@ const app = new Hono<ApiEnv>()
                 if (!adopted) {
                   throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
                 }
-                return { id: activeDeploy.id, adopted: true, appliedResult: undefined };
+                return {
+                  id: activeDeploy.id,
+                  adopted: true,
+                  appliedResult: undefined,
+                  ownerPlan: lockedAccess.owner.plan,
+                };
               }
             } catch {
               // Legacy/corrupt leases retain the normal in-progress behavior.
@@ -1132,7 +1151,12 @@ const app = new Hono<ApiEnv>()
           }),
           'rollback-lease',
         );
-        return { id: lease.id, adopted: false, appliedResult: undefined };
+        return {
+          id: lease.id,
+          adopted: false,
+          appliedResult: undefined,
+          ownerPlan: lockedAccess.owner.plan,
+        };
       });
       if (rollbackLease.appliedResult) {
         rollbackCommitted = true;
@@ -1167,13 +1191,15 @@ const app = new Hono<ApiEnv>()
             unlockedProject?.active_deployment_id ?? null,
             unlockedTarget,
           );
+          const targetManifest = JSON.parse(unlockedTarget.manifest) as DeployManifest;
+          await rollbackLimits(context.get('db'), rollbackLease.ownerPlan, targetManifest);
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
             context.get('db'),
             projectId,
             deploymentId,
-            JSON.parse(unlockedTarget.manifest) as DeployManifest,
+            targetManifest,
           );
         }
         rollbackResult = await context.get('db').transaction(async (tx) => {
@@ -1277,11 +1303,7 @@ const app = new Hono<ApiEnv>()
           const manifest: DeployManifest | null = target.manifest
             ? (JSON.parse(target.manifest) as DeployManifest)
             : null;
-          const currentLimits = await resolvePlanLimits(tx, lockedAccess.owner.plan);
-          const scheduleError = workflowScheduleLimitError(manifest?.workflows, currentLimits);
-          if (scheduleError) {
-            throw new RollbackError(409, 'workflow schedule limit', undefined, scheduleError);
-          }
+          const currentLimits = await rollbackLimits(tx, lockedAccess.owner.plan, manifest);
           const dispatchLimits = computeDispatchLimits(currentLimits, manifest?.limits);
           // Rollback external-write pass depends only on authoritative
           // persistent sources (pg deployments table for queue activation

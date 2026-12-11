@@ -40,7 +40,7 @@ import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
 } from '../../src/proxy-token-rotation.ts';
-import { deployments, projects } from '../../src/schema.ts';
+import { deployments, projects, users } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
   BUNDLE_SWEEP_SUBREQUEST_BUDGET,
@@ -2008,6 +2008,33 @@ describe('managed native Durable Objects', () => {
     });
     expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
     expect(currentRelease(worker)).toBe(second.id);
+  });
+
+  it('rejects a rollback over the current schedule limit before moving its class host', async () => {
+    const target = await deploy('one');
+    const active = await deploy('two');
+    const manifest = await stored(target.id!);
+    manifest.workflows = [
+      {
+        bindingName: 'WORKFLOW_REPORT',
+        className: 'ReportWorkflow',
+        settings: { schedules: [{ cron: '0 0 * * 1' }, { cron: '0 0 * * 2' }] },
+      },
+    ];
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify(manifest) })
+      .where(eq(deployments.id, target.id!));
+    await env.db.update(users).set({ plan: 'free' }).where(eq(users.id, user.id));
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const priorWrites = writes.filter((write) => write.name === worker).length;
+
+    const response = await rollback(target.id!);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'workflow schedule limit' });
+    expect(writes.filter((write) => write.name === worker)).toHaveLength(priorWrites);
+    expect(currentRelease(worker)).toBe(active.id);
   });
 
   it('idles a first release after a lost publication acknowledgement without deleting storage', async () => {
