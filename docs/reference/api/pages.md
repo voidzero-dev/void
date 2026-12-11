@@ -98,6 +98,26 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
 
+## Matching a URL to a page {#matchpage}
+
+`matchPage(href, options?)` returns the page a URL would render, without loading it. It applies [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) and matches pages the same way the router does:
+
+```ts
+import { matchPage } from '@void/react'; // or @void/vue, @void/svelte, @void/solid. On the server, import it from 'void'.
+
+matchPage('/~jdoe?tab=posts');
+// { pattern: '/people/[username]', params: { username: 'jdoe' } }
+
+matchPage('https://example.com/~jdoe', { origins: ['https://example.com'] });
+// { pattern: '/people/[username]', params: { username: 'jdoe' } }
+```
+
+`href` can be an absolute URL, a path with a query and hash, or a bare pathname. The result has the page's `pattern` and its decoded `params`. A catch-all param such as `[...path]` holds the rest of the path, like `'guide/intro'`. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
+
+`matchPage()` returns `null` when no page serves the URL: an API route, a [redirect](../../guide/edge/redirects.md), an unmatched path, or an absolute URL on another origin. A path is resolved against the current page in the browser. List the origins that serve your app in `origins` to match absolute URLs from them, such as production URLs pasted into a preview deployment. On the server, also list the app's own origin. Host-scoped rewrites apply to an absolute URL's host.
+
+Call it in a component, loader or handler, not while modules load. Middleware rewrites and `routing.fallbacks` depend on the request, so `matchPage()` doesn't apply them.
+
 ## Shared runtime API
 
 Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, `@void/svelte`, or `@void/solid`).
@@ -110,6 +130,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | `usePageQuery()`                   | Read the current page's query. Pass its pattern to type the result, e.g. `usePageQuery<'/users'>()`. See [typed page queries](../../guide/type-safety.md#page-query).                                                                                                                 |
 | `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |
 | `isLinkActive`, `isLinkPending`    | Plain functions that match a [list of destinations](#link-status) with the same rules.                                                                                                                                                                                                |
+| `matchPage(href, options?)`        | Find the [page a URL would render](#matchpage), with its pattern and params, without loading it.                                                                                                                                                                                      |
 | `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                                                                         |
 | `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |
