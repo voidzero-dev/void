@@ -152,14 +152,21 @@ export async function collectWorkerModules(
         ),
       );
     // Read the indexes a few at a time: the project lock is held until this returns.
-    const indexes: Array<ReadonlyArray<string> | null> = [];
-    await uploadPool(referencing, R2_CONCURRENCY, async ({ id }, index) => {
-      indexes[index] = await readWorkerModuleIndex(r2, projectId, id);
+    const referenced = new Set<string>();
+    let unreadable = false;
+    await uploadPool(referencing, R2_CONCURRENCY, async ({ id }) => {
+      const hashes = await readWorkerModuleIndex(r2, projectId, id);
+      if (hashes === null) {
+        unreadable = true;
+        return;
+      }
+      for (const hash of hashes) {
+        referenced.add(hash);
+      }
     });
-    if (indexes.includes(null)) {
+    if (unreadable) {
       return 0;
     }
-    const referenced = new Set(indexes.flatMap((hashes) => hashes ?? []));
     // Queued and running operations, and inputs a security scan still holds.
     const operations = await tx
       .select({ payload: deploymentOperations.payload })
