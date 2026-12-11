@@ -1547,46 +1547,54 @@ describe('createVoidRouter', () => {
     },
   );
 
-  it('rejects a failed deferred group from a prefetched payload', async () => {
-    stubClientGlobals();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () =>
-        pageJson({
-          component: 'users',
-          props: { stats: { count: 1 } },
-          deferredKeys: { stats: 'stats', usage: 'usage' },
-          deferredErrors: { usage: 'Internal Server Error' },
-        }),
-      ),
-    );
-    const applyUpdate = vi.fn();
-    const { router } = await createTestRouter({
-      adapter: {
-        applyUpdate,
-        createDeferred: () => ({ loading: true, value: null, error: null }),
-        isLoading: (ref) => (ref as { loading: boolean }).loading,
-        resolveDeferred: (_ref, value) => ({ loading: false, value, error: null }),
-        rejectDeferred: (_ref, error) => ({ loading: false, value: null, error }),
-      },
-      components: { home: loadComponent, users: loadComponent },
-      matchRoute: () => 'users',
-    });
-    try {
-      await router.prefetch('/users');
-      await router.visit('/users');
-
-      const rendered = applyUpdate.mock.calls.at(-1)![0];
-      expect(rendered.props.stats).toEqual({ loading: false, value: { count: 1 }, error: null });
-      expect(rendered.props.usage).toEqual({
-        loading: false,
-        value: null,
-        error: 'Internal Server Error',
+  it.each(['prefetch', 'background refresh'])(
+    'does not reuse deferred failures from a %s',
+    async (mode) => {
+      stubClientGlobals();
+      const failed = pageJson({
+        component: 'users',
+        props: {},
+        deferredKeys: { usage: 'usage' },
+        deferredErrors: { usage: 'Temporarily unavailable' },
       });
-    } finally {
-      router.flushAll();
-    }
-  });
+      const fetchMock = vi.fn();
+      if (mode === 'background refresh') {
+        fetchMock.mockResolvedValueOnce(
+          pageJson({ component: 'users', props: { version: 'cached' } }),
+        );
+      }
+      fetchMock
+        .mockResolvedValueOnce(failed)
+        .mockImplementation(async () =>
+          pageJson({ component: 'users', props: { version: 'recovered' } }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        prefetchDefaultCacheFor: { stale: 0, expires: 60_000 },
+      });
+      try {
+        await router.prefetch('/users');
+        if (mode === 'background refresh') {
+          await router.visit('/users');
+          await vi.waitFor(() => expect(failed.bodyUsed).toBe(true));
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          });
+          await expect(router.prefetch('/users')).resolves.toMatchObject({
+            props: { version: 'cached' },
+          });
+        } else {
+          await expect(router.visit('/users')).resolves.toMatchObject({
+            props: { version: 'recovered' },
+          });
+        }
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
 
   it('serves revalidated data after a stale-while-revalidate refresh', async () => {
     stubClientGlobals();
@@ -1617,6 +1625,99 @@ describe('createVoidRouter', () => {
     });
     // The next read must return the revalidated v:2, not the discarded-refresh stale v:1.
     await expect(router.prefetch('/users')).resolves.toMatchObject({ props: { v: 2 } });
+  });
+
+  describe('signed-in responses with Cache-Control: no-store', () => {
+    function noStorePageJson(body: unknown, init?: ResponseInit): Response {
+      return Response.json(body, {
+        ...init,
+        headers: { 'X-VoidPages': 'true', 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+      });
+    }
+
+    it('reuses a prefetched page on the next visit', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () => noStorePageJson({ component: 'users', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+      });
+      try {
+        await router.prefetch('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('reuses visited page data when cacheVisitedPageData is on', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () => noStorePageJson({ component: 'users', props: {} }));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        cacheVisitedPageData: true,
+      });
+      try {
+        await router.visit('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('stores the stale-while-revalidate refresh', async () => {
+      stubClientGlobals();
+      let n = 0;
+      const fetchMock = vi.fn(async () => {
+        n += 1;
+        return noStorePageJson({ component: 'users', props: { v: n } });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+        prefetchDefaultCacheFor: parseCacheFor(['5ms', '10s']),
+      });
+      try {
+        await router.prefetch('/users');
+        await new Promise((resolve) => {
+          setTimeout(resolve, 30);
+        });
+        await router.visit('/users');
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+        await new Promise((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        await expect(router.prefetch('/users')).resolves.toMatchObject({ props: { v: 2 } });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        router.flushAll();
+      }
+    });
+
+    it('still refetches a prefetch that failed', async () => {
+      stubClientGlobals();
+      const fetchMock = vi.fn(async () =>
+        noStorePageJson({ component: 'users', props: { error: { status: 500 } } }, { status: 500 }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = await createTestRouter({
+        components: { home: loadComponent, users: loadComponent },
+        matchRoute: () => 'users',
+      });
+      try {
+        await router.prefetch('/users');
+        await router.visit('/users');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+      } finally {
+        router.flushAll();
+      }
+    });
   });
 
   it('reloads the destination when another deployment returns an unknown boundary plan', async () => {
