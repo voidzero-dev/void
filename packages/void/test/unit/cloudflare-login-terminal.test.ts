@@ -62,7 +62,7 @@ describe('cf browser login', () => {
     vi.mocked(spawnSync).mockImplementation((_command, args, options) => {
       actions.push(JSON.parse(args![1]));
       // The login owns the terminal while it runs.
-      expect(options?.stdio).toBe('inherit');
+      expect(options?.stdio).toEqual(['inherit', 'inherit', 'inherit']);
       return { status: 0, stdout: '', stderr: '', signal: null, pid: 1, output: [] };
     });
     let reads = 0;

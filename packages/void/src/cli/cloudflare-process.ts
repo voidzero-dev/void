@@ -280,7 +280,7 @@ export function createCloudflareProcessRunner(options: {
         shell: false,
         windowsHide: true,
         timeout: options.timeoutMs,
-        stdio: 'inherit',
+        stdio: ['inherit', 'inherit', 'inherit'],
       });
       return {
         status: result.status ?? 1,
