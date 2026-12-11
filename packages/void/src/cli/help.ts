@@ -1716,7 +1716,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits]' : ''}${command === 'upgrade' ? ' [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1748,6 +1748,11 @@ function lifecycleHelp(
         : []),
       ...(command === 'upgrade'
         ? [
+            {
+              command: '--control-plane-domain <hostname>',
+              description:
+                'Use the first Custom Domain attached to the API Worker as its login and API origin',
+            },
             {
               command: '--runtime-logs <full|minimal>',
               description:

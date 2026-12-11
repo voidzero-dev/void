@@ -274,6 +274,9 @@ export function platformLifecycleResumeCommand(
   if ('dashboardUrl' in args && args.dashboardUrl) {
     command.push('--dashboard-url', commandArgument(args.dashboardUrl));
   }
+  if (args.subcommand === 'upgrade' && args.controlPlaneDomain) {
+    command.push('--control-plane-domain', commandArgument(args.controlPlaneDomain));
+  }
   if ('customDomains' in args && args.customDomains) {
     command.push('--custom-domains');
   }
@@ -485,7 +488,10 @@ export async function runInstalledPlatformCommand(
         ? { emailSenderDomain: process.env.VOID_EMAIL_SENDER_DOMAIN }
         : {}),
       applicationDomain: deployment.application.baseDomain,
-      controlPlaneDomain: deployment.controlPlane.apiHostname ?? '',
+      controlPlaneDomain:
+        (args.subcommand === 'upgrade' && args.controlPlaneDomain) ||
+        deployment.controlPlane.apiHostname ||
+        '',
       ...(args.subcommand !== 'rollback' && args.dashboardUrl !== undefined
         ? { dashboardUrl: args.dashboardUrl }
         : {}),
@@ -512,6 +518,7 @@ export async function runInstalledPlatformCommand(
         deploymentExecution: runtime.manifest.deploymentExecution === 1,
         allowRuntimeLogsChange: args.subcommand === 'upgrade',
         allowStorageLocationChange: args.subcommand === 'upgrade',
+        allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
       }),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
@@ -838,6 +845,7 @@ export async function runInstalledPlatformCommand(
       replanWorkers: async (recoveryManifest) =>
         (
           await createPlatformInstallPlan(client, planInput, recoveryManifest, {
+            allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
             allowRuntimeLogsChange: args.subcommand === 'upgrade',
             authoritativeProvisionIntents: true,
             repairMissing: true,

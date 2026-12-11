@@ -333,7 +333,18 @@ export function savePlatformConnection(
   const connection = parseConnection({ ...input, apiUrl, id, lastUsedAt });
   return withRegistryLock(directory, () => {
     const current = readRegistry(directory);
-    const connections = current.connections.filter((entry) => entry.id !== id);
+    const connections = current.connections.filter(
+      (entry) =>
+        entry.id !== id &&
+        !(
+          connection.kind === 'installed' &&
+          entry.kind === 'installed' &&
+          connection.accountId &&
+          connection.accountId === entry.accountId &&
+          connection.installationId &&
+          connection.installationId === entry.installationId
+        ),
+    );
     connections.push(connection);
     connections.sort((left, right) => left.displayName.localeCompare(right.displayName));
     writeJsonAtomically(join(directory, 'registry.json'), {

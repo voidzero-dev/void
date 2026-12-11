@@ -161,6 +161,7 @@ export async function createPlatformInstallPlan(
     allowRuntimeLogsChange?: boolean;
     /** upgrade only: a changed storage default is not drift. */
     allowStorageLocationChange?: boolean;
+    allowFirstApiHostname?: boolean;
   },
 ): Promise<PlatformInstallPlan> {
   // Validate before even the first provider read; omission retains recorded intent.
@@ -330,12 +331,18 @@ export async function createPlatformInstallPlan(
           capabilities: { ...existingWithoutEmailZone.capabilities, sandbox: true },
         }
       : existingWithoutEmailZone;
+  const addingApiHostname =
+    options?.allowFirstApiHostname &&
+    existing &&
+    !existing.deployment.controlPlane.apiHostname &&
+    !!deployment.controlPlane.apiHostname;
   const existingWithDashboard = {
     ...existingWithSandbox,
     // The dashboard is separately deployed. Only the explicit option or the
     // normalized recorded origin can update this configuration during maintenance.
     controlPlane: {
       ...existingWithSandbox.controlPlane,
+      ...(addingApiHostname ? { apiHostname: deployment.controlPlane.apiHostname } : {}),
       dashboardHostname: deployment.controlPlane.dashboardHostname,
       ...(deployment.controlPlane.dashboardUrl
         ? { dashboardUrl: deployment.controlPlane.dashboardUrl }
@@ -647,6 +654,25 @@ export async function createPlatformInstallPlan(
           resource.name === expectedWorker &&
           resource.state === 'ready',
       );
+    if (addingApiHostname) {
+      if (!controlPlaneZone || !matchingDomain || !ownedApiWorker) {
+        throw new Error(
+          `platform: First attach ${apiHostname} as a Custom Domain on the installation's ${expectedWorker} Worker and verify HTTPS. Then rerun the upgrade.`,
+        );
+      }
+      const routes = await client.listWorkerRoutes(controlPlaneZone.id);
+      const conflict = routes.find(
+        (route) =>
+          route.script &&
+          route.script !== expectedWorker &&
+          workerRouteHostMatches(parseWorkerRoutePattern(route.pattern).host, apiHostname),
+      );
+      if (conflict) {
+        throw new Error(
+          `platform: Worker route ${conflict.pattern} can intercept requests to the API hostname ${apiHostname}.`,
+        );
+      }
+    }
     if (records.length > 0 && (!matchingDomain || !ownedApiWorker)) {
       throw new Error(
         `platform: Custom API hostname ${JSON.stringify(apiHostname)} already has a DNS record that installation would replace. Choose another hostname or remove the record explicitly.`,
