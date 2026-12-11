@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { toSlash } from 'pathslash';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { DeployProgress, withDeployEstimate } from '../../src/cli/deploy-progress.ts';
 import {
@@ -120,7 +121,7 @@ describe('deploy timing history', () => {
     }
     recordDeployRun('https://api.test#proj_2', { at: 100, phases: { build: 1 } });
 
-    expect(deployTimingsPath()).toBe(join(voidHomeDirectory(), 'deploy-timings.json'));
+    expect(deployTimingsPath()).toBe(toSlash(join(voidHomeDirectory(), 'deploy-timings.json')));
     const runs = readDeployHistory('https://api.test#proj_1');
     expect(runs.map((run) => run.at)).toEqual([3, 4, 5, 6, 7]);
     expect(usualDuration(runs, 'build')).toBe(5000);

@@ -3867,7 +3867,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     await deploy();
     await deploy();
 
-    const runs = readDeployHistory(`cloudflare:${resolve(root)}`);
+    const runs = readDeployHistory(`cloudflare:${toSlash(resolve(root))}`);
     expect(runs).toHaveLength(2);
     // Without a build command the build phase is left out.
     expect(Object.keys(runs[0].phases)).toEqual(['prepare', 'publish']);
