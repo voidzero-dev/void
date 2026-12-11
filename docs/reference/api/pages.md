@@ -95,7 +95,7 @@ const router = useRouter();
 
 // On pointerenter, focusin or pointerdown of a same-origin anchor:
 function prefetchAnchor(anchor: HTMLAnchorElement) {
-  void router.prefetch(anchor.pathname + anchor.search);
+  void router.prefetch(new URL(anchor.href));
 }
 ```
 
@@ -112,7 +112,7 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `defaultStrategy` | `false` | The `prefetch` value for every `Link` that doesn't set its own. A `Link`'s own `prefetch` replaces it, and `prefetch={false}` turns it off. Links with a non-GET `method` or `reloadDocument` don't use it. |
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
-| `context`         | none    | Path of a browser module whose default export becomes the `context` of each page's client `prefetch`. See [Prefetch context](#prefetch-context).                                                            |
+| `context`         | none    | Path of a browser module whose default export returns the `context` of each page's client `prefetch`. See [Prefetch context](#prefetch-context).                                                            |
 
 ### Prefetch context {#prefetch-context}
 
@@ -129,6 +129,8 @@ export default defineConfig({
 });
 ```
 
+The module's default export is a function that returns the context. Augment `PagePrefetchContext` to type it:
+
 ```ts
 // src/prefetch-context.ts
 import { queryClient } from './queries';
@@ -139,12 +141,25 @@ declare module 'void/routes' {
   }
 }
 
-export default { queryClient };
+export default function prefetchContext() {
+  return { queryClient };
+}
 ```
 
-The browser loads the module the first time a page's `prefetch` runs, and every call receives the same value. Without `prefetch.context`, `context` is an empty object.
+The browser loads the module and calls the function the first time a page's `prefetch` runs. Every later call receives the same value. The function may be async; Void awaits it once. If loading the module or calling the function fails, that `prefetch` call fails and the next one tries again. Without any context module, `context` is an empty object.
 
-A data integration can ship this module for you. Point `prefetch.context` at a package entry, such as `'my-data-integration/prefetch-context'`, and the package provides both the default export and the `PagePrefetchContext` type.
+A data integration can provide its client without any configuration in your app. Its Vite plugin sets `api.voidPrefetchContext` to the specifier of a context module in the same form:
+
+```ts
+// In the integration's package
+import type { Plugin } from 'vite';
+
+export function myDataPlugin(): Plugin {
+  return { name: 'my-data', api: { voidPrefetchContext: 'my-data/prefetch-context' } };
+}
+```
+
+Void merges every context into one object: integrations in the order of your Vite plugins, then your `prefetch.context`, so your values win when a key repeats. Each module is loaded once, even if more than one plugin names it.
 
 ## Current page {#router-page}
 

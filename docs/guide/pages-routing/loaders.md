@@ -344,7 +344,7 @@ Some apps keep page data in a client-side store, such as a query cache. Their lo
 
 ```tsx [React]
 // pages/people/[username].tsx
-import type { PagePrefetch } from '@void/react';
+import type { PagePrefetch } from 'void/routes';
 import { queryClient, profileQuery } from '../../src/queries';
 
 export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
@@ -358,7 +358,7 @@ export default function ProfilePage() {
 ```vue [Vue]
 <!-- pages/people/[username].vue -->
 <script lang="ts">
-import type { PagePrefetch } from '@void/vue';
+import type { PagePrefetch } from 'void/routes';
 import { queryClient, profileQuery } from '../../src/queries';
 
 export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
@@ -373,7 +373,7 @@ export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
 ```svelte [Svelte]
 <!-- pages/people/[username].svelte -->
 <script module lang="ts">
-  import type { PagePrefetch } from '@void/svelte';
+  import type { PagePrefetch } from 'void/routes';
   import { queryClient, profileQuery } from '../../src/queries';
 
   export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
@@ -387,7 +387,7 @@ export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
 
 ```tsx [Solid]
 // pages/people/[username].tsx
-import type { PagePrefetch } from '@void/solid';
+import type { PagePrefetch } from 'void/routes';
 import { queryClient, profileQuery } from '../../src/queries';
 
 export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
