@@ -791,8 +791,23 @@ async function restoreObject(
                 ),
               Math.max(0, deadline - Date.now()),
             );
+      const { signal } = controller;
+      // Once the restore has failed, nothing new starts: no fallback read, and
+      // a read that answers late has its body cancelled rather than read.
       const read = async (key: string) => {
-        const object = await env.STATIC_ASSETS_R2.get(key);
+        signal.throwIfAborted();
+        const pending = env.STATIC_ASSETS_R2.get(key);
+        let object: R2ObjectBody | null;
+        try {
+          object = await untilAborted(pending, signal);
+        } catch (error) {
+          pending.then((late) => late?.body.cancel()).catch(() => {});
+          throw error;
+        }
+        if (object && signal.aborted) {
+          await object.body.cancel();
+        }
+        signal.throwIfAborted();
         return object ? new Uint8Array(await object.arrayBuffer()) : null;
       };
       try {
@@ -800,21 +815,24 @@ async function restoreObject(
           hashes,
           R2_CONCURRENCY,
           async (hash) => {
-            const bytes =
-              (await untilAborted(read(`assets/${projectId}/${hash}`), controller.signal)) ??
-              (await untilAborted(
-                read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`),
-                controller.signal,
-              ));
-            if (!bytes) {
-              throw new Error('Custom Durable Object release asset is missing.');
+            try {
+              const bytes =
+                (await read(`assets/${projectId}/${hash}`)) ??
+                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              if (!bytes) {
+                throw new Error('Custom Durable Object release asset is missing.');
+              }
+              bytesByHash.set(hash, {
+                bytes,
+                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
+              });
+            } catch (error) {
+              // The first failure is the one reported; stop the other reads.
+              controller.abort(error);
+              throw error;
             }
-            bytesByHash.set(hash, {
-              bytes,
-              contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-            });
           },
-          controller.signal,
+          signal,
         );
       } finally {
         clearTimeout(timer);
