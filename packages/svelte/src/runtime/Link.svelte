@@ -142,7 +142,9 @@
     onmouseenter={strategies.includes("hover") ? onMouseEnter : onMouseEnterProp}
     onmouseleave={strategies.includes("hover") ? onMouseLeave : onMouseLeaveProp}
     onfocus={strategies.includes("hover") ? onFocus : onFocusProp}
-    onmousedown={strategies.includes("click") ? onMouseDown : onMouseDownProp}
+    onmousedown={strategies.includes("hover") || strategies.includes("click")
+      ? onMouseDown
+      : onMouseDownProp}
     ontouchstart={strategies.includes("hover") || strategies.includes("click")
       ? onTouchStart
       : onTouchStartProp}
@@ -160,7 +162,9 @@
     onmouseenter={strategies.includes("hover") ? onMouseEnter : onMouseEnterProp}
     onmouseleave={strategies.includes("hover") ? onMouseLeave : onMouseLeaveProp}
     onfocus={strategies.includes("hover") ? onFocus : onFocusProp}
-    onmousedown={strategies.includes("click") ? onMouseDown : onMouseDownProp}
+    onmousedown={strategies.includes("hover") || strategies.includes("click")
+      ? onMouseDown
+      : onMouseDownProp}
     ontouchstart={strategies.includes("hover") || strategies.includes("click")
       ? onTouchStart
       : onTouchStartProp}

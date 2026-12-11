@@ -248,6 +248,8 @@ export function Link({
       handlers.onMouseLeave = onMouseLeave;
       handlers.onFocus = onFocus;
       handlers.onTouchStart = onTouchStart;
+      // Pressing is intent too: it beats the hover delay, and Safari doesn't focus clicked links.
+      handlers.onMouseDown = onMouseDown;
     }
 
     if (strategies.includes('click')) {
