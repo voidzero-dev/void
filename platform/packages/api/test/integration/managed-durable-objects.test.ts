@@ -1848,6 +1848,46 @@ describe('managed native Durable Objects', () => {
     expect(await r2.head(`${young}a`)).not.toBeNull();
   });
 
+  it('resumes at the first unfinished bundle, past young ones listed on the same page', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const prefix = `worker-bundles/${project.id}/`;
+    // One listing page: 48 young bundles without a deployment row, then an
+    // old one. Checking the young ones spends the budget the old one needed.
+    const young = Array.from(
+      { length: 48 },
+      (_, index) => `${prefix}young-${String(index).padStart(2, '0')}/`,
+    );
+    const old = `${prefix}zold/`;
+    for (const bundle of [...young, old]) {
+      await r2.put(`${bundle}modules.json`, '{}');
+    }
+    const memory = r2 as unknown as { setUploadedAt(key: string, uploaded: Date): void };
+    memory.setUploadedAt(
+      `${old}modules.json`,
+      new Date(Date.now() - WORKER_MODULE_PROTECTION_MS - 1000),
+    );
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(await r2.head(`${old}modules.json`)).not.toBeNull();
+    expect(await env.ROUTING.get('worker-bundle-sweep:v1')).not.toBeNull();
+
+    const list = r2.list.bind(r2);
+    let youngLists = 0;
+    vi.spyOn(r2, 'list').mockImplementation((options) => {
+      if (young.some((bundle) => options?.prefix === bundle)) {
+        youngLists++;
+      }
+      return list(options);
+    });
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(youngLists).toBe(0);
+    expect(await r2.head(`${old}modules.json`)).toBeNull();
+    vi.mocked(r2.list).mockRestore();
+    for (const bundle of young) {
+      expect(await r2.head(`${bundle}modules.json`)).not.toBeNull();
+    }
+  });
+
   it('stays within its subrequest budget and resumes on the next run', async () => {
     await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;
