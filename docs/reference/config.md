@@ -376,7 +376,12 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
-Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own database, KV, storage, AI, Durable Objects, and sandbox containers for what your app uses, so it ignores the `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers` entries here. Every other key, such as `analytics_engine_datasets`, `services`, `vars`, or `routes`, applies only to `void deploy --platform cloudflare`. `void deploy` warns and names each one it ignores. Use [`worker.vars`](#worker) for variables on both.
+Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own resources for what your app uses, so it ignores the IDs and other details in `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers`:
+
+- It provides one D1 database, KV namespace, and R2 bucket, bound as `DB`, `KV`, and `STORAGE` or the names in [`inference.bindings`](#inference-bindings). It drops other bindings in those arrays.
+- It provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox. It drops other `durable_objects` bindings.
+
+Every other key, such as `analytics_engine_datasets`, `services`, `vars`, or `routes`, applies only to `void deploy --platform cloudflare`. `void deploy` warns and names each key and binding a Void platform ignores. Use [`worker.vars`](#worker) for variables on both.
 
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 
