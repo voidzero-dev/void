@@ -311,4 +311,51 @@ describe('scheduled() usage rollover at scale', () => {
     expect(ofProjects(usage.writes)).toEqual([]);
     expect(ofProjects(counterWrites)).toEqual([]);
   });
+
+  it('visits suspended users hourly and everyone else daily', async () => {
+    const [active, suspended] = await seedUsers(2);
+    await env.db
+      .update(users)
+      .set({ suspended_reason: REASON_REQUESTS_EXCEEDED })
+      .where(eq(users.id, suspended));
+    const { namespace, inits } = recordingCounter(
+      new Map([[suspended, { rolled: false, unsuspendRequests: false, requestsSuspended: true }]]),
+    );
+    const run = () => scheduled(hourly(), limitedBindings(namespace).bindings, mockCtx);
+    /** Move the saved pass starts back, as if that much time had passed. */
+    const rewind = async (pass: 'suspended' | 'full', ms: number) => {
+      const [row] = await env.db
+        .select({ value: platformSettings.value })
+        .from(platformSettings)
+        .where(eq(platformSettings.key, 'usage_rollover'));
+      const state = row.value as Record<string, { startedAt: string }>;
+      state[pass].startedAt = new Date(Date.parse(state[pass].startedAt) - ms).toISOString();
+      await env.db
+        .update(platformSettings)
+        .set({ value: state })
+        .where(eq(platformSettings.key, 'usage_rollover'));
+    };
+
+    // The first run starts both passes; the suspended user is in both.
+    await run();
+    expect(Object.fromEntries(inits)).toEqual({ [active]: 1, [suspended]: 2 });
+
+    // Within the hour, neither pass starts again.
+    await run();
+    expect(Object.fromEntries(inits)).toEqual({ [active]: 1, [suspended]: 2 });
+
+    // An hour later only the suspended pass runs.
+    await rewind('suspended', 60 * 60 * 1000);
+    await run();
+    expect(Object.fromEntries(inits)).toEqual({ [active]: 1, [suspended]: 3 });
+
+    // A day later the full pass runs again.
+    await rewind('full', 24 * 60 * 60 * 1000);
+    // Routing KV outlives each test; drop a marker an earlier one armed.
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+    await run();
+    expect(inits.get(active)).toBe(2);
+    // A completed pass leaves the two-minute tier idle.
+    expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
+  });
 });
