@@ -9,6 +9,7 @@ import {
   copyFileSync,
   readdirSync,
 } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, toSlash } from 'pathslash';
@@ -236,12 +237,19 @@ export async function generateWrapper(
     await bundleFrameworkIsr(root, workerDir);
   }
 
+  const isrBuildId = features.isr
+    ? await hashWorkerFiles(workerDir, alreadyWrapped ? originalPath : mainPath, [
+        mainPath,
+        originalPath,
+      ])
+    : undefined;
   const wrapperSource = generateWrapperSource(
     renamedName,
     handlerFilename,
     features,
     migrations,
     migrationPlanBundle,
+    isrBuildId,
   );
   // Compile first, then atomically replace the entry. A failed build must leave
   // it usable; a repeated --skip-build must never copy the wrapper over the app.
@@ -255,6 +263,49 @@ export async function generateWrapper(
   } finally {
     rmSync(stagedPath, { force: true });
   }
+}
+
+// `node:fs/promises` reads run on the libuv threadpool, which has UV_THREADPOOL_SIZE threads
+// (default 4, https://docs.libuv.org/en/v1.x/threadpool.html). More reads in flight only queue.
+const FILE_READ_CONCURRENCY = Number(process.env.UV_THREADPOOL_SIZE) || 4;
+
+/** Read `paths` with at most FILE_READ_CONCURRENCY reads in flight, keeping their order. */
+async function readFilesInOrder(paths: ReadonlyArray<string>): Promise<Array<Buffer>> {
+  const contents: Array<Buffer> = [];
+  let next = 0;
+  const reader = async () => {
+    while (next < paths.length) {
+      const index = next++;
+      contents[index] = await readFile(paths[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(FILE_READ_CONCURRENCY, paths.length) }, reader));
+  return contents;
+}
+
+/**
+ * Digest of the Worker's files, with the original entry in place of the wrapper. The
+ * wrapper keys the ISR cache by it when the Worker has no version metadata binding, so
+ * the same build yields the same wrapper and a changed build gets a fresh cache.
+ */
+async function hashWorkerFiles(
+  workerDir: string,
+  entryPath: string,
+  skip: ReadonlyArray<string>,
+): Promise<string> {
+  const root = toSlash(workerDir);
+  const skipped = new Set(skip.map(toSlash));
+  const files = (await readdir(root, { recursive: true, withFileTypes: true }))
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => toSlash(join(entry.parentPath, entry.name)))
+    .filter((path) => !skipped.has(path) && !path.endsWith('.tmp'))
+    .sort();
+  const [entry, ...contents] = await readFilesInOrder([entryPath, ...files]);
+  const hash = createHash('sha256').update(entry).update('\0');
+  for (const [index, path] of files.entries()) {
+    hash.update(path.slice(root.length)).update('\0').update(contents[index]).update('\0');
+  }
+  return hash.digest('hex');
 }
 
 async function bundleFrameworkIsr(root: string, workerDir: string): Promise<void> {
@@ -601,6 +652,7 @@ function generateWrapperSource(
   features: WrapperFeatures,
   migrations?: Array<{ name: string; sql: string }>,
   migrationPlanBundle?: MigrationPlanBundle,
+  isrBuildId?: string,
 ): string {
   const lines: Array<string> = [];
   lines.push(
@@ -613,7 +665,9 @@ function generateWrapperSource(
   if (features.isr) {
     lines.push(
       'import { handleFrameworkIsr } from "./__void_isr.mjs";',
-      `const __voidIsrDeploymentId = ${JSON.stringify(crypto.randomUUID())};`,
+      // Each native deploy gets a fresh cache, keyed by the Worker version id. It is read at
+      // runtime, so redeploying an unchanged build uploads the same wrapper.
+      `const __voidIsrDeploymentId = (env) => ${features.versionMetadataBinding ? `env[${JSON.stringify(features.versionMetadataBinding)}]?.id ?? ` : ''}${JSON.stringify(isrBuildId ?? '')};`,
       `const __voidIsrPolicy = ${JSON.stringify({
         revalidate: features.isr.revalidate,
         queryAllowlist: features.isr.queryAllowlist,
@@ -652,7 +706,7 @@ function generateWrapperSource(
     );
     if (features.isr) {
       lines.push(
-        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId;',
+        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);',
         '  env.__VOID_ISR_HOST = url.hostname;',
       );
     }
@@ -750,7 +804,7 @@ function generateWrapperSource(
     if (features.isr) {
       lines.push(
         '  if (env.ISR_CACHE && request.headers.get("upgrade")?.toLowerCase() !== "websocket") {',
-        '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId }, (req) => original.fetch(req, env, ctx));',
+        '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId(env) }, (req) => original.fetch(req, env, ctx));',
         '    if (cached) return cached;',
         '  }',
       );
@@ -773,7 +827,7 @@ function generateWrapperSource(
   if (features.crons.length > 0) {
     lines.push(
       features.isr
-        ? '  scheduled(controller, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId; return handleScheduled(controller, env, ctx); },'
+        ? '  scheduled(controller, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env); return handleScheduled(controller, env, ctx); },'
         : '  scheduled: handleScheduled,',
     );
   }
@@ -781,7 +835,7 @@ function generateWrapperSource(
   if (features.queues.length > 0) {
     lines.push(
       features.isr
-        ? '  queue(batch, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId; return handleQueue(batch, env, ctx); },'
+        ? '  queue(batch, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env); return handleQueue(batch, env, ctx); },'
         : '  queue: handleQueue,',
     );
   }
