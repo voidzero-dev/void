@@ -8,33 +8,42 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { cleanups, temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
 
 // Record what the CLI hands to each child process, without changing what runs.
-const spawned: Array<{ argvBytes: number; largestEnvValueBytes: number }> = [];
+const { spawned, mockConfirm, mockWarn } = vi.hoisted(() => ({
+  spawned: [] as Array<{ argvBytes: number; largestEnvValueBytes: number }>,
+  mockConfirm: vi.fn<typeof import('@voidzero-dev/vite-plus-prompts').confirm>(),
+  mockWarn: vi.fn(),
+}));
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const record = (command: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
+    spawned.push({
+      argvBytes: [command, ...args].reduce((total, arg) => total + Buffer.byteLength(arg), 0),
+      largestEnvValueBytes: Math.max(
+        0,
+        ...Object.values(env ?? {}).map((value) => Buffer.byteLength(value ?? '')),
+      ),
+    });
+  };
   return {
     ...actual,
+    spawn: ((command: string, args: Array<string>, options: { env?: NodeJS.ProcessEnv }) => {
+      record(command, args, options.env);
+      return actual.spawn(command, args, options as never);
+    }) as typeof actual.spawn,
     spawnSync: ((command: string, args: Array<string>, options: { env?: NodeJS.ProcessEnv }) => {
-      spawned.push({
-        argvBytes: [command, ...args].reduce((total, arg) => total + Buffer.byteLength(arg), 0),
-        largestEnvValueBytes: Math.max(
-          0,
-          ...Object.values(options.env ?? {}).map((value) => Buffer.byteLength(value ?? '')),
-        ),
-      });
+      record(command, args, options.env);
       return actual.spawnSync(command, args, options as never);
     }) as typeof actual.spawnSync,
   };
 });
 
-const mockConfirm = vi.fn<typeof import('@voidzero-dev/vite-plus-prompts').confirm>();
-const mockWarn = vi.fn();
 vi.mock('@voidzero-dev/vite-plus-prompts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@voidzero-dev/vite-plus-prompts')>()),
   confirm: (...args: Parameters<typeof mockConfirm>) => mockConfirm(...args),
   log: { error: vi.fn(), info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: mockWarn },
 }));
 
-// The CLI waits on spawnSync, which blocks this process, so the fake D1 API runs in its own.
+// The fake D1 API runs in its own process, apart from the CLI under test.
 const fakeD1Api = `
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -124,6 +133,8 @@ it('imports a 25 MB SQL file into direct Cloudflare D1 in CI without a prompt or
   const etag = createHash('md5').update(sql).digest('hex');
 
   const api = await startFakeD1Api(root);
+  // Count only the CLI's children.
+  spawned.length = 0;
   vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-token');
   vi.stubEnv('CLOUDFLARE_API_BASE_URL', `${api.origin}/client/v4`);
   vi.stubEnv('CI', 'true');
