@@ -437,6 +437,35 @@ describe('platform hostnames under account Default-Deny', () => {
     expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(4);
   });
 
+  it('creates the platform applications concurrently and records each one', async () => {
+    const { env, input } = publicInstall({ email: true });
+    let inFlight = 0;
+    let peak = 0;
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method !== 'POST') {
+          return env.transport.request(path, init);
+        }
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await Promise.resolve();
+        try {
+          return await env.transport.request(path, init);
+        } finally {
+          inFlight--;
+        }
+      },
+    );
+    await ensurePlatformAccessHealthChecks(input);
+    expect(peak).toBe(4);
+    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources as Record<
+      string,
+      { pending?: boolean }
+    >;
+    expect(Object.values(recorded)).toHaveLength(4);
+    expect(Object.values(recorded).every((entry) => !entry.pending)).toBe(true);
+  });
+
   it('leaves hostnames in exempted zones and existing applications alone', async () => {
     const { env, input, plan } = publicInstall();
     env.organization.deny_unmatched_requests_exempted_zone_names = ['example.com'];

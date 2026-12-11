@@ -449,25 +449,6 @@ async function reconcilePlatformAccessHealthChecks(
     recorded.pending = false;
     save();
   };
-  if (healthChecks) {
-    for (const { key, destination } of platformAccessHealthTargets(input.plan)) {
-      await ensureBypass({
-        key,
-        destination,
-        policyName: 'Void platform health check',
-        label: 'health exception',
-        policyLabel: 'reserved health-check exception',
-        covered: () => false,
-        verifyExisting: true,
-        missing: () =>
-          spec.mode !== 'create'
-            ? new Error(
-                `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
-              )
-            : undefined,
-      });
-    }
-  }
   const uncovered = publicTargets.filter(
     (target) =>
       !state.resources[target.key] &&
@@ -483,15 +464,44 @@ async function reconcilePlatformAccessHealthChecks(
       `Creating public Access applications for ${uncovered.map((target) => target.hostname).join(', ')} (account Default-Deny).`,
     );
   }
-  for (const target of publicTargets) {
-    await ensureBypass({
-      key: target.key,
-      destination: target.hostname,
-      policyName: 'Void platform public access',
-      label: `public access application for the platform ${target.label}`,
-      policyLabel: 'single Bypass policy for Everyone that Void created',
-      covered: (app) => coversHostname(app, target.hostname),
-      verifyExisting: false,
-    });
+  // Each application has its own checkpoint key and name, and every save()
+  // serializes the whole in-memory state synchronously, so concurrent
+  // reconciliation cannot lose another key's progress. At most four requests
+  // run at once: one dispatch health path plus the API, proxy and email gateway.
+  // Wait for all of them, so no checkpoint write lands after the caller handles
+  // the first failure.
+  const results = await Promise.allSettled([
+    ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) =>
+      ensureBypass({
+        key,
+        destination,
+        policyName: 'Void platform health check',
+        label: 'health exception',
+        policyLabel: 'reserved health-check exception',
+        covered: () => false,
+        verifyExisting: true,
+        missing: () =>
+          spec.mode !== 'create'
+            ? new Error(
+                `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
+              )
+            : undefined,
+      }),
+    ),
+    ...publicTargets.map((target) =>
+      ensureBypass({
+        key: target.key,
+        destination: target.hostname,
+        policyName: 'Void platform public access',
+        label: `public access application for the platform ${target.label}`,
+        policyLabel: 'single Bypass policy for Everyone that Void created',
+        covered: (app) => coversHostname(app, target.hostname),
+        verifyExisting: false,
+      }),
+    ),
+  ]);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) {
+    throw failure.reason;
   }
 }
