@@ -1,18 +1,21 @@
 import type { CliLogger } from './log-file.ts';
 
 /**
- * Most PUTs from the CLI are open at once. Each one waits about 700 ms on R2
+ * Most PUTs from the CLI are open at once. A PUT waits 250-700 ms on R2
  * whatever its size, so a bundle of many small files is bound by how many run
- * together, not by bandwidth: 1,300 Worker modules took 100 s ten at a time.
+ * together, not by bandwidth. Uploading a 1,331-module, 52 MB Worker bundle
+ * took 36-39 s at 10, 11-14 s at 32 and 6-13 s at 64. Beyond 64 the time stopped
+ * improving reliably while slow PUTs got slower, and 256 had connections reset.
  */
-export const R2_PUT_CONCURRENCY = 32;
+export const R2_PUT_CONCURRENCY = 64;
 
 /**
  * Most body bytes the open PUTs may hold, so large files share the user's
- * outbound bandwidth and memory like the earlier limit of 10 PUTs did. A file
- * larger than this still uploads, on its own.
+ * outbound bandwidth and each open PUT keeps a copy of its body. A file larger
+ * than this still uploads, on its own. With 64 PUTs on that bundle, 16 MiB took
+ * 7-9 s against 8-13 s with no limit, while 8 MiB took 8-12 s.
  */
-export const R2_PUT_MAX_BYTES_IN_FLIGHT: number = 8 * 1024 * 1024;
+export const R2_PUT_MAX_BYTES_IN_FLIGHT: number = 16 * 1024 * 1024;
 
 /**
  * Maximum retry attempts for a single R2 PUT before giving up. Matched to
