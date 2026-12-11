@@ -1263,6 +1263,57 @@ describe('managed native Durable Objects', () => {
     expect(peak).toBe(R2_CONCURRENCY);
   });
 
+  it('ends a restored host’s asset reads at the release deadline', async () => {
+    const hash = 'a'.repeat(32);
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
+    const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
+    const first = await deploy('one', [binding], {}, assetManifest);
+    await deploy('two', [binding], {}, assetManifest);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let reading = false;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        if (!key.startsWith(`assets/${project.id}/`)) {
+          return get(key, options);
+        }
+        reading = true;
+        return new Promise<never>(() => {});
+      },
+    );
+    const manifest = await stored(first.id!);
+    const sent = writes.length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let outcome: unknown = 'pending';
+      void reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        manifest,
+        undefined,
+        Date.now() + 200_000,
+      ).then(
+        () => (outcome = 'published'),
+        (error: unknown) => (outcome = error),
+      );
+      await vi.waitFor(() => expect(reading).toBe(true));
+      // The host may use half of what is left of the run.
+      await vi.advanceTimersByTimeAsync(100_000);
+      await vi.waitFor(() => expect(outcome).not.toBe('pending'));
+      expect(outcome).toMatchObject({
+        message:
+          'The deployment reached its time limit while reading custom Durable Object assets.',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(writes).toHaveLength(sent);
+    expect(currentRelease(worker)).not.toBe(first.id);
+  });
+
   it('restores the rotated application token when rolling back encrypted class snapshots', async () => {
     const first = await deploy();
     await deploy('two');
