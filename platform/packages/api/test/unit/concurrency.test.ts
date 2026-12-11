@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describe, expect, it } from 'vite-plus/test';
-import { uploadPool } from '../../src/concurrency.ts';
+import { WeightedLimiter, uploadPool } from '../../src/concurrency.ts';
 
 describe('uploadPool', () => {
   it('passes each item its index and runs at most `concurrency` at once', async () => {
@@ -59,5 +59,46 @@ describe('uploadPool', () => {
     await expect(uploadPool([0], 1, async () => {}, controller.signal)).rejects.toThrow(
       'caller gave up',
     );
+  });
+});
+
+describe('WeightedLimiter', () => {
+  it('admits work in arrival order while the weights fit', async () => {
+    const limiter = new WeightedLimiter(10);
+    const admitted: Array<string> = [];
+    const a = await limiter.acquire(6);
+    const b = limiter.acquire(6).then((held) => (admitted.push('b'), held));
+    // Small enough to fit beside a, but b arrived first.
+    const c = limiter.acquire(2).then((held) => (admitted.push('c'), held));
+    await sleep(1);
+    expect(admitted).toEqual([]);
+    limiter.release(a);
+    expect(await b).toBe(6);
+    expect(await c).toBe(2);
+    expect(admitted).toEqual(['b', 'c']);
+  });
+
+  it('admits a weight above its capacity alone', async () => {
+    const limiter = new WeightedLimiter(10);
+    const small = await limiter.acquire(1);
+    const large = limiter.acquire(25);
+    let admitted = false;
+    void large.then(() => (admitted = true));
+    await sleep(1);
+    expect(admitted).toBe(false);
+    limiter.release(small);
+    expect(await large).toBe(10);
+  });
+
+  it('drops a waiter whose signal aborts and admits the ones behind it', async () => {
+    const limiter = new WeightedLimiter(10);
+    const held = await limiter.acquire(4);
+    const controller = new AbortController();
+    const aborted = limiter.acquire(10, controller.signal);
+    const behind = limiter.acquire(6);
+    controller.abort(new Error('stopped'));
+    await expect(aborted).rejects.toThrow('stopped');
+    expect(await behind).toBe(6);
+    limiter.release(held);
   });
 });

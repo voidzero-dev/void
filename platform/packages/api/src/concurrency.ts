@@ -92,6 +92,63 @@ export async function uploadPool<T, Result>(
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
 }
 
+/**
+ * Admits work by weight, in arrival order, while the weights admitted add up
+ * to no more than `capacity`. A weight above `capacity` is admitted alone.
+ */
+export class WeightedLimiter {
+  #used = 0;
+  readonly #waiting: Array<{ weight: number; admit: () => void }> = [];
+
+  constructor(readonly capacity: number) {}
+
+  /**
+   * Waits until `weight` fits, and returns the weight it holds, which
+   * `release` takes back. Rejects with the signal's reason if it aborts first.
+   */
+  async acquire(weight: number, signal?: AbortSignal): Promise<number> {
+    signal?.throwIfAborted();
+    const held = Math.min(Math.max(weight, 0), this.capacity);
+    if (this.#waiting.length === 0 && this.#used + held <= this.capacity) {
+      this.#used += held;
+      return held;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const waiter = {
+        weight: held,
+        admit: () => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        },
+      };
+      const onAbort = () => {
+        this.#waiting.splice(this.#waiting.indexOf(waiter), 1);
+        // The waiter at the front may have been blocking smaller ones.
+        this.#admit();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.#waiting.push(waiter);
+    });
+    return held;
+  }
+
+  release(held: number): void {
+    this.#used -= held;
+    this.#admit();
+  }
+
+  #admit(): void {
+    let next = this.#waiting[0];
+    while (next && this.#used + next.weight <= this.capacity) {
+      this.#waiting.shift();
+      this.#used += next.weight;
+      next.admit();
+      next = this.#waiting[0];
+    }
+  }
+}
+
 /** Settles when `work` does, or rejects with the signal's reason as soon as it aborts. */
 export function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
