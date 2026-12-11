@@ -68,6 +68,7 @@ import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
 } from './guards.ts';
 import { runDeploymentPipeline } from './pipeline.ts';
+import { prerenderLimitError } from './prerender.ts';
 import {
   requireActiveDeployAccess,
   cutoverIntentKey,
@@ -278,6 +279,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return context.json({ event: 'error', message: shapeError }, 400);
   }
   const incomingManifest = body.manifest as DeployManifest;
+  const prerenderError = prerenderLimitError(incomingManifest);
+  if (prerenderError) {
+    return context.json({ event: 'error', message: prerenderError }, 400);
+  }
   if (incomingManifest.workflows?.length) {
     const scheduleError = workflowScheduleLimitError(
       incomingManifest.workflows,

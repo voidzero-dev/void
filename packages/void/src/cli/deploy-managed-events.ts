@@ -75,6 +75,7 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       s.message(`Checking ${event.pending} bundled migration${event.pending === 1 ? '' : 's'}...`);
       return { kind: 'continue' };
     case 'migration_warning':
+    case 'prerender_warning':
       // log.warn persists above the spinner; a spinner message would be
       // overwritten by the next event.
       log.warn(event.message);
@@ -99,7 +100,11 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       );
       return { kind: 'continue' };
     case 'prerender':
-      s.message(`Prerendering ${event.pages} pages...`);
+      s.message(
+        event.completed === undefined
+          ? `Prerendering ${event.pages} pages...`
+          : `Prerendering pages (${event.completed}/${event.pages})...`,
+      );
       return { kind: 'continue' };
     case 'done':
       if (event.published === false) {

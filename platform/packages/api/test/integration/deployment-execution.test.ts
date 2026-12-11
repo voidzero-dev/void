@@ -11,6 +11,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
 import {
@@ -20,7 +21,10 @@ import {
   getProject,
 } from '../../src/db.ts';
 import { DatabaseConnectionLostError } from '../../src/db/client.ts';
+import { MIGRATION_OUT_OF_TIME } from '../../src/deploy/migrations.ts';
 import {
+  DEPLOYMENT_COMPENSATION_RESERVE_MS,
+  DEPLOYMENT_INVOCATION_MS,
   dispatchPendingDeployments,
   getDeploymentOperation,
   processDeploymentBatch,
@@ -782,6 +786,55 @@ describe('durable execution claim and revocation', () => {
     expect(Date.parse(operation.lease_expires_at!)).toBeGreaterThan(Date.now() + 4 * 60_000);
   });
 
+  it('verifies many approved assets concurrently and still rejects a tampered one', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const tampered = 41;
+    for (let index = 0; index < 60; index++) {
+      const path = `/page-${index}.html`;
+      const content = new TextEncoder().encode(`<h1>page ${String(index).padStart(3, '0')}</h1>`);
+      const blake3 = computeAssetHash(content.buffer, path);
+      assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
+      const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${blake3}`, stored);
+    }
+    const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
+    expect(response.status).toBe(200);
+    const id = response.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    await env.db
+      .update(deploymentOperations)
+      .set({ payload: { ...operation.payload, oauthApproval: 'approval_test' } })
+      .where(eq(deploymentOperations.id, id));
+    // Approval authority has its own coverage; this test is about asset verification.
+    vi.spyOn(execution, 'assertDeploymentExecutionAuthority').mockResolvedValue();
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let reading = 0;
+    let mostReading = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        reading++;
+        mostReading = Math.max(mostReading, reading);
+        try {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1);
+          });
+          return await get(key, options);
+        } finally {
+          reading--;
+        }
+      },
+    );
+
+    await run(id);
+
+    expect(mostReading).toBeGreaterThan(1);
+    expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'Uploaded asset differs from the artifact approved on Void.',
+      step: 'asset_verify',
+    });
+  });
+
   it('rejects admitted work from a collaborator suspended before queued execution', async () => {
     const collaborator = await createTestUser(env.db, 'queued-collaborator');
     await env.db.insert(projectMembers).values({
@@ -946,6 +999,83 @@ describe('durable execution claim and revocation', () => {
       expect(await countUserDeploymentsToday(env.db, user.id)).toBe(1);
     },
   );
+
+  it.each([
+    { leftMs: 120_000, outcome: 'live' },
+    { leftMs: 20_000, outcome: 'failed' },
+  ])('limits a migration to the $leftMs ms left in the run', async ({ leftMs, outcome }) => {
+    const migrations = {
+      dialect: 'sqlite',
+      pending: 1,
+      protocolVersion: 2,
+      classifierVersion: 1,
+      migrationListHash: `sha256:${'1'.repeat(64)}`,
+      stability: 'stable',
+    };
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    let appTimeoutMs: number | undefined;
+    queuedEnv.DISPATCH = {
+      get: () => ({
+        fetch: async (request: Request) => {
+          const pathname = new URL(request.url).pathname;
+          if (pathname === '/__void/ready') {
+            // A long Worker upload left this much of the run.
+            offset = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS - leftMs;
+            return Response.json({ ready: true });
+          }
+          if (pathname === '/__void/migrate/capabilities') {
+            return Response.json({
+              ...migrations,
+              destructiveValidation: 'passed',
+              endpoints: {
+                app: '/__void/migrate/app',
+                reconcile: '/__void/migrate/app/attempt/:attemptId',
+              },
+            });
+          }
+          if (pathname === '/__void/migrate/app') {
+            // The app request's signal was the last one created.
+            appTimeoutMs = timeouts.mock.calls.at(-1)?.[0];
+            return Response.json({
+              ok: true,
+              migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
+            });
+          }
+          return new Response('<h1>durable</h1>', { headers: { 'content-type': 'text/html' } });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+    const response = await post(crypto.randomUUID(), {
+      ...payload(),
+      manifest: {
+        version: 3,
+        assetManifestVersion: 2,
+        bindings: { d1: ['DB'] },
+        type: 'void',
+        migrations,
+      },
+      workerFiles: { 'index.js': btoa('export default {};') },
+    });
+    const id = response.headers.get('x-void-deployment-id')!;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+
+    await run(id);
+
+    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: outcome }]);
+    if (outcome === 'live') {
+      expect(appTimeoutMs).toBeLessThanOrEqual(leftMs);
+      expect(appTimeoutMs).toBeGreaterThan(leftMs - 10_000);
+    } else {
+      expect(appTimeoutMs).toBeUndefined();
+      expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+        event: 'error',
+        message: MIGRATION_OUT_OF_TIME,
+        step: 'migration',
+      });
+    }
+  });
 
   it.each(['snapshot', 'update'])(
     'bounds a stalled queue consumer %s and preserves the live deployment',

@@ -4,7 +4,6 @@ import type { Context } from 'hono';
 import { findR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
 import {
   computeAssetHash,
-  computeAssetStreamHashes,
   deleteWorkerBundle,
   scanProjectAssetOrphanCandidates,
   deleteUnreferencedAssets,
@@ -56,6 +55,7 @@ import {
   rewriteProjectRouteMetadata,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
+import { verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
 import { enrichWebSocketManifest, enrichLiveManifest } from './durable-bindings.ts';
 import {
@@ -643,31 +643,20 @@ export async function runDeploymentPipeline(input: {
         // An app's declared digest is a commitment, not proof of the uploaded
         // bytes. Verify BLAKE3 rather than trusting MD5 or object metadata.
         // Its signed PUTs are conditional, so it cannot change verified bytes.
-        for (const hash of declaredHashes) {
-          const paths = Object.entries(incomingAssetManifest)
-            .filter(([, entry]) => entry.hash === hash)
-            .map(([path]) => path);
-          const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-          if (!object) {
-            throw new Error('Approved asset is missing.');
-          }
-          const size = declaredSizeByHash.get(hash);
-          if (size === null || size === undefined) {
-            throw new Error('Approved asset has conflicting sizes.');
-          }
-          const verified = await computeAssetStreamHashes(
-            object.body as ReadableStream<Uint8Array>,
-            paths,
-            size,
-          );
-          if (verified.size !== size || verified.hashes.some((value) => value !== hash)) {
-            emit({
-              event: 'error',
-              message: 'Uploaded asset differs from the artifact approved on Void.',
-              step: currentStep,
-            });
-            return;
-          }
+        const verified = await verifyApprovedAssets({
+          bucket: context.env.STATIC_ASSETS_R2,
+          projectId,
+          manifest: incomingAssetManifest,
+          declaredSizeByHash,
+          deadline: execution?.deadline,
+        });
+        if (!verified) {
+          emit({
+            event: 'error',
+            message: 'Uploaded asset differs from the artifact approved on Void.',
+            step: currentStep,
+          });
+          return;
         }
       }
 
@@ -1044,6 +1033,7 @@ export async function runDeploymentPipeline(input: {
           workerBindings,
           workerName,
           actor,
+          deadline: execution?.deadline,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 

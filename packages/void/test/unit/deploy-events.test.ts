@@ -152,6 +152,29 @@ describe('applyDeployEvent', () => {
     expect(calls.message).toHaveLength(0);
   });
 
+  it('logs prerender_warning above the spinner and counts prerender progress', async () => {
+    const { spinner, calls } = createMockSpinner();
+    const { log } = await import('@voidzero-dev/vite-plus-prompts');
+    const warnSpy = log.warn as ReturnType<typeof vi.fn>;
+    warnSpy.mockClear();
+
+    applyDeployEvent({ event: 'prerender', pages: 40 }, spinner);
+    applyDeployEvent({ event: 'prerender', pages: 40, completed: 12 }, spinner);
+    const result = applyDeployEvent(
+      {
+        event: 'prerender_warning',
+        message: 'Skipped prerendering: 1 page took longer than 30s (/slow).',
+      },
+      spinner,
+    );
+
+    expect(result).toEqual({ kind: 'continue' });
+    expect(calls.message).toEqual(['Prerendering 40 pages...', 'Prerendering pages (12/40)...']);
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+      'Skipped prerendering: 1 page took longer than 30s (/slow).',
+    );
+  });
+
   it('describes migration_start as checking bundled migrations, not running them', () => {
     const { spinner, calls } = createMockSpinner();
     applyDeployEvent({ event: 'migration_start', pending: 1 }, spinner);

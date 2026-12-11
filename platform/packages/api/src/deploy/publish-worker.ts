@@ -1,7 +1,6 @@
 import { isrCacheKey } from '@void/isr';
 import {
   hasSharedCacheOptOut,
-  resolvePageTtl,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -11,7 +10,6 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
-import { uploadPool } from '../concurrency.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
   getProject,
@@ -56,6 +54,7 @@ import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
+import { prerenderTargets, prewarmPages } from './prerender.ts';
 import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
@@ -289,16 +288,12 @@ export async function publishWorkerDeployment(input: {
   );
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
-  if (
-    manifest.prerender &&
-    manifest.prerender.length > 0 &&
-    (manifest.revalidate || (manifest.pages && manifest.pages.length > 0))
-  ) {
+  const prerenderPages = prerenderTargets(manifest);
+  if (prerenderPages.length > 0) {
     // Only a deploy that prerenders reports this step, so a failure after a
     // skipped prerender is not blamed on it.
     input.currentStep = 'prerender';
     markPhase('prerender');
-    emit({ event: 'prerender', pages: manifest.prerender.length });
     input.logger.info('status_transition', 'status_change', {
       from: input.currentStatus,
       to: 'prerendering',
@@ -309,22 +304,24 @@ export async function publishWorkerDeployment(input: {
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
     const application = readPlatformApplication(context.env);
+    const slugHost = platformProjectHostname(project, application);
+    const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2);
 
-    await uploadPool(manifest.prerender, 3, async (pathname) => {
-      const ttl = resolvePageTtl(
-        manifest.pages,
-        manifest.revalidate,
-        manifest.pathRevalidate,
-        pathname,
-      );
-      if (ttl <= 0) {
-        return;
-      }
-      try {
-        const userWorker = context.env.DISPATCH.get(workerName);
-        const slugHost = platformProjectHostname(project, application);
+    await prewarmPages({
+      targets: prerenderPages,
+      deadline: input.deadline,
+      emit,
+      onSkip: (pathname, reason, err) => {
+        input.logger.warn('prerender', 'page_skipped', {
+          pathname,
+          reason,
+          ...(err !== undefined && { err: err instanceof Error ? err.message : String(err) }),
+        });
+      },
+      prewarm: async ({ pathname, ttl }, signal) => {
         const url = `https://${slugHost}${pathname}`;
-        const response = await userWorker.fetch(new Request(url));
+        const userWorker = context.env.DISPATCH.get(workerName);
+        const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
@@ -351,7 +348,7 @@ export async function publishWorkerDeployment(input: {
           const headers = serializePrerenderHeaders(response);
           const body = await response.arrayBuffer();
           const packed = packIsrValue(headers, body);
-          await createIsrStore(context.env.STATIC_ASSETS_R2).put(key, packed, {
+          await isrStore.put(key, packed, {
             // `c` (createdAt) + `t` (ttl) are REQUIRED by dispatch's
             // `readIsrCache` — it returns null (permanent cold miss)
             // without them. `satisfies IsrCacheMetadata` makes any field
@@ -364,11 +361,8 @@ export async function publishWorkerDeployment(input: {
             } satisfies IsrCacheMetadata,
           });
         }
-      } catch {
-        // non-blocking
-      }
+      },
     });
-    emit({ event: 'prerender_done' });
   }
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
@@ -552,6 +546,7 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
+    const isrEvictions: Array<string> = [];
     for (const old of evictable) {
       try {
         const oldWorkerName = `user-${project.slug}-${old.id}`;
@@ -647,15 +642,7 @@ export async function publishWorkerDeployment(input: {
             });
           }
         }
-        await clearIsrCache(
-          createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
-          projectId,
-          old.id,
-        ).catch((e: unknown) =>
-          input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
-            evictedDeploymentId: old.id,
-          }),
-        );
+        isrEvictions.push(old.id);
       } catch (e) {
         input.logger.warn('retention_cleanup', 'eviction_partial_failure', {
           evictedDeploymentId: old.id,
@@ -665,11 +652,23 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
-    // Presigned uploads without a finalized manifest become orphans.
-    // Sweep after the terminal event so R2 history does not delay a
-    // successful deploy. The project fence still protects live hashes.
-    if (assetCleanupSafe) {
+    // Routing no longer reaches an evicted deployment, and presigned uploads
+    // without a finalized manifest become orphans. Clean both after the
+    // terminal event so neither delays a successful deploy. The project fence
+    // still protects live hashes.
+    if (assetCleanupSafe || isrEvictions.length > 0) {
       input.orphanSweepAfterResponse = async () => {
+        const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
+        for (const evictedDeploymentId of isrEvictions) {
+          await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
+            input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
+              evictedDeploymentId,
+            }),
+          );
+        }
+        if (!assetCleanupSafe) {
+          return;
+        }
         try {
           const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
           if (orphans > 0) {
