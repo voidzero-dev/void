@@ -251,3 +251,56 @@ export function defineSharedIslandHmrTests({
     }
   });
 }
+
+/**
+ * Editing a page that exports a client `prefetch` must hot-update it in place, as
+ * editing any other page does, instead of reloading the document.
+ */
+export function defineSharedPagePrefetchHmrTest({
+  getBase,
+  getBrowser,
+  pageFile: getPageFile,
+  prepareHmr,
+  waitForHmr,
+}: {
+  getBase: () => string;
+  getBrowser: () => Browser;
+  /** The `users/[id]` page, which exports `prefetch`. */
+  pageFile: () => string;
+  prepareHmr?: (page: Page) => Promise<void>;
+  waitForHmr?: (page: Page) => Promise<void>;
+}): void {
+  it('hot-updates a page that exports prefetch', { retry: 2 }, async () => {
+    const base = getBase();
+    const pageFile = getPageFile();
+    const original = readFileSync(pageFile, 'utf8');
+    assert(original.includes('Email:'), 'The users/[id] page shows "Email:".');
+
+    const context = await getBrowser().newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+
+    try {
+      await prepareHmr?.(page);
+      await page.goto(`${base}/users/1`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await waitForHmr?.(page);
+
+      // A full page reload drops this marker.
+      await page.evaluate(() => {
+        (window as HmrWindow).__hmr_marker = true;
+      });
+
+      writeFileSync(pageFile, original.replace('Email:', 'Mail:'));
+
+      await page.waitForFunction(() => document.body.textContent?.includes('Mail: '), {
+        timeout: 15_000,
+      });
+      expect(await page.evaluate(() => (window as HmrWindow).__hmr_marker === true)).toBe(true);
+    } finally {
+      await page.context().close();
+      writeFileSync(pageFile, original);
+      await waitForServer(`${base}/users/1`, 10_000, { expectBody: 'Email:' });
+    }
+  });
+}
