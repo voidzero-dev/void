@@ -202,9 +202,11 @@ Titles, meta tags, and links update automatically on client-side navigation.
 
 ### Setting the head from a component {#use-head}
 
-Some head content is only known once the page renders in the browser, such as a name read from a client-side cache. In React pages, call `useHead()` to set the title, meta tags, or links while the component is mounted:
+Some head content is only known once the page renders in the browser, such as a name read from a client-side cache. Call `useHead()` to set the title, meta tags, or links while the component is mounted. In Vue, Svelte, and Solid, pass a function so the head follows your reactive state:
 
-```tsx
+::: code-group
+
+```tsx [React]
 // pages/users/[id].tsx
 import { useHead } from '@void/react';
 
@@ -220,6 +222,61 @@ export default function Profile() {
 }
 ```
 
+```vue [Vue]
+<!-- pages/users/[id].vue -->
+<script setup lang="ts">
+import { useHead } from '@void/vue';
+
+const user = useCachedUser(); // a ref to { handle, name, avatarUrl } once loaded
+
+useHead(() => ({
+  title: user.value ? `~${user.value.handle} · ${user.value.name}` : undefined,
+  link: user.value ? [{ rel: 'icon', href: user.value.avatarUrl }] : [],
+}));
+</script>
+
+<template>
+  <h1>{{ user?.name }}</h1>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/users/[id].svelte -->
+<script lang="ts">
+  import { useHead } from '@void/svelte';
+
+  const cache = useCachedUser(); // cache.user is { handle, name, avatarUrl } once loaded
+
+  useHead(() => ({
+    title: cache.user ? `~${cache.user.handle} · ${cache.user.name}` : undefined,
+    link: cache.user ? [{ rel: 'icon', href: cache.user.avatarUrl }] : [],
+  }));
+</script>
+
+<h1>{cache.user?.name}</h1>
+```
+
+```tsx [Solid]
+// pages/users/[id].tsx
+import { useHead } from '@void/solid';
+
+export default function Profile() {
+  const user = useCachedUser(); // an accessor for { handle, name, avatarUrl } once loaded
+
+  useHead(() => {
+    const current = user();
+    return {
+      title: current ? `~${current.handle} · ${current.name}` : undefined,
+      link: current ? [{ rel: 'icon', href: current.avatarUrl }] : [],
+    };
+  });
+
+  return <h1>{user()?.name}</h1>;
+}
+```
+
+:::
+
 When the component unmounts, or the next page loads, the head from `head()` comes back. `useHead()` changes the page's head as follows:
 
 - `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written.
@@ -228,4 +285,4 @@ When the component unmounts, or the next page loads, the head from `head()` come
 
 If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page.
 
-`useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages, or yet in the Vue, Svelte, and Solid adapters.
+`useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages.

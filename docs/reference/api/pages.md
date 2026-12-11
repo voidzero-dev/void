@@ -112,6 +112,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | `isLinkActive`, `isLinkPending`    | Plain functions that match a [list of destinations](#link-status) with the same rules.                                                                                                                                                                                                |
 | `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                                                                         |
 | `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
+| `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                               |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |
 | `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                   |
 | `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                                         |
@@ -214,8 +215,6 @@ export default defineConfig({
 Import the [shared runtime API](#shared-runtime-api) from `@void/react`. React schedules navigations as transitions.
 
 React `useForm()` accepts `onSuccess?: () => void | Promise<void>` and `onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>`. `pending` stays true until callbacks finish. See [submission callbacks](../../guide/pages-routing/actions-and-forms.md#react-submission-callbacks).
-
-React `useHead({ title?, titleTemplate?, meta?, link? })` adds to the current page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).
 
 React Pages requires React 19. Read a deferred prop with `use()` inside `<Suspense>` and handle rejections with an error boundary. Import `Deferred<T>` from your adapter when annotating props. In React it is a `Promise<T>`. Vue, Svelte, and Solid expose `{ loading, value, error }`.
 
