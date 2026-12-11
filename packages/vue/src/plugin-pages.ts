@@ -389,12 +389,12 @@ function generateClientEntry(
     app.config.errorHandler = (error, ...args) => {
       if (!handleAppError || boundaryManifest.plans[currentPageId] ||
           pageBoundarySlots(boundaryManifest, currentPageId, components).length) {
-        showTerminalPageError(routeUrl.value);
+        showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
       }
       handleAppError?.(error, ...args);
     };
   }`
-    : 'app.config.errorHandler = () => showTerminalPageError(routeUrl.value);';
+    : 'app.config.errorHandler = (error) => showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });';
   return `
 import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, ref } from "vue";
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
@@ -462,7 +462,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       navigation.location = next.location;
       navigation.method = next.method;
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(); throw error; });
+  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl.value, () => params, () => query);
 
