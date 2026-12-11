@@ -246,6 +246,37 @@ async function rollback(id: string) {
     { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
   );
 }
+/** Counts the transactions that currently hold the project row lock. */
+function trackProjectLocks() {
+  const state = { held: 0 };
+  const transaction = env.db.transaction.bind(env.db);
+  vi.spyOn(env.db, 'transaction').mockImplementation(
+    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
+      transaction(async (tx) => {
+        const execute = tx.execute.bind(tx);
+        let locked = false;
+        vi.spyOn(tx, 'execute').mockImplementation((async (
+          query: Parameters<typeof execute>[0],
+        ) => {
+          const text = JSON.stringify(query);
+          if (!locked && text.includes('FROM projects') && text.includes('FOR UPDATE')) {
+            locked = true;
+            state.held++;
+          }
+          return execute(query);
+        }) as typeof tx.execute);
+        try {
+          return await run(tx);
+        } finally {
+          if (locked) {
+            state.held--;
+          }
+        }
+      }, config),
+  );
+  return state;
+}
+
 /**
  * A time past the grace period of every deployment that has ended so far. The
  * cutoff has millisecond precision and PostgreSQL timestamps finer, so a row
@@ -1657,6 +1688,187 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
       first.id,
     );
+  });
+
+  it('moves class hosts back before locking the project to compensate a failed deploy', async () => {
+    // Moving a host back replays every module of the live release onto it,
+    // which takes minutes for a large app. A transaction held open that long
+    // loses its connection, leaving the host on the failed release.
+    const locks = trackProjectLocks();
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const restores: Array<number> = [];
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method !== 'PUT' || !url.endsWith(`/scripts/${worker}`)) {
+        return stubbed(input, init);
+      }
+      const held = locks.held;
+      const response = await stubbed(input, init);
+      if (currentRelease(worker) === first.id) {
+        restores.push(held);
+      }
+      return response;
+    });
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+
+    const result = await deploy('two');
+
+    expect(failed).toBe(true);
+    expect(result.events.at(-1)).toMatchObject({ event: 'error' });
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(restores).toEqual([0]);
+  });
+
+  it('keeps other deploys out while compensation moves class hosts outside the lock', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+    // Hold the first restore of the failed deploy while another deploy runs.
+    // Cloudflare then applies the restore, but its response is lost.
+    let competing: Response | undefined;
+    let held = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (!failed || held || init?.method !== 'PUT' || !url.endsWith(`/scripts/${worker}`)) {
+        return stubbed(input, init);
+      }
+      held = true;
+      competing = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(deployBody('three')),
+        }),
+        env,
+        { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
+      );
+      await readAllEvents(competing);
+      await stubbed(input, init);
+      throw new Error('connection lost after Durable Object publication');
+    });
+
+    const result = await deploy('two');
+
+    expect(held).toBe(true);
+    expect(result.events.at(-1)).toMatchObject({ event: 'error' });
+    expect(competing?.status).toBe(409);
+    const active = (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+      .active_deployment_id;
+    expect(active).toBe(first.id);
+    expect(currentRelease(worker)).toBe(active);
+  });
+
+  it('lets the next deploy recover a compensation that could not restore class hosts', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+    let restoring = true;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (failed && restoring && init?.method === 'PUT' && url.endsWith(`/scripts/${worker}`)) {
+        throw new Error('Cloudflare is unavailable');
+      }
+      return stubbed(input, init);
+    });
+
+    const broken = await deploy('two');
+    expect(broken.events.at(-1)).toMatchObject({ event: 'error' });
+    restoring = false;
+    const next = await deploy('three');
+
+    expect(next.response.status).toBe(200);
+    expect(next.id).toBeDefined();
+    expect(currentRelease(worker)).toBe(next.id);
+  });
+
+  it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
+    const first = await deploy();
+    const second = await deploy('two');
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const locks = trackProjectLocks();
+    const uploads: Array<{ release: unknown; locks: number }> = [];
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method !== 'PUT' || !url.endsWith(`/scripts/${worker}`)) {
+        return stubbed(input, init);
+      }
+      const held = locks.held;
+      const response = await stubbed(input, init);
+      uploads.push({ release: currentRelease(worker), locks: held });
+      return response;
+    });
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+
+    const failedRollback = await rollback(first.id!);
+    expect(failedRollback.status).toBe(500);
+    expect(currentRelease(worker)).toBe(second.id);
+    expect(uploads).toEqual([
+      { release: first.id, locks: 0 },
+      { release: second.id, locks: 0 },
+    ]);
+
+    uploads.length = 0;
+    const rolledBack = await rollback(first.id!);
+    expect(rolledBack.status).toBe(200);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(uploads).toEqual([{ release: first.id, locks: 0 }]);
+  });
+
+  it('rejects an unconfirmed destructive rollback before moving any class host', async () => {
+    const first = await deploy();
+    const second = await deploy('two');
+    await env.db
+      .update(deployments)
+      .set({ applied_migrations: JSON.stringify(['002_drop_column.sql']) })
+      .where(eq(deployments.id, second.id!));
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const sent = writes.filter((write) => write.name === worker).length;
+
+    const response = await rollback(first.id!);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      destructiveMigrations: ['002_drop_column.sql'],
+    });
+    expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
+    expect(currentRelease(worker)).toBe(second.id);
   });
 
   it('idles a first release after a lost publication acknowledgement without deleting storage', async () => {
