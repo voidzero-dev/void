@@ -2,7 +2,9 @@ import { createHash } from 'node:crypto';
 import { PLATFORM_HEALTH_HOSTNAME_LABEL, parsePlatformAppAccessSetup } from '@void/platform';
 import type { PlatformAppAccessSetup, PlatformInstallationManifest } from '@void/platform';
 import {
+  PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
+  platformAccessBypassApplication,
   platformAccessCreateRejected,
   platformAccessPublicDestinations,
 } from './platform-access-provision.ts';
@@ -405,19 +407,7 @@ async function reconcilePlatformAccessHealthChecks(
     missing?: () => Error | undefined;
   }) => {
     const { key, destination, label } = target;
-    const expected = {
-      type: 'self_hosted',
-      domain: destination,
-      destinations: [{ type: 'public', uri: destination }],
-      policies: [
-        {
-          name: target.policyName,
-          decision: 'bypass',
-          precedence: 1,
-          include: [{ everyone: {} }],
-        },
-      ],
-    };
+    const expected = platformAccessBypassApplication(destination, target.policyName);
     const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
     let recorded = state.resources[key];
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
@@ -546,7 +536,7 @@ async function reconcilePlatformAccessHealthChecks(
       ensureBypass({
         key: target.key,
         destination: target.hostname,
-        policyName: 'Void platform public access',
+        policyName: PLATFORM_PUBLIC_ACCESS_POLICY,
         label: `public access application for the platform ${target.label}`,
         policyLabel: 'single Bypass policy for Everyone that Void created',
         covered: (app) => coversHostname(app, target.hostname),

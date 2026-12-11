@@ -84,7 +84,10 @@ vi.mock('../../src/cli/platform-auth.ts', () => ({
   resolvePlatformCloudflareCredential: vi.fn(async () => ({ token: 'cloudflare-token' })),
 }));
 
-vi.mock('../../src/cli/platform-cloudflare.ts', () => ({
+vi.mock('../../src/cli/platform-cloudflare.ts', async (importOriginal) => ({
+  PlatformCloudflareApiError: (
+    await importOriginal<typeof import('../../src/cli/platform-cloudflare.ts')>()
+  ).PlatformCloudflareApiError,
   PlatformCloudflareClient: class {
     async request(path: string, init?: RequestInit) {
       if (state.access && path.startsWith('/accounts/account/access/')) {

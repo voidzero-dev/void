@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   inspectPlatformAccess,
   provisionPlatformAccess,
@@ -283,6 +283,42 @@ describe('Cloudflare Access provisioning', () => {
       ),
     ).rejects.toThrow('Existing admin route (foreign), Proxy access (proxy-app)');
     expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+
+  it('replaces only recorded public applications that cover exactly one platform hostname', async () => {
+    const env = fixture();
+    const name = 'void-team-installation-public-api-0123456789ab-0123456789abcdef';
+    env.apps.set('widened', {
+      id: 'widened',
+      name,
+      type: 'self_hosted',
+      domain: 'api.example.com',
+      destinations: [
+        { type: 'public', uri: 'api.example.com' },
+        { type: 'public', uri: 'other.example.com' },
+      ],
+    });
+    env.apps.set('unrecorded', {
+      id: 'unrecorded',
+      name: 'void-team-installation-public-proxy-0123456789ab-0123456789abcdef',
+      type: 'self_hosted',
+      domain: 'proxy.example.com',
+    });
+    const record = vi.fn();
+    await expect(
+      provisionPlatformAccess(
+        env.client,
+        {
+          ...base,
+          protection: {},
+          publicAccess: { applications: [{ key: 'public-api', id: 'widened', name }], record },
+        },
+        fresh(),
+        () => {},
+      ),
+    ).rejects.toThrow(`${name} (widened), void-team-installation-public-proxy`);
+    expect(env.calls.some((call) => call.method !== 'GET')).toBe(false);
+    expect(record).not.toHaveBeenCalled();
   });
 
   it('reconciles an ambiguous create without duplicating the app or inventing its secret', async () => {
