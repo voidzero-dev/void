@@ -3277,6 +3277,216 @@ describe('createVoidRouter', () => {
 
     expect(resolveDeferred).not.toHaveBeenCalled();
   });
+
+  describe('shallow visits', () => {
+    it('updates the URL and route state without fetching or rendering', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=files';
+      const applyUpdate = vi.fn();
+      const matchRoute = vi.fn(() => 'home');
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { router } = await createTestRouter({ adapter: { applyUpdate }, matchRoute });
+
+      await router.visit('?panel=settings', { shallow: true, replace: true });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(matchRoute).not.toHaveBeenCalled();
+      expect(applyUpdate).not.toHaveBeenCalled();
+      expect(history.replaceState).toHaveBeenCalledWith(
+        expect.objectContaining({ __voidScrollKey: expect.any(String) }),
+        '',
+        '/page?panel=settings',
+      );
+      expect(history.pushState).not.toHaveBeenCalled();
+      expect(window.scrollTo).not.toHaveBeenCalled();
+      expect(router.url.pathname + router.url.search).toBe('/page?panel=settings');
+      expect(router.query.get('panel')).toBe('settings');
+    });
+
+    it('pushes a history entry for a shallow visit unless replace is set', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { router } = await createTestRouter();
+
+      await router.visit('?panel=settings', { shallow: true });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(history.pushState).toHaveBeenCalledWith(
+        expect.objectContaining({ __voidScrollKey: expect.any(String) }),
+        '',
+        '/page?panel=settings',
+      );
+      expect(history.replaceState).not.toHaveBeenCalled();
+    });
+
+    it('keeps the rendered page query of a shallow visit', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=files';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await router.visit('?panel=settings', { shallow: true });
+
+      // The panel is not part of the rendered page data, so its query stays as rendered.
+      expect(readPageQuery(router)).toEqual({ panel: 'files' });
+      expect(router.query.get('panel')).toBe('settings');
+    });
+
+    it('rejects a shallow visit that leaves the rendered page', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await expect(router.visit('/other?panel=settings', { shallow: true })).rejects.toThrow(
+        'shallow visits only change the query and hash of the current page',
+      );
+      await expect(
+        router.visit('https://example.com/page?panel=settings', { shallow: true }),
+      ).rejects.toThrow('shallow visits only change the query and hash of the current page');
+      expect(history.pushState).not.toHaveBeenCalled();
+      expect(history.replaceState).not.toHaveBeenCalled();
+    });
+
+    it('rejects a shallow visit that is not a GET', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await expect(
+        router.visit('?panel=settings', { shallow: true, method: 'POST' }),
+      ).rejects.toThrow('shallow visits only support GET');
+      expect(history.pushState).not.toHaveBeenCalled();
+    });
+
+    it('rejects a shallow visit that sends data', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await expect(
+        router.visit('?panel=settings', { shallow: true, data: { panel: 'settings' } }),
+      ).rejects.toThrow('a shallow visit cannot send data');
+      expect(history.pushState).not.toHaveBeenCalled();
+    });
+
+    it('follows a shallow entry on back and forward without fetching', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=files';
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { router } = await createTestRouter();
+
+      await router.visit('?panel=settings', { shallow: true });
+      await router.visit('?panel=help', { shallow: true });
+      expect(history.pushState).toHaveBeenCalledTimes(2);
+
+      // The browser has already moved to the entry when popstate fires.
+      window.location.search = '?panel=settings';
+      await router.visit('/page?panel=settings', {
+        preserveState: true,
+        _popstate: true,
+        _scrollPosition: { x: 0, y: 20 },
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(history.pushState).toHaveBeenCalledTimes(2);
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 20);
+      expect(router.url.search).toBe('?panel=settings');
+
+      window.location.search = '?panel=help';
+      await router.visit('/page?panel=help', {
+        preserveState: true,
+        _popstate: true,
+        _scrollPosition: null,
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(router.url.search).toBe('?panel=help');
+    });
+
+    it('resets scroll on a shallow visit when preserveScroll is false', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=files';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await router.visit('?panel=settings', { shallow: true, preserveScroll: false });
+
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(router.query.get('panel')).toBe('settings');
+    });
+
+    it('still fetches query entries that no shallow visit wrote', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=files';
+      const fetchMock = vi.fn(() => Promise.resolve(pageJson({ component: 'home', props: {} })));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const { router } = await createTestRouter();
+
+      await router.visit('/page?panel=settings', { replace: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      window.location.search = '?panel=files';
+      await router.visit('/page?panel=files', {
+        preserveState: true,
+        _popstate: true,
+        _scrollPosition: null,
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('ends a shallow visit whose history write fails like any failed visit', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      vi.stubGlobal('fetch', vi.fn());
+      vi.mocked(history.pushState).mockImplementationOnce(() => {
+        throw new Error('history write blocked');
+      });
+
+      const { router } = await createTestRouter();
+
+      await expect(router.visit('?panel=settings', { shallow: true })).rejects.toThrow(
+        'history write blocked',
+      );
+      expect(router.url.pathname + router.url.search).toBe('/page');
+    });
+
+    it('updates the router URL after a same-page hash visit', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/docs';
+      window.location.search = '?tab=api';
+      vi.stubGlobal('fetch', vi.fn());
+
+      const { router } = await createTestRouter();
+
+      await router.visit('#section');
+
+      expect(router.url.pathname + router.url.search + router.url.hash).toBe(
+        '/docs?tab=api#section',
+      );
+    });
+  });
 });
 
 describe('static routing rules in the client router', () => {
