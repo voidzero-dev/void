@@ -269,7 +269,7 @@ function deploy(
     appType?: 'spa' | 'static';
     routing?: Parameters<typeof runStaticDeploy>[10];
     cliLog?: Parameters<typeof runStaticDeploy>[11];
-    notFound?: Parameters<typeof runStaticDeploy>[12];
+    notFound?: Parameters<typeof runStaticDeploy>[13];
   } = {},
 ): Promise<void> {
   return runStaticDeploy(
@@ -285,6 +285,7 @@ function deploy(
     undefined,
     options.routing,
     options.cliLog,
+    undefined,
     options.notFound,
   );
 }

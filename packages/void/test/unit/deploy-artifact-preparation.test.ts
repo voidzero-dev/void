@@ -148,6 +148,50 @@ it('reports the cloudflare settings a managed deployment ignores', async () => {
     ),
   ]);
 });
+it('reports only bindings missing from the packaged Worker', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    database: 'pg',
+    inference: { bindings: { db: true, kv: false, storage: 'FILES', ai: true } },
+    cloudflare: {
+      kv_namespaces: [{ binding: 'KV', id: 'local' }],
+      r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
+      hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }, { binding: 'REPORTING', id: 'reports' }],
+      ai: { binding: 'MODELS' },
+    },
+  };`,
+  );
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  expect(warnings).toEqual([
+    expect.stringContaining(
+      'cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding MODELS in void.config.ts',
+    ),
+  ]);
+  expect(artifact.manifest.bindings).toEqual({
+    hyperdrive: ['HYPERDRIVE'],
+    r2: ['FILES'],
+    ai: true,
+  });
+});
+
+it('packages explicit static output without scanning unused Durable Objects for warnings', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    inference: { appType: 'static', outputDir: 'dist/client' },
+    cloudflare: { durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] } },
+  };`,
+  );
+  mkdirSync(join(root, 'durable-objects'));
+  for (const name of ['counter-store.ts', 'counterStore.ts']) {
+    writeFileSync(join(root, 'durable-objects', name), 'export default class Store {}');
+  }
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.type).toBe('static');
+  expect(warnings).toEqual([expect.stringContaining('cloudflare.durable_objects binding COUNTER')]);
+});
+
 it('reports no warnings when a managed deployment honors every setting', async () => {
   writeFileSync(
     join(root, 'void.config.ts'),

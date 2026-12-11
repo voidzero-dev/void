@@ -3,6 +3,10 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 // A managed deploy drops most of `void.config.ts` `cloudflare`. It must say which keys,
 // rather than leave e.g. an Analytics Engine binding undefined in production.
@@ -50,6 +54,15 @@ vi.mock('../../src/cli/client', () => ({
       return { id: 'proj_1', slug, name: slug };
     }
     async requireBrowserRunSupport() {}
+    async listDeployments() {
+      return { deployments: [], activeDeploymentId: null };
+    }
+    async requestWorkerUploadUrls() {
+      throw new Error('stop-here: reached the managed Worker upload');
+    }
+    async requestUploadUrls() {
+      throw new Error('stop-here: reached the managed static upload');
+    }
     preflight(...args: Parameters<typeof mockPreflight>) {
       return mockPreflight(...args);
     }
@@ -106,7 +119,7 @@ beforeEach(() => {
   mockWarn.mockReset();
   mockPreflight.mockReset();
   mockCloudflareDeploy.mockClear();
-  mockPreflight.mockRejectedValue(new Error('stop-here: reached the managed upload'));
+  mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
 afterEach(() => {
@@ -132,6 +145,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
 
   it('names bindings the platform does not provide in otherwise honored keys', async () => {
     const warning = await deployToManagedPlatform({
+      inference: { bindings: { db: true } },
       cloudflare: {
         d1_databases: [
           { binding: 'DB', database_name: 'default', database_id: 'local' },
@@ -152,7 +166,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   it('stays quiet for settings the managed deploy honors or Void generates', async () => {
     const warning = await deployToManagedPlatform(
       {
-        inference: { bindings: { storage: 'FILES' } },
+        inference: { bindings: { db: true, kv: true, storage: 'FILES' } },
         cloudflare: {
           $schema: 'node_modules/wrangler/config-schema.json',
           name: 'myapp',
@@ -173,12 +187,34 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         },
       },
       {
+        'routes/events.ts':
+          "import { defineLiveStream } from 'void/live'; export const GET = defineLiveStream({ id: 'events' }).connect;",
         'routes/ws/chat/[room].ws.ts': 'export default {};',
         'durable-objects/workspace.ts':
           "import { defineDurableObject } from 'void/durable';\nexport default defineDurableObject({ name: 'workspace', class: class Workspace {} });",
       },
     );
     expect(warning).toBe('');
+  });
+
+  it('warns for static bindings without scanning unused backend modules', async () => {
+    const warning = await deployToManagedPlatform(
+      {
+        inference: { appType: 'static', outputDir: 'dist/client' },
+        cloudflare: {
+          durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] },
+          hyperdrive: [{ binding: 'REPORTING', id: 'local' }],
+          ai: { binding: 'AI' },
+        },
+      },
+      {
+        'durable-objects/counter-store.ts': 'export default class Store {}',
+        'durable-objects/counterStore.ts': 'export default class Store {}',
+      },
+    );
+    expect(warning).toContain(
+      'cloudflare.durable_objects binding COUNTER, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding AI',
+    );
   });
 
   it('leaves direct Cloudflare deploys quiet', async () => {

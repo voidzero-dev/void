@@ -1,11 +1,6 @@
 import { isRecord } from '@void/deploy-core';
-import { resolveBindingNames } from '../config.ts';
+import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
-import { scanDurableObjectModules } from '../durable/scan.ts';
-import { resolveProjectPaths } from '../project-paths.ts';
-import { scanWebSocketRoutesSync } from '../router/websocket.ts';
-import { isSandboxEnabled, resolveSandboxConfig } from '../sandbox/config.ts';
-import { isGeneratedLiveBinding } from './wrangler.ts';
 
 /**
  * `cloudflare` keys a Void platform deploy accounts for. Anything else in `void.config.ts`
@@ -46,32 +41,20 @@ function bindingsOf(entries: unknown, field: 'binding' | 'name'): Array<Record<s
     : [];
 }
 
-/** Durable Object bindings Void deploys, as `binding class` pairs. */
-function voidDurableObjects(root: string, config: VoidConfig): Set<string> {
-  const pairs = [
-    ...scanDurableObjectModules(root),
-    ...scanWebSocketRoutesSync(root, resolveProjectPaths(root, config)),
-  ].map(({ bindingName, className }) => `${bindingName} ${className}`);
-  if (isSandboxEnabled(config)) {
-    const sandbox = resolveSandboxConfig(config, root);
-    pairs.push(`${sandbox.binding} ${sandbox.className}`);
-  }
-  return new Set(pairs);
-}
-
 /**
  * The authored `cloudflare` settings a Void platform deploy drops, in config order. A whole
  * key reads `cloudflare.<key>`. A single binding reads `cloudflare.<key> binding <NAME>`.
  */
 export function findIgnoredManagedCloudflareSettings(
-  root: string,
   config: VoidConfig,
+  manifest: DeployManifest,
 ): Array<string> {
-  const names = resolveBindingNames(config.inference?.bindings);
-  const voidNames = new Map([
-    ['d1_databases', names?.d1 ?? 'DB'],
-    ['kv_namespaces', names?.kv ?? 'KV'],
-    ['r2_buckets', names?.r2 ?? 'STORAGE'],
+  const bindings = manifest.bindings;
+  const names = new Map<string, ReadonlyArray<string>>([
+    ['d1_databases', bindings.d1 ?? []],
+    ['kv_namespaces', bindings.kv ?? []],
+    ['r2_buckets', bindings.r2 ?? []],
+    ['hyperdrive', bindings.hyperdrive ?? []],
   ]);
   const ignored: Array<string> = [];
   for (const [key, value] of Object.entries(config.cloudflare ?? {})) {
@@ -79,25 +62,39 @@ export function findIgnoredManagedCloudflareSettings(
       ignored.push(`cloudflare.${key}`);
       continue;
     }
-    const voidName = voidNames.get(key);
-    if (voidName !== undefined) {
+    const deployedNames = names.get(key);
+    if (deployedNames) {
       for (const { binding } of bindingsOf(value, 'binding')) {
-        if (binding !== voidName) {
+        if (!deployedNames.includes(String(binding))) {
           ignored.push(`cloudflare.${key} binding ${String(binding)}`);
         }
       }
     }
+    // The platform serves AI through its proxy. The app Worker gets no native AI binding.
+    if (
+      (key === 'ai' || key === 'browser') &&
+      isRecord(value) &&
+      typeof value.binding === 'string'
+    ) {
+      if (key === 'ai' || value.binding !== bindings.browser) {
+        ignored.push(`cloudflare.${key} binding ${value.binding}`);
+      }
+    }
     if (key === 'durable_objects' && isRecord(value)) {
-      const durableObjects = bindingsOf(value.bindings, 'name');
-      const deployed = durableObjects.length ? voidDurableObjects(root, config) : new Set();
-      for (const entry of durableObjects) {
-        const name = String(entry.name);
-        const className = typeof entry.class_name === 'string' ? entry.class_name : '';
-        if (
-          !deployed.has(`${name} ${className}`) &&
-          !isGeneratedLiveBinding({ name, class_name: className })
-        ) {
-          ignored.push(`cloudflare.durable_objects binding ${name}`);
+      const classes = new Map<string, string>();
+      for (const entry of [
+        ...(manifest.durableObjects?.bindings ?? []),
+        ...(manifest.websocket?.routes ?? []),
+        manifest.live,
+        manifest.sandbox,
+      ]) {
+        if (entry) {
+          classes.set(entry.bindingName ?? entry.className, entry.className);
+        }
+      }
+      for (const { name, class_name } of bindingsOf(value.bindings, 'name')) {
+        if (typeof class_name !== 'string' || classes.get(String(name)) !== class_name) {
+          ignored.push(`cloudflare.durable_objects binding ${String(name)}`);
         }
       }
     }
@@ -122,7 +119,7 @@ export function formatIgnoredManagedCloudflareWarning(
     ignored.some((setting) => /^cloudflare\.(d1_databases|kv_namespaces|r2_buckets) /.test(setting))
   ) {
     lines.push(
-      'A Void platform provides one D1 database, KV namespace and R2 bucket. Set inference.bindings to rename their bindings.',
+      'Void provisions D1, KV and R2 when enabled or inferred. Set inference.bindings to rename their bindings.',
     );
   }
   if (ignored.some((setting) => setting.startsWith('cloudflare.durable_objects '))) {

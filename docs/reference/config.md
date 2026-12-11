@@ -378,7 +378,8 @@ Void writes a generated Cloudflare config for its tooling and records provisione
 
 Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own resources for what your app uses, so it ignores the IDs and other details in `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers`:
 
-- It provides one D1 database, KV namespace, and R2 bucket, bound as `DB`, `KV`, and `STORAGE` or the names in [`inference.bindings`](#inference-bindings). It drops other bindings in those arrays.
+- When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. The deploy warns about configured binding names missing from the app's deployment manifest.
+- Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy. An authored `cloudflare.ai.binding` is available only on direct Cloudflare deploys.
 - It provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox. It drops other `durable_objects` bindings.
 
 Every other key, such as `analytics_engine_datasets`, `services`, `vars`, or `routes`, applies only to `void deploy --platform cloudflare`. `void deploy` warns and names each key and binding a Void platform ignores. Use [`worker.vars`](#worker) for variables on both.

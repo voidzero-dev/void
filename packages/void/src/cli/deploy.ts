@@ -49,7 +49,7 @@ import type { FrameworkPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
 import { getRequestedProjectSlug } from './resolve-project.ts';
-import type { DeployTarget } from './types.ts';
+import type { DeployManifest, DeployTarget } from './types.ts';
 
 export function resolveDeploymentPlatform(
   root: string,
@@ -318,9 +318,12 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
-      if (!warnedIgnoredCloudflare) {
+      function warnIgnoredCloudflare(manifest: DeployManifest): void {
+        if (warnedIgnoredCloudflare) {
+          return;
+        }
         warnedIgnoredCloudflare = true;
-        const ignored = findIgnoredManagedCloudflareSettings(root, voidConfig);
+        const ignored = findIgnoredManagedCloudflareSettings(voidConfig, manifest);
         const warning = formatIgnoredManagedCloudflareWarning(ignored);
         if (warning) {
           cliLog.info('managed_cloudflare_settings_ignored', { settings: ignored.join(', ') });
@@ -366,6 +369,7 @@ async function runManagedDeploy(
             gitMetadata,
             cliLog,
             options.skipMigrations,
+            warnIgnoredCloudflare,
           );
         } else {
           // Class A: preset is optional (e.g. vinext probes at runtime)
@@ -380,6 +384,7 @@ async function runManagedDeploy(
             detected,
             cliLog,
             options.skipMigrations,
+            warnIgnoredCloudflare,
           );
         }
         return;
@@ -418,6 +423,7 @@ async function runManagedDeploy(
           undefined,
           voidConfig.routing,
           cliLog,
+          warnIgnoredCloudflare,
         );
       } else {
         await runFullDeploy(
@@ -431,6 +437,7 @@ async function runManagedDeploy(
           undefined,
           cliLog,
           options.skipMigrations,
+          warnIgnoredCloudflare,
         );
       }
       return;
