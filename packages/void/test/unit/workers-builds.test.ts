@@ -268,6 +268,7 @@ describe('Workers Builds placeholder Worker', () => {
   type Fixture = {
     deployments: unknown;
     version: Record<string, unknown>;
+    laterVersions?: Record<string, Record<string, unknown>>;
     domains: unknown;
     routes: unknown;
   };
@@ -287,7 +288,12 @@ describe('Workers Builds placeholder Worker', () => {
         annotations: { 'workers/triggered_by': 'upload' },
         resources: {
           bindings: [],
-          script: { handlers: ['fetch'], named_handlers: [], last_deployed_from: 'dash_template' },
+          script: {
+            etag: 'template-etag',
+            handlers: ['fetch'],
+            named_handlers: [],
+            last_deployed_from: 'dash_template',
+          },
         },
       },
       domains: [],
@@ -303,11 +309,13 @@ describe('Workers Builds placeholder Worker', () => {
           ? fixture.deployments
           : url === `${ACCOUNT}/scripts/my-app/versions/${STUB_VERSION}`
             ? fixture.version
-            : url === `${ACCOUNT}/domains?service=my-app`
-              ? fixture.domains
-              : url === `${ACCOUNT}/services/my-app/environments/production/routes`
-                ? fixture.routes
-                : undefined;
+            : url.startsWith(`${ACCOUNT}/scripts/my-app/versions/`)
+              ? fixture.laterVersions?.[url.slice(url.lastIndexOf('/') + 1)]
+              : url === `${ACCOUNT}/domains?service=my-app`
+                ? fixture.domains
+                : url === `${ACCOUNT}/services/my-app/environments/production/routes`
+                  ? fixture.routes
+                  : undefined;
       return result === undefined
         ? Response.json({ success: false }, { status: 404 })
         : Response.json({ success: true, result });
@@ -325,6 +333,118 @@ describe('Workers Builds placeholder Worker', () => {
 
   it('returns the version of the dashboard hello-world Worker', async () => {
     await expect(read(respond(placeholder()))).resolves.toBe(STUB_VERSION);
+  });
+
+  const SECRET_VERSION = '00000000-0000-4000-8000-00000000000a';
+
+  /** The placeholder after `void secret put`: the template script again, plus one secret. */
+  function withSecret(): Fixture {
+    const fixture = placeholder();
+    fixture.deployments = {
+      deployments: [
+        {
+          created_on: '2026-11-26T12:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:05:00.000Z',
+          versions: [{ version_id: SECRET_VERSION, percentage: 100 }],
+        },
+      ],
+    };
+    fixture.laterVersions = {
+      [SECRET_VERSION]: {
+        id: SECRET_VERSION,
+        annotations: { 'workers/triggered_by': 'secret' },
+        resources: {
+          bindings: [{ type: 'secret_text', name: 'API_KEY' }],
+          script: { etag: 'template-etag', handlers: ['fetch'], last_deployed_from: 'api' },
+        },
+      },
+    };
+    return fixture;
+  }
+
+  it('adopts the placeholder after secrets were set on it', async () => {
+    await expect(read(respond(withSecret()))).resolves.toBe(SECRET_VERSION);
+  });
+
+  it('adopts the placeholder after a rollback to its template version', async () => {
+    const fixture = withSecret();
+    fixture.deployments = {
+      deployments: [
+        {
+          created_on: '2026-11-26T12:00:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:05:00.000Z',
+          versions: [{ version_id: SECRET_VERSION, percentage: 100 }],
+        },
+        {
+          created_on: '2026-11-26T12:10:00.000Z',
+          versions: [{ version_id: STUB_VERSION, percentage: 100 }],
+        },
+      ],
+    };
+    await expect(read(respond(fixture))).resolves.toBe(STUB_VERSION);
+  });
+
+  it('rejects a later version that is more than the template plus secrets', async () => {
+    const variants: Array<(fixture: Fixture) => void> = [
+      (fixture) => {
+        const later = fixture.laterVersions?.[SECRET_VERSION];
+        if (later) {
+          later.resources = {
+            bindings: [{ type: 'secret_text', name: 'API_KEY' }],
+            script: { etag: 'edited-etag', handlers: ['fetch'] },
+          };
+        }
+      },
+      (fixture) => {
+        const later = fixture.laterVersions?.[SECRET_VERSION];
+        if (later) {
+          later.resources = {
+            bindings: [{ type: 'plain_text', name: 'MODE' }],
+            script: { etag: 'template-etag', handlers: ['fetch'] },
+          };
+        }
+      },
+      (fixture) => {
+        fixture.version.resources = {
+          bindings: [],
+          script: { handlers: ['fetch'], last_deployed_from: 'dash_template' },
+        };
+      },
+      (fixture) => {
+        const later = fixture.laterVersions?.[SECRET_VERSION];
+        if (later) {
+          later.annotations = { 'workers/message': 'Edited in the dashboard' };
+        }
+      },
+      (fixture) => {
+        const ids = Array.from({ length: 11 }, (_, index) =>
+          index === 0
+            ? STUB_VERSION
+            : `${SECRET_VERSION.slice(0, -2)}${String(index).padStart(2, '0')}`,
+        );
+        const secretVersion = fixture.laterVersions?.[SECRET_VERSION];
+        fixture.deployments = {
+          deployments: ids.map((id, index) => ({
+            created_on: `2026-11-26T12:${String(index).padStart(2, '0')}:00.000Z`,
+            versions: [{ version_id: id, percentage: 100 }],
+          })),
+        };
+        fixture.laterVersions = Object.fromEntries(
+          ids.slice(1).map((id) => [id, { ...secretVersion, id }]),
+        );
+      },
+    ];
+    for (const change of variants) {
+      const fixture = withSecret();
+      change(fixture);
+      await expect(read(respond(fixture))).resolves.toBeNull();
+    }
   });
 
   it('rejects any Worker that may serve something to keep', async () => {

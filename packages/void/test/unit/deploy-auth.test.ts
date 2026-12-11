@@ -526,6 +526,15 @@ describe('buildEnv', () => {
     }
   });
 
+  it('keeps the Workers Builds output file away from project code', () => {
+    const childEnv = buildEnv({
+      WRANGLER_OUTPUT_FILE_PATH: '/tmp/builds/output.json',
+      WRANGLER_OUTPUT_FILE_DIRECTORY: '/tmp/builds',
+    });
+    expect(childEnv.WRANGLER_OUTPUT_FILE_PATH).toBeUndefined();
+    expect(childEnv.WRANGLER_OUTPUT_FILE_DIRECTORY).toBeUndefined();
+  });
+
   it('scrubs database credentials case-insensitively', () => {
     const childEnv = buildEnv({ DaTaBaSe_Url: 'postgresql://production:secret@db/app' });
     expect(Object.keys(childEnv).some((key) => key.toLowerCase() === 'database_url')).toBe(false);

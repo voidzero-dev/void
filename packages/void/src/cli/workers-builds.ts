@@ -161,12 +161,16 @@ export class WorkersBuildsReadError extends Error {}
 /** The source Cloudflare records for a Worker version the dashboard creates from a template. */
 const DASHBOARD_TEMPLATE_SOURCE = 'dash_template';
 
+/** More versions than secret setup before a first deploy needs means someone used the Worker. */
+const MAX_PLACEHOLDER_VERSIONS = 10;
+
 /**
  * The production version of the hello-world Worker that the Cloudflare dashboard creates before
  * the first Workers Builds deploy, or null when the Worker is anything else or cannot be read.
- * The proof: one version has served all traffic in every deployment, the dashboard uploaded it
- * from a template, it has only a fetch handler, no bindings and no Void deploy message, and the
- * Worker has no routes or Custom Domains. A network error, an unreadable body, HTTP 429 or a
+ * The proof: every deployment sent all traffic to one version; the first version is the
+ * dashboard template with only a fetch handler, no bindings and no deploy message; any later
+ * version runs the same script and only adds secrets; and the Worker has no routes or Custom
+ * Domains. A network error, an unreadable body, HTTP 429 or a
  * server error throws {@link WorkersBuildsReadError}: the Worker may still be the placeholder.
  */
 export async function readWorkersBuildsPlaceholderVersion(input: {
@@ -210,56 +214,85 @@ export async function readWorkersBuildsPlaceholderVersion(input: {
       versions?: Array<{ version_id?: unknown; percentage?: unknown }>;
     }>;
   }>(`${script}/deployments`);
-  const history = deployments?.deployments;
-  const latest = history
+  const history = deployments?.deployments
     ?.filter((deployment) => typeof deployment.created_on === 'string')
-    .sort((a, b) => String(b.created_on).localeCompare(String(a.created_on)))[0];
-  const traffic = latest?.versions;
+    .sort((a, b) => String(a.created_on).localeCompare(String(b.created_on)));
   if (
-    !history ||
-    !traffic ||
-    traffic.length !== 1 ||
-    typeof traffic[0].version_id !== 'string' ||
-    Number(traffic[0].percentage) !== 100
-  ) {
-    return null;
-  }
-  const versionId = traffic[0].version_id;
-  // A rollback to the template version after another deployment is not a fresh placeholder.
-  if (
+    !history?.length ||
+    history.length !== deployments?.deployments?.length ||
     !history.every(
       (deployment) =>
         deployment.versions?.length === 1 &&
-        deployment.versions[0].version_id === versionId &&
+        typeof deployment.versions[0].version_id === 'string' &&
         Number(deployment.versions[0].percentage) === 100,
     )
   ) {
     return null;
   }
-
-  const version = await read<{
-    id?: unknown;
-    annotations?: Record<string, unknown>;
-    resources?: {
-      bindings?: unknown;
-      script?: { handlers?: unknown; named_handlers?: unknown; last_deployed_from?: unknown };
-    };
-  }>(`${script}/versions/${encodeURIComponent(versionId)}`);
-  if (
-    !version ||
-    version.id !== versionId ||
-    version.resources?.script?.last_deployed_from !== DASHBOARD_TEMPLATE_SOURCE ||
-    !Array.isArray(version.resources.bindings) ||
-    version.resources.bindings.length !== 0 ||
-    !isOnlyFetchHandler(version.resources.script.handlers) ||
-    (version.resources.script.named_handlers !== undefined &&
-      version.resources.script.named_handlers !== null &&
-      (!Array.isArray(version.resources.script.named_handlers) ||
-        version.resources.script.named_handlers.length !== 0)) ||
-    version.annotations?.['workers/message'] !== undefined
-  ) {
+  const versionIds = [
+    ...new Set(history.map((deployment) => String(deployment.versions?.[0]?.version_id))),
+  ];
+  if (versionIds.length > MAX_PLACEHOLDER_VERSIONS) {
     return null;
   }
+
+  let templateEtag: string | undefined;
+  for (const [index, versionId] of versionIds.entries()) {
+    const version = await read<{
+      id?: unknown;
+      annotations?: Record<string, unknown>;
+      resources?: {
+        bindings?: unknown;
+        script?: {
+          etag?: unknown;
+          handlers?: unknown;
+          named_handlers?: unknown;
+          last_deployed_from?: unknown;
+        };
+      };
+    }>(`${script}/versions/${encodeURIComponent(versionId)}`);
+    const resources = version?.resources;
+    const scriptInfo = resources?.script;
+    if (
+      !version ||
+      version.id !== versionId ||
+      !scriptInfo ||
+      !Array.isArray(resources?.bindings) ||
+      !isOnlyFetchHandler(scriptInfo.handlers) ||
+      (scriptInfo.named_handlers !== undefined &&
+        scriptInfo.named_handlers !== null &&
+        (!Array.isArray(scriptInfo.named_handlers) || scriptInfo.named_handlers.length !== 0)) ||
+      version.annotations?.['workers/message'] !== undefined
+    ) {
+      return null;
+    }
+    if (index === 0) {
+      if (
+        scriptInfo.last_deployed_from !== DASHBOARD_TEMPLATE_SOURCE ||
+        resources.bindings.length !== 0
+      ) {
+        return null;
+      }
+      templateEtag = typeof scriptInfo.etag === 'string' ? scriptInfo.etag : undefined;
+      continue;
+    }
+    // Setting a secret on the placeholder, as the first deploy may require, publishes the
+    // template code again with that secret. The script etag proves the code did not change.
+    if (
+      templateEtag === undefined ||
+      scriptInfo.etag !== templateEtag ||
+      !resources.bindings.every(
+        (binding: unknown) =>
+          typeof binding === 'object' &&
+          binding !== null &&
+          'type' in binding &&
+          binding.type === 'secret_text',
+      )
+    ) {
+      return null;
+    }
+  }
+  const versionId = String(history.at(-1)?.versions?.[0]?.version_id);
 
   const domains = await read<Array<unknown>>(
     `${account}/domains?service=${encodeURIComponent(input.workerName)}`,

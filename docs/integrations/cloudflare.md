@@ -266,18 +266,17 @@ When you create a Worker from your repository, Cloudflare first deploys a placeh
 
 #### API token permissions
 
-The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. For apps that use [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit**, plus **Zone Settings Edit** for apps with `email/` handlers.
+The API token that Workers Builds creates includes the permissions most Void apps need, such as D1, Queues, Hyperdrive, Workers KV Storage, and Workers R2 Storage. For apps that use [email](../guide/email/domains.md#your-own-cloudflare-account), add **Zone Read** and **Email Sending Edit**. Apps with `email/` handlers also need **Zone Settings Edit**, **Email Routing Rules Edit**, and **Email Routing Account Rules Read**.
 
 A token keeps its permissions when Workers Builds changes the permissions of new tokens. If you connected your Worker to Workers Builds earlier, or chose your own token, add the permissions your app needs:
 
-| Your app uses                       | Permission                                                    |
-| ----------------------------------- | ------------------------------------------------------------- |
-| `db/` with D1, the default database | D1 Edit                                                       |
-| Queues                              | Queues Edit                                                   |
-| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit                                               |
-| `email/` handlers                   | Email Routing Rules Edit and Email Routing Account Rules Read |
+| Your app uses                       | Permission      |
+| ----------------------------------- | --------------- |
+| `db/` with D1, the default database | D1 Edit         |
+| Queues                              | Queues Edit     |
+| PostgreSQL or MySQL via Hyperdrive  | Hyperdrive Edit |
 
-Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Before building, Void checks that the token can create or migrate the D1, Queues, Hyperdrive, Workers KV, and R2 resources the deploy changes, and names any missing permission.
+Edit the token in **My Profile** > **API Tokens**, or choose a different token in your Worker under **Settings** > **Build** > **API token**. Before building, Void checks that the token can access the D1, Queues, Hyperdrive, Workers KV, and R2 resources the deploy uses, and names any missing permission.
 
 To deploy with another token, add a build secret named `CLOUDFLARE_API_TOKEN` under **Settings** > **Build** > **Build variables and secrets**. It replaces the build's token, and must have access to the account that owns the Worker.
 
