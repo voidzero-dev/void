@@ -3893,6 +3893,148 @@ describe('GET /projects/:id/requests', () => {
       status: '503',
       durationMs: 1200,
     });
+    expect(json).not.toHaveProperty('runtimeLogs');
+  });
+
+  it('returns the host, path and user agent of each request', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'req-detail');
+
+    let capturedBody = '';
+    mockCfApi({
+      analyticsQuery: (_url, init) => {
+        capturedBody = typeof init?.body === 'string' ? init.body : '';
+        return Response.json({
+          data: [
+            {
+              type: 'static',
+              method: 'GET',
+              status: '200',
+              durationMs: 11,
+              bytes: 512,
+              host: 'req-detail.void.app',
+              path: '/docs/intro',
+              userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0',
+              timestamp: '2026-07-16 16:52:01',
+            },
+            // A row written before dispatch stored these fields.
+            {
+              type: 'api',
+              method: 'POST',
+              status: '201',
+              durationMs: 30,
+              bytes: 0,
+              host: '',
+              path: '',
+              userAgent: '',
+              timestamp: '2026-07-16 16:52:00',
+            },
+            // A field the dataset did not return at all.
+            {
+              type: 'ssr',
+              method: 'GET',
+              status: '200',
+              durationMs: 5,
+              bytes: 0,
+              timestamp: '2026-07-16 16:51:59',
+            },
+          ],
+        });
+      },
+    });
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/requests`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    expect(capturedBody).toContain('blob18 as host');
+    expect(capturedBody).toContain('blob17 as path');
+    expect(capturedBody).toContain('blob16 as userAgent');
+    const json = await res.json<{ data: Array<Record<string, unknown>> }>();
+    // Oldest first.
+    expect(json.data).toEqual([
+      {
+        timestamp: '2026-07-16 16:51:59',
+        type: 'ssr',
+        method: 'GET',
+        status: '200',
+        bytes: 0,
+        durationMs: 5,
+        host: '',
+        path: '',
+        userAgent: '',
+      },
+      {
+        timestamp: '2026-07-16 16:52:00',
+        type: 'api',
+        method: 'POST',
+        status: '201',
+        bytes: 0,
+        durationMs: 30,
+        host: '',
+        path: '',
+        userAgent: '',
+      },
+      {
+        timestamp: '2026-07-16 16:52:01',
+        type: 'static',
+        method: 'GET',
+        status: '200',
+        bytes: 512,
+        durationMs: 11,
+        host: 'req-detail.void.app',
+        path: '/docs/intro',
+        userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0',
+      },
+    ]);
+  });
+
+  it('reads no path or user agent in minimal runtime-log mode and says so', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'req-minimal');
+
+    let capturedBody = '';
+    mockCfApi({
+      analyticsQuery: (_url, init) => {
+        capturedBody = typeof init?.body === 'string' ? init.body : '';
+        return Response.json({
+          data: [
+            {
+              type: 'static',
+              method: 'GET',
+              status: '200',
+              durationMs: 11,
+              bytes: 512,
+              host: 'req-minimal.void.app',
+              timestamp: '2026-07-16 16:52:01',
+            },
+          ],
+        });
+      },
+    });
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/requests`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      { ...env, PLATFORM_RUNTIME_LOGS: 'minimal' },
+    );
+
+    expect(res.status).toBe(200);
+    expect(capturedBody).toContain('blob18 as host');
+    expect(capturedBody).not.toContain('blob17');
+    expect(capturedBody).not.toContain('blob16');
+    const json = await res.json<{ data: Array<Record<string, unknown>>; runtimeLogs?: string }>();
+    expect(json.runtimeLogs).toBe('minimal');
+    expect(json.data[0]).toMatchObject({
+      host: 'req-minimal.void.app',
+      path: '',
+      userAgent: '',
+    });
   });
 
   it('filters by status class (5xx) via a LIKE clause', async () => {

@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   EMPTY_VISIT_ROWS,
   buildVisitBody,
+  buildVisitBreakdownBody,
+  buildVisitBreakdownQuery,
   buildVisitQueries,
   foldBotLabels,
   isVisitTraffic,
+  parseVisitBreakdownBy,
   visitWindow,
 } from '../../src/analytics/visit-queries.ts';
 import type { VisitQueryInput, VisitRows } from '../../src/analytics/visit-queries.ts';
+import { storedSize } from '../../src/cloudflare-read-budget-store.ts';
 
 const NOW = new Date('2026-12-06T12:34:56.789Z');
 
@@ -276,5 +280,132 @@ describe('buildVisitBody', () => {
     expect(body.topPages).toBeNull();
     expect(body.referrers).toBeNull();
     expect(body.pathsHidden).toBe(true);
+  });
+});
+
+describe('parseVisitBreakdownBy', () => {
+  it.each([
+    ['path', ['path']],
+    ['userAgent', ['userAgent']],
+    ['path,userAgent', ['path', 'userAgent']],
+  ])('reads %s', (value, columns) => {
+    expect(parseVisitBreakdownBy(value)).toEqual(columns);
+  });
+
+  it.each(['', 'ua', 'userAgent,path', 'path,path', 'path, userAgent', 'toString', '__proto__'])(
+    'refuses %j',
+    (value) => {
+      expect(parseVisitBreakdownBy(value)).toBeNull();
+    },
+  );
+});
+
+describe('buildVisitBreakdownQuery', () => {
+  it('groups sampled page views by fixed columns, most viewed first', () => {
+    const { name, sql } = buildVisitBreakdownQuery({
+      ...input({ host: "a'b.example.com", path: '/x' }),
+      by: ['path', 'userAgent'],
+      limit: 50,
+    });
+    expect(name).toBe('breakdown');
+    expect(sql).toContain('blob8 AS path,\n      blob16 AS userAgent,');
+    expect(sql).toContain('SUM(_sample_interval * double5) AS views');
+    expect(sql).toContain("blob1 = 'proj_1'");
+    expect(sql).toContain('double5 > 0');
+    expect(sql).toContain("timestamp >= toDateTime('2026-11-29 18:00:00')");
+    expect(sql).toContain(String.raw`AND blob9 = 'a\'b.example.com'`);
+    expect(sql).toContain("AND blob8 = '/x'");
+    expect(sql).toContain("AND blob15 = ''");
+    expect(sql).toContain('GROUP BY path, userAgent');
+    expect(sql).toContain('ORDER BY views DESC, path ASC, userAgent ASC');
+    expect(sql).toContain('LIMIT 50');
+  });
+});
+
+describe('buildVisitBreakdownBody', () => {
+  const window = visitWindow(VISIT_RANGES['7d'], NOW);
+  const base = {
+    projectId: 'proj_1',
+    range: '7d' as const,
+    window,
+    limit: 100,
+    enabled: true,
+    pathsHidden: false,
+    hosts: ['shop.void.app'],
+    filter: { host: null, path: null, traffic: 'human' as const },
+  };
+
+  it('keeps only the grouped columns and rounds sampled counts', () => {
+    const body = buildVisitBreakdownBody({
+      ...base,
+      by: ['userAgent'],
+      rows: [
+        { userAgent: 'curl/8.0', path: '/ignored', views: '2.6' },
+        { userAgent: null, views: 1 },
+      ],
+    });
+    expect(body).toMatchObject({
+      by: ['userAgent'],
+      estimated: true,
+      settingPending: false,
+      from: '2026-11-29T18:00:00Z',
+      to: '2026-12-06T12:34:56Z',
+    });
+    expect(body.rows).toEqual([
+      { userAgent: 'curl/8.0', views: 3 },
+      { userAgent: '', views: 1 },
+    ]);
+  });
+
+  it('keeps every row and truncated false when the body fits maxBytes', () => {
+    const body = buildVisitBreakdownBody({
+      ...base,
+      by: ['path'],
+      rows: [{ path: '/', views: 1 }],
+      maxBytes: 96 * 1024,
+    });
+    expect(body.rows).toEqual([{ path: '/', views: 1 }]);
+    expect(body.truncated).toBe(false);
+  });
+
+  it('cuts the least viewed rows until the stored body fits maxBytes', () => {
+    const rows = Array.from({ length: 50 }, (_, index) => ({
+      path: `/${String(index).padStart(3, '0')}${'p'.repeat(500)}`,
+      userAgent: 'u'.repeat(512),
+      views: 50 - index,
+    }));
+    const maxBytes = 10_000;
+    const body = buildVisitBreakdownBody({ ...base, by: ['path', 'userAgent'], rows, maxBytes });
+    expect(body.truncated).toBe(true);
+    expect(body.rows?.length).toBeGreaterThan(0);
+    expect(body.rows?.length).toBeLessThan(rows.length);
+    expect(body.rows?.[0]?.views).toBe(50);
+    expect(storedSize(JSON.stringify(body))).toBeLessThanOrEqual(maxBytes);
+    // As many rows as fit: one more would pass the cap.
+    const kept = body.rows?.length ?? 0;
+    const more = buildVisitBreakdownBody({ ...base, by: ['path', 'userAgent'], rows });
+    const next = { ...more, rows: more.rows?.slice(0, kept + 1), truncated: true };
+    expect(storedSize(JSON.stringify(next))).toBeGreaterThan(maxBytes);
+  });
+
+  it('counts two bytes per character once a row has a character above U+00FF', () => {
+    const rows = Array.from({ length: 20 }, (_, index) => ({
+      userAgent: `${index}${'\u4e00'.repeat(100)}`,
+      views: 20 - index,
+    }));
+    const maxBytes = 3000;
+    const body = buildVisitBreakdownBody({ ...base, by: ['userAgent'], rows, maxBytes });
+    expect(body.truncated).toBe(true);
+    expect(storedSize(JSON.stringify(body))).toBeLessThanOrEqual(maxBytes);
+  });
+
+  it('has no rows when paths are hidden', () => {
+    const body = buildVisitBreakdownBody({
+      ...base,
+      by: ['path'],
+      pathsHidden: true,
+      rows: [{ path: '/old', views: 1 }],
+    });
+    expect(body.rows).toBeNull();
   });
 });

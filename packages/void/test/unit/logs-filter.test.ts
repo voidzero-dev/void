@@ -251,4 +251,28 @@ describe('PlatformClient.getRequests URL', () => {
 
     expect(requestUrl(fetchMock)).toContain('status=5xx');
   });
+
+  it('sends the limit and keeps the minimal runtime logs marker', async () => {
+    const client = new PlatformClient('tok', { apiUrl: 'http://localhost:1234' });
+    const entry = {
+      timestamp: '2026-12-11 17:01:14',
+      type: 'static',
+      method: 'GET',
+      status: '200',
+      bytes: 512,
+      durationMs: 11,
+      host: 'oxc.rs',
+      path: '',
+      userAgent: '',
+    };
+    const fetchMock = vi.fn(async () => Response.json({ data: [entry], runtimeLogs: 'minimal' }));
+    globalThis.fetch = withPlatformDiscovery(fetchMock);
+    expect(await client.getRequests('proj_1', '1d', 500)).toEqual({
+      entries: [entry],
+      runtimeLogs: 'minimal',
+    });
+    expect(requestUrl(fetchMock)).toContain('limit=500');
+    setFetchMock();
+    expect(await client.getRequests('proj_1', '1h')).toEqual({ entries: [] });
+  });
 });

@@ -131,7 +131,7 @@ function createEnv(options: {
   workerResponse?: Response;
   workerFetchImpl?: () => Promise<Response>;
   // The project-analytics-off:<id> read. Omitted, it returns the routing entry
-  // like every other key, which reads as "off" and keeps today's row shape.
+  // like every other key, which reads as "off": the row has no view fields.
   analyticsMarker?: () => Promise<string | null>;
 }): {
   env: Env;
@@ -7626,6 +7626,9 @@ describe('page-view fields on the usage row', () => {
     ssr: true,
   };
   const on = async () => null;
+  const blankView = Array<string>(9).fill('');
+  // Blobs 1-6 of a plain GET to my-app.void.app, padded through blob15.
+  const plainHead = ['proj_views', 'ssr', 'GET', '200', 'my-app', '', ...blankView];
 
   async function fetchRow(
     options: Parameters<typeof createEnv>[0],
@@ -7661,11 +7664,15 @@ describe('page-view fields on the usage row', () => {
       'Firefox',
       '',
       '',
+      'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+      '/blog/hello',
+      'my-app.void.app',
     ]);
-    expect(row.doubles).toHaveLength(5);
+    expect(row.doubles).toHaveLength(6);
     expect(row.doubles[0]).toBe(1);
     expect(row.doubles[3]).toBe(0);
     expect(row.doubles[4]).toBe(1);
+    expect(row.doubles[5]).toBe(1);
   });
 
   it('writes the row in the background while the setting read is still pending', async () => {
@@ -7736,8 +7743,19 @@ describe('page-view fields on the usage row', () => {
       new Request('https://my-app.void.app/old'),
     );
     expect(response.status).toBe(301);
-    expect(row.blobs).toHaveLength(6);
-    expect(row.doubles).toHaveLength(3);
+    expect(row.blobs).toEqual([
+      'proj_views',
+      'static',
+      'GET',
+      '301',
+      'my-app',
+      '',
+      ...blankView,
+      '',
+      '/old',
+      'my-app.void.app',
+    ]);
+    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
   });
 
   it('counts a rewritten page under the path the visitor opened', async () => {
@@ -7775,9 +7793,10 @@ describe('page-view fields on the usage row', () => {
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
       const row = analyticsWrites[0] as Row;
-      expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
-      expect(row.doubles).toHaveLength(3);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
+      expect(row.doubles).toHaveLength(6);
       expect(row.doubles[0]).toBe(1);
+      expect(row.doubles[4]).toBe(0);
     } finally {
       warn.mockRestore();
       vi.useRealTimers();
@@ -7806,7 +7825,7 @@ describe('page-view fields on the usage row', () => {
       release(null);
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
-      expect((analyticsWrites[0] as Row).blobs).toHaveLength(6);
+      expect((analyticsWrites[0] as Row).blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
 
       // The late answer is a real KV value, so the next request uses it.
       const next = createCtx();
@@ -7821,13 +7840,20 @@ describe('page-view fields on the usage row', () => {
     }
   });
 
-  it('keeps today’s row shape when the project turned analytics off', async () => {
+  it('writes no view fields but keeps the request detail when analytics is off', async () => {
     const { row } = await fetchRow(
       { routing: ssrRouting, workerResponse: htmlPage(), analyticsMarker: async () => '1' },
-      new Request('https://my-app.void.app/'),
+      new Request('https://my-app.void.app/pricing?plan=pro', {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh) Safari/605.1.15' },
+      }),
     );
-    expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
-    expect(row.doubles).toHaveLength(3);
+    expect(row.blobs).toEqual([
+      ...plainHead,
+      'Mozilla/5.0 (Macintosh) Safari/605.1.15',
+      '/pricing',
+      'my-app.void.app',
+    ]);
+    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
   });
 
   it('writes one plain row when the setting read throws', async () => {
@@ -7844,8 +7870,8 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toHaveLength(6);
-      expect(row.doubles).toHaveLength(3);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
+      expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
     } finally {
       error.mockRestore();
     }
@@ -7862,7 +7888,7 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toEqual(['proj_views', 'ssr', 'GET', '200', 'my-app', '']);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
     } finally {
       error.mockRestore();
     }
@@ -7880,7 +7906,9 @@ describe('page-view fields on the usage row', () => {
       true,
     );
     expect(marker).not.toHaveBeenCalled();
-    expect(row.blobs).toHaveLength(6);
+    // A preview is not a view, but its row still carries the request detail.
+    expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
+    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
   });
 
   it('does not read the setting for a HEAD request', async () => {
@@ -7890,7 +7918,18 @@ describe('page-view fields on the usage row', () => {
       new Request('https://my-app.void.app/', { method: 'HEAD' }),
     );
     expect(marker).not.toHaveBeenCalled();
-    expect(row.blobs).toHaveLength(6);
+    expect(row.blobs).toEqual([
+      'proj_views',
+      'ssr',
+      'HEAD',
+      '200',
+      'my-app',
+      '',
+      ...blankView,
+      '',
+      '/',
+      'my-app.void.app',
+    ]);
   });
 
   it('caches the setting in the isolate between requests', async () => {
@@ -7902,5 +7941,126 @@ describe('page-view fields on the usage row', () => {
       );
     }
     expect(marker).toHaveBeenCalledOnce();
+  });
+});
+
+describe('request detail on the usage row', () => {
+  beforeEach(() => clearAnalyticsSettingCache());
+  afterEach(() => clearAnalyticsSettingCache());
+
+  type Row = { blobs: Array<string>; doubles: Array<number> };
+  const routing: RoutingEntry = {
+    workerName: 'user-app',
+    projectId: 'proj_detail',
+    type: 'void',
+    ssr: true,
+  };
+  const chrome =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+  async function fetchRow(
+    options: Parameters<typeof createEnv>[0],
+    request: Request,
+    envOverrides: Partial<Env> = {},
+  ): Promise<{ row: Row; workerFetch: ReturnType<typeof createEnv>['workerFetch'] }> {
+    const { env, workerFetch, analyticsWrites } = createEnv(options);
+    const ctx = createCtx();
+    await app.fetch(request, { ...env, ...envOverrides }, ctx);
+    await waitForBackgroundTasks(ctx);
+    expect(analyticsWrites).toHaveLength(1);
+    return { row: analyticsWrites[0] as Row, workerFetch };
+  }
+
+  it('records the user agent, path and host of a request that is not a view', async () => {
+    const { row } = await fetchRow(
+      { routing, workerResponse: Response.json({ ok: true }), analyticsMarker: async () => null },
+      new Request('https://my-app.void.app/api/orders?page=2', {
+        method: 'POST',
+        headers: { 'User-Agent': chrome },
+        body: '{}',
+      }),
+    );
+    expect(row.blobs).toEqual([
+      'proj_detail',
+      'api',
+      'POST',
+      '200',
+      'my-app',
+      '',
+      ...Array(9).fill(''),
+      chrome,
+      '/api/orders',
+      'my-app.void.app',
+    ]);
+    // double5 0: not a view. double6 1: blob16-18 were recorded.
+    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+  });
+
+  it('records the path the visitor opened before a routing rewrite', async () => {
+    const { row, workerFetch } = await fetchRow(
+      {
+        routing: {
+          ...routing,
+          redirectRules: [{ source: '/docs', destination: '/en/docs', status: 200 }],
+        },
+        workerResponse: new Response('ok'),
+      },
+      new Request('https://my-app.void.app/docs?tab=1', { headers: { 'User-Agent': chrome } }),
+    );
+    expect(new URL(workerFetch.mock.calls[0][0].url).pathname).toBe('/en/docs');
+    expect(row.blobs[6]).toBe('');
+    expect(row.blobs.slice(15)).toEqual([chrome, '/docs', 'my-app.void.app']);
+  });
+
+  it('records the path the visitor opened before a worker fallback rewrite', async () => {
+    let calls = 0;
+    const { row, workerFetch } = await fetchRow(
+      {
+        routing: {
+          workerName: 'user-app-dpl_1',
+          projectId: 'proj_detail',
+          type: 'framework',
+          ssr: true,
+          version: 'deploy-1',
+          assetManifestId: 'deploy-1',
+          fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+        },
+        assetManifest: { '/index.html': 'shell-hash' },
+        workerFetchImpl: async () => {
+          calls++;
+          return calls === 1
+            ? new Response('missing', { status: 404 })
+            : new Response('<html>shell</html>', { headers: { 'Content-Type': 'text/html' } });
+        },
+      },
+      new Request('https://my-app.void.app/missing.png'),
+    );
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect(row.blobs.slice(15)).toEqual(['', '/missing.png', 'my-app.void.app']);
+  });
+
+  it('leaves out the user agent and path in minimal runtime-logs mode', async () => {
+    const { row } = await fetchRow(
+      { routing, workerResponse: new Response('ok') },
+      new Request('https://my-app.void.app/account/jane@example.com', {
+        headers: { 'User-Agent': chrome },
+      }),
+      { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    );
+    expect(row.blobs.slice(15)).toEqual(['', '', 'my-app.void.app']);
+    expect(row.doubles[5]).toBe(1);
+  });
+
+  it('cuts an over-long user agent header to 512 bytes', async () => {
+    const { row } = await fetchRow(
+      { routing, workerResponse: new Response('ok') },
+      new Request('https://my-app.void.app/', {
+        headers: { 'User-Agent': 'Mozilla/5.0 ' + 'x'.repeat(20_000) },
+      }),
+    );
+    const stored = row.blobs[15];
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(512);
+    expect(stored.startsWith('Mozilla/5.0 x')).toBe(true);
+    expect(stored.endsWith('…')).toBe(true);
   });
 });

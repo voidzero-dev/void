@@ -83,8 +83,9 @@ Any request that resolves to a routing entry and is not suspended records:
 - slug/hostname
 
 Each request writes exactly **one** `void_requests` row; every usage query sums
-`double1` per row, so a second row would double-bill. A page view adds fields to
-that same row:
+`double1` per row, so a second row would double-bill. Every row has 18 blobs and
+6 doubles. Blobs 7-15 hold page-view fields and are `''` on other rows, so each
+slot means the same thing on every row:
 
 | Slot      | Field                                                      | Notes                                              |
 | --------- | ---------------------------------------------------------- | -------------------------------------------------- |
@@ -96,12 +97,23 @@ that same row:
 | blob10    | external referrer host, `www.` removed                     | `''` when direct, same host, or minimal mode       |
 | blob11    | country (`request.cf.country`)                             |                                                    |
 | blob12-15 | device, browser, bot label, bot group                      | from `@void/edge/visit-analytics`                  |
+| blob16    | raw `User-Agent` header, max 512 bytes                     | every row; `''` when missing or minimal mode       |
+| blob17    | path before any rewrite, no query, max 512 bytes           | every row; `''` with minimal mode                  |
+| blob18    | request host, lowercase, no port, max 256 bytes            | every row                                          |
 | double1-3 | 1, response bytes, duration ms                             | every row                                          |
 | double4   | always 0                                                   | the proxy's browser time uses this slot            |
-| double5   | 1 for a page view                                          | old and non-view rows read as 0                    |
+| double5   | 1 for a page view                                          | the only view marker; old and non-view rows read 0 |
+| double6   | 1 on every row this dispatch writes                        | old rows and a rolled-back dispatch read 0         |
 
-Rows that are not page views keep the 6-blob, 3-double shape. `page-view.ts`
-counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
+Blobs 16-18 are request-log data. They follow `PLATFORM_RUNTIME_LOGS`, not the
+per-project analytics switch, so a project with analytics off and a private
+preview still get them. With minimal mode, blob16 and blob17 are `''` even
+though double6 is 1. When a Pages `nav` view fetches `/_void/pages/*.json`,
+blob8 is the page path and blob17 is the data file. Proxy Browser Run rows
+(`blob2 = 'browser'`) keep their own 6-blob shape. A worst-case row stays under
+3 KB of blobs.
+
+`page-view.ts` counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
 document load or a Void Pages client navigation on a `void` or `static` app:
 an `X-VoidPages: true` request answered with page data (marked `X-VoidPages`)
 or with a static HTML page, or a `/_void/pages/*.json` page-data file mapped back

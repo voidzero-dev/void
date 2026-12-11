@@ -1,12 +1,17 @@
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
-import type { ProjectAnalyticsBody } from './analytics-api-types.ts';
-import type { CloudflareAnalyticsBody } from './analytics-cloudflare.ts';
+import type {
+  ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
+  VisitTraffic,
+} from './analytics-api-types.ts';
+import type { CloudflareAnalyticsBody, CloudflareBreakdownBody } from './analytics-cloudflare.ts';
 import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
 import type { ProjectAnalyticsArgs } from './project-args.ts';
 import { resolveTarget } from './project-security.ts';
 import { readDeploymentPlatform } from './project.ts';
+import { displayWidth, fit, padEnd } from './text-width.ts';
 
 /** Space between side-by-side tables. */
 const TABLE_GAP = 3;
@@ -54,7 +59,7 @@ async function runCloudflareAnalytics(
     throw new Error('project: --project is not used with direct Cloudflare deploys.');
   }
   const { range } = args;
-  const { isCloudflareAnalyticsRange, readCloudflareAnalytics } =
+  const { isCloudflareAnalyticsRange, readCloudflareAnalytics, readCloudflareBreakdown } =
     await import('./analytics-cloudflare.ts');
   if (!isCloudflareAnalyticsRange(range)) {
     throw new Error(
@@ -65,7 +70,7 @@ async function runCloudflareAnalytics(
   const { readWranglerCustomDomains, readWranglerZoneRouteHosts } = await import('./wrangler.ts');
   const context = resolveCloudflareOperationContext(root, deps.runner);
   const routes = readWranglerZoneRouteHosts(root);
-  const body = await readCloudflareAnalytics({
+  const input = {
     ...context,
     customDomains: [
       ...readWranglerCustomDomains(root).domains.map((domain) => domain.pattern),
@@ -81,12 +86,23 @@ async function runCloudflareAnalytics(
     fetchImpl: deps.fetchImpl ?? fetch,
     now: deps.now?.() ?? new Date(),
     readBearer: deps.readBearer,
-  });
+  };
+  const columns = process.stdout.columns || 80;
+  if (args.by.length > 0) {
+    const breakdown = await readCloudflareBreakdown({ ...input, by: args.by, limit: args.limit });
+    if (args.json) {
+      console.log(JSON.stringify(breakdown));
+      return;
+    }
+    console.log(['', ...cloudflareBreakdownLines(breakdown, { columns }), ''].join('\n'));
+    return;
+  }
+  const body = await readCloudflareAnalytics(input);
   if (args.json) {
     console.log(JSON.stringify(body));
     return;
   }
-  const lines = cloudflareAnalyticsLines(body, { columns: process.stdout.columns || 80 });
+  const lines = cloudflareAnalyticsLines(body, { columns });
   console.log(['', ...lines, ''].join('\n'));
 }
 
@@ -96,9 +112,7 @@ export function cloudflareAnalyticsLines(
   options: { columns: number },
 ): Array<string> {
   const lines = analyticsLines(toRenderBody(body), { ...options, source: 'cloudflare' });
-  for (const entry of body.skipped) {
-    lines.push(dim(`Skipped ${cleanLine(entry.host)}: ${cleanLine(entry.reason)}.`));
-  }
+  lines.push(...skippedLines(body));
   if (body.bots.uncheckedViews > 0) {
     lines.push(
       dim(
@@ -106,14 +120,53 @@ export function cloudflareAnalyticsLines(
       ),
     );
   }
-  // Zone analytics filter by host. A more specific route on the same host can send some paths
-  // to another Worker (or to none), and the zone still counts them here.
-  lines.push(
-    dim(
-      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
-    ),
-  );
+  lines.push(zoneHostNote());
   return lines;
+}
+
+/** `--by` for a direct Cloudflare deploy: the hosted table, marked as page loads only. */
+export function cloudflareBreakdownLines(
+  body: CloudflareBreakdownBody,
+  options: { columns: number },
+): Array<string> {
+  const render: ProjectAnalyticsBreakdownBody = {
+    projectId: body.workerName,
+    range: body.range,
+    from: body.from,
+    to: body.to,
+    by: body.by,
+    limit: body.limit,
+    estimated: true,
+    enabled: true,
+    pathsHidden: false,
+    hosts: body.hosts,
+    filter: body.filter,
+    rows: body.rows,
+  };
+  return [
+    ...breakdownLines(render, { ...options, source: 'cloudflare' }),
+    ...skippedLines(body),
+    ...(body.partial ? [dim(MERGED_ZONES_NOTE)] : []),
+    zoneHostNote(),
+  ];
+}
+
+// Each zone sends its top 1,000 rows (`MERGE_TOP_LIMIT` in analytics-cloudflare.ts).
+const MERGED_ZONES_NOTE =
+  "Note: counts merge each domain's top 1,000; a path or user agent outside one domain's top 1,000 may be missing or undercounted.";
+
+function skippedLines(body: { skipped: ReadonlyArray<{ host: string; reason: string }> }) {
+  return body.skipped.map((entry) =>
+    dim(`Skipped ${cleanLine(entry.host)}: ${cleanLine(entry.reason)}.`),
+  );
+}
+
+// Zone analytics filter by host. A more specific route on the same host can send some paths
+// to another Worker (or to none), and the zone still counts them here.
+function zoneHostNote(): string {
+  return dim(
+    'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
+  );
 }
 
 /** The hosted renderer's shape for a native body: no referrers, no client navigations. */
@@ -152,12 +205,29 @@ async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Pro
     return;
   }
   const { range, host, path, traffic } = args;
+  const columns = process.stdout.columns || 80;
+  if (args.by.length > 0) {
+    const breakdown = await client.getProjectAnalyticsBreakdown(projectId, {
+      range,
+      host,
+      path,
+      traffic,
+      by: args.by,
+      limit: args.limit,
+    });
+    if (args.json) {
+      console.log(JSON.stringify(breakdown));
+      return;
+    }
+    console.log(['', ...breakdownLines(breakdown, { columns }), ''].join('\n'));
+    return;
+  }
   const body = await client.getProjectAnalytics(projectId, { range, host, path, traffic });
   if (args.json) {
     console.log(JSON.stringify(body));
     return;
   }
-  const lines = analyticsLines(body, { columns: process.stdout.columns || 80 });
+  const lines = analyticsLines(body, { columns });
   console.log(['', ...lines, ''].join('\n'));
 }
 
@@ -180,45 +250,18 @@ export function analyticsLines(
 ): Array<string> {
   const columns = Math.max(options.columns, 20);
   const zone = options.source === 'cloudflare';
-  const lines: Array<string> = [];
-  if (body.stale) {
-    const age = formatAge(body.stale.cachedAt, (options.now ?? new Date()).getTime());
-    lines.push(
-      dim(
-        `Showing data from ${age} because the platform is busy. Run again in ${aboutMinutes(body.stale.retryAfterSeconds)} for fresh numbers.`,
-      ),
-    );
-  }
-  if (body.settingPending) {
-    lines.push(
-      dim(
-        'The last change to the analytics setting did not finish, so new page views are not recorded. Run `void project analytics on` again to fix it.',
-      ),
-    );
-  } else if (!body.enabled) {
-    lines.push(
-      dim(
-        'Analytics is off for this project. Older page views still show. Run `void project analytics on` to collect new ones.',
-      ),
-    );
-  }
+  const lines = statusLines(body, options.now);
   if (body.pathsHidden) {
     lines.push(dim('This platform does not record page paths or referrers.'));
   }
 
-  const scope = [
-    cleanLine(body.range),
-    body.filter.host === null ? 'all hosts' : cleanLine(body.filter.host),
-  ];
-  if (body.filter.path !== null) {
-    scope.push(cleanLine(body.filter.path));
-  }
+  const scope = scopeText(body);
   const { totals } = body;
   const approx = body.estimated ? '≈' : '';
   const split = zone
     ? `human ${approx}${number(totals.humanViews)}   AI & bots ${approx}${number(totals.botViews)}   (Cloudflare zone data, page loads only)`
     : `human ${number(totals.humanViews)}   AI & bots ${number(totals.botViews)}`;
-  lines.push(`Views (${scope.join(', ')})  ${approx}${number(totals.views)}   ${split}`);
+  lines.push(`Views (${scope})  ${approx}${number(totals.views)}   ${split}`);
   if (totals.views === 0) {
     lines.push(`No page views in the ${VISIT_RANGES[body.range].label.toLowerCase()}.`);
     return lines;
@@ -230,22 +273,9 @@ export function analyticsLines(
     ),
   );
 
-  if (zone && body.filter.traffic !== 'all') {
-    lines.push(
-      dim(
-        body.filter.traffic === 'bots'
-          ? 'The lists below count bots Cloudflare verified only.'
-          : 'The lists below leave out bots Cloudflare verified; other bots can still show.',
-      ),
-    );
-  } else if (body.filter.traffic !== 'human') {
-    lines.push(
-      dim(
-        body.filter.traffic === 'bots'
-          ? 'The lists below count AI & bots only.'
-          : 'The lists below count humans and AI & bots.',
-      ),
-    );
+  const traffic = trafficNote(body.filter.traffic, zone, 'lists');
+  if (traffic) {
+    lines.push(traffic);
   }
   const tables: Array<Table> = [];
   if (body.topPages !== null) {
@@ -274,6 +304,174 @@ export function analyticsLines(
     ),
   );
   return lines;
+}
+
+/** Shown when a `--by` user agent is empty: an older view or a request without the header. */
+const AGENT_NOT_RECORDED = '(not recorded)';
+
+/**
+ * The terminal view of `--by`: one row per path, user agent, or pair, most viewed first.
+ * Visitor strings go through `cleanLine` and are cut to fit `columns`.
+ */
+export function breakdownLines(
+  body: ProjectAnalyticsBreakdownBody,
+  options: { columns: number; source?: 'void' | 'cloudflare'; now?: Date },
+): Array<string> {
+  const columns = Math.max(options.columns, 20);
+  const zone = options.source === 'cloudflare';
+  const lines = statusLines(body, options.now);
+  if (body.pathsHidden) {
+    lines.push(dim('This platform does not record page paths or user agents.'));
+  }
+  const what = body.by.map((column) => (column === 'path' ? 'path' : 'user agent')).join(' and ');
+  const source = zone ? '   (Cloudflare zone data, page loads only)' : '';
+  lines.push(`Views by ${what} (${scopeText(body)})${source}`);
+  if (body.rows === null) {
+    return lines;
+  }
+  if (body.rows.length === 0) {
+    lines.push(`No page views in the ${VISIT_RANGES[body.range].label.toLowerCase()}.`);
+    return lines;
+  }
+  const traffic = trafficNote(body.filter.traffic, zone, 'table');
+  if (traffic) {
+    lines.push(traffic);
+  }
+
+  const approx = body.estimated ? '≈' : '';
+  const byPath = body.by.includes('path');
+  const byAgent = body.by.includes('userAgent');
+  // A native row with no user agent had no header; a hosted one predates stored user agents.
+  const noAgent = zone ? '(none)' : AGENT_NOT_RECORDED;
+  const rows = body.rows.map((row) => ({
+    views: `${approx}${number(row.views)}`,
+    path: cleanLine(row.path) || '(not recorded)',
+    agent: cleanLine(row.userAgent) || noAgent,
+  }));
+  const viewsWidth = Math.max('Views'.length, ...rows.map((row) => row.views.length));
+  const room = columns - viewsWidth - 2;
+  let pathWidth = Math.max(STACKED_LABEL_MIN, room);
+  let agentWidth = pathWidth;
+  if (byPath && byAgent) {
+    // The path keeps what the user agents do not need, and at most half goes to them.
+    const usable = Math.max(2 * STACKED_LABEL_MIN, room - 2);
+    const agentNeeds = Math.min(
+      widest(
+        'User agent',
+        rows.map((row) => row.agent),
+      ),
+      Math.ceil(usable / 2),
+    );
+    pathWidth = Math.min(
+      widest(
+        'Path',
+        rows.map((row) => row.path),
+      ),
+      Math.max(STACKED_LABEL_MIN, usable - agentNeeds),
+    );
+    agentWidth = Math.max(STACKED_LABEL_MIN, usable - pathWidth);
+  }
+  const cells = (views: string, path: string, agent: string) => {
+    const parts = [views.padStart(viewsWidth)];
+    if (byPath) {
+      parts.push(byAgent ? padEnd(fit(path, pathWidth), pathWidth) : fit(path, pathWidth));
+    }
+    if (byAgent) {
+      parts.push(fit(agent, agentWidth));
+    }
+    return parts.join('  ').trimEnd();
+  };
+  lines.push(cells('Views', 'Path', 'User agent'));
+  for (const row of rows) {
+    lines.push(cells(row.views, row.path, row.agent));
+  }
+  if (byAgent && !zone && body.rows.some((row) => !row.userAgent)) {
+    lines.push(
+      dim(
+        `${AGENT_NOT_RECORDED}: no user agent was stored, as for views from before the platform kept them.`,
+      ),
+    );
+  }
+  if (body.truncated) {
+    lines.push(
+      dim(
+        `Showing the top ${number(body.rows.length)}: more rows did not fit in one response. Use --path or --host to narrow it.`,
+      ),
+    );
+  } else if (body.rows.length >= body.limit) {
+    lines.push(dim(`Showing the top ${number(body.limit)}. Use --limit to change it.`));
+  }
+  return lines;
+}
+
+/** Columns of the widest of a column title and its values. */
+function widest(title: string, values: ReadonlyArray<string>): number {
+  return Math.max(displayWidth(title), ...values.map((value) => displayWidth(value)));
+}
+
+/** Busy, setting-pending and analytics-off notes, shared by both views. */
+function statusLines(
+  body: Pick<ProjectAnalyticsBody, 'stale' | 'settingPending' | 'enabled'>,
+  now: Date | undefined,
+): Array<string> {
+  const lines: Array<string> = [];
+  if (body.stale) {
+    const age = formatAge(body.stale.cachedAt, (now ?? new Date()).getTime());
+    lines.push(
+      dim(
+        `Showing data from ${age} because the platform is busy. Run again in ${aboutMinutes(body.stale.retryAfterSeconds)} for fresh numbers.`,
+      ),
+    );
+  }
+  if (body.settingPending) {
+    lines.push(
+      dim(
+        'The last change to the analytics setting did not finish, so new page views are not recorded. Run `void project analytics on` again to fix it.',
+      ),
+    );
+  } else if (!body.enabled) {
+    lines.push(
+      dim(
+        'Analytics is off for this project. Older page views still show. Run `void project analytics on` to collect new ones.',
+      ),
+    );
+  }
+  return lines;
+}
+
+/** `7d, all hosts`, with the host and path filters when set. */
+function scopeText(body: Pick<ProjectAnalyticsBody, 'range' | 'filter'>): string {
+  const scope = [
+    cleanLine(body.range),
+    body.filter.host === null ? 'all hosts' : cleanLine(body.filter.host),
+  ];
+  if (body.filter.path !== null) {
+    scope.push(cleanLine(body.filter.path));
+  }
+  return scope.join(', ');
+}
+
+/** What `--traffic` leaves in the lists or table; nothing for the default `human` on Void. */
+function trafficNote(traffic: VisitTraffic, zone: boolean, what: 'lists' | 'table'): string {
+  const [subject, count, leave] =
+    what === 'lists'
+      ? ['The lists below', 'count', 'leave out']
+      : ['The table below', 'counts', 'leaves out'];
+  if (zone && traffic !== 'all') {
+    return dim(
+      traffic === 'bots'
+        ? `${subject} ${count} bots Cloudflare verified only.`
+        : `${subject} ${leave} bots Cloudflare verified; other bots can still show.`,
+    );
+  }
+  if (traffic !== 'human') {
+    return dim(
+      traffic === 'bots'
+        ? `${subject} ${count} AI & bots only.`
+        : `${subject} ${count} humans and AI & bots.`,
+    );
+  }
+  return '';
 }
 
 /** "less than a minute ago", "N minutes ago" or "N hours ago". */
@@ -409,51 +607,4 @@ function inlineList(
   }
   lines.push(line);
   return lines;
-}
-
-/** Code point ranges a terminal draws two columns wide: East Asian scripts and emoji. */
-const WIDE_RANGES: ReadonlyArray<readonly [number, number]> = [
-  [0x11_00, 0x11_5f],
-  [0x2e_80, 0xa4_cf],
-  [0xac_00, 0xd7_a3],
-  [0xf9_00, 0xfa_ff],
-  [0xfe_30, 0xfe_4f],
-  [0xff_00, 0xff_60],
-  [0xff_e0, 0xff_e6],
-  [0x1_f3_00, 0x1_fa_ff],
-  [0x2_00_00, 0x3_ff_fd],
-];
-
-function codePointWidth(code: number): number {
-  return WIDE_RANGES.some(([start, end]) => code >= start && code <= end) ? 2 : 1;
-}
-
-function displayWidth(text: string): number {
-  let width = 0;
-  for (const char of text) {
-    width += codePointWidth(char.codePointAt(0) ?? 0);
-  }
-  return width;
-}
-
-/** Cut `text` to `width` columns, ending with "…" when anything was dropped. */
-function fit(text: string, width: number): string {
-  if (displayWidth(text) <= width) {
-    return text;
-  }
-  let result = '';
-  let used = 0;
-  for (const char of text) {
-    const next = codePointWidth(char.codePointAt(0) ?? 0);
-    if (used + next > width - 1) {
-      break;
-    }
-    result += char;
-    used += next;
-  }
-  return `${result}…`;
-}
-
-function padEnd(text: string, width: number): string {
-  return text + ' '.repeat(Math.max(0, width - displayWidth(text)));
 }
