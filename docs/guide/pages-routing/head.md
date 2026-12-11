@@ -283,7 +283,7 @@ The changes last while the component that calls `useHead()` is mounted, on top o
 
 - `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written. A `titleTemplate` only applies to a `title` from `useHead()`. It does not rewrap the page's own title.
 - `meta` entries replace the ones with the same `name` or `property`.
-- `link` entries replace every link with the same `rel` from config, middleware, or `head()`. The icon above replaces both a `.ico` and an `.svg` icon from your config. The same applies to any `rel`: a `stylesheet` link removes the other `stylesheet` links from your head data, and an `alternate` link removes every other `alternate`, such as `hreflang` versions, until the component unmounts. Stylesheets that Vite adds for your imports are not affected.
+- An `icon` link replaces every icon from config, middleware, or `head()`, so the icon above replaces both a `.ico` and an `.svg`. It leaves `apple-touch-icon` alone. An `apple-touch-icon`, `mask-icon`, `canonical`, or `manifest` link replaces the one with the same `rel`, and an `alternate` link replaces the one with the same `hreflang`, `type`, and `media`. Any other link, such as a `stylesheet` or `preconnect`, is added alongside the page's links.
 
 If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
 
