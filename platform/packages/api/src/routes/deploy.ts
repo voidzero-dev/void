@@ -39,7 +39,7 @@ import {
   workerModuleKey,
 } from '../worker-modules.ts';
 import type { StoredWorkerModule } from '../worker-modules.ts';
-import { discardWrongObject, listR2Objects } from '../worker-upload.ts';
+import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
@@ -371,7 +371,8 @@ async function storeWorkerUploadUrls(
   // replaces that exact object. Nothing is deleted here.
   // A read cut by the deadline leaves the object as it is and issues no URL
   // for it: the CLI takes it as stored, so admission (another size) or the
-  // run's digest check (the same size) reports it.
+  // run's digest check (the same size) reports it, and the next request reads
+  // it again.
   const missing: Array<[string, Readonly<{ size: number; md5: string; replace?: string }>]> = [];
   const suspect: Array<[string, Readonly<{ size: number; md5: string }>, StoredWorkerModule]> = [];
   for (const [sha256, module] of byHash) {
@@ -772,11 +773,8 @@ export async function executeQueuedDeployment(
       throw new Error('Durable deployment input is missing');
     }
     if (module.size !== undefined && module.size !== object.size) {
-      // A stored module of the wrong size would fail every later deploy.
-      const listed = stored.get(module.key);
-      if (listed) {
-        await discardWrongObject(env.STATIC_ASSETS_R2, module.key, module.size, listed.etag, false);
-      }
+      // A store object of the wrong size stays: the next deploy's
+      // worker-upload-urls replaces it with an If-Match PUT (design doc 0097).
       throw new Error('Durable deployment input digest mismatch');
     }
     workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, object.size));

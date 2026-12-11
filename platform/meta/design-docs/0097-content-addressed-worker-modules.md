@@ -51,13 +51,14 @@ The bytes stored under a key must hash to that key. Each writer enforces this:
   catch such an object instead.
 - **Every reader checks the bytes again.** `r2WorkerModule` verifies size and SHA-256 as it
   streams, so a store object with the wrong bytes fails the deploy or restore. It cannot
-  ship different code. Repairs overwrite with an ETag condition, as above. R2 deletes take
-  no condition, so a queued run deletes an object only after a HEAD shows it is still the
-  object it read, and only when the HEAD size is wrong or a read of the full length had
-  another digest. A read that ended short leaves the object, because the bytes may be good
-  and retained releases share them. The HEAD narrows the race with a repair but does not
-  close it: a repair that lands between the HEAD and the DELETE is deleted too. The next
-  deploy uploads a deleted module again.
+  ship different code. Nothing deletes a store object because a read or a listing found it
+  wrong. R2 deletes take no condition, so a delete could remove a repair that landed after
+  the check, and a short read may be the connection, not the object. A failed reader
+  leaves the object, and repairs only overwrite it with an ETag condition, as above. The
+  next deploy repairs it: a new CLI's `worker-upload-urls` sees the size or ETag differ
+  from the module's and signs an `If-Match` PUT, and a promotion overwrites an object of
+  another size, or another MD5 for an inline module. A staged module from an old CLI with
+  the same size and wrong bytes stays until a new CLI deploys it, as described above.
 
 ### Rejected: S3 `CopyObject` for promotion
 
@@ -67,11 +68,11 @@ not hold one of the Worker's six connections while bytes stream. A first promoti
 1,303 modules would take seconds instead of minutes. However, `CopyObject` does not hash
 what it copies. An old CLI's input can be overwritten for 30 minutes through its presigned
 URL, so a copy could store different bytes under a hash key. That would break every later
-deploy and restore that uses the key until the self-repair deletes it. After this design,
-promotion happens only for old CLIs and inline deploys, and only for modules that changed.
-The streaming copy is cheap enough there. We can use `CopyObject` later for sources the
-platform wrote and hashed itself (inline inputs) if a first deploy through those paths
-turns out to matter.
+deploy and restore that uses the key until a conditional overwrite repairs it. After this
+design, promotion happens only for old CLIs and inline deploys, and only for modules that
+changed. The streaming copy is cheap enough there. We can use `CopyObject` later for
+sources the platform wrote and hashed itself (inline inputs) if a first deploy through
+those paths turns out to matter.
 
 ## Upload protocol
 
@@ -262,4 +263,6 @@ a Durable Object has no snapshot or restore. With the new CLI it goes from 1,308
   releases kept Durable Object state across rollbacks in both directions, between the
   reader and writer releases. A store object overwritten with other bytes of the same
   size failed the next deploy and was deleted; the deploy after that uploaded it again.
+  That run predates the rule above: such an object now stays, and the next deploy
+  replaces it with an `If-Match` PUT.
   A materialized v2 release restored on the release before the store.

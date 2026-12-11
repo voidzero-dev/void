@@ -2029,17 +2029,112 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect((await getDeployment(env.db, deploymentId))?.status).toBe('live');
   });
 
-  it('fails a deploy whose stored module changed and discards it for the next upload', async () => {
-    mockCfApi();
-    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+  /** Store-key deletes the run issues, recorded while `body` runs. */
+  async function storeDeletes(body: () => Promise<void>): Promise<Array<string>> {
+    const r2 = env.STATIC_ASSETS_R2;
+    const remove = r2.delete.bind(r2);
+    const deleted: Array<string> = [];
+    const spy = vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (key.startsWith('worker-modules/')) {
+          deleted.push(key);
+        }
+      }
+      return remove(keys);
+    });
+    try {
+      await body();
+    } finally {
+      spy.mockRestore();
+    }
+    return deleted;
+  }
+
+  /** A deploy through worker-upload-urls, its PUTs as R2 answers them, and a run. */
+  async function deployThroughStore(worker: string) {
+    const [module] = describeModules({ 'index.js': worker });
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    const upload = uploads[module.sha256];
+    const put = upload && (await presignedPut(module.sha256, upload, worker));
+    const admitted = await post(
+      crypto.randomUUID(),
+      workerPayload({
+        id,
+        modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+        store: true,
+      }),
+    );
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    return { upload, put, status: (await getDeployment(env.db, deploymentId))?.status };
+  }
+
+  it('fails a deploy whose stored module changed, keeps it, and repairs it on the next deploy', async () => {
+    const worker = 'export default {};';
+    const wrong = 'export default [];';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
     const key = storeKey(workerInput.modules[0].sha256);
     const response = await post(crypto.randomUUID(), workerPayload(workerInput));
     const id = response.headers.get('x-void-deployment-id')!;
     // Same size, different bytes: only the streamed digest check can tell.
-    await env.STATIC_ASSETS_R2.put(key, 'export default [];');
-    await run(id);
+    await env.STATIC_ASSETS_R2.put(key, wrong);
+    // R2 deletes take no condition: one could remove a repair that just landed.
+    const deleted = await storeDeletes(() => run(id).then(() => {}));
     expect((await getDeployment(env.db, id))?.status).toBe('failed');
-    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
+    expect(deleted).toEqual([]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);
+
+    // The next deploy sees the ETag differ and replaces exactly that object.
+    const next = await deployThroughStore(worker);
+    expect(next.upload?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(next.put).toBe(200);
+    expect(next.status).toBe('live');
+    expect(uploadedModules).toEqual([worker]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(worker);
+  });
+
+  it('keeps a stored module the run lists with another size for the next deploy to replace', async () => {
+    mockCfApi();
+    const worker = 'export default {};';
+    const wrong = 'export default { old: 1 };';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    await env.STATIC_ASSETS_R2.put(key, wrong);
+    let message: Awaited<ReturnType<typeof run>> | undefined;
+    const deleted = await storeDeletes(async () => {
+      message = await run(id);
+    });
+    // The run stops before execution, and the object stays as it is.
+    expect(message!.ack).not.toHaveBeenCalled();
+    expect(deleted).toEqual([]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);
+    const [module] = describeModules({ 'index.js': worker });
+    const urls = await requestStoreUrls([module]);
+    const { uploads } = await urls.json<{
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(200);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(worker);
   });
 
   it('keeps a stored module whose read ended before its size', async () => {
