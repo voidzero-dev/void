@@ -203,10 +203,10 @@ describe('applyDeployEvent', () => {
       kind: 'continue',
     });
     expect(calls.message).toEqual([
-      'Uploading worker...',
-      'Saving release snapshot (1303 modules)...',
-      'Saving release snapshot (1 module)...',
-      'Uploading worker...',
+      'Uploading the Worker to Cloudflare (1303 modules)...',
+      'Saving a release snapshot of 1303 modules...',
+      'Saving a release snapshot of 1 module...',
+      'Uploading the Worker to Cloudflare...',
     ]);
   });
 
@@ -224,7 +224,7 @@ describe('applyDeployEvent', () => {
     const { spinner, calls } = createMockSpinner();
     const result = applyDeployEvent({ event: 'worker_readiness' } satisfies DeployEvent, spinner);
     expect(result).toEqual({ kind: 'continue' });
-    expect(calls.message[0]).toBe('Waiting for worker to become reachable...');
+    expect(calls.message[0]).toBe('Waiting for the new Worker to answer...');
   });
 
   it('returns {kind:"done"} and clears the spinner before the summary', () => {
@@ -269,7 +269,7 @@ describe('applyDeployEvent', () => {
       spinner,
     );
     expect(result).toEqual({ kind: 'error', message: 'bad things', step: 'worker_upload' });
-    expect(calls.error[0]).toBe('Deploy failed while uploading the Worker');
+    expect(calls.error[0]).toBe('Deploy failed while uploading the Worker to Cloudflare');
   });
 
   it('passes on the causes the platform sent with an error', () => {
@@ -378,10 +378,10 @@ describe('executor and API silence', () => {
 
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0][0]).toContain(
-      "has not heard from the platform's executor for 46s (last step: uploading the Worker)",
+      "has not heard from the platform's executor for 46s (last step: uploading the Worker to Cloudflare)",
     );
     expect(info).toHaveBeenCalledWith(
-      'Deployment dpl_1 is reporting again (uploading the Worker).',
+      'Deployment dpl_1 is reporting again (uploading the Worker to Cloudflare).',
     );
     expect(calls.warn).toContainEqual({
       msg: 'deploy_executor_quiet',
@@ -424,9 +424,39 @@ describe('executor and API silence', () => {
     await streamDeployEvents('proj_test', events(), spinner);
 
     expect(calls.message).toEqual([
-      'Deploying...',
-      'Uploading worker...',
-      'Saving release snapshot (1303 modules)...',
+      'Starting the deployment...',
+      'Uploading the Worker to Cloudflare (1303 modules)...',
+      'Saving a release snapshot of 1303 modules...',
+    ]);
+  });
+
+  it('does not go back to a step the events have moved past', async () => {
+    const { spinner, calls } = createMockSpinner();
+    // The order a real deploy reported: heartbeats lag the events by a step.
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'heartbeat', step: 'queued', status: 'queued' };
+      yield { event: 'heartbeat', step: 'queued', status: 'running', quietMs: 200 };
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'asset_upload', total: 647, new: 0, cached: 647 };
+      yield { event: 'asset_upload_done' };
+      yield { event: 'worker_upload', modules: 1315 };
+      yield { event: 'heartbeat', step: 'asset_upload', status: 'running', quietMs: 1000 };
+      yield { event: 'worker_upload_done' };
+      yield { event: 'migration_start', pending: 6 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield { event: 'heartbeat', step: 'durable_objects', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toEqual([
+      'Waiting for the platform to start the deploy...',
+      'Starting the deployment...',
+      'Copying 647 assets to Cloudflare...',
+      'Uploading the Worker to Cloudflare (1315 modules)...',
+      'Checking 6 bundled migrations...',
+      'Updating Durable Objects...',
     ]);
   });
 
@@ -458,7 +488,7 @@ describe('executor and API silence', () => {
     await streamDeployEvents('proj_test', events(), spinner);
 
     expect(calls.message).toEqual([
-      'Deploying...',
+      'Starting the deployment...',
       'Prerendering 412 pages...',
       'Clearing the page cache...',
     ]);

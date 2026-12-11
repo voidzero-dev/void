@@ -90,6 +90,7 @@ export async function runFrameworkDeploy(
           env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );

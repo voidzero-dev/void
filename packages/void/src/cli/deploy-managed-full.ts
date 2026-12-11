@@ -128,6 +128,7 @@ export async function runFullDeploy(
           ),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );

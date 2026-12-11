@@ -54,7 +54,7 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
     case 'worker_upload_done':
       return { kind: 'continue' };
     case 'start':
-      s.message('Deploying...');
+      s.message('Starting the deployment...');
       return { kind: 'start', deploymentId: event.deploymentId };
     case 'heartbeat':
       if (event.status === 'recovering') {
@@ -62,17 +62,19 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       }
       return { kind: 'continue' };
     case 'asset_upload':
-      if (event.new > 0) {
-        s.message(`Uploading assets (${event.new} new, ${event.cached} cached)`);
-      } else {
-        s.message(`Uploading assets (${event.total} cached)`);
-      }
+      // The platform copies the assets the CLI stored to Cloudflare's asset store. An older
+      // platform received new assets in the deploy request instead.
+      s.message(
+        event.new > 0
+          ? `Uploading ${formatCount(event.total, 'asset')} to Cloudflare (${event.new} new)...`
+          : `Copying ${formatCount(event.total, 'asset')} to Cloudflare...`,
+      );
       return { kind: 'continue' };
     case 'provisioning':
       s.message(`Provisioning ${event.bindings.join(', ')}`);
       return { kind: 'continue' };
     case 'worker_readiness':
-      s.message('Waiting for worker to become reachable...');
+      s.message('Waiting for the new Worker to answer...');
       return { kind: 'continue' };
     case 'migration_start':
       // `pending` counts every migration bundled with the build; the server
@@ -89,14 +91,14 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
       s.message(`Applied migration: ${event.name} (${event.durationMs}ms)`);
       return { kind: 'continue' };
     case 'worker_upload':
-      s.message('Uploading worker...');
+      s.message(`Uploading the Worker to Cloudflare (${formatCount(event.modules, 'module')})...`);
       return { kind: 'continue' };
     case 'snapshot_done':
       // The upload starts once the release snapshot is saved.
-      s.message('Uploading worker...');
+      s.message('Uploading the Worker to Cloudflare...');
       return { kind: 'continue' };
     case 'snapshot':
-      s.message(`Saving release snapshot (${formatCount(event.modules, 'module')})...`);
+      s.message(`Saving a release snapshot of ${formatCount(event.modules, 'module')}...`);
       return { kind: 'continue' };
     case 'queue_setup':
       s.message(`Configuring queue consumers: ${event.queues.join(', ')}`);
@@ -177,6 +179,13 @@ const EVENT_STEPS = new Map([
   ['queue_setup', 'queue_setup'],
   ['prerender', 'prerender'],
 ]);
+/** The executor step each event that ends one belongs to. */
+const DONE_EVENT_STEPS = new Map([
+  ['asset_upload_done', 'asset_upload'],
+  ['provisioning_done', 'provisioning'],
+  ['worker_upload_done', 'worker_upload'],
+  ['prerender_done', 'prerender'],
+]);
 
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -210,6 +219,11 @@ export async function streamDeployEvents(
   /** The executor's step at the last heartbeat, and the step the spinner shows. */
   let heartbeatStep: string | undefined;
   let shownStep: string | undefined;
+  /**
+   * Steps events have already reported. A heartbeat can name a step the events have moved
+   * past, so showing it would put an older activity back on the spinner.
+   */
+  const reportedSteps = new Set<string>();
   // The platform sends a line at least every 15 seconds, so a long silence
   // means the API is not answering, not that the deploy is slow.
   let lastLineAt = startedAt;
@@ -262,6 +276,10 @@ export async function streamDeployEvents(
           recoveryAt: event.recoveryAt,
           quietMs: event.quietMs,
         };
+        if (event.status === 'queued' && shownStep === undefined) {
+          s.message('Waiting for the platform to start the deploy...');
+          shownStep = 'queued';
+        }
         if (event.status === 'recovering') {
           if (waitNotice !== 'recovering') {
             log.info(`Deployment ${id} is recovering; waiting for its result.`);
@@ -291,7 +309,12 @@ export async function streamDeployEvents(
             // the page cache, shows up only here. Showing it once per change
             // keeps an event's more detailed message until the step moves on.
             const known = describeDeployStep(event.step);
-            if (event.step !== heartbeatStep && event.step !== shownStep && known) {
+            if (
+              known &&
+              event.step !== heartbeatStep &&
+              event.step !== shownStep &&
+              !reportedSteps.has(event.step)
+            ) {
               s.message(`${capitalize(known)}...`);
               shownStep = event.step;
             }
@@ -309,6 +332,10 @@ export async function streamDeployEvents(
       } else {
         lastProgressAt = Date.now();
         shownStep = EVENT_STEPS.get(event.event) ?? shownStep;
+        const reported = EVENT_STEPS.get(event.event) ?? DONE_EVENT_STEPS.get(event.event);
+        if (reported) {
+          reportedSteps.add(reported);
+        }
         if (waitNotice !== 'recovering') {
           waitNotice = undefined;
         }
@@ -736,7 +763,7 @@ export async function streamDirectR2Deploy({
   }
 
   progress?.start('platform');
-  s.message('Finalizing deploy...');
+  s.message('Sending the deploy to the platform...');
   cliLog?.info('finalize_start', {
     workerFileCount: workerInput?.modules.length ?? 0,
     ...(workerInput && { workerUploadId: workerInput.id }),
@@ -785,7 +812,7 @@ export async function streamDirectR2Deploy({
             progress,
           });
           progress?.start('platform');
-          s.message('Finalizing deploy...');
+          s.message('Sending the deploy to the platform...');
           continue;
         }
         if (!(err instanceof DeployConflictError)) {

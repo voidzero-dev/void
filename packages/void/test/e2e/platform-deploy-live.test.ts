@@ -178,7 +178,7 @@ describe('void deploy to a Void platform (live)', () => {
       let second: Promise<Deploy> | undefined;
       // Start the second once the first is with the platform. It reuses the first's build output.
       const first = deploy(root, ['--project', slug('pages')], (output) => {
-        if (!second && output.includes('Finalizing deploy')) {
+        if (!second && output.includes('Sending the deploy to the platform')) {
           second = deploy(root, ['--project', slug('pages'), '--skip-build']);
         }
       });

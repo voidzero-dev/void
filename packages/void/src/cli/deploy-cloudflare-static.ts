@@ -61,7 +61,7 @@ import {
   log,
 } from './deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
-import { DeployProgress } from './deploy-progress.ts';
+import { DeployProgress, withDeployStep } from './deploy-progress.ts';
 import { deriveWorkerName } from './deploy-resources.ts';
 import { printDeployContext, printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import {
@@ -464,12 +464,13 @@ export async function runCloudflareStaticDeploy(
           env,
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }));
     const command = preset.buildCommand;
     await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
   }
   progress.start('prepare');
-  log.step('Preparing deployment...');
+  log.step(withDeployStep(progress, 'Preparing deployment...'));
   if (!existsSync(preset.outputDir)) {
     log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
     return exit(1);
