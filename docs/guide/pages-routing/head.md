@@ -277,12 +277,14 @@ export default function Profile() {
 
 :::
 
-When the component unmounts, or the next page loads, the head from `head()` comes back. `useHead()` changes the page's head as follows:
+The changes last while the component that calls `useHead()` is mounted, on top of each page's `head()`. When a page component unmounts on navigation, its changes go away and the next page's head applies. A call in a layout stays while the layout does, so it applies to every page under that layout.
 
-- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written.
+`useHead()` changes the page's head as follows:
+
+- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written. A `titleTemplate` only applies to a `title` from `useHead()`. It does not rewrap the page's own title.
 - `meta` entries replace the ones with the same `name` or `property`.
-- `link` entries replace every link with the same `rel`. The icon above replaces both a `.ico` and an `.svg` icon from your config.
+- `link` entries replace every link with the same `rel` from config, middleware, or `head()`. The icon above replaces both a `.ico` and an `.svg` icon from your config. The same applies to any `rel`: a `stylesheet` link removes the other `stylesheet` links from your head data, and an `alternate` link removes every other `alternate`, such as `hreflang` versions, until the component unmounts. Stylesheets that Vite adds for your imports are not affected.
 
-If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page.
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
 
 `useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages.
