@@ -142,7 +142,7 @@ try {
   cpSync(drizzleRoot, join(runtimeRoot, 'drizzle'), {
     recursive: true,
     // Drizzle snapshots support authoring new migrations, not applying them.
-    filter: (source) => !/^\d{4}_snapshot\.json$/.test(basename(source)),
+    filter: (source) => !/^(?:\d+_)?snapshot\.json$/.test(basename(source)),
   });
   const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   const database = buildDatabaseManifest();
