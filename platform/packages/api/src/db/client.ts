@@ -5,18 +5,23 @@ import type pg from 'pg';
 import * as schema from '../schema.ts';
 
 /**
- * PostgreSQL or Hyperdrive closed the connection while a transaction was open,
- * so the transaction did not commit. The `cause` is the reason pg reported;
- * `failure` is the error the transaction's callback threw on the closed
- * connection.
+ * The driver supplies the reason the connection closed. Preserve Drizzle's
+ * transaction error separately, since it may only describe a failed rollback.
  */
 export class DatabaseConnectionLostError extends Error {
   readonly failure: unknown;
 
-  constructor(reason: unknown, failure: unknown) {
-    super('The database connection closed during a transaction, so it was rolled back', {
-      cause: reason,
-    });
+  constructor(
+    reason: unknown,
+    failure: unknown,
+    outcome: 'rolled-back' | 'unknown' = 'rolled-back',
+  ) {
+    super(
+      outcome === 'unknown'
+        ? 'The database connection closed during commit. The transaction outcome is unknown.'
+        : 'The database connection closed during a transaction, so it was rolled back',
+      { cause: reason },
+    );
     this.name = 'DatabaseConnectionLostError';
     this.failure = failure;
   }
@@ -46,21 +51,27 @@ export function createDb(connectionString: string) {
   // fails it throws `Failed query: rollback` in place of the callback's error.
   // That happens whenever the connection is gone, so report why it closed.
   db.transaction = async (callback, config) => {
-    let failure: { error: unknown; client: pg.ClientBase | undefined } | undefined;
+    let client: pg.ClientBase | undefined;
+    let failure: { error: unknown } | undefined;
     try {
       return await transaction(async (tx) => {
+        client = transactionClient(tx);
         try {
           return await callback(tx);
         } catch (error) {
-          failure = { error, client: transactionClient(tx) };
+          failure = { error };
           throw error;
         }
       }, config);
     } catch (error) {
+      const lost = client && connectionErrors.get(client);
+      if (!failure && lost !== undefined) {
+        // The callback returned. PostgreSQL may have committed before the reply was lost.
+        throw new DatabaseConnectionLostError(lost, error, 'unknown');
+      }
       if (!failure || error === failure.error) {
         throw error;
       }
-      const lost = failure.client ? connectionErrors.get(failure.client) : undefined;
       console.warn('[db] transaction rollback failed', {
         // Drizzle includes bound SQL parameters in its error messages.
         errorType: failure.error instanceof Error ? failure.error.name : typeof failure.error,

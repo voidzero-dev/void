@@ -75,6 +75,21 @@ function dropConnection(client: FakeClient, error: Error): Array<unknown> {
 }
 
 describe('createDb transactions', () => {
+  it('reports an unknown outcome when the connection closes at commit', async () => {
+    const db = createDb('postgres://user:password@hyperdrive.invalid/void');
+    const reason = new Error('Connection terminated unexpectedly');
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT 1`);
+        dropConnection(clients[0], reason);
+      }),
+    ).rejects.toMatchObject({
+      message: 'The database connection closed during commit. The transaction outcome is unknown.',
+      cause: reason,
+    });
+    expect(queries).toEqual(['begin', 'SELECT 1', 'commit', 'rollback']);
+  });
+
   it('omits bound query parameters from rollback warnings', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const db = createDb('postgres://user:password@hyperdrive.invalid/void');
