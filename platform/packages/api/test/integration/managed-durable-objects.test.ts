@@ -919,6 +919,105 @@ describe('managed native Durable Objects', () => {
     );
   });
 
+  describe('release module packs', () => {
+    const packKey = (id: string) => `worker-bundles/${project.id}/${id}/durable/modules.pack`;
+    // Count the R2 reads of the module store and of release packs.
+    const countReads = () => {
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      const reads = { store: 0, pack: 0 };
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((key, options) => {
+        if (key.startsWith(`worker-modules/${project.id}/`)) {
+          reads.store++;
+        } else if (key.endsWith('/durable/modules.pack')) {
+          reads.pack++;
+        }
+        return get(key, options);
+      });
+      return reads;
+    };
+    const hostModules = async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      return writes.filter((write) => write.name === worker).at(-1)!.modules;
+    };
+
+    it('stores the release modules in one pack when a deploy has custom Durable Objects', async () => {
+      const result = await deploy('one', [binding], {}, {}, chunks(3));
+      expect(result.id).toBeDefined();
+      const pack = await env.STATIC_ASSETS_R2.get(packKey(result.id!));
+      expect(pack).not.toBeNull();
+      const modules = await loadStoredWorkerModules(env, project.id, result.id!);
+      const expected = await Promise.all(
+        modules.map(async (module) => new Response(await module.open()).text()),
+      );
+      expect(await pack!.text()).toBe(expected.join(''));
+    });
+
+    it('writes no pack for an ordinary app', async () => {
+      const result = await deploy('plain', [], {}, {}, chunks(3));
+      expect(result.id).toBeDefined();
+      expect(await env.STATIC_ASSETS_R2.head(packKey(result.id!))).toBeNull();
+    });
+
+    it('moves the host at cutover with one pack read instead of a read per module', async () => {
+      const reads = countReads();
+      const result = await deploy('one', [binding], {}, {}, chunks(6));
+      expect(result.id).toBeDefined();
+      // An inline deploy uploads the application from its input; the store
+      // reads were the host replay, one per module.
+      expect(reads).toEqual({ store: 0, pack: 1 });
+      expect((await hostModules())['chunk-5.js']).toBe('export const chunk5 = 5;');
+    });
+
+    it('rolls a host back from the pack of the release', async () => {
+      const first = await deploy('one', [binding], {}, {}, chunks(4));
+      await deploy('two');
+      const reads = countReads();
+      expect((await rollback(first.id!)).status).toBe(200);
+      expect(reads).toEqual({ store: 0, pack: 1 });
+      const modules = await hostModules();
+      expect(modules['chunk-3.js']).toBe('export const chunk3 = 3;');
+      expect(modules['index.js']).toBe(atob(deployBody('one').workerFiles['index.js']));
+    });
+
+    it('rolls a host back from the store when the pack is missing', async () => {
+      const first = await deploy('one', [binding], {}, {}, chunks(2));
+      await deploy('two');
+      await env.STATIC_ASSETS_R2.delete(packKey(first.id!));
+      const reads = countReads();
+      expect((await rollback(first.id!)).status).toBe(200);
+      expect(reads.store).toBe(3);
+      expect((await hostModules())['chunk-1.js']).toBe('export const chunk1 = 1;');
+    });
+
+    it('drops a corrupted pack and replays the release from the store', async () => {
+      const first = await deploy('one', [binding], {}, {}, chunks(2));
+      await deploy('two');
+      const pack = await (await env.STATIC_ASSETS_R2.get(packKey(first.id!)))!.text();
+      // Same length, different bytes.
+      await env.STATIC_ASSETS_R2.put(packKey(first.id!), pack.replace('chunk1 = 1', 'chunk1 = 9'));
+      expect((await rollback(first.id!)).status).toBe(200);
+      expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+        first.id,
+      );
+      expect((await hostModules())['chunk-1.js']).toBe('export const chunk1 = 1;');
+      expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).toBeNull();
+    });
+
+    it('deploys when the pack cannot be stored', async () => {
+      const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+      vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+        if (key.endsWith('/durable/modules.pack')) {
+          throw new Error('put: internal error (10001)');
+        }
+        return put(key, value, options);
+      });
+      const result = await deploy('one', [binding], {}, {}, chunks(2));
+      expect(result.id).toBeDefined();
+      expect((await getDeployment(env.db, result.id!))?.status).toBe('live');
+      expect((await hostModules())['chunk-1.js']).toBe('export const chunk1 = 1;');
+    });
+  });
+
   it('restores an older-CLI module reused while the collector is deleting it', async () => {
     const deployment = await createDeployment(env.db, project.id, null);
     const r2 = env.STATIC_ASSETS_R2;
@@ -2133,6 +2232,10 @@ describe('managed native Durable Objects', () => {
   it('fails closed if stored rollback code changed', async () => {
     const first = await deploy();
     const second = await deploy('two');
+    // Without its pack, the release replays from the store.
+    await env.STATIC_ASSETS_R2.delete(
+      `worker-bundles/${project.id}/${first.id}/durable/modules.pack`,
+    );
     await env.STATIC_ASSETS_R2.put(
       storeKey(atob(deployBody().workerFiles['index.js'])),
       'modified',

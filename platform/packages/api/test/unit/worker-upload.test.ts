@@ -488,6 +488,7 @@ function progressAt(lastProgressAt: number, doneAt?: number): UploadProgress {
     sourcesTotal: 0,
     sourceWaitMs: 0,
     pulling: false,
+    copying: false,
     lastProgressAt,
     done: doneAt !== undefined,
     doneAt,
@@ -545,6 +546,51 @@ describe('uploadWatchdog', () => {
     r2.release('in/1');
     await vi.advanceTimersByTimeAsync(0);
     expect(r2.canceled).toContain('in/1');
+    await expect(drained).rejects.toThrow();
+    watchdog.dispose();
+  });
+
+  it('reports a stall on the module copy when it takes no chunk', async () => {
+    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { modules } = storedModules([6, 6]);
+    let aborted = false;
+    const upload = workerUploadBody({}, modules, undefined, {
+      // Never takes the chunk until the body stops.
+      write: () =>
+        new Promise<void>((resolve) => {
+          const wait = setInterval(() => {
+            if (aborted) {
+              clearInterval(wait);
+              resolve();
+            }
+          }, 1);
+        }),
+      close() {},
+      abort() {
+        aborted = true;
+      },
+    });
+    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
+    const reader = upload.stream.getReader();
+    const drained = (async () => {
+      for (;;) {
+        if ((await reader.read()).done) {
+          return;
+        }
+      }
+    })();
+    drained.catch(() => {});
+    while (!upload.progress().copying) {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(watchdog.fired()).toBe('idle');
+    expect(watchdog.stalledOn()).toBe('copy');
+    upload.release(watchdog.signal.reason);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aborted).toBe(true);
     await expect(drained).rejects.toThrow();
     watchdog.dispose();
   });
