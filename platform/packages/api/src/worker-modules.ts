@@ -141,8 +141,8 @@ export async function listStoredWorkerModules(
  * an overwrite of good bytes that retained releases share.
  *
  * An object larger than `maxSize` is wrong without a read: no release can
- * hold a module that big. A read that `signal` stops first is 'unknown', and
- * the caller must not replace it.
+ * hold a module that big. A read that `signal` stops first, or that would
+ * start after it aborted, is 'unknown', and the caller must not replace it.
  */
 export async function checkStoredWorkerModule(
   r2: Pick<R2Bucket, 'get'>,
@@ -153,6 +153,9 @@ export async function checkStoredWorkerModule(
 ): Promise<'missing' | 'intact' | 'unknown' | Readonly<{ replace: string }>> {
   if (listed.size > maxSize) {
     return { replace: listed.etag };
+  }
+  if (signal.aborted) {
+    return 'unknown';
   }
   const read = r2.get(listed.key);
   let object: R2ObjectBody | null;

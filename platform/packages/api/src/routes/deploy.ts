@@ -78,6 +78,12 @@ const PRESIGN_BATCH_CONCURRENCY = 50;
 export const STORED_MODULE_CHECK_MS = 30_000;
 
 /**
+ * How many suspect store objects one worker-upload-urls request reads. The
+ * rest get no URL this time; the next request reads them.
+ */
+export const STORED_MODULE_CHECK_READS = 32;
+
+/**
  * Validate a single `assets[]` entry from `POST /:id/deploy/upload-urls`.
  * Returns an error message on failure, `null` on success. Mirrors the
  * presigner's MD5 validation so a malformed input is rejected at the
@@ -369,10 +375,11 @@ async function storeWorkerUploadUrls(
   // A missing hash gets a PUT that cannot overwrite. An object whose size or
   // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
   // replaces that exact object. Nothing is deleted here.
-  // A read cut by the deadline leaves the object as it is and issues no URL
-  // for it: the CLI takes it as stored, so admission (another size) or the
-  // run's digest check (the same size) reports it, and the next request reads
-  // it again.
+  // A read cut by the deadline, or not started because the deadline passed or
+  // the request already read STORED_MODULE_CHECK_READS objects, leaves the
+  // object as it is and issues no URL for it: the CLI takes it as stored, so
+  // admission (another size) or the run's digest check (the same size)
+  // reports it, and the next request reads it again.
   const missing: Array<[string, Readonly<{ size: number; md5: string; replace?: string }>]> = [];
   const suspect: Array<[string, Readonly<{ size: number; md5: string }>, StoredWorkerModule]> = [];
   for (const [sha256, module] of byHash) {
@@ -384,6 +391,7 @@ async function storeWorkerUploadUrls(
     }
   }
   let unchecked = 0;
+  let reads = 0;
   if (suspect.length > 0) {
     const deadline = new AbortController();
     const timer = setTimeout(
@@ -392,6 +400,14 @@ async function storeWorkerUploadUrls(
     );
     try {
       await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object]) => {
+        // An object too large for any module needs no read.
+        if (
+          object.size <= CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES &&
+          reads++ >= STORED_MODULE_CHECK_READS
+        ) {
+          unchecked++;
+          return;
+        }
         const check = await checkStoredWorkerModule(
           r2,
           sha256,

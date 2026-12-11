@@ -15,6 +15,7 @@ import {
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
+import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
@@ -2000,6 +2001,87 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
     expect(canceled).toBe(true);
     expect(await (await r2.get(key))!.text()).toBe('export default { old: 1 };');
+  });
+
+  /** `count` modules whose stored objects hold other bytes of another size. */
+  async function wrongStoredModules(count: number) {
+    const files = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`m${index}.js`, `export default ${index};`]),
+    );
+    const modules = describeModules(files);
+    for (const module of modules) {
+      await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), `wrong ${module.name}`);
+    }
+    return modules;
+  }
+
+  /** Counts reads of store objects, and lets `hold` keep a read from answering. */
+  function countStoreReads(hold?: () => Promise<void>) {
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    const reads = { started: 0 };
+    vi.spyOn(r2, 'get').mockImplementation(async (name, options) => {
+      if (name.startsWith(`worker-modules/${project.id}/`)) {
+        reads.started++;
+        await hold?.();
+      }
+      return get(name, options);
+    });
+    return reads;
+  }
+
+  it('reads at most 32 suspect store objects per request', async () => {
+    const modules = await wrongStoredModules(40);
+    const reads = countStoreReads();
+    const response = await requestStoreUrls(modules);
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{ uploads: Record<string, unknown> }>();
+    expect(reads.started).toBe(32);
+    // The objects not read get no URL this time; the next request reads them.
+    expect(Object.keys(uploads)).toHaveLength(32);
+    vi.mocked(env.STATIC_ASSETS_R2.get).mockRestore();
+    for (const module of modules.filter((value) => uploads[value.sha256])) {
+      await env.STATIC_ASSETS_R2.put(
+        storeKey(module.sha256),
+        `export default ${module.name.slice(1, -3)};`,
+      );
+    }
+    const next = await requestStoreUrls(modules);
+    expect(Object.keys((await next.json<{ uploads: object }>()).uploads)).toHaveLength(8);
+  });
+
+  it('starts no store read once the check deadline has passed', async () => {
+    const modules = await wrongStoredModules(20);
+    let expired = false;
+    let afterDeadline = 0;
+    // Each read answers only once the deadline has passed.
+    const reads = countStoreReads(async () => {
+      if (expired) {
+        afterDeadline++;
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const wait = () => (expired ? resolve() : setTimeout(wait, 1000));
+        wait();
+      });
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let response: Response;
+    try {
+      const pending = requestStoreUrls(modules);
+      await vi.waitFor(() => expect(reads.started).toBe(R2_CONCURRENCY));
+      await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
+      expired = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.useRealTimers();
+      response = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(response.status).toBe(200);
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(reads.started).toBe(R2_CONCURRENCY);
+    expect(afterDeadline).toBe(0);
   });
 
   it('admits a module another deploy repaired before its conditional PUT', async () => {
