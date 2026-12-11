@@ -708,7 +708,7 @@ export async function streamDirectR2Deploy({
     const message = `Uploading ${formatCount(items.length, 'asset')} to R2...`;
     // Per-PUT cleanup: once R2 acks the upload, drop the buffer from the
     // CLI-side cache so peak memory under the bounded upload pool stays
-    // close to `R2_PUT_CONCURRENCY` × asset size, not the full bundle.
+    // within `R2_PUT_MAX_BYTES_IN_FLIGHT`, not the full bundle.
     await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
       assetFiles.delete(item.path);
     });
