@@ -673,6 +673,7 @@ async function loadSnapshot(
 
 /** One module of a version 2 release missing from its own prefix. */
 export type DurableSnapshotCopy = Readonly<{
+  deploymentId: string;
   target: string;
   module: WorkerModule;
   sha256: string;
@@ -700,7 +701,7 @@ export async function planDurableSnapshotMaterialize(
     const module = modules[index];
     return file.key === undefined || legacy.get(target)?.size === module.size
       ? []
-      : [{ target, module, sha256: file.sha256 }];
+      : [{ deploymentId, target, module, sha256: file.sha256 }];
   });
   return { modules: snapshot.files.length, pending };
 }
@@ -709,18 +710,22 @@ export async function planDurableSnapshotMaterialize(
  * Copy modules a plan found missing, `DURABLE_SNAPSHOT_COPY_CONCURRENCY` at a
  * time. None starts after `deadline` (except the first, so every call makes
  * progress) or once `budget` cannot hold its most R2 calls. Returns which
- * copies finished.
+ * copies finished and the releases whose copies failed.
  */
 export async function copyDurableSnapshotModules(
   r2: Pick<R2Bucket, 'put' | 'get'>,
   copies: ReadonlyArray<DurableSnapshotCopy>,
   options: { deadline?: number; budget?: R2CallBudget } = {},
-): Promise<Set<DurableSnapshotCopy>> {
+) {
   const { deadline, budget } = options;
   const copied = new Set<DurableSnapshotCopy>();
+  const errors = new Map<string, unknown>();
   let started = 0;
   await uploadPool(copies, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
-    if (started > 0 && deadline !== undefined && Date.now() >= deadline) {
+    if (
+      errors.has(copy.deploymentId) ||
+      (started > 0 && deadline !== undefined && Date.now() >= deadline)
+    ) {
       return;
     }
     if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
@@ -729,12 +734,14 @@ export async function copyDurableSnapshotModules(
     started++;
     try {
       await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
+      copied.add(copy);
+    } catch (error) {
+      errors.set(copy.deploymentId, error);
     } finally {
       budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
     }
-    copied.add(copy);
   });
-  return copied;
+  return { copied, errors };
 }
 
 async function restoreObject(

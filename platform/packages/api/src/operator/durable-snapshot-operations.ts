@@ -100,20 +100,21 @@ export async function materializeDurableSnapshots(
     }
     const planned = exhausted === -1 ? plans : plans.slice(0, exhausted);
     const copies = planned.flatMap((entry) => ('plan' in entry ? entry.plan.pending : []));
-    const copied = dryRun
-      ? new Set()
+    const result = dryRun
+      ? undefined
       : await copyDurableSnapshotModules(counted.STATIC_ASSETS_R2, copies, { deadline, budget });
     for (const entry of planned) {
       const { release } = entry;
-      if ('error' in entry) {
+      if ('error' in entry || result?.errors.has(release.id)) {
+        const error = 'error' in entry ? entry.error : result?.errors.get(release.id);
         releases.push({
           deployment: release.id,
           project: release.projectId,
-          error: entry.error instanceof Error ? entry.error.message : String(entry.error),
+          error: error instanceof Error ? error.message : String(error),
         });
         continue;
       }
-      const done = entry.plan.pending.filter((copy) => copied.has(copy)).length;
+      const done = entry.plan.pending.filter((copy) => result?.copied.has(copy)).length;
       releases.push({
         deployment: release.id,
         project: release.projectId,
@@ -146,7 +147,7 @@ export async function materializeDurableSnapshots(
         effect:
           'Copy each stored Durable Object release module from the shared module store back under its release, where platform releases before the store read it.',
       })
-    : result;
+    : { ...result, ok: result.failed === 0 };
 }
 
 type Release = {

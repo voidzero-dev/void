@@ -718,6 +718,46 @@ describe('managed native Durable Objects', () => {
     }
   });
 
+  it('reports a missing source per release and still copies a healthy release', async () => {
+    const broken = await deploy('one');
+    const healthy = await deploy('two');
+    const source = atob(deployBody('one').workerFiles['index.js']);
+    await env.STATIC_ASSETS_R2.delete(storeKey(source));
+    const admin = await createTestUser(
+      env.db,
+      'materialize-operator',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const token = await createOperatorToken(env.db, admin);
+    const response = await app.fetch(
+      new Request('http://localhost/operator/v1/system/materialize-durable-snapshots', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      env,
+    );
+    expect(response.status).toBe(207);
+    expect(await response.json()).toMatchObject({
+      ok: false,
+      failed: 1,
+      releases: expect.arrayContaining([
+        expect.objectContaining({
+          deployment: broken.id,
+          error: expect.stringContaining('missing'),
+        }),
+        expect.objectContaining({ deployment: healthy.id, copied: 1 }),
+      ]),
+    });
+    const target = `worker-bundles/${project.id}/${healthy.id}/durable/modules/index.js`;
+    expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe(
+      atob(deployBody('two').workerFiles['index.js']),
+    );
+  });
+
   it('reads the releases it materializes concurrently', async () => {
     const releases = 3;
     for (let index = 0; index < releases; index++) {
