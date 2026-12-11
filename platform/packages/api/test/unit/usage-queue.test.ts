@@ -87,8 +87,11 @@ function fetchCalls(mock: ReturnType<typeof vi.fn>): Array<[Request, ...Array<un
 function makeBatch(events: ReadonlyArray<unknown>, timestamps?: ReadonlyArray<number>) {
   // Cloudflare stamps every queue message with its enqueue time.
   const messages = events.map((event, i) => ({
+    id: `message-${i}`,
     body: event,
     timestamp: new Date(timestamps?.[i] ?? Date.now()),
+    ack: vi.fn(),
+    retry: vi.fn(),
   }));
   const calls = { retryAll: 0, ackAll: 0 };
   return {
@@ -102,6 +105,15 @@ function makeBatch(events: ReadonlyArray<unknown>, timestamps?: ReadonlyArray<nu
     },
     calls,
   };
+}
+
+// Every message is acknowledged exactly once, by ackAll or individually.
+function expectAllAcked(batch: ReturnType<typeof makeBatch>) {
+  expect(batch.calls.retryAll).toBe(0);
+  for (const message of batch.messages) {
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(batch.calls.ackAll + message.ack.mock.calls.length).toBe(1);
+  }
 }
 
 async function makeSignedBatch(
@@ -179,7 +191,7 @@ describe('processUsageEventBatch — sandbox events', () => {
       plan: 'custom',
       events: [{ sandboxMeteredThrough: through }],
     });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('forwards a proxy Browser Run event to the owner resolved from PostgreSQL', async () => {
@@ -217,7 +229,7 @@ describe('processUsageEventBatch — sandbox events', () => {
         },
       ],
     });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it.each([
@@ -248,7 +260,7 @@ describe('processUsageEventBatch — sandbox events', () => {
     await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
 
     expect(stubFetch).not.toHaveBeenCalled();
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('forwards a sandbox event with userId to the DO', async () => {
@@ -288,7 +300,7 @@ describe('processUsageEventBatch — sandbox events', () => {
       userId: 'u1',
       slug: 'slug-p1',
     });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 });
 
@@ -315,7 +327,7 @@ describe('processUsageEventBatch — trusted provenance', () => {
     await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
     expect(getProjectsByIdsMock).not.toHaveBeenCalled();
     expect(stubFetch).not.toHaveBeenCalled();
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
     expect(batch.calls.retryAll).toBe(0);
   });
 
@@ -346,7 +358,7 @@ describe('processUsageEventBatch — trusted provenance', () => {
     expect(getUserMock).not.toHaveBeenCalled();
     expect(stubFetch).not.toHaveBeenCalled();
     expect(batch.calls.retryAll).toBe(0);
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('accepts signed request usage but replaces producer identity with database ownership', async () => {
@@ -373,7 +385,7 @@ describe('processUsageEventBatch — trusted provenance', () => {
       slug: 'canonical-slug',
       enqueuedAt: batch.messages[0].timestamp.getTime(),
     });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('bills delayed events to the owner at the queue timestamp', async () => {
@@ -436,7 +448,7 @@ describe('processUsageEventBatch — trusted provenance', () => {
         }),
       ]),
     );
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('bills queued usage without reattaching a project being deleted', async () => {
@@ -471,7 +483,7 @@ describe('processUsageEventBatch — trusted provenance', () => {
       events: Array<UsageEvent>;
     }>();
     expect(payload.events[0]).toMatchObject({ userId: 'owner', currentOwner: false });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('rejects a correctly signed event with invalid quantities', async () => {
@@ -487,7 +499,57 @@ describe('processUsageEventBatch — trusted provenance', () => {
 
     expect(getProjectsByIdsMock).not.toHaveBeenCalled();
     expect(stubFetch).not.toHaveBeenCalled();
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
+  });
+});
+
+describe('processUsageEventBatch — per-user settlement', () => {
+  beforeEach(() => {
+    getUserMock.mockReset();
+    getProjectsByIdsMock.mockReset();
+    getProjectOwnershipPeriodsByProjectIdsMock.mockReset();
+    getProjectOwnershipPeriodsByProjectIdsMock.mockResolvedValue([]);
+    getProjectsByIdsMock.mockImplementation(async (_db, ids: ReadonlyArray<string>) =>
+      ids.map((id) => ({ id, user_id: `owner-${id}`, slug: id })),
+    );
+    getUserMock.mockImplementation(async (_db, id) => ({ id, plan: 'solo' }));
+  });
+
+  it('retries only the messages of a user whose UsageCounter failed', async () => {
+    const recordedUsers: Array<string> = [];
+    const stubFetch = vi.fn(async (req: Request) => {
+      const { userId } = await req.json<{ userId: string }>();
+      recordedUsers.push(userId);
+      return new Response(null, { status: userId === 'owner-pb' ? 500 : 200 });
+    });
+    const errorStubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    const event = (projectId: string): UsageEvent => ({
+      projectId,
+      userId: 'hint',
+      slug: projectId,
+      requests: 1,
+      responseBytes: 0,
+      status: 503,
+    });
+    const batch = await makeSignedBatch([event('pa'), event('pb'), event('pa'), event('pb')]);
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch, errorStubFetch) as never);
+
+    expect(recordedUsers.filter((user) => user === 'owner-pa')).toHaveLength(1);
+    expect(batch.calls.retryAll).toBe(0);
+    expect(batch.calls.ackAll).toBe(0);
+    for (const index of [0, 2]) {
+      expect(batch.messages[index].ack).toHaveBeenCalledOnce();
+      expect(batch.messages[index].retry).not.toHaveBeenCalled();
+    }
+    for (const index of [1, 3]) {
+      expect(batch.messages[index].retry).toHaveBeenCalledOnce();
+      expect(batch.messages[index].ack).not.toHaveBeenCalled();
+    }
+    // A redelivered message routes its 5xx alerts once it is recorded.
+    expect(errorStubFetch).toHaveBeenCalledOnce();
+    const alert = await fetchCalls(errorStubFetch)[0][0].json<{ projectId: string }>();
+    expect(alert.projectId).toBe('pa');
   });
 });
 
@@ -597,7 +659,7 @@ describe('processUsageEventBatch — 5xx alert window', () => {
       })),
     );
     expect(errorStubFetch).not.toHaveBeenCalled();
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 
   it('still alerts for application 5xx events mixed with a platform timeout', async () => {
@@ -620,6 +682,6 @@ describe('processUsageEventBatch — 5xx alert window', () => {
       count: number;
     }>();
     expect(alertBody).toMatchObject({ projectId: 'repl', count: 1 });
-    expect(batch.calls.ackAll).toBe(1);
+    expectAllAcked(batch);
   });
 });
