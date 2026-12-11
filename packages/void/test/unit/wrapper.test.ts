@@ -250,7 +250,7 @@ describe('repeated wrapper generation', () => {
     expect(native.__VOID_ISR_DEPLOYMENT_ID).toBe('version-1');
     const preview: Record<string, unknown> = {};
     await worker.fetch(new Request('https://app.test/'), preview, {});
-    expect(preview.__VOID_ISR_DEPLOYMENT_ID).toMatch(/^[0-9a-f]{32}$/);
+    expect(preview.__VOID_ISR_DEPLOYMENT_ID).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('keeps the entry intact when compiling handlers fails', async () => {

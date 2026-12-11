@@ -1,12 +1,16 @@
 import { createHash } from 'node:crypto';
 
+const PREFIX = 'void-isr-build-id-';
+// A SHA-256 hex digest: 32 bytes, two hex characters each.
+const DIGEST_LENGTH = createHash('sha256').digest('hex').length;
+
 /**
  * Stand-in for the ISR cache namespace of a build. The route table carries this fixed
  * string, so its source and source map stay identical across rebuilds; `stampIsrBuildId`
- * swaps it for a digest of the bundle once the output is known. The digest has the same
- * length, so source map columns stay valid.
+ * swaps it for a digest of the bundle once the output is known. The placeholder is as long
+ * as the digest, so source map columns stay valid.
  */
-export const ISR_BUILD_ID_PLACEHOLDER = 'void-isr-build-id-000000000000000000000000000000';
+export const ISR_BUILD_ID_PLACEHOLDER: string = PREFIX.padEnd(DIGEST_LENGTH, '0');
 
 type BundleEntry =
   | { type: 'chunk'; fileName: string; code: string }
@@ -30,7 +34,7 @@ export function stampIsrBuildId(bundle: Record<string, BundleEntry>): void {
     hash.update(entry.fileName).update('\0');
     hash.update(entry.type === 'chunk' ? entry.code : entry.source).update('\0');
   }
-  const id = hash.digest('hex').slice(0, ISR_BUILD_ID_PLACEHOLDER.length);
+  const id = hash.digest('hex');
   for (const chunk of chunks) {
     chunk.code = chunk.code.replaceAll(ISR_BUILD_ID_PLACEHOLDER, id);
   }

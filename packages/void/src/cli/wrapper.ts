@@ -289,7 +289,7 @@ function hashWorkerFiles(workerDir: string, entryPath: string, skip: Array<strin
       .update(readFileSync(path))
       .update('\0');
   }
-  return hash.digest('hex').slice(0, 32);
+  return hash.digest('hex');
 }
 
 async function bundleFrameworkIsr(root: string, workerDir: string): Promise<void> {
