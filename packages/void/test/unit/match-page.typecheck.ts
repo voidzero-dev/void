@@ -1,4 +1,5 @@
 import { expectTypeOf } from 'vite-plus/test';
+import type { NavigationState, VoidRouter } from '../../src/pages/client.ts';
 import { matchPage } from '../../src/pages/match.ts';
 
 // What .void/routes.d.ts generates for a named param and an unnamed catch-all.
@@ -36,4 +37,14 @@ export function checkMatchPageTypes(): void {
     // Unreachable.
   }
   matchPage(new URL('https://example.com/typed-match/jdoe'));
+}
+
+export function checkRouterPageTypes(router: VoidRouter, navigation: NavigationState): void {
+  if (router.page?.pattern === '/typed-match/[username]') {
+    expectTypeOf(router.page.params).toEqualTypeOf<{ username: string }>();
+    expectTypeOf(router.page.id).toEqualTypeOf<string>();
+  }
+  if (navigation.page?.pattern === '/typed-match/[username]') {
+    expectTypeOf(navigation.page.params).toEqualTypeOf<{ username: string }>();
+  }
 }
