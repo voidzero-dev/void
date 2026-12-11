@@ -38,6 +38,10 @@ import { openDeployLog } from './log-file.ts';
 import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
+import {
+  findIgnoredManagedCloudflareKeys,
+  formatIgnoredManagedCloudflareWarning,
+} from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
 import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
@@ -181,6 +185,7 @@ async function runManagedDeploy(
   const requestedProjectSlug = getRequestedProjectSlug(options);
   let reauthenticated = false;
   let displayedProject: string | undefined;
+  let warnedIgnoredCloudflare = false;
   while (true) {
     try {
       // Project IDs and implicit slugs belong to the platform that issued them.
@@ -313,6 +318,14 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
+      const ignoredCloudflareWarning = formatIgnoredManagedCloudflareWarning(voidConfig.cloudflare);
+      if (ignoredCloudflareWarning && !warnedIgnoredCloudflare) {
+        warnedIgnoredCloudflare = true;
+        cliLog.info('managed_cloudflare_keys_ignored', {
+          keys: findIgnoredManagedCloudflareKeys(voidConfig.cloudflare).join(','),
+        });
+        log.warn(ignoredCloudflareWarning);
+      }
 
       let preset = resolveStaticDeployPreset(root, voidConfig, options);
       // Check for known framework after static overrides.
