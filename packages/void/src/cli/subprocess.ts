@@ -179,6 +179,34 @@ const onSignal = (signal: NodeJS.Signals): void => {
 };
 
 /**
+ * Until the returned function is called, stop `child`, a detached command that
+ * leads its own process group, when the CLI exits or is interrupted. The
+ * terminal's Ctrl+C reaches only the CLI's group. When another handler owns the
+ * interrupt, the command receives it too and that handler decides whether the
+ * CLI exits. Otherwise the CLI exits as it would have without a handler.
+ */
+export function stopWithCli(child: ChildProcess): () => void {
+  const onExit = (): void => stopCommand(child);
+  const onStopSignal = (signal: NodeJS.Signals): void => {
+    if (process.listenerCount(signal) === 1) {
+      onSignal(signal);
+    } else if (child.pid && process.platform !== 'win32') {
+      signalGroup(child.pid, signal);
+    }
+  };
+  process.prependListener('exit', onExit);
+  for (const signal of STOP_SIGNALS) {
+    process.on(signal, onStopSignal);
+  }
+  return () => {
+    process.removeListener('exit', onExit);
+    for (const signal of STOP_SIGNALS) {
+      process.removeListener(signal, onStopSignal);
+    }
+  };
+}
+
+/**
  * The command writes to a file, so it cannot tell that its output ends up in
  * a terminal and would print without colors. When the CLI's own check says the
  * terminal shows colors, pass that on with `FORCE_COLOR`, which Vite, Node,
