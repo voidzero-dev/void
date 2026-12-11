@@ -466,6 +466,64 @@ describe('platform hostnames under account Default-Deny', () => {
     expect(Object.values(recorded).every((entry) => !entry.pending)).toBe(true);
   });
 
+  it('keeps account-wide production Worker Access in charge of platform hostnames', async () => {
+    const { env, input, plan } = publicInstall();
+    env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()].flatMap((app) => (app.id === 'all' ? [] : [app.domain]))).toEqual(
+      [plan.deployment.resources.dispatchWorker + '.account.workers.dev/health'],
+    );
+  });
+
+  it('respects the current Worker policy when a recorded hostname application was removed', async () => {
+    const { env, input, plan } = publicInstall();
+    await ensurePlatformAccessHealthChecks(input);
+    const hostname = new URL(plan.apiUrl).hostname;
+    const app = [...env.apps.values()].find((entry) => entry.domain === hostname);
+    expect(app).toBeDefined();
+    env.apps.delete(String(app!.id));
+    env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()].some((entry) => entry.domain === hostname)).toBe(false);
+  });
+
+  it('resolves a production Worker Access destination by immutable ID and ignores preview-only rules', async () => {
+    const { env, input, plan } = publicInstall();
+    const { apiWorker, proxyWorker } = plan.deployment.resources;
+    env.apps.set('api', { id: 'api', destinations: [{ type: 'worker', worker_id: 'api-id' }] });
+    env.apps.set('preview', { id: 'preview', destinations: [{ type: 'all_preview_workers' }] });
+    const client = {
+      async request<T>(path: string): Promise<T> {
+        if (path === '/accounts/account/workers/workers/' + apiWorker) {
+          return { id: 'api-id' } as T;
+        }
+        if (path === '/accounts/account/workers/workers/' + proxyWorker) {
+          return { id: 'proxy-id' } as T;
+        }
+        throw new Error('Unexpected Worker lookup ' + path);
+      },
+    };
+    await ensurePlatformAccessHealthChecks({ ...input, client });
+    expect([...env.apps.values()].some((app) => app.domain === new URL(plan.apiUrl).hostname)).toBe(
+      false,
+    );
+    expect(
+      [...env.apps.values()].some((app) => app.domain === new URL(plan.proxyUrl).hostname),
+    ).toBe(true);
+  });
+
+  it('stops before creating applications if Worker-level coverage cannot be determined', async () => {
+    const { env, input } = publicInstall();
+    env.apps.set('worker', {
+      id: 'worker',
+      destinations: [{ type: 'worker', worker_id: 'opaque-id' }],
+    });
+    await expect(ensurePlatformAccessHealthChecks({ ...input, client: {} })).rejects.toThrow(
+      'Worker-level Access',
+    );
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('leaves hostnames in exempted zones and existing applications alone', async () => {
     const { env, input, plan } = publicInstall();
     env.organization.deny_unmatched_requests_exempted_zone_names = ['example.com'];

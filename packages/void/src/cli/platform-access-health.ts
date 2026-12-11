@@ -31,6 +31,7 @@ export type PlatformPublicAccessTarget = Readonly<{
   key: string;
   label: string;
   hostname: string;
+  workerName: string;
   workerKey: 'api-worker' | 'proxy-worker' | 'email-gateway-worker';
 }>;
 
@@ -42,8 +43,18 @@ export function platformPublicAccessTargets(
   plan: PlatformInstallPlan,
 ): ReadonlyArray<PlatformPublicAccessTarget> {
   const targets: Array<Omit<PlatformPublicAccessTarget, 'key'>> = [
-    { label: 'API', hostname: new URL(plan.apiUrl).hostname, workerKey: 'api-worker' },
-    { label: 'proxy', hostname: new URL(plan.proxyUrl).hostname, workerKey: 'proxy-worker' },
+    {
+      label: 'API',
+      hostname: new URL(plan.apiUrl).hostname,
+      workerName: plan.deployment.resources.apiWorker,
+      workerKey: 'api-worker',
+    },
+    {
+      label: 'proxy',
+      hostname: new URL(plan.proxyUrl).hostname,
+      workerName: plan.deployment.resources.proxyWorker,
+      workerKey: 'proxy-worker',
+    },
   ];
   if (
     plan.deployment.capabilities.email &&
@@ -51,6 +62,7 @@ export function platformPublicAccessTargets(
   ) {
     targets.push({
       label: 'email gateway',
+      workerName: plan.deployment.resources.emailGatewayWorker,
       hostname: `${plan.deployment.resources.emailGatewayWorker}.${plan.workersSubdomain}.workers.dev`,
       workerKey: 'email-gateway-worker',
     });
@@ -338,6 +350,46 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
+  // Hostname applications take precedence over Worker and account Access policies.
+  const destinations = inventory.flatMap((app) =>
+    Array.isArray(app.destinations) ? (app.destinations as Array<Record<string, unknown>>) : [],
+  );
+  const allWorkers = destinations.some((destination) => destination?.type === 'all_workers');
+  const workerIds = destinations.flatMap((destination) =>
+    destination?.type === 'worker' ? [destination.worker_id] : [],
+  );
+  if (allWorkers || workerIds.length) {
+    const allowed = [];
+    for (const target of publicTargets) {
+      if (!inventory.some((app) => coversHostname(app, target.hostname))) {
+        if (allWorkers) {
+          continue;
+        }
+        const path = `/accounts/${encodeURIComponent(accountId)}/workers/workers/${encodeURIComponent(target.workerName)}`;
+        try {
+          const worker = await input.client.request?.<{ id: string }>(path);
+          if (!worker?.id || workerIds.some((id) => typeof id !== 'string' || !id)) {
+            throw new Error('Missing Worker ID.');
+          }
+          if (workerIds.includes(worker.id)) {
+            continue;
+          }
+        } catch (cause) {
+          const creating = input.plan.actions.some(
+            (action) => action.key === target.workerKey && action.action === 'create',
+          );
+          if (!(creating && cause instanceof PlatformCloudflareApiError && cause.status === 404)) {
+            throw new Error(
+              `platform: Could not verify Worker-level Access for ${target.hostname}. Grant the operator token Workers Scripts Read or configure Access for this hostname yourself, then resume.`,
+              { cause },
+            );
+          }
+        }
+      }
+      allowed.push(target);
+    }
+    publicTargets = allowed;
+  }
   const ensureBypass = async (target: {
     key: string;
     destination: string;
