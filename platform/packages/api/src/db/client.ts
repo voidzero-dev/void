@@ -62,9 +62,9 @@ export function createDb(connectionString: string) {
       }
       const lost = failure.client ? connectionErrors.get(failure.client) : undefined;
       console.warn('[db] transaction rollback failed', {
-        error: errorMessage(failure.error),
-        rollback: errorMessage(error),
-        ...(lost !== undefined && { connection: errorMessage(lost) }),
+        // Drizzle includes bound SQL parameters in its error messages.
+        errorType: failure.error instanceof Error ? failure.error.name : typeof failure.error,
+        connectionLost: lost !== undefined,
       });
       throw lost === undefined
         ? failure.error

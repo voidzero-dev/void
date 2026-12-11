@@ -75,6 +75,19 @@ function dropConnection(client: FakeClient, error: Error): Array<unknown> {
 }
 
 describe('createDb transactions', () => {
+  it('omits bound query parameters from rollback warnings', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const db = createDb('postgres://user:password@hyperdrive.invalid/void');
+    await expect(
+      db.transaction(async (tx) => {
+        dropConnection(clients[0], new Error('Connection terminated unexpectedly'));
+        await tx.execute(sql`SELECT ${'private bound value'}::text`);
+      }),
+    ).rejects.toBeInstanceOf(DatabaseConnectionLostError);
+    expect(warn).toHaveBeenCalled();
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private bound value');
+  });
+
   it('reports a connection lost during a transaction instead of the failed rollback', async () => {
     const db = createDb('postgres://user:password@hyperdrive.invalid/void');
     let uncaught: Array<unknown> = [];
