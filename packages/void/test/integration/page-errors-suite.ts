@@ -541,6 +541,12 @@ export const loader = defineHandler(c => {
   it('refreshes a failed client page, preserves a common nested layout, and settles terminal navigation', async () => {
     const page = await browser.newPage();
     const diagnostics = collectBrowserDiagnostics(page);
+    const consoleErrors: Array<string> = [];
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        consoleErrors.push(message.text());
+      }
+    });
     page.setDefaultTimeout(8000);
     try {
       await page.goto(base);
@@ -574,6 +580,9 @@ export const loader = defineHandler(c => {
       expect(
         await page.getByRole('link', { name: 'Try again', exact: true }).getAttribute('href'),
       ).toBe(base + '/fatal/terminal?from=old');
+      // The adapters' error hooks replace framework logging, so the screen logs the failure.
+      expect(consoleErrors.join('\n')).toContain('SECRET_TERMINAL');
+      expect(await page.locator('body').textContent()).not.toContain('SECRET_');
     } catch (error) {
       throw new Error(`Terminal navigation failed at ${page.url()}\n${diagnostics()}`, {
         cause: error,
@@ -633,6 +642,21 @@ export const loader = defineHandler(c => {
       const updated = await fetch(dev.base + '/hmr');
       expect(updated.status).toBe(404);
       expect(await updated.text()).toContain('Missing page');
+
+      const page = await browser.newPage();
+      try {
+        page.setDefaultTimeout(15_000);
+        await page.goto(dev.base);
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        await page.evaluate(
+          `window.testRouter.visit('/fatal/terminal').then(() => 'resolved', () => 'rejected')`,
+        );
+        const screen = page.locator('main[data-void-page-error]');
+        await screen.waitFor();
+        expect(await screen.textContent()).toContain('SECRET_TERMINAL');
+      } finally {
+        await page.close();
+      }
     } finally {
       await killChild(child);
       rmSync(join(fixture.root, 'public/download'));
