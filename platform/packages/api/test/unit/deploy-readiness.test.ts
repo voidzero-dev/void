@@ -76,7 +76,10 @@ describe('candidateServesReadiness', () => {
     [{ type: 'framework', migrations: { dialect: 'sqlite', pending: 1 } }, null, true],
     [{ type: 'void', ...spa(), migrations: { dialect: 'sqlite', pending: 1 } }, '0.10.4', true],
     [{ type: 'void' }, '0.7.0', true],
-    [{ type: 'framework', queues: [{ name: 'q' }] }, '0.11.0', true],
+    // A queue-only wrapper answers /__void/ready from CLI 0.20.0.
+    [{ type: 'framework', queues: [{ name: 'q' }] }, '0.10.13', false],
+    [{ type: 'framework', queues: [{ name: 'q' }] }, '0.20.0', true],
+    [{ type: 'framework', ...cron, queues: [{ name: 'q' }] }, '0.10.13', true],
     [{ type: 'framework', migrations: { dialect: 'sqlite', pending: 0 } }, '0.7.7', true],
     // Framework wrappers answer /__void/ready from CLI 0.7.7.
     [{ type: 'framework', ...cron }, '0.7.5', false],

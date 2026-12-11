@@ -18,8 +18,10 @@ const READINESS_NEXT_STEP =
   'The live deployment was not changed. Check that every secret and environment variable the app requires is set (`void secret list`), then deploy again.';
 
 const READINESS_PATH = '/__void/ready';
-/** The first CLI release whose framework wrapper answers `/__void/ready`. */
+/** The first CLI release whose framework wrapper answers `/__void/ready` for cron jobs or migrations. */
 const FRAMEWORK_WRAPPER_READINESS_CLI = '0.7.7';
+/** The first CLI release whose framework wrapper also answers it for queues alone. */
+const FRAMEWORK_QUEUE_READINESS_CLI = '0.20.0';
 
 /**
  * Whether the asset config sends `/__void/ready` to the Worker. Under a
@@ -52,8 +54,8 @@ function assetsReachWorker(assetConfig: AssetConfig | undefined): boolean {
  * Whether the candidate Worker answers `/__void/ready`, so a failed probe
  * means it did not start. Every Void runtime build does, unless its asset
  * config serves the SPA shell first. A framework build does only through the
- * wrapper the CLI adds for cron jobs, queues or migrations (from CLI 0.7.7),
- * and an unwrapped one routes the path to the app.
+ * wrapper the CLI adds for cron jobs or migrations (from CLI 0.7.7) or for
+ * queues alone (from 0.20.0), and an unwrapped one routes the path to the app.
  */
 export function candidateServesReadiness(
   manifest: DeployManifest,
@@ -82,8 +84,9 @@ export function candidateServesReadiness(
   }
   return (
     (manifest.schedules?.length ?? 0) > 0 ||
-    (manifest.queues?.length ?? 0) > 0 ||
-    manifest.migrations !== undefined
+    manifest.migrations !== undefined ||
+    ((manifest.queues?.length ?? 0) > 0 &&
+      (compareVersions(cliVersion, FRAMEWORK_QUEUE_READINESS_CLI) ?? -1) >= 0)
   );
 }
 
