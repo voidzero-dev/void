@@ -148,7 +148,7 @@ export async function runCloudflareDeploy(
   if (options.preview !== undefined) {
     if (options.skipBuild) {
       log.error(
-        'deploy: --skip-build works with --preview only for static sites and single-page apps, and no earlier build was found. Build it first, or pass --dir <folder>.',
+        'deploy: --skip-build with --preview needs an earlier static build, and none was found. Full-stack previews always build, so remove --skip-build. For a static site, build it first or pass --dir <folder>.',
       );
       return exit(1);
     }

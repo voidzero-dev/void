@@ -5489,14 +5489,14 @@ describe('runCloudflareDeploy — full-stack previews', () => {
 
     const previewConfig = toSlash(join(root, '.void-wrangler.preview.jsonc'));
     expect(exitCalls).toEqual([]);
-    expect(desired[0]?.d1).toMatchObject({ name: 'myapp-preview-db' });
+    expect(desired[0]?.d1).toMatchObject({ name: 'myapp-db-preview' });
     expect(buildFlags).toEqual(['1']);
     expect(trace).not.toContain('auth-secret');
     expect(activateVersion).not.toHaveBeenCalled();
     const migrations = wranglerArgs.filter((args) => args[0] === 'd1');
     expect(migrations.length).toBeGreaterThan(0);
     for (const args of migrations) {
-      expect(args).toContain('myapp-preview-db');
+      expect(args).toContain('myapp-db-preview');
       expect(args[args.indexOf('-c') + 1]).toBe(previewConfig);
     }
     expect(wranglerArgs.filter((args) => args[0] === 'previews')).toEqual([
@@ -14455,9 +14455,7 @@ describe('runCloudflareDeploy — previews', () => {
       ).rejects.toThrow(ExitError),
     );
     expect(exitCalls).toEqual([1]);
-    expect(unwrap(output)).toContain(
-      '--skip-build works with --preview only for static sites and single-page apps, and no earlier build was found.',
-    );
+    expect(unwrap(output)).toContain('Full-stack previews always build, so remove --skip-build.');
     expect(wranglerArgs).toEqual([]);
   });
 });

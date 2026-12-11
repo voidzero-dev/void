@@ -684,16 +684,16 @@ describe('Cloudflare D1 operations', () => {
     const ctx = await resolveCloudflarePreviewD1Context(
       root,
       'DB',
-      (worker) => `${worker}-preview-db`,
+      (worker) => `${worker}-db-preview`,
       runner,
     );
     expect(ctx).toMatchObject({
-      migrateToken: 'my-worker-preview-db',
+      migrateToken: 'my-worker-db-preview',
       migrationsTable: 'custom_migrations',
     });
     expect(runner.mock.calls[0][0]).toMatchObject({
       type: 'd1.info',
-      name: 'my-worker-preview-db',
+      name: 'my-worker-db-preview',
     });
     await expect(restoreCloudflareD1Database(ctx, { bookmark: 'b' })).resolves.toBe('previous');
     expect(bound).toEqual([previewId]);
@@ -710,8 +710,8 @@ describe('Cloudflare D1 operations', () => {
       failure: 'not-found' as const,
     }));
     await expect(
-      resolveCloudflarePreviewD1Context(root, 'DB', (worker) => `${worker}-preview-db`, runner),
-    ).rejects.toThrow('The Preview D1 database my-worker-preview-db does not exist.');
+      resolveCloudflarePreviewD1Context(root, 'DB', (worker) => `${worker}-db-preview`, runner),
+    ).rejects.toThrow('The Preview D1 database my-worker-db-preview does not exist.');
   });
 
   it("keeps each D1 statement's result apart", async () => {

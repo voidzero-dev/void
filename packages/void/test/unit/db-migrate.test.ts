@@ -788,7 +788,7 @@ describe('void db restore', () => {
     await runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true });
 
     expect(mockRestoreCloudflareD1Database).toHaveBeenCalledWith(
-      expect.objectContaining({ binding: 'DB', migrateToken: 'linked-worker-preview-db' }),
+      expect.objectContaining({ binding: 'DB', migrateToken: 'linked-worker-db-preview' }),
       { bookmark },
     );
     expect(mockLog.info).toHaveBeenCalledWith(
@@ -800,7 +800,7 @@ describe('void db restore', () => {
       ),
     );
     expect(output.printSuccess).toHaveBeenCalledWith(
-      `Restored Preview D1 database linked-worker-preview-db (DB) to bookmark ${bookmark}.`,
+      `Restored Preview D1 database linked-worker-db-preview (DB) to bookmark ${bookmark}.`,
     );
   });
 

@@ -130,12 +130,13 @@ export function resolveCloudflareWorkerName(root: string, config: Record<string,
 
 /** The D1 database every Preview of `workerName` shares. */
 export function previewD1DatabaseName(workerName: string): string {
-  return suffixedResourceName(workerName, 'preview-db');
+  return suffixedResourceName(workerName, 'db-preview');
 }
 
 /**
  * The shared resources every Preview of `workerName` uses: the inferred D1 database, KV
- * namespaces and R2 bucket under `<worker>-preview-*` names. Previews provision no queues and
+ * namespaces and R2 bucket under `<worker>-*-preview` names. Production names never end in
+ * `-preview`, so a Worker named `<worker>-preview` keeps its own resources. Previews provision no queues and
  * keep D1 read replication off.
  */
 export function toPreviewDesiredResources(
@@ -158,11 +159,11 @@ export function toPreviewDesiredResources(
       binding: namespace.binding,
       title: suffixedResourceName(
         workerName,
-        namespace.binding === 'ISR_CACHE' ? 'preview-isr-cache' : 'preview-kv',
+        namespace.binding === 'ISR_CACHE' ? 'isr-cache-preview' : 'kv-preview',
       ),
     })),
     ...(desired.r2
-      ? { r2: { ...desired.r2, bucketName: suffixedResourceName(workerName, 'preview-storage') } }
+      ? { r2: { ...desired.r2, bucketName: suffixedResourceName(workerName, 'storage-preview') } }
       : {}),
     queues: [],
   };

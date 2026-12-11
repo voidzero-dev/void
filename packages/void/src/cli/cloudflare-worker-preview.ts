@@ -56,6 +56,30 @@ function bindingOf(entry: Record<string, unknown>): string | undefined {
   return typeof entry.binding === 'string' ? entry.binding : undefined;
 }
 
+/** Durable Object, rate limit and email binding entries name their binding `name`. */
+function bindingNameOf(entry: Record<string, unknown>): string | undefined {
+  return bindingOf(entry) ?? (typeof entry.name === 'string' ? entry.name : undefined);
+}
+
+/** `base` with the entries `value` names replaced, or null when `value` replaces it whole. */
+function mergeByBinding(base: unknown, value: unknown): Array<Record<string, unknown>> | null {
+  const replacements = entries(value);
+  if (
+    !Array.isArray(value) ||
+    !Array.isArray(base) ||
+    replacements.length !== value.length ||
+    !replacements.every((entry) => bindingNameOf(entry) !== undefined)
+  ) {
+    return null;
+  }
+  return [
+    ...entries(base).filter((entry) =>
+      replacements.every((replacement) => bindingNameOf(replacement) !== bindingNameOf(entry)),
+    ),
+    ...replacements,
+  ];
+}
+
 /**
  * Write the Wrangler config for a Preview build. It copies the production config without
  * routes, triggers, email addresses or environments, and points the inferred D1, KV and R2
@@ -88,20 +112,16 @@ export function writeCloudflarePreviewConfig(input: {
       continue;
     }
     const base = config[key];
-    const replacements = entries(value);
-    const byBinding =
-      Array.isArray(value) &&
-      Array.isArray(base) &&
-      replacements.length === value.length &&
-      replacements.every((entry) => bindingOf(entry) !== undefined);
-    config[key] = byBinding
-      ? [
-          ...entries(base).filter((entry) =>
-            replacements.every((replacement) => bindingOf(replacement) !== bindingOf(entry)),
-          ),
-          ...replacements,
-        ]
-      : value;
+    config[key] =
+      key === 'durable_objects' && isRecord(base) && isRecord(value)
+        ? {
+            ...base,
+            ...value,
+            ...(value.bindings === undefined
+              ? {}
+              : { bindings: mergeByBinding(base.bindings, value.bindings) ?? value.bindings }),
+          }
+        : (mergeByBinding(base, value) ?? value);
   }
 
   const managed: Partial<Record<ResourceBindingField, ReadonlySet<string>>> = {

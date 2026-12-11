@@ -56,14 +56,31 @@ describe('Preview resources', () => {
 
   it('names one shared set after the Worker', () => {
     expect(toPreviewDesiredResources(desired, 'shop')).toEqual({
-      d1: { binding: 'DB', name: 'shop-preview-db', migrationsDir: './db/migrations' },
+      d1: { binding: 'DB', name: 'shop-db-preview', migrationsDir: './db/migrations' },
       kvNamespaces: [
-        { binding: 'KV', title: 'shop-preview-kv' },
-        { binding: 'ISR_CACHE', title: 'shop-preview-isr-cache' },
+        { binding: 'KV', title: 'shop-kv-preview' },
+        { binding: 'ISR_CACHE', title: 'shop-isr-cache-preview' },
       ],
-      r2: { binding: 'STORAGE', bucketName: 'shop-preview-storage', locationHint: 'weur' },
+      r2: { binding: 'STORAGE', bucketName: 'shop-storage-preview', locationHint: 'weur' },
       queues: [],
     });
+  });
+
+  it('never takes the resources of a Worker named after the preview', () => {
+    const preview = toPreviewDesiredResources(desired, 'shop');
+    const names = [
+      preview.d1?.name,
+      ...preview.kvNamespaces.map((namespace) => namespace.title),
+      preview.r2?.bucketName,
+    ];
+    for (const production of [
+      'shop-preview-db',
+      'shop-preview-kv',
+      'shop-preview-isr-cache',
+      'shop-preview-storage',
+    ]) {
+      expect(names).not.toContain(production);
+    }
   });
 });
 
@@ -134,7 +151,7 @@ describe('writeCloudflarePreviewConfig', () => {
       compatibility_date: '2026-02-24',
       vars: { MODE: 'preview', SHARED: '1' },
       d1_databases: [
-        { binding: 'DB', database_name: 'shop-preview-db', migrations_dir: './db/migrations' },
+        { binding: 'DB', database_name: 'shop-db-preview', migrations_dir: './db/migrations' },
       ],
       kv_namespaces: [{ binding: 'FLAGS', id: '11111111222233334444555555555555' }],
       durable_objects: { bindings: [{ name: 'ROOM', class_name: 'Room' }] },
@@ -147,6 +164,53 @@ describe('writeCloudflarePreviewConfig', () => {
     expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe(
       `node_modules\n${PREVIEW_CLOUDFLARE_FILE}\n`,
     );
+  });
+
+  it('replaces Durable Object, rate limit and email bindings by name', () => {
+    const root = makeRoot({
+      'wrangler.jsonc': JSON.stringify({
+        name: 'shop',
+        durable_objects: {
+          bindings: [
+            { name: 'ROOM', class_name: 'Room' },
+            { name: 'CHAT', class_name: 'Chat', script_name: 'chat' },
+          ],
+        },
+        ratelimits: [
+          { name: 'RL', namespace_id: '1001', simple: { limit: 10, period: 60 } },
+          { name: 'RL2', namespace_id: '1002', simple: { limit: 10, period: 60 } },
+        ],
+        previews: {
+          durable_objects: {
+            bindings: [{ name: 'CHAT', class_name: 'Chat', script_name: 'chat-staging' }],
+          },
+          ratelimits: [{ name: 'RL', namespace_id: '2001', simple: { limit: 10, period: 60 } }],
+        },
+      }),
+    });
+
+    const config = JSON.parse(
+      readFileSync(
+        writeCloudflarePreviewConfig({
+          root,
+          productionConfigPath: join(root, 'wrangler.jsonc'),
+          workerName: 'shop',
+          desired: { kvNamespaces: [], queues: [] },
+        }),
+        'utf8',
+      ),
+    );
+
+    expect(config.durable_objects).toEqual({
+      bindings: [
+        { name: 'ROOM', class_name: 'Room' },
+        { name: 'CHAT', class_name: 'Chat', script_name: 'chat-staging' },
+      ],
+    });
+    expect(config.ratelimits).toEqual([
+      { name: 'RL2', namespace_id: '1002', simple: { limit: 10, period: 60 } },
+      { name: 'RL', namespace_id: '2001', simple: { limit: 10, period: 60 } },
+    ]);
   });
 
   it('stops on production resources without a Preview entry', () => {

@@ -201,7 +201,7 @@ describe('the D1 restore point a deploy takes before migrating', () => {
     });
 
     await applyAndVerifyRemoteD1Migrations(
-      'app-preview-db',
+      'app-db-preview',
       'wrangler.json',
       runner.run,
       () => true,
