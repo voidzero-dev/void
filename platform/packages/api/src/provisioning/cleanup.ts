@@ -22,7 +22,6 @@ import {
   cleanupJobsForResource,
   enqueueProjectCleanupJobs,
   deleteProjectEmailDestinations,
-  getAllProjectDeployments,
   getActiveDeployment,
   getPendingDeploymentOperation,
   getDomainsByProjectId,
@@ -285,6 +284,7 @@ async function runCleanupBatch(
 async function cleanupCriticalResources(
   context: Context<ApiEnv>,
   projectId: string,
+  inFlightDeploymentIds: ReadonlyArray<string>,
 ): Promise<void> {
   const resources = await getProjectResources(context.get('db'), projectId);
   for (const resource of resources) {
@@ -302,66 +302,126 @@ async function cleanupCriticalResources(
   // could have left a CF container app behind without a corresponding
   // `resources` row (e.g. CF POST succeeded, DB UPSERT failed, deploy rolled
   // back). The primary loop above only catches container apps that have a
-  // row; this fallback enumerates every deployment for the project, parses
-  // its manifest, and locates per-deploy container orphans by deterministic
-  // name (`perDeployContainerApplicationName`).
+  // row; this fallback walks the project's Sandbox deployments and locates
+  // per-deploy container orphans by deterministic name
+  // (`perDeployContainerApplicationName`).
   //
-  // Runs unconditionally because the failure mode this catches (resources
-  // row missing) means we can't gate on resources presence without
-  // defeating the recovery's purpose. Per-deployment GETs are cheap enough
-  // to absorb on every teardown — and teardown is rare relative to deploy.
+  // A deployment whose Sandbox cleanup already completed is skipped, so the
+  // work tracks the Sandbox deployments still left, not the project's whole
+  // history. One attempt handles a bounded number of them and records each
+  // as complete; a retry continues where the previous attempt stopped.
   //
   // Race-mitigation (full fix is project-level locking — see design-doc 0067):
   // an in-flight deploy whose container POST lands AFTER our first scan
   // would leak as an orphan once the DB cascade nulls its deployment row.
-  // Run the scan TWICE with a short delay; the second pass catches any POST
-  // that completed during the gap. `assertProjectNotDeleting` /
-  // `assertDeploymentNotCanceled` checks in the deploy pipeline mean an
-  // in-flight deploy aborts shortly after `lockAndMarkDeleting` flips the
-  // status, so a 2s delay is comfortably longer than the worst-case
+  // Only deployments that were still in flight when `lockAndMarkDeleting`
+  // flipped the status can do that: the deploy pipeline refuses to admit a new
+  // one once the project is `deleting`. Scan those again after a short delay;
+  // the second pass catches any POST that completed during the gap.
+  // `assertProjectNotDeleting` / `assertDeploymentNotCanceled` checks in the
+  // deploy pipeline mean an in-flight deploy aborts shortly after the status
+  // flip, so a 2s delay is comfortably longer than the worst-case
   // post-status-flip container POST tail.
   const alreadyDeletedCfIds = new Set(
     resources.filter((r) => r.type === 'container').map((r) => r.cf_id),
   );
-  await sweepPerDeployContainerOrphans(context, projectId, alreadyDeletedCfIds);
+  const remaining = await sweepSandboxDeployments(context, projectId, alreadyDeletedCfIds, {
+    inFlightDeploymentIds,
+    limit: SANDBOX_DEPLOYMENTS_PER_TEARDOWN,
+  });
+  if (remaining > 0) {
+    throw new ProjectOperationInProgressError(
+      `Project deletion is still removing Sandbox deployments (${remaining} left). Retry project deletion to continue.`,
+    );
+  }
+  if (inFlightDeploymentIds.length === 0) {
+    return;
+  }
   await new Promise((resolve) => {
     setTimeout(resolve, 2000);
   });
-  await sweepPerDeployContainerOrphans(context, projectId, alreadyDeletedCfIds);
+  await sweepSandboxDeployments(context, projectId, alreadyDeletedCfIds, {
+    inFlightDeploymentIds,
+    onlyInFlight: true,
+    limit: SANDBOX_DEPLOYMENTS_PER_TEARDOWN,
+  });
 }
 
 /**
- * Locate per-deploy container orphans by deterministic name and delete any
- * not already in `alreadyDeletedCfIds`. Mutates the set with each new id so
- * subsequent passes skip already-handled orphans.
+ * Sandbox deployments one teardown attempt cleans up. Each costs about five
+ * provider calls, so this keeps an attempt well inside the per-invocation
+ * subrequest limit alongside the rest of teardown. Plans with unlimited
+ * retention can keep more than this; deletion then continues on retry.
  */
-async function sweepPerDeployContainerOrphans(
+const SANDBOX_DEPLOYMENTS_PER_TEARDOWN = 60;
+
+/**
+ * Remove the Sandbox controller and per-deploy container of the project's
+ * Sandbox deployments whose cleanup has not completed, at most `limit` of them,
+ * and return how many are left. Deployments still in flight at the start of
+ * teardown are always checked, even when marked complete, because their deploy
+ * may have created a container after an earlier pass. `alreadyDeletedCfIds`
+ * gains each container this deletes.
+ */
+async function sweepSandboxDeployments(
   context: Context<ApiEnv>,
   projectId: string,
   alreadyDeletedCfIds: Set<string>,
-): Promise<void> {
-  const allDeployments = await getAllProjectDeployments(context.get('db'), projectId);
-  for (const deployment of allDeployments) {
-    const manifest = parseDeploymentManifest(deployment.manifest);
+  options: Readonly<{
+    inFlightDeploymentIds: ReadonlyArray<string>;
+    onlyInFlight?: true;
+    limit: number;
+  }>,
+): Promise<number> {
+  const db = context.get('db');
+  const inFlight = new Set(options.inFlightDeploymentIds);
+  if (options.onlyInFlight && inFlight.size === 0) {
+    return 0;
+  }
+  // Read only the manifests that can name a Sandbox, never the asset hashes.
+  const rows = await db
+    .select({ id: deploymentsTable.id, manifest: deploymentsTable.manifest })
+    .from(deploymentsTable)
+    .where(
+      and(
+        eq(deploymentsTable.project_id, projectId),
+        options.onlyInFlight
+          ? inArray(deploymentsTable.id, [...inFlight])
+          : drizzleSql`${deploymentsTable.manifest} LIKE '%"sandbox"%'`,
+      ),
+    )
+    .orderBy(desc(deploymentsTable.created_at), asc(deploymentsTable.id));
+  const pending = rows.flatMap((row) => {
+    const manifest = parseDeploymentManifest(row.manifest);
     if (!manifest?.sandbox) {
-      continue;
+      return [];
     }
-    if (isManagedSandbox(manifest)) {
+    // `deleteSandboxController` stamps the stored manifest with this marker.
+    const runtime = manifest.sandbox.runtime as { cleanupComplete?: unknown } | undefined;
+    if (!inFlight.has(row.id) && runtime?.cleanupComplete === true) {
+      return [];
+    }
+    return [{ id: row.id, manifest, sandbox: manifest.sandbox }];
+  });
+  // In-flight deployments first: the second pass and a retry depend on them.
+  pending.sort((a, b) => Number(inFlight.has(b.id)) - Number(inFlight.has(a.id)));
+  for (const deployment of pending.slice(0, options.limit)) {
+    if (isManagedSandbox(deployment.manifest)) {
       await deleteSandboxController(
         context.env.CF_ACCOUNT_ID,
         context.env.CF_API_TOKEN,
         projectId,
         deployment.id,
-        manifest.sandbox,
+        deployment.sandbox,
         context.env.SANDBOX_CONCURRENCY_COUNTER,
-        context.get('db'),
+        db,
       );
       continue;
     }
     const orphanName = perDeployContainerApplicationName(
       projectId,
       deployment.id,
-      manifest.sandbox.containerName ?? 'void-sandbox',
+      deployment.sandbox.containerName ?? 'void-sandbox',
     );
     const orphan = await findContainerApplication(
       context.env.CF_ACCOUNT_ID,
@@ -376,7 +436,16 @@ async function sweepPerDeployContainerOrphans(
       );
       alreadyDeletedCfIds.add(orphan.id);
     }
+    // Only Sandbox deploys from before the managed runtime take this path, so
+    // none is still deploying. Record the result so a retry skips the lookup.
+    await db
+      .update(deploymentsTable)
+      .set({
+        manifest: drizzleSql`jsonb_set(${deploymentsTable.manifest}::jsonb, '{sandbox,runtime}', COALESCE(${deploymentsTable.manifest}::jsonb #> '{sandbox,runtime}', '{}'::jsonb) || '{"cleanupComplete": true}'::jsonb)::text`,
+      })
+      .where(eq(deploymentsTable.id, deployment.id));
   }
+  return Math.max(0, pending.length - options.limit);
 }
 
 /**
@@ -396,10 +465,17 @@ function parseDeploymentManifest(raw: string | null): DeployManifest | null {
 }
 
 /**
+ * Deployment Workers one teardown attempt deletes itself. The rest go to the
+ * scheduled cleanup runner, which handles 50 jobs per run.
+ */
+const WORKERS_PER_TEARDOWN = 25;
+
+/**
  * Delete external resources and persist failed operations before the project
  * cascade. Names that another project can claim (the slug route, domain routes,
  * and legacy Worker name) must succeed first so a later retry cannot erase a
- * replacement project's state.
+ * replacement project's state. The provider calls one attempt makes stay
+ * bounded however many deployments the project has had.
  */
 async function cleanupBestEffortResources(
   context: Context<ApiEnv>,
@@ -417,65 +493,102 @@ async function cleanupBestEffortResources(
   // snapshot below).
   const cleanedCfIds = new Set<string>();
 
-  const [projectDeployments, resources, projectDomains] = await Promise.all([
-    getAllProjectDeployments(context.get('db'), projectId),
-    getProjectResources(context.get('db'), projectId),
-    getDomainsByProjectId(context.get('db'), projectId),
+  const db = context.get('db');
+  const [projectDeployments, [projectRow], resources, projectDomains] = await Promise.all([
+    // Only what selecting Worker names needs: a project can have thousands of
+    // rows, each with a manifest and asset hashes this sweep never reads.
+    db
+      .select({
+        id: deploymentsTable.id,
+        status: deploymentsTable.status,
+        retained: deploymentsTable.retained,
+      })
+      .from(deploymentsTable)
+      .where(eq(deploymentsTable.project_id, projectId))
+      .orderBy(desc(deploymentsTable.created_at), asc(deploymentsTable.id)),
+    db
+      .select({ activeDeploymentId: projectsTable.active_deployment_id })
+      .from(projectsTable)
+      .where(eq(projectsTable.id, projectId)),
+    getProjectResources(db, projectId),
+    getDomainsByProjectId(db, projectId),
   ]);
 
   const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-  const workerNames = new Set([
-    getLegacyProjectWorkerName(project.slug),
-    ...projectDeployments.map((deployment) =>
-      getProjectDeploymentWorkerName(project.slug, deployment.id),
+  const workerJob = (name: string) =>
+    cleanupJob(projectId, 'worker', `${dispatchNamespace}:${name}`, {
+      namespace: dispatchNamespace,
+      name,
+    });
+
+  // Names another project can claim go first, before any work that grows with
+  // the project's history, so that work can never starve them. The legacy
+  // Worker name is derived only from the reusable slug, as are the slug and
+  // custom-domain routes. A failed delete keeps the project row and its names
+  // reserved for a safe retry: a later project with the same slug must never be
+  // touched by this project's scheduled retry.
+  const legacyWorkerName = getLegacyProjectWorkerName(project.slug);
+  const reusableNames = await runCleanupBatch(context.env, [
+    workerJob(legacyWorkerName),
+    cleanupJob(projectId, 'routing-key', projectRouteKey(project), {
+      key: projectRouteKey(project),
+    }),
+    ...projectDomains.map((domain) =>
+      cleanupJob(projectId, 'routing-key', `domain:${domain.hostname}`, {
+        key: `domain:${domain.hostname}`,
+      }),
     ),
   ]);
+  if (reusableNames.failed.some((job) => job.payload.name === legacyWorkerName)) {
+    throw new Error('Could not remove the legacy project Worker; retry project deletion.');
+  }
+  if (reusableNames.failed.length > 0) {
+    throw new Error('Could not remove project routing; retry project deletion.');
+  }
+
+  // Deployment Worker names embed the deployment id, which is never reused, so
+  // their deletion can safely outlive the project. Delete a bounded number here,
+  // starting with the Workers that can still serve or hold bindings: the active,
+  // retained and in-flight deployments. Every other deployment was evicted or
+  // failed. Its Worker is normally gone, but eviction and compensation only log
+  // a failed delete, so the row does not prove it. Deletes beyond the bound go
+  // to the scheduled cleanup runner, which works through them in batches.
+  const isCurrent = (deployment: (typeof projectDeployments)[number]) =>
+    deployment.retained ||
+    deployment.id === projectRow?.activeDeploymentId ||
+    !TERMINAL_DEPLOYMENT_STATUSES.includes(deployment.status);
+  const ordered = [
+    ...projectDeployments.filter(isCurrent),
+    ...projectDeployments.filter((deployment) => !isCurrent(deployment)),
+  ];
+  const current = ordered.slice(0, WORKERS_PER_TEARDOWN);
+  const deferred = ordered
+    .slice(WORKERS_PER_TEARDOWN)
+    .map((deployment) => workerJob(getProjectDeploymentWorkerName(project.slug, deployment.id)));
+  // Recorded before the cascade removes the deployment rows that name them.
+  for (let index = 0; index < deferred.length; index += 500) {
+    await enqueueProjectCleanupJobs(db, deferred.slice(index, index + 500));
+  }
 
   // Delete user-facing worker scripts before queue resources so CF no longer
   // sees queue bindings in attached Workers.
   const workerResult = await runCleanupBatch(
     context.env,
-    Array.from(workerNames, (workerName) =>
-      cleanupJob(projectId, 'worker', `${dispatchNamespace}:${workerName}`, {
-        namespace: dispatchNamespace,
-        name: workerName,
-      }),
+    current.map((deployment) =>
+      workerJob(getProjectDeploymentWorkerName(project.slug, deployment.id)),
     ),
   );
   warnings.push(...workerResult.warnings);
   failedJobs.push(...workerResult.failed);
-  // The legacy script name is derived only from the reusable project slug.
-  // Keep that slug reserved until its deletion succeeds; a later project with
-  // the same slug must never be touched by this project's scheduled retry.
-  if (
-    workerResult.failed.some((job) => job.payload.name === getLegacyProjectWorkerName(project.slug))
-  ) {
-    throw new Error('Could not remove the legacy project Worker; retry project deletion.');
-  }
 
-  // Delete R2 worker bundle objects under `worker-bundles/{projectId}/{deploymentId}/...`
-  // for every deployment. Without this, project teardown leaves these objects
-  // permanently orphaned in STATIC_ASSETS_R2 (the cascade only drops DB rows).
-  // `deleteWorkerBundle` is idempotent — listing returns no objects for deploys
-  // that never stored a bundle, so we don't need to gate on `bundle_stored`.
-  const bundleResult = await runCleanupBatch(
-    context.env,
-    projectDeployments.map((deployment) =>
-      cleanupJob(projectId, 'worker-bundle', `${projectId}:${deployment.id}`, {
-        projectId,
-        deploymentId: deployment.id,
-      }),
-    ),
-  );
-  warnings.push(...bundleResult.warnings);
-  failedJobs.push(...bundleResult.failed);
-
-  // Delete R2 static-asset objects under `assets/{projectId}/...`. The retention
-  // cleanup loop only walks hashes referenced by retained manifests, so any
-  // bytes uploaded via the direct-to-R2 presigned PUTs that never landed in a
-  // finalized deploy (TOCTOU race against teardown, abandoned upload, etc.)
-  // are durable orphans without this sweep. Best-effort: failures here become
-  // warnings — the surrounding teardown still cascades the DB rows.
+  // Delete the project's R2 objects: static assets under `assets/{projectId}/`
+  // and every deployment's stored Worker bundle under
+  // `worker-bundles/{projectId}/`, among others. The retention cleanup loop only
+  // walks hashes referenced by retained manifests, so any bytes uploaded via the
+  // direct-to-R2 presigned PUTs that never landed in a finalized deploy (TOCTOU
+  // race against teardown, abandoned upload, etc.) are durable orphans without
+  // this sweep. Best-effort: failures here become warnings — the surrounding
+  // teardown still cascades the DB rows.
   await deleteProjectAssets(context.env.STATIC_ASSETS_R2, projectId).catch(
     warn(
       `Failed to delete static assets for project ${projectId}`,
@@ -505,10 +618,6 @@ async function cleanupBestEffortResources(
     // The forwarding Worker a workers.dev platform created for this project.
     ...projectIngressJobs(context.env, projectId, project),
     cleanupJob(projectId, 'cron', projectId, { projectId }),
-    // KV routing entry
-    cleanupJob(projectId, 'routing-key', projectRouteKey(project), {
-      key: projectRouteKey(project),
-    }),
     cleanupJob(projectId, 'routing-key', `ai-block:${projectId}`, { key: `ai-block:${projectId}` }),
     cleanupJob(projectId, 'routing-key', `browser-block:${projectId}`, {
       key: `browser-block:${projectId}`,
@@ -533,7 +642,7 @@ async function cleanupBestEffortResources(
     );
   }
 
-  // Custom hostnames from CF + KV
+  // Custom hostnames from CF. Their routing keys were removed above.
   for (const domain of projectDomains) {
     cleanup.push(
       cleanupJob(
@@ -545,27 +654,12 @@ async function cleanupBestEffortResources(
           hostnameId: domain.cf_hostname_id,
         },
       ),
-      cleanupJob(projectId, 'routing-key', `domain:${domain.hostname}`, {
-        key: `domain:${domain.hostname}`,
-      }),
     );
   }
 
   const remaining = await runCleanupBatch(context.env, cleanup);
   warnings.push(...remaining.warnings);
   failedJobs.push(...remaining.failed);
-  // Slug and custom-domain routing names can be claimed by another project
-  // after cascade. A failed delete of either must keep the old project row and
-  // its unique name reserved for a safe retry.
-  if (
-    remaining.failed.some(
-      (job) =>
-        job.kind === 'routing-key' &&
-        (job.payload.key === projectRouteKey(project) || job.payload.key?.startsWith('domain:')),
-    )
-  ) {
-    throw new Error('Could not remove project routing; retry project deletion.');
-  }
   // The project and resource rows still exist here. If writing the retry
   // record fails, abort teardown rather than erase the only recovery handles.
   await enqueueProjectCleanupJobs(context.get('db'), failedJobs);
@@ -608,6 +702,8 @@ async function lockAndMarkDeleting(
   ownerBillingCycleStart: string | null;
   ownershipStartedAt: string;
   ownershipEndedAt: string;
+  /** Deployments still in flight, now canceling, whose deploy may yet act. */
+  inFlightDeploymentIds: ReadonlyArray<string>;
   cancelledBuilds: ReadonlyArray<{
     id: string;
     executor: Build['executor'];
@@ -719,7 +815,7 @@ async function lockAndMarkDeleting(
     // the project status was already 'deleting' to cover replays where the
     // status flip succeeded but the deployment cancellation didn't commit
     // (e.g. earlier teardown crashed mid-tx).
-    await tx
+    const inFlight = await tx
       .update(deploymentsTable)
       .set({
         status: 'canceling',
@@ -731,7 +827,8 @@ async function lockAndMarkDeleting(
           eq(deploymentsTable.project_id, projectId),
           notInArray(deploymentsTable.status, TERMINAL_DEPLOYMENT_STATUSES),
         ),
-      );
+      )
+      .returning({ id: deploymentsTable.id });
     // Revoke in-flight build deploy tokens up front (see doc above). Idempotent
     // on replay (already-terminal builds are not re-matched by the CAS).
     return {
@@ -739,6 +836,7 @@ async function lockAndMarkDeleting(
       ownerBillingCycleStart: owner.billing_cycle_start,
       ownershipStartedAt: ownership.starts_at,
       ownershipEndedAt: ownership.ends_at,
+      inFlightDeploymentIds: inFlight.map((deployment) => deployment.id),
       cancelledBuilds: await terminateBuildsForProject(tx, projectId, {
         reason: 'project deleted',
       }),
@@ -957,7 +1055,7 @@ export async function teardownProject(
     );
   }
 
-  await cleanupCriticalResources(context, projectId);
+  await cleanupCriticalResources(context, projectId, deletion.inFlightDeploymentIds);
   await removeSharedEmailRecipients(context.get('db'), context.env, projectId);
   // Customer-side cleanup is durable and may continue after project deletion.
   await cleanupProjectEmailAssignments(context, projectId);

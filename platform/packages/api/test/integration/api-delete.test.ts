@@ -1504,3 +1504,183 @@ describe('POST /projects/:id/email/destinations — losing the teardown race', (
     expect(rows).toHaveLength(1);
   });
 });
+
+describe('DELETE /projects/:id — long deployment histories', () => {
+  // Each Worker invocation may make at most 1,000 subrequests. Count the
+  // provider fetches and KV/R2 binding calls one request makes and fail the
+  // rest the way the runtime does.
+  function limitSubrequests(limit = 1000): { used(): number; reset(): void } {
+    let used = 0;
+    const spend = () => {
+      if (++used > limit) {
+        throw new Error('Too many subrequests.');
+      }
+    };
+    const charge = <T extends object>(target: T, methods: ReadonlyArray<keyof T & string>) => {
+      for (const method of methods) {
+        const original = (target[method] as (...args: Array<unknown>) => unknown).bind(target);
+        vi.spyOn(target, method as never).mockImplementation(((...args: Array<unknown>) => {
+          spend();
+          return original(...args);
+        }) as never);
+      }
+    };
+    // `fetch` is already the provider mock; wrap it rather than replace its
+    // implementation, which would make it call itself.
+    const providerFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => {
+      spend();
+      return providerFetch(...args);
+    });
+    charge(env.ROUTING, ['get', 'put', 'delete', 'list']);
+    charge(env.STATIC_ASSETS_R2, ['get', 'put', 'delete', 'list', 'head']);
+    return { used: () => used, reset: () => (used = 0) };
+  }
+
+  async function seedHistory(
+    project: { id: string; slug: string },
+    options: Readonly<{ count: number; sandbox: number; sandboxCleanupComplete: boolean }>,
+  ): Promise<Array<string>> {
+    const ids = Array.from(
+      { length: options.count },
+      (_, index) => `dpl_hist${String(index).padStart(5, '0')}`,
+    );
+    const start = Date.parse('2026-01-01T00:00:00Z');
+    await env.db.insert(deployments).values(
+      ids.map((id, index) => ({
+        id,
+        project_id: project.id,
+        status: 'live' as const,
+        // The newest three stay retained; older rows were evicted.
+        retained: index >= options.count - 3,
+        created_at: new Date(start + index * 60_000).toISOString(),
+        manifest: JSON.stringify(
+          index < options.sandbox
+            ? {
+                sandbox: {
+                  containerName: 'void-sandbox',
+                  runtime: {
+                    protocol: 2,
+                    ...(options.sandboxCleanupComplete && { cleanupComplete: true }),
+                  },
+                },
+              }
+            : { type: 'void' },
+        ),
+        asset_hashes: JSON.stringify(
+          Object.fromEntries(
+            Array.from({ length: 20 }, (_, asset) => [`/a${asset}.js`, { hash: `h${asset}` }]),
+          ),
+        ),
+      })),
+    );
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: ids.at(-1) })
+      .where(eq(projects.id, project.id));
+    return ids;
+  }
+
+  const deleteProject = (project: { id: string }, jwt: string) =>
+    app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${jwt}` },
+      }),
+      env,
+    );
+
+  async function drainCleanupJobs(projectId: string): Promise<void> {
+    for (let run = 0; run < 40; run++) {
+      const pending = await env.db.execute<{ count: string }>(sql`
+        SELECT count(*)::text AS count FROM project_cleanup_jobs WHERE project_id = ${projectId}
+      `);
+      if (pending.rows[0].count === '0') {
+        return;
+      }
+      await scheduled(
+        { cron: FAST_CRON, scheduledTime: Date.now() } as ScheduledController,
+        env as unknown as Parameters<typeof scheduled>[1],
+        createMockExecutionContext(),
+      );
+    }
+    throw new Error('project cleanup jobs did not drain');
+  }
+
+  it('deletes a project with hundreds of deployments within one invocation', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'long-history');
+    const ids = await seedHistory(project, {
+      count: 500,
+      sandbox: 120,
+      sandboxCleanupComplete: true,
+    });
+    await env.ROUTING.put(project.slug, JSON.stringify({ projectId: project.id }));
+    for (const id of ids.slice(-5)) {
+      await env.STATIC_ASSETS_R2.put(`worker-bundles/${project.id}/${id}/index.js`, 'bundle');
+    }
+    const cf = mockCfApi();
+    const budget = limitSubrequests();
+
+    const res = await deleteProject(project, user.jwt);
+    expect(res.status).toBe(200);
+    expect(budget.used()).toBeLessThan(200);
+    expect(await db.getProject(env.db, project.id)).toBeNull();
+    expect(await env.ROUTING.get(project.slug)).toBeNull();
+    const bundles = await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/` });
+    expect(bundles.objects).toEqual([]);
+
+    // Every historical Worker is still deleted, by the scheduled cleanup runner.
+    await drainCleanupJobs(project.id);
+    const deleted = new Set(
+      cf.mock.calls.flatMap(([url, init]) =>
+        (init as RequestInit | undefined)?.method === 'DELETE'
+          ? [/\/scripts\/([^/?#]+)$/.exec(String(url))?.[1]]
+          : [],
+      ),
+    );
+    for (const id of ids) {
+      expect(deleted).toContain(`user-${project.slug}-${id}`);
+    }
+  });
+
+  it('finishes a project already stuck in deleting', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'stuck-deleting');
+    await seedHistory(project, { count: 500, sandbox: 120, sandboxCleanupComplete: true });
+    await env.db.update(projects).set({ status: 'deleting' }).where(eq(projects.id, project.id));
+    await env.ROUTING.put(project.slug, JSON.stringify({ projectId: project.id }));
+    mockCfApi();
+    limitSubrequests();
+
+    expect((await deleteProject(project, user.jwt)).status).toBe(200);
+    expect(await db.getProject(env.db, project.id)).toBeNull();
+    expect(await env.ROUTING.get(project.slug)).toBeNull();
+  });
+
+  it('removes Sandbox deployments across retries and then deletes the project', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'sandbox-history');
+    await seedHistory(project, { count: 200, sandbox: 150, sandboxCleanupComplete: false });
+    await env.ROUTING.put(project.slug, JSON.stringify({ projectId: project.id }));
+    mockCfApi();
+    const budget = limitSubrequests();
+
+    const statuses: Array<number> = [];
+    for (let attempt = 0; attempt < 10; attempt++) {
+      budget.reset();
+      const res = await deleteProject(project, user.jwt);
+      statuses.push(res.status);
+      expect(budget.used()).toBeLessThan(1000);
+      if (res.status === 200) {
+        break;
+      }
+      expect(res.status).toBe(409);
+      expect(await db.getProject(env.db, project.id)).toMatchObject({ status: 'deleting' });
+    }
+    expect(statuses.at(-1)).toBe(200);
+    expect(statuses.length).toBeGreaterThan(1);
+    expect(await db.getProject(env.db, project.id)).toBeNull();
+    expect(await env.ROUTING.get(project.slug)).toBeNull();
+  });
+});
