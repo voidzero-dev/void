@@ -3174,7 +3174,7 @@ describe('managed native Durable Objects', () => {
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
         message:
-          'The deployment reached its time limit while reading custom Durable Object assets.',
+          'The deployment reached its time limit while uploading custom Durable Object assets.',
       });
     } finally {
       vi.useRealTimers();
@@ -3219,7 +3219,7 @@ describe('managed native Durable Objects', () => {
         undefined,
         Date.now() + WORKER_UPLOAD_BUDGET_MS,
       );
-      const rejected = expect(restore).rejects.toThrow('time limit while reading');
+      const rejected = expect(restore).rejects.toThrow('time limit while uploading');
       await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
       await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
       await rejected;

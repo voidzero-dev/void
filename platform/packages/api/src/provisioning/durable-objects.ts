@@ -938,7 +938,7 @@ async function restoreObject(
               () =>
                 controller.abort(
                   new Error(
-                    'The deployment reached its time limit while reading custom Durable Object assets.',
+                    'The deployment reached its time limit while uploading custom Durable Object assets.',
                   ),
                 ),
               Math.max(0, deadline - Date.now()),

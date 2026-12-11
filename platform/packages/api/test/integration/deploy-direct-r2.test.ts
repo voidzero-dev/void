@@ -56,6 +56,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
