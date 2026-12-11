@@ -5242,7 +5242,9 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     expect(trace).toContain('wrangler:deploy');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('myapp → Cloudflare');
-    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(true);
+    // The progress follows the target line with no blank line between them.
+    expect(output.startsWith('myapp → Cloudflare\n')).toBe(true);
+    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(false);
     expect(output).toContain('Worker: myapp');
     expect(output).not.toContain('D1 migrations up to date');
     expect(output).toContain('✓ Successfully deployed!');
