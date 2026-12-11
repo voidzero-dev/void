@@ -206,7 +206,8 @@ export async function createAssetUploadSession(
  *
  * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). A bucket's
  * files are loaded only once it holds an upload slot, and are dropped once it
- * is sent, so memory holds a few buckets rather than every asset. On CF gateway
+ * is sent or before it waits to retry, so memory holds at most
+ * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
  * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
  * Gateway errors get several free retries before counting against the attempt
  * limit, matching Wrangler's behavior.
@@ -258,7 +259,6 @@ export async function uploadAssetBuckets(
     let attempts = 0;
     let bucketGatewayErrors = 0;
     let lastErr: unknown;
-    // Kept through retries, so a retry does not read the files again.
     let parts: ReadonlyArray<AssetUploadPart> | undefined;
 
     while (true) {
@@ -289,6 +289,9 @@ export async function uploadAssetBuckets(
       } finally {
         releaseSlot();
       }
+      // Drop the files while waiting, so a bucket holds them only with a slot;
+      // the retry reads them again.
+      parts = undefined;
 
       // Error path — slot already released, backoff outside the concurrency limit
       console.warn(

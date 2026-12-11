@@ -35,6 +35,7 @@ import {
   mockCfApi,
   cfSuccess,
   readAllEvents,
+  retryAssetUploadsAtOnce,
   trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -1133,61 +1134,66 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     },
   );
 
-  it('holds only the asset buckets being sent to Cloudflare', async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'bounded-assets');
-    mockCfApi();
-    const assetSize = 16 * 1024;
-    // Three buckets upload at once, each holding one asset.
-    const budget = 3 * assetSize;
-    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
-    for (let index = 0; index < 10; index++) {
-      const hash = HASH(0xa5_00 + index);
-      await stageAssetInR2(
-        env.STATIC_ASSETS_R2,
-        project.id,
-        hash,
-        new Uint8Array(assetSize).fill(index),
-      );
-      assetManifest[`/static/asset-${index}.js`] = {
-        blake3: hash,
-        md5: MD5(index),
-        size: assetSize,
-      };
-    }
-    const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id);
-    const originalDispatch = env.DISPATCH;
-    env.DISPATCH = {
-      get: () => ({ fetch: async () => Response.json({ ready: true }) }),
-    } as unknown as DispatchNamespace;
-    try {
-      const res = await app.fetch(
-        new Request(`http://localhost/projects/${project.id}/deploy`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            manifest: v2Manifest({ type: 'void' }),
-            assetManifest,
-            source: null,
-            commit: null,
-            preflight: null,
-            workerFiles: {
-              'index.js': btoa("export default { fetch() { return new Response('ok'); } }"),
-            },
+  it.each([false, true])(
+    'holds only the asset buckets being sent to Cloudflare, with failed first uploads=%s',
+    async (failFirstUpload) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'bounded-assets');
+      mockCfApi();
+      const assetSize = 16 * 1024;
+      // Three buckets upload at once, each holding one asset.
+      const budget = 3 * assetSize;
+      const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+      for (let index = 0; index < 10; index++) {
+        const hash = HASH(0xa5_00 + index);
+        await stageAssetInR2(
+          env.STATIC_ASSETS_R2,
+          project.id,
+          hash,
+          new Uint8Array(assetSize).fill(index),
+        );
+        assetManifest[`/static/asset-${index}.js`] = {
+          blake3: hash,
+          md5: MD5(index),
+          size: assetSize,
+        };
+      }
+      retryAssetUploadsAtOnce();
+      const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id, { failFirstUpload });
+      const originalDispatch = env.DISPATCH;
+      env.DISPATCH = {
+        get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+      } as unknown as DispatchNamespace;
+      try {
+        const res = await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/deploy`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              manifest: v2Manifest({ type: 'void' }),
+              assetManifest,
+              source: null,
+              commit: null,
+              preflight: null,
+              workerFiles: {
+                'index.js': btoa("export default { fetch() { return new Response('ok'); } }"),
+              },
+            }),
           }),
-        }),
-        env,
-      );
-      expect(res.status).toBe(200);
-      const events = await readAllEvents(res);
-      expect(events.find((e) => isEvent(e, 'done'))).toBeDefined();
-    } finally {
-      env.DISPATCH = originalDispatch;
-    }
-    expect(held.read).toBe(10 * assetSize);
-    expect(held.held).toBe(0);
-    expect(held.peak).toBeLessThanOrEqual(budget);
-  });
+          env,
+        );
+        expect(res.status).toBe(200);
+        const events = await readAllEvents(res);
+        expect(events.find((e) => isEvent(e, 'done'))).toBeDefined();
+      } finally {
+        env.DISPATCH = originalDispatch;
+      }
+      expect(held.peak).toBeLessThanOrEqual(budget);
+      expect(held.held).toBe(0);
+      // A retry reads its bucket again.
+      expect(held.read).toBe((failFirstUpload ? 2 : 1) * 10 * assetSize);
+    },
+  );
 
   it('dedupe short-circuit fires when manifest matches the live deploy', async () => {
     const user = await createTestUser(env.db);
