@@ -1,7 +1,12 @@
 import { verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { describe, it, expect } from 'vite-plus/test';
 import type { Env } from '../../src/env.ts';
-import { MAX_VIEW_PATH_BYTES, recordRequest, sendUsageEvent } from '../../src/metering.ts';
+import {
+  MAX_USER_AGENT_BYTES,
+  MAX_VIEW_PATH_BYTES,
+  recordRequest,
+  sendUsageEvent,
+} from '../../src/metering.ts';
 import type { PageView } from '../../src/page-view.ts';
 
 function createMockEnv(): { env: Env; writes: Array<unknown> } {
@@ -13,6 +18,8 @@ function createMockEnv(): { env: Env; writes: Array<unknown> } {
   } as unknown as Env;
   return { env, writes };
 }
+
+const noDetail = { userAgent: null, path: '/', host: 'test.example' };
 
 describe('recordRequest', () => {
   it('writes data point with correct shape', () => {
@@ -26,6 +33,9 @@ describe('recordRequest', () => {
       responseBytes: 1234,
       durationMs: 42,
       slug: 'my-app',
+      userAgent: 'curl/8.7.1',
+      path: '/api/orders',
+      host: 'my-app.void.app',
     });
 
     expect(writes).toHaveLength(1);
@@ -36,8 +46,19 @@ describe('recordRequest', () => {
     };
 
     expect(dp.indexes).toEqual(['proj_abc']);
-    expect(dp.blobs).toEqual(['proj_abc', 'api', 'POST', '200', 'my-app', '']);
-    expect(dp.doubles).toEqual([1, 1234, 42]);
+    expect(dp.blobs).toEqual([
+      'proj_abc',
+      'api',
+      'POST',
+      '200',
+      'my-app',
+      '',
+      ...Array(9).fill(''),
+      'curl/8.7.1',
+      '/api/orders',
+      'my-app.void.app',
+    ]);
+    expect(dp.doubles).toEqual([1, 1234, 42, 0, 0, 1]);
   });
 
   it('sets index to projectId for sampling', () => {
@@ -51,6 +72,7 @@ describe('recordRequest', () => {
       responseBytes: 0,
       durationMs: 5,
       slug: 'other-app',
+      ...noDetail,
     });
 
     const dp = writes[0] as { indexes: Array<string> };
@@ -68,6 +90,7 @@ describe('recordRequest', () => {
       responseBytes: 100,
       durationMs: 200,
       slug: 'ssr-app',
+      ...noDetail,
     });
 
     const dp = writes[0] as { blobs: Array<string> };
@@ -85,6 +108,7 @@ describe('recordRequest', () => {
       responseBytes: 0,
       durationMs: 10_000,
       slug: 'docs',
+      ...noDetail,
       failureKind: 'platform-static-asset-timeout',
     });
 
@@ -103,6 +127,7 @@ describe('recordRequest', () => {
       responseBytes: 5000,
       durationMs: 100,
       slug: 'isr-app',
+      ...noDetail,
     });
 
     const dp = writes[0] as { doubles: Array<number> };
@@ -124,6 +149,7 @@ describe('recordRequest', () => {
         responseBytes: 0,
         durationMs: 0,
         slug: 'test',
+        ...noDetail,
       });
     }
 
@@ -134,6 +160,7 @@ describe('recordRequest', () => {
 });
 
 describe('recordRequest with a page view', () => {
+  const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0';
   const usage = {
     projectId: 'proj_1',
     type: 'ssr' as const,
@@ -142,6 +169,9 @@ describe('recordRequest with a page view', () => {
     responseBytes: 5120,
     durationMs: 42,
     slug: 'shop',
+    userAgent: firefox,
+    path: '/blog/hello',
+    host: 'shop.example.com',
   };
   const view: PageView = {
     kind: 'document',
@@ -160,15 +190,39 @@ describe('recordRequest with a page view', () => {
     return writes[0] as { indexes: Array<string>; blobs: Array<string>; doubles: Array<number> };
   }
 
-  it('keeps the old 6-blob, 3-double shape without a view', () => {
+  function byteLength(value: string): number {
+    return new TextEncoder().encode(value).length;
+  }
+
+  it('pads blobs 7-15 and keeps the request detail on a row without a view', () => {
     const { env, writes } = createMockEnv();
     recordRequest(env, usage);
     const dp = onlyRow(writes);
-    expect(dp.blobs).toEqual(['proj_1', 'ssr', 'GET', '200', 'shop', '']);
-    expect(dp.doubles).toEqual([1, 5120, 42]);
+    expect(dp.blobs).toEqual([
+      'proj_1',
+      'ssr',
+      'GET',
+      '200',
+      'shop',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      firefox,
+      '/blog/hello',
+      'shop.example.com',
+    ]);
+    // double5 = 0: not a view. double6 = 1: blob16-18 were recorded.
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 0, 1]);
   });
 
-  it('adds blobs 7-15 and doubles 4-5 to the same row', () => {
+  it('writes the view fields in blobs 7-15 and the request detail after them', () => {
     const { env, writes } = createMockEnv();
     recordRequest(env, usage, { ...view, botLabel: 'GPTBot', botGroup: 'ai', device: 'bot' });
     const dp = onlyRow(writes);
@@ -189,14 +243,21 @@ describe('recordRequest with a page view', () => {
       'Chrome',
       'GPTBot',
       'ai',
+      firefox,
+      '/blog/hello',
+      'shop.example.com',
     ]);
-    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1]);
     // double4 belongs to the proxy's browser time; double5 is the view count.
-    expect(dp.doubles[3]).toBe(0);
-    expect(dp.doubles[4]).toBe(1);
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1, 1]);
   });
 
-  it('blanks the path and referrer in minimal runtime-logs mode', () => {
+  it('stores an empty user agent when the header is missing', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, { ...usage, userAgent: null });
+    expect(onlyRow(writes).blobs[15]).toBe('');
+  });
+
+  it('blanks the paths, referrer and user agent in minimal runtime-logs mode', () => {
     const { env, writes } = createMockEnv();
     recordRequest({ ...env, PLATFORM_RUNTIME_LOGS: 'minimal' }, usage, view);
     const dp = onlyRow(writes);
@@ -205,27 +266,64 @@ describe('recordRequest with a page view', () => {
     expect(dp.blobs[8]).toBe('shop.example.com');
     expect(dp.blobs[9]).toBe('');
     expect(dp.blobs[10]).toBe('DE');
+    expect(dp.blobs.slice(15)).toEqual(['', '', 'shop.example.com']);
     expect(dp.doubles[4]).toBe(1);
+    expect(dp.doubles[5]).toBe(1);
+  });
+
+  it('blanks the request path and user agent of a non-view row in minimal mode', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest({ ...env, PLATFORM_RUNTIME_LOGS: 'minimal' }, usage);
+    expect(onlyRow(writes).blobs.slice(15)).toEqual(['', '', 'shop.example.com']);
   });
 
   it('cuts a long CJK path to 512 bytes on a character boundary', () => {
     const { env, writes } = createMockEnv();
     const path = '/' + '博'.repeat(2048); // about 6 KB of UTF-8
-    recordRequest(env, usage, { ...view, path });
-    const stored = onlyRow(writes).blobs[7];
-    const bytes = new TextEncoder().encode(stored).length;
-    expect(bytes).toBeLessThanOrEqual(MAX_VIEW_PATH_BYTES);
-    expect(bytes).toBeGreaterThan(MAX_VIEW_PATH_BYTES - 6);
-    expect(stored.endsWith('…')).toBe(true);
-    expect(stored).not.toContain('�');
+    recordRequest(env, { ...usage, path }, { ...view, path });
+    for (const stored of [onlyRow(writes).blobs[7], onlyRow(writes).blobs[16]]) {
+      const bytes = byteLength(stored);
+      expect(bytes).toBeLessThanOrEqual(MAX_VIEW_PATH_BYTES);
+      expect(bytes).toBeGreaterThan(MAX_VIEW_PATH_BYTES - 6);
+      expect(stored.endsWith('…')).toBe(true);
+      expect(stored).not.toContain('�');
+    }
   });
 
-  it('caps a huge referrer host so the row stays under the blob budget', () => {
+  it('cuts an over-long user agent to 512 bytes', () => {
     const { env, writes } = createMockEnv();
-    recordRequest(env, usage, { ...view, referrerHost: 'a'.repeat(20_000) + '.example' });
+    recordRequest(env, { ...usage, userAgent: 'Mozilla/5.0 ' + 'x'.repeat(20_000) });
+    const stored = onlyRow(writes).blobs[15];
+    expect(byteLength(stored)).toBeLessThanOrEqual(MAX_USER_AGENT_BYTES);
+    expect(stored.startsWith('Mozilla/5.0 x')).toBe(true);
+    expect(stored.endsWith('…')).toBe(true);
+  });
+
+  it('keeps the worst-case row under 3 KB', () => {
+    const { env, writes } = createMockEnv();
+    const long = 'a'.repeat(20_000);
+    recordRequest(
+      env,
+      {
+        ...usage,
+        // A custom domain has no slug, so blob5 holds a hostname of up to 253 bytes.
+        slug: 'a'.repeat(253),
+        userAgent: long,
+        path: '/' + long,
+        host: long + '.example',
+      },
+      {
+        ...view,
+        path: '/' + long,
+        host: long + '.example',
+        referrerHost: long + '.example',
+        country: long,
+      },
+    );
     const dp = onlyRow(writes);
-    const total = dp.blobs.reduce((sum, blob) => sum + new TextEncoder().encode(blob).length, 0);
-    expect(total).toBeLessThan(2048);
+    const total = dp.blobs.reduce((sum, blob) => sum + byteLength(blob), 0);
+    // Capped: 3 x 512 (two paths, user agent) + 4 x 256 (three hosts, country).
+    expect(total).toBeLessThan(3072);
   });
 });
 

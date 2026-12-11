@@ -449,10 +449,41 @@ describe('scan result ingest', () => {
     ).toEqual([null, null]);
     await runningScan('scan_ctl', project.id, (await deploy(project.id)).id);
     await ingestSecurityScanResult(onEnv, env.db, 'scan_ctl', 1, {
-      status: { status: 'timed_out', reason: 'hard_cap' },
+      status: {
+        status: 'timed_out',
+        reason: 'hard_cap',
+        container_start: { ms: 97_250, starts: 1 },
+      },
       findings: null,
     });
-    expect((await readOperatorSecurityScan(onEnv, env.db, 'scan_ctl'))?.runner).toBeNull();
+    const ctl = await readOperatorSecurityScan(onEnv, env.db, 'scan_ctl');
+    expect(ctl?.runner).toBeNull();
+    // #966: the container start the controller reported.
+    expect(ctl?.containerStart).toEqual({ ms: 97_250, starts: 1 });
+    expect(detail?.containerStart).toBeNull();
+  });
+
+  it('logs the container start of an attempt that is retried (#966)', async () => {
+    const project = await setup();
+    await runningScan('scan_retry', project.id, (await deploy(project.id)).id);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = await ingestSecurityScanResult(onEnv, env.db, 'scan_retry', 1, {
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'container_start_timeout',
+        container_start: { ms: 120_000, starts: 1 },
+      },
+      findings: null,
+    });
+    expect(result).toEqual({ ok: true, kind: 'retried' });
+    expect(warn).toHaveBeenCalledWith('[security-scan] scan attempt failed; retrying once', {
+      scanId: 'scan_retry',
+      attempt: 1,
+      errorClass: 'container_start_timeout',
+      containerStart: { ms: 120_000, starts: 1 },
+    });
+    expect(await scan('scan_retry')).toMatchObject({ status: 'queued' });
   });
 });
 

@@ -4,8 +4,10 @@ import {
   parseFindingsReport,
   parseRunnerStatus,
   recordFromServerLead,
+  securityContainerStart,
   securityScanOutcome,
 } from '../../src/security/ingest.ts';
+import { parseContainerStartView } from '../../src/security/scan-detail.ts';
 
 const SCAN = 'scan_abc';
 
@@ -119,6 +121,35 @@ describe('outcome (spec §8.4)', () => {
       ).toMatchObject({ store: 'none', failureCause: 'installation' });
     }
   });
+});
+
+// #966: the controller names a container that did not start, and reports each start.
+it('keeps the container start classes and reads the start record the controller adds', () => {
+  const ok = parseFindingsReport(null);
+  for (const errorClass of ['container_start_timeout', 'container_start_failed']) {
+    const value = { status: 'failed', reason: 'infrastructure', error_class: errorClass };
+    const parsed = parseRunnerStatus({ ...value, container_start: { ms: 1, starts: 2 } }, SCAN, 1);
+    expect(parsed).toMatchObject({ status: 'failed', reason: 'infrastructure', errorClass });
+    expect(securityScanOutcome(parsed, ok)).toMatchObject({ failureCause: 'installation' });
+  }
+  const start = { ms: 97_250, starts: 2 };
+  expect(securityContainerStart(status({ container_start: start }))).toEqual(start);
+  expect(parseContainerStartView(JSON.stringify(status({ container_start: start })))).toEqual(
+    start,
+  );
+  for (const value of [
+    status(),
+    status({ container_start: { ms: -1, starts: 1 } }),
+    status({ container_start: { ms: 1, starts: 0 } }),
+    status({ container_start: { ms: 1.5, starts: 1 } }),
+    status({ container_start: '97 s' }),
+    [start],
+    null,
+  ]) {
+    expect(securityContainerStart(value)).toBeNull();
+  }
+  expect(parseContainerStartView(null)).toBeNull();
+  expect(parseContainerStartView('not json')).toBeNull();
 });
 
 it('turns a secret found in the output into a confirmed server finding with no value (M31)', () => {
