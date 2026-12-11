@@ -418,7 +418,10 @@ export async function publishWorkerDeployment(input: {
         // that took over may already have moved the rest to its own release,
         // in a fence that commits before it goes live. The project still
         // points at the release it replaces, so moving those hosts back to it
-        // would send the new release live on old hosts.
+        // would send the new release live on old hosts. A host this release
+        // idled, because its manifest dropped the class, has no release, and
+        // nothing shows which deployment idled it, so it stays idle. Reaching
+        // that takes an idle upload still in flight at the takeover.
         await reconcileManagedDurableObjects(
           context.env,
           tx,
