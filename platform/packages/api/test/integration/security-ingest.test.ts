@@ -11,18 +11,23 @@ import {
 } from 'vite-plus/test';
 import {
   deployments,
+  projects,
   securityFindingEvents,
   securityFindings,
   securityNotifications,
   securityScans,
+  users,
 } from '../../src/schema.ts';
 import {
   forgetModelCalls,
   readModelCallFailure,
   recordModelCallFailure,
 } from '../../src/security/call-ledger.ts';
+import { securityScanInputPrefix, securityScanProjectPrefix } from '../../src/security/enqueue.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
+import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
+import { runSecurityNotifications } from '../../src/security/notifications.ts';
 import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
 import { reapExpiredSecurityScans } from '../../src/security/queue.ts';
 import { readOperatorSecurityScan } from '../../src/security/scan-detail.ts';
@@ -41,11 +46,18 @@ import type { TestEnv } from './helpers.ts';
 import {
   findingRecord,
   insertRunningScan,
+  insertSecurityFinding,
+  insertSecurityScan,
   saveSecurityPolicy,
   scanResult,
   securityBindings,
 } from './security-fixtures.ts';
-import { appModules, stageDeploymentInput } from './security-input-fixtures.ts';
+import {
+  appModules,
+  manyFileModules,
+  manyFilePaths,
+  stageDeploymentInput,
+} from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let onEnv: TestEnv;
@@ -441,5 +453,197 @@ describe('scan result ingest', () => {
       findings: null,
     });
     expect((await readOperatorSecurityScan(onEnv, env.db, 'scan_ctl'))?.runner).toBeNull();
+  });
+});
+
+describe('a large first scan in parts', () => {
+  // The deploy config goes first, then the 60 project files.
+  const paths = ['_deploy/bindings.json', ...manyFilePaths(60)];
+
+  /** A live 60-file app; each scan reads the snapshot the first one made. */
+  async function largeApp(admittedAt?: string) {
+    const project = await setup();
+    const deployment = await deploy(project.id, admittedAt);
+    const prefix = await stageDeploymentInput(env, project.id, deployment.id, manyFileModules(60));
+    const r2 = env.STATIC_ASSETS_R2;
+    const step = async (
+      id: string,
+      status: Record<string, unknown> = {},
+      overrides: Partial<typeof securityScans.$inferInsert> = {},
+      records: Array<Record<string, unknown>> = [],
+    ) => {
+      const first = (await scan(id)) === undefined && id.endsWith('1');
+      await runningScan(id, project.id, deployment.id, {
+        ...(first
+          ? { input_prefix: prefix }
+          : { input_r2_key: securityScanInputPrefix(project.id, deployment.id) }),
+        ...overrides,
+      });
+      expect(await prepareSecurityScanInput(onEnv, env.db, id, 1)).not.toBeNull();
+      await ingest(id, scanResult(id, records, status));
+      return scan(id);
+    };
+    const backlogKey = `${securityScanProjectPrefix(project.id)}backlog.json`;
+    const scope = async (id: string) =>
+      JSON.parse(
+        await (await r2.get(`${securityRawOutputPrefix(project.id, id)}scope.json`))!.text(),
+      ) as { full: boolean; paths: Array<string> };
+    return { project, deployment, step, backlogKey, scope, r2 };
+  }
+
+  it('builds its base one batch a scan and proves a fix only once nothing is left', async () => {
+    const app = await largeApp('2026-11-18T13:00:00.000Z');
+    const open = await insertSecurityFinding(env, app.project.id, { file: 'src/f040.ts' });
+    const fixed = await insertSecurityFinding(env, app.project.id, {
+      file: 'src/f010.ts',
+      state: 'resolved',
+      resolution: 'fixed',
+      resolved_at: '2026-11-18T12:00:00.000Z',
+    });
+    expect(await app.step('ss_1')).toMatchObject({
+      status: 'succeeded',
+      tier: 'full',
+      coverage: 'partial',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['first-scan', 'in-parts']),
+    });
+    expect(await app.scope('ss_1')).toMatchObject({ full: false, paths: paths.slice(0, 25) });
+    const promoted = await app.r2.get(app.backlogKey);
+    expect(JSON.parse(await promoted!.text())).toEqual({
+      version: 1,
+      scan_id: 'ss_1',
+      paths: paths.slice(25),
+    });
+    const finding = async (id: string) =>
+      (await findingsOf(app.project.id)).find((row) => row.id === id);
+    // The finding's file waits in the backlog: not looked at, so not "not seen".
+    expect(await finding(open)).toMatchObject({ not_seen_in_latest: false });
+    expect(await finding(fixed)).toMatchObject({ fix_checked_scan_id: null });
+
+    expect(await app.step('ss_2')).toMatchObject({
+      tier: 'built_diff',
+      files_scanned: 25,
+      backlog_files: 11,
+      coverage_notes: expect.arrayContaining(['in-parts']),
+    });
+    expect(await finding(open)).toMatchObject({ not_seen_in_latest: true });
+    expect(await finding(fixed)).toMatchObject({ fix_checked_scan_id: null });
+    expect(await app.step('ss_3')).toMatchObject({ files_scanned: 11, backlog_files: 0 });
+    expect(await finding(fixed)).toMatchObject({ fix_checked_scan_id: 'ss_3' });
+  });
+
+  it('emails that a first scan in parts covered part of the project', async () => {
+    await saveSecurityPolicy(env);
+    const app = await largeApp();
+    const [owner] = await env.db
+      .select({ id: projects.user_id })
+      .from(projects)
+      .where(eq(projects.id, app.project.id));
+    await env.db.update(users).set({ email: 'owner@example.com' }).where(eq(users.id, owner.id));
+    const record = findingRecord({ file: 'src/f003.ts', sink_path: 'src/f003.ts' });
+    await app.step('ss_1', {}, {}, [record]);
+    const send = vi.fn(async (_message: { text: string }) => {});
+    await runSecurityNotifications(env.db, {
+      ...env,
+      EMAIL_FROM: 'Void <security@example.com>',
+      EMAIL: { send } as unknown as SendEmail,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0][0].text).toContain('Scanned     part of the project · full scan');
+  });
+
+  it("reads the base scan's own backlog; with a stale or no project copy it starts again in parts", async () => {
+    const app = await largeApp();
+    await app.step('ss_1');
+    await app.r2.delete(app.backlogKey);
+    expect(await app.step('ss_2')).toMatchObject({
+      tier: 'built_diff',
+      files_scanned: 25,
+      backlog_files: 11,
+    });
+    // A project copy another scan wrote (a promote was lost) is not the base backlog, even
+    // with as many files: start again.
+    await app.r2.put(
+      app.backlogKey,
+      JSON.stringify({ version: 1, scan_id: 'ss_1', paths: paths.slice(0, 11) }),
+    );
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_2')}backlog.json`);
+    expect(await app.step('ss_3')).toMatchObject({
+      tier: 'full',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
+    });
+    // A copy from before scan ids counts when it holds as many files as the base recorded.
+    const kept = await (await app.r2.get(
+      `${securityRawOutputPrefix(app.project.id, 'ss_3')}backlog.json`,
+    ))!.text();
+    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: JSON.parse(kept).paths }));
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_3')}backlog.json`);
+    expect(await app.step('ss_4')).toMatchObject({ tier: 'built_diff', files_scanned: 25 });
+    // An older, shorter copy does not.
+    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: [] }));
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_4')}backlog.json`);
+    expect(await app.step('ss_5')).toMatchObject({
+      tier: 'full',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
+    });
+    await app.r2.delete(app.backlogKey);
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_5')}backlog.json`);
+    expect(await app.step('ss_6')).toMatchObject({
+      tier: 'full',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
+    });
+  });
+
+  it('halves the batch after scans that ran out of turns; an older full scan is no miss', async () => {
+    const app = await largeApp();
+    await insertSecurityScan(env, app.project.id, app.deployment.id, {
+      status: 'incomplete',
+      tier: 'full',
+      coverage_notes: ['first-scan'],
+      finished_at: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const ranOut = { status: 'incomplete', reason: 'run_incomplete' };
+    expect(await app.step('ss_1', ranOut)).toMatchObject({
+      status: 'incomplete',
+      files_scanned: 25,
+    });
+    expect(await app.step('ss_2', { status: 'timed_out', reason: 'wall_clock' })).toMatchObject({
+      tier: 'full',
+      files_scanned: 12,
+    });
+    // A local check or a skipped scan does not break the run.
+    await insertSecurityScan(env, app.project.id, null, { trigger: 'local', status: 'succeeded' });
+    await insertSecurityScan(env, app.project.id, app.deployment.id, { status: 'skipped' });
+    expect(await app.step('ss_3')).toMatchObject({
+      status: 'succeeded',
+      files_scanned: 6,
+      backlog_files: 55,
+    });
+    expect(await app.step('ss_4')).toMatchObject({ tier: 'built_diff', files_scanned: 25 });
+  });
+
+  it('a rescan or sweep of an app still in parts keeps a backlog, even when it claims complete', async () => {
+    const app = await largeApp();
+    await app.step('ss_1');
+    // A rescan or sweep reads the whole app but keeps the backlog, and does not count it as
+    // looked at.
+    for (const [id, trigger] of [
+      ['ss_2', 'rescan'],
+      ['ss_3', 'sweep'],
+    ] as const) {
+      const row = await app.step(id, {}, { trigger });
+      expect(row).toMatchObject({ status: 'succeeded', tier: 'full', backlog_files: 36 });
+      expect(row.coverage_notes).not.toContain('in-parts');
+      const scope = await app.scope(id);
+      expect(scope.full).toBe(true);
+      expect(scope.paths.sort()).toEqual(paths.slice(0, 25).sort());
+    }
   });
 });

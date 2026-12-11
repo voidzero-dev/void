@@ -3,7 +3,8 @@
  *
  *   fence ─► head modules: snapshot (`input_r2_key`), else copy the staged input or the
  *            stored bundle to it, else failed (input_missing, edge #12)
- *   base = last succeeded scan ─► tier ─► assets, backlog, secrets, findings
+ *   base = last succeeded scan ─► its backlog ─► tier ─► assets, secrets, findings
+ *   misses (scans in parts that ran out of turns) ─► batch caps
  *   diff on a hosted install with GitHub ─► T1 (`t1-github.ts`), else T2 ─► build ─► tar
  *
  * Modules are read `R2_CONCURRENCY` at a time and their bytes counted (over 50 MB is
@@ -12,7 +13,7 @@
  * sources.json, assets.json, never-sent.json (the next scan's base). Per scan
  * (`…/scans/{scan}/`): backlog.json, server-leads.json, scope.json, for ingest.
  */
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
 import { R2_CONCURRENCY, uploadPool } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
@@ -37,7 +38,12 @@ import { readSecurityManifest } from '../manifest.ts';
 import { endSecurityScanAttempt, securityScanAt } from '../queue.ts';
 import { securityRuntimeCopyWanted } from '../runtime-copy-plan.ts';
 import { securityScans } from '../schema.ts';
-import { parseSecurityBacklog, serializeSecurityBacklog } from './backlog.ts';
+import {
+  parseSecurityBacklog,
+  securityBacklogScanId,
+  securityBatchCaps,
+  serializeSecurityBacklog,
+} from './backlog.ts';
 import {
   buildSecurityScanInput,
   SECURITY_CLIENT_ASSETS_NOTE,
@@ -81,7 +87,7 @@ import type {
 import { assertTarEntries, tarStream } from './tar.ts';
 import { parseSecurityPackageClaims } from './third-party.ts';
 import type { SecurityLockfileIndex } from './third-party.ts';
-import { chooseSecurityTier, securityFallbackFullReason } from './tier.ts';
+import { chooseSecurityTier, SECURITY_IN_PARTS_NOTE, securityFallbackFullReason } from './tier.ts';
 
 export type SecurityInputEnv = Pick<
   ApiEnv['Bindings'],
@@ -536,6 +542,7 @@ async function loadBase(db: Db, scan: ScanContext) {
       deploymentId: securityScans.deployment_id,
       finishedAt: securityScans.finished_at,
       ledgerSummary: securityScans.ledger_summary,
+      backlogFiles: securityScans.backlog_files,
     })
     .from(securityScans)
     .where(
@@ -551,6 +558,35 @@ async function loadBase(db: Db, scan: ScanContext) {
     return null;
   }
   return { ...row, deploymentId: row.deploymentId };
+}
+
+/** Recent scans looked at for misses. */
+const BATCH_MISS_WINDOW = 5;
+
+/**
+ * Scans in parts that ran out of turns, newest first, until one that did not (of the last
+ * five that ran; local checks left out). Older rows have no `in-parts` note and never count.
+ */
+async function countSecurityBatchMisses(db: Db, projectId: string, scanId: string) {
+  const rows = await db
+    .select({ status: securityScans.status, notes: securityScans.coverage_notes })
+    .from(securityScans)
+    .where(
+      and(
+        eq(securityScans.project_id, projectId),
+        ne(securityScans.id, scanId),
+        ne(securityScans.trigger, 'local'),
+        ne(securityScans.status, 'skipped'),
+        isNotNull(securityScans.finished_at),
+      ),
+    )
+    .orderBy(desc(securityScans.finished_at), desc(securityScans.created_at))
+    .limit(BATCH_MISS_WINDOW);
+  const missed = (row: (typeof rows)[number]) =>
+    (row.status === 'incomplete' || row.status === 'timed_out') &&
+    row.notes.includes(SECURITY_IN_PARTS_NOTE);
+  const run = rows.findIndex((row) => !missed(row));
+  return run === -1 ? rows.length : run;
 }
 
 /** The base snapshot's hashes, or `null` when it is gone. */
@@ -867,18 +903,41 @@ export async function prepareSecurityScanInputFiles(
           securityScanInputPrefix(scan.projectId, base.deploymentId),
           signal,
         );
+  // The backlog the base scan left: its own copy first, as the project copy is written
+  // after the commit and can be lost (leaving an older one). The project copy counts only
+  // when the base scan wrote it; a copy from before scan ids, when it holds as many files as
+  // the base recorded. Without either, the base cannot be trusted.
+  const baseBacklog =
+    base === null
+      ? null
+      : await readText(r2, `${securityRawOutputPrefix(scan.projectId, base.id)}backlog.json`);
+  const projectText =
+    baseBacklog === null
+      ? await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`)
+      : null;
+  const projectBacklog = parseSecurityBacklog(projectText);
+  const projectScanId = securityBacklogScanId(projectText);
+  const backlogLost =
+    base !== null &&
+    base.backlogFiles > 0 &&
+    baseBacklog === null &&
+    (projectScanId === null
+      ? projectBacklog.length !== base.backlogFiles
+      : projectScanId !== base.id);
+  if (backlogLost) {
+    console.warn('[security-scan] base backlog lost', { scanId, baseScanId: base.id });
+  }
+  const backlog = baseBacklog !== null ? parseSecurityBacklog(baseBacklog) : projectBacklog;
   const fallbackOf =
     scan.trigger === 'fallback' ? securityFallbackFullReason(scan.coverageNotes) : null;
   let tier = chooseSecurityTier({
     trigger: scan.trigger,
     baseDeploymentId: base?.deploymentId ?? null,
-    baseSnapshot: baseSnapshot !== null,
+    baseSnapshot: baseSnapshot !== null && !backlogLost,
     fallbackOf,
   });
   const diffBase = tier.tier === 'full' ? null : baseSnapshot;
-
-  const projectPrefix = securityScanProjectPrefix(scan.projectId);
-  const backlog = parseSecurityBacklog(await readText(r2, `${projectPrefix}backlog.json`));
+  const batch = securityBatchCaps(await countSecurityBatchMisses(db, scan.projectId, scan.id));
   const headAssets = parseAssetHashes(scan.assetHashes);
   const { assets, unread: unreadAssets } = await loadAssets(
     env,
@@ -999,6 +1058,7 @@ export async function prepareSecurityScanInputFiles(
     searchedAssets: large.searched,
     unsearchedAssets: large.unsearched.size,
     backlog,
+    batch,
     recheckFiles,
     secrets,
     // T1: the repo lockfile, else the deploy's claims; with neither, third-party code ranks last.
@@ -1033,7 +1093,7 @@ export async function prepareSecurityScanInputFiles(
   const assetIndex = Object.fromEntries(indexed.map((asset) => [asset.path, asset.hash]));
   await r2.put(`${headPrefix}assets.json`, versionOneJson('hashes', assetIndex));
   const scanPrefix = securityRawOutputPrefix(scan.projectId, scan.id);
-  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog));
+  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog, scan.id));
   await r2.put(`${scanPrefix}server-leads.json`, versionOneJson('leads', built.serverLeads));
   await r2.put(`${scanPrefix}scope.json`, scanScope(built));
 
@@ -1058,10 +1118,13 @@ function scanScope(built: SecurityBuiltInput): string {
     const path = entry.path.slice(INPUT_ENTRY_PREFIX.length);
     hashes.set(path, built.sourceIndex.get(path) ?? sha256Hex(entry.data));
   }
-  const full = built.tier === 'full';
+  // A full scan in parts looked at its batch only; the hashes still cover the whole input.
+  // A sweep sends the backlog it keeps, but does not look at it.
+  const full = built.tier === 'full' && !built.batched;
+  const waiting = new Set(built.backlog);
   return serializeSecurityScanScope({
     full,
-    paths: full ? [...hashes.keys()] : [...built.focus],
+    paths: full ? [...hashes.keys()].filter((path) => !waiting.has(path)) : [...built.focus],
     hashes,
   });
 }

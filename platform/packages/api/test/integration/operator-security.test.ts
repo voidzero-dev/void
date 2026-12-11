@@ -461,6 +461,7 @@ describe('operator security routes', () => {
       expect.arrayContaining([
         'Change policy: Off → Selected projects only',
         '  2 projects will be scanned at their next deploy.',
+        '  The first scan of each project reviews the whole app, in parts of up to 25 files if it is large (no earlier scan to compare to).',
       ]),
     );
 
