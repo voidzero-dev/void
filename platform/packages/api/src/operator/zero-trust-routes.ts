@@ -124,30 +124,19 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
 
 zeroTrustOperatorRoutes.post('/zero-trust/reconcile', async (context) => {
   const body = await readBody(context);
-  if (body.healthAccessMode !== undefined && body.healthAccessMode !== 'public-path-override') {
-    throw new OperatorError(
-      400,
-      'healthAccessMode must be public-path-override.',
-      'invalid_argument',
-    );
-  }
-  const healthAccessMode = body.healthAccessMode === undefined ? undefined : 'public-path-override';
   if (dryRun(body)) {
     return context.json(
       preview('zero-trust.reconcile', 'platform', {
         configuration: redactedZeroTrustConfiguration(
           await readZeroTrustConfigurationStrict(context.get('db')),
         ),
-        ...(healthAccessMode ? { healthAccessMode } : {}),
       }),
     );
   }
   try {
     return context.json({
       ok: true,
-      configuration: await reconcilePlatformZeroTrust(context.env, context.get('db'), {
-        healthAccessMode,
-      }),
+      configuration: await reconcilePlatformZeroTrust(context.env, context.get('db')),
     });
   } catch (error) {
     operationError(error);

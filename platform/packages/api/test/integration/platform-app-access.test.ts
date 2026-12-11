@@ -444,7 +444,7 @@ describe('installer app access handoff', () => {
       (await app.fetch(request({ ...setup(), policyIds: ['other'] }), bindings())).status,
     ).toBe(503);
     expect((await app.fetch(request(setup()), bindings())).status).toBe(200);
-    expect(cf.applications.size).toBe(2);
+    expect(cf.applications.size).toBe(1);
     expect((await readZeroTrustConfigurationStrict(env.db))?.operation).toBeNull();
   });
 
@@ -481,7 +481,7 @@ describe('installer app access handoff', () => {
           new Headers(init?.headers).get('Authorization') === 'Bearer replacement-token',
       ),
     ).toBe(true);
-    expect(cf.applications.size).toBe(2);
+    expect(cf.applications.size).toBe(1);
   });
 
   it('creates scoped public rules under Default-Deny and maintains public custom domains', async () => {

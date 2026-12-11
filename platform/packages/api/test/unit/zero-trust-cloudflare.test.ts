@@ -67,116 +67,6 @@ afterEach(() => {
 
 describe('ZeroTrustCloudflareClient', () => {
   const healthHostname = 'void-platform-health.apps.example.com';
-  const healthDestination = `${healthHostname}/health`;
-  function existingHealthApplication() {
-    return {
-      id: 'installer-health',
-      name: 'void-installation-health-dispatch-nonce',
-      type: 'self_hosted',
-      aud: 'health-audience',
-      domain: healthDestination,
-      destinations: [{ type: 'public', uri: healthDestination }],
-      // Installer defaults need not match project Access session/IdP settings.
-      session_duration: '24h',
-      policies: bypassPolicy('Void platform health check'),
-    };
-  }
-
-  it('reuses and rechecks an installer health exception without taking ownership or writing', async () => {
-    const { applications, client, fetcher } = applicationFixture();
-    const existing = existingHealthApplication();
-    applications.set(existing.id, existing);
-    const expected = {
-      id: existing.id,
-      name: existing.name,
-      audience: existing.aud,
-      destinations: [healthDestination],
-    };
-
-    await expect(
-      client.ensureHealthApplication('project-health', healthHostname, null),
-    ).resolves.toEqual(expected);
-    await expect(
-      client.ensureHealthApplication('project-health', healthHostname, expected),
-    ).resolves.toEqual(expected);
-    await expect(
-      client.inspectHealthApplication(expected, 'project-health', healthHostname),
-    ).resolves.toEqual({ present: true, drifted: false });
-    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-    expect(applications.get(existing.id)).toEqual(existing);
-  });
-
-  it.each([
-    [
-      'extra hostname',
-      {
-        destinations: [
-          { type: 'public', uri: healthDestination },
-          { type: 'public', uri: '*.apps.example.com' },
-        ],
-      },
-    ],
-    [
-      'private destination',
-      {
-        destinations: [
-          { type: 'public', uri: healthDestination },
-          { type: 'private', hostname: 'internal.example.com' },
-        ],
-      },
-    ],
-    [
-      'Worker target',
-      { target_criteria: [{ target_attributes: [{ name: 'worker_name', value: ['dispatch'] }] }] },
-    ],
-    ['allow policy', { policies: [{ decision: 'allow', include: [{ everyone: {} }] }] }],
-    ['extra policy', { policies: [...bypassPolicy('Health'), ...bypassPolicy('Other')] }],
-    [
-      'require rule',
-      {
-        policies: [
-          { ...bypassPolicy('Health')[0], require: [{ email_domain: { domain: 'example.com' } }] },
-        ],
-      },
-    ],
-    ['exclude rule', { policies: [{ ...bypassPolicy('Health')[0], exclude: [{ everyone: {} }] }] }],
-  ])(
-    'rejects an external health exception with %s without changing it',
-    async (_label, changes) => {
-      const { applications, client, fetcher } = applicationFixture();
-      const existing = { ...existingHealthApplication(), ...changes };
-      applications.set(existing.id, existing);
-      await expect(
-        client.ensureHealthApplication('project-health', healthHostname, null),
-      ).rejects.toThrow('existing Access');
-      expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-      expect(applications.get(existing.id)).toEqual(existing);
-    },
-  );
-
-  it('rejects ambiguous health exceptions and detects changes to a saved external reference', async () => {
-    const { applications, client, fetcher } = applicationFixture();
-    const existing = existingHealthApplication();
-    applications.set(existing.id, existing);
-    applications.set('duplicate', { ...existing, id: 'duplicate', name: 'other-health' });
-    await expect(
-      client.ensureHealthApplication('project-health', healthHostname, null),
-    ).rejects.toThrow('Multiple Access applications');
-    applications.delete('duplicate');
-    const reference = await client.ensureHealthApplication('project-health', healthHostname, null);
-    applications.set(existing.id, { ...existing, aud: 'changed-audience' });
-    await expect(
-      client.ensureHealthApplication('project-health', healthHostname, reference),
-    ).rejects.toThrow('recorded identity');
-    applications.delete(existing.id);
-    await expect(
-      client.ensureHealthApplication('project-health', healthHostname, reference),
-    ).rejects.toThrow('missing');
-    await expect(
-      client.inspectHealthApplication(reference, 'project-health', healthHostname),
-    ).resolves.toEqual({ present: false, drifted: true });
-    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
-  });
 
   it('calls the global fetch without binding it to the client by default', async () => {
     const requests: Array<string> = [];
@@ -359,18 +249,13 @@ describe('ZeroTrustCloudflareClient', () => {
     const override = [{ behavior: 'public', path_pattern: '/health' }];
 
     it('adds it only to the exact health hostname and treats any other override as drift', async () => {
-      const { applications, client, fetcher } = applicationFixture();
+      const { applications, client } = applicationFixture();
       const created = await client.ensureApplication(spec);
-      expect(created.destinations).toEqual(['*.apps.example.com', healthHostname]);
+      expect(created.destinations).toEqual(['*.apps.example.com']);
       expect(applications.get(created.id)?.destinations).toEqual([
         { type: 'public', uri: '*.apps.example.com' },
         { type: 'public', uri: healthHostname, overrides: override },
       ]);
-
-      // A matching application, such as one fixed in the dashboard, is not rewritten.
-      fetcher.mockClear();
-      await client.ensureApplication(spec, { id: created.id, name: created.name });
-      expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
 
       // On the wildcard, the override would exempt every project's /health.
       applications.set(created.id, {
@@ -386,35 +271,29 @@ describe('ZeroTrustCloudflareClient', () => {
       });
     });
 
-    it('fails closed when Cloudflare rejects the override or does not keep it', async () => {
-      const { applications, fetcher } = applicationFixture();
-      const rejecting = new ZeroTrustCloudflareClient('account-1', 'secret', async (input, init) =>
-        init?.method === 'POST'
-          ? Response.json(
-              { success: false, errors: [{ message: 'unknown field overrides' }] },
-              { status: 400 },
-            )
-          : fetcher(input, init),
-      );
-      await expect(rejecting.ensureApplication(spec)).rejects.toThrow(
-        'unknown field overrides (HTTP 400). Public path overrides may not be available',
-      );
-
+    it('fails when Cloudflare does not keep the override', async () => {
+      const { fetcher } = applicationFixture();
       const stripping = new ZeroTrustCloudflareClient(
         'account-1',
         'secret',
         async (input, init) => {
           const response = await fetcher(input, init);
-          for (const application of applications.values()) {
-            application.destinations = (
-              application.destinations as Array<Record<string, unknown>>
-            ).map(({ overrides: _overrides, ...destination }) => destination);
+          if (init?.method !== 'POST') {
+            return response;
           }
-          return response;
+          const { result } = await response.json<{
+            result: { destinations: Array<Record<string, unknown>> };
+          }>();
+          return envelope({
+            ...result,
+            destinations: result.destinations.map(
+              ({ overrides: _overrides, ...destination }) => destination,
+            ),
+          });
         },
       );
       await expect(stripping.ensureApplication(spec)).rejects.toThrow(
-        'Cloudflare Access did not keep the /health public path override.',
+        'Cloudflare Access did not retain the requested application configuration.',
       );
     });
   });

@@ -144,7 +144,6 @@ async function initializePlatformAppAccess(
     protectNewProjects: setup.mode === 'protected',
     ...(existingProjects ? { existingProjects } : {}),
     ...(setup.mode === 'public' ? { publicAccess: true as const } : {}),
-    ...(setup.healthAccessMode ? { healthAccessMode: setup.healthAccessMode } : {}),
     managePublicCustomDomains: true,
   });
   const status = await zeroTrustStatus(env, db, { check: true });

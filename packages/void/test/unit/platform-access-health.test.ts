@@ -114,7 +114,7 @@ describe('protected platform health checks', () => {
     },
   );
 
-  it('uses app-management authority for scoped health access without platform Access protection', async () => {
+  it('leaves the health exception of a managed app setup to project Zero Trust', async () => {
     const { env, input } = fixture(true);
     const deployment = createPlatformDeploymentManifest({
       ...input.plan.deployment,
@@ -130,22 +130,19 @@ describe('protected platform health checks', () => {
       identityProviderIds: [],
       policyIds: [],
     });
-    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
-      env.transport.request,
-    );
+    const appManagement = vi
+      .spyOn(PlatformCloudflareClient.prototype, 'request')
+      .mockImplementation(env.transport.request);
     await ensurePlatformAccessHealthChecks({
       ...input,
       plan: { ...input.plan, deployment },
       manifest: { ...input.manifest, deployment },
       checkpoint: { appAccessSetupJson },
     });
-    expect([...env.apps.values()]).toMatchObject([
-      {
-        domain: `${deployment.resources.dispatchWorker}.account.workers.dev/health`,
-        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
-      },
-    ]);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    // The shared application will open /health with a public path override.
+    expect(appManagement).toHaveBeenCalled();
+    expect(env.apps.size).toBe(0);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
   it.each([false, true])(
     'creates and reuses only the reserved health path (workers.dev: %s)',
@@ -342,41 +339,6 @@ describe('protected platform health checks', () => {
 
     env.calls.length = 0;
     await ensurePlatformAccessHealthChecks(input);
-    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
-  });
-
-  it('leaves the override to project Zero Trust when previewing public path overrides', async () => {
-    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
-    const { env, input } = fixture();
-    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
-      env.transport.request,
-    );
-    const deployment = createPlatformDeploymentManifest({
-      ...input.plan.deployment,
-      appAccess: 'platform',
-    });
-    await ensurePlatformAccessHealthChecks({
-      ...input,
-      plan: { ...input.plan, deployment },
-      manifest: { ...input.manifest, deployment },
-      checkpoint: {
-        appAccessSetupJson: JSON.stringify({
-          version: 1,
-          accountId: 'account',
-          mode: 'protected',
-          managed: true,
-          apiToken: 'app-management',
-          identityProviderIds: ['company-idp'],
-          policyIds: ['employees'],
-        }),
-      },
-    });
-    expect(env.apps.size).toBe(0);
-
-    // Without project Zero Trust, no application would carry the override.
-    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow(
-      'Public path overrides need an Access application that covers void-platform-health.apps.example.com.',
-    );
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 

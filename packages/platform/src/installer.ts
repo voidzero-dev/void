@@ -40,8 +40,6 @@ export type PlatformRuntimeDatabaseManifest = Readonly<{
 }>;
 
 export type PlatformRuntimeManifest = Readonly<{
-  /** Can move the dispatch health exception to a Cloudflare Access public path override. */
-  accessPublicPathOverrides?: 1;
   appAccessSetup?: 1;
   /** Can provision and delete managed Flagship apps. */
   flagship?: 1;
@@ -120,9 +118,6 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   }
   if (root.managedWorkflows === 1 && root.schemaVersion !== 3) {
     throw new Error('Managed Workflows require runtime manifest schemaVersion 3.');
-  }
-  if (root.accessPublicPathOverrides !== undefined && root.accessPublicPathOverrides !== 1) {
-    throw new Error('Unsupported Access public path override protocol.');
   }
   if (root.appAccessSetup !== undefined && root.appAccessSetup !== 1) {
     throw new Error('Unsupported app access setup protocol.');
@@ -256,7 +251,6 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     artifacts,
     ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
     ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
-    ...(root.accessPublicPathOverrides === 1 ? { accessPublicPathOverrides: 1 as const } : {}),
     ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
     ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
     ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),

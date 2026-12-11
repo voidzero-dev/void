@@ -1,8 +1,4 @@
-import {
-  PLATFORM_APPLICATION_KEY,
-  platformHealthHostname,
-  readPlatformApplication,
-} from '@void/platform';
+import { PLATFORM_APPLICATION_KEY, readPlatformApplication } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
 import { getProject } from '../db.ts';
@@ -39,7 +35,6 @@ import { reconcileProjectZeroTrust, reconcilePublicProjectForOperation } from '.
 import { MAX_ROUTING_KEYS_PER_RUN, publishProjectZeroTrustRoutingLocked } from './routing.ts';
 import type { RoutingBudget } from './routing.ts';
 import {
-  applicationName,
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
@@ -502,33 +497,11 @@ export async function runConfigureOperation(
       }
 
       if (operation.phase === 'wildcard') {
-        const overrideMode = configuration.healthAccessMode === 'public-path-override';
-        const healthHostname = overrideMode
-          ? null
-          : platformHealthHostname(readPlatformApplication(env));
-        if (healthHostname && !configuration.healthApplicationName) {
-          // Configurations saved before the health exception existed lack its
-          // name. Commit it before any create so a lost response is recoverable.
-          configuration = await patchConfiguration(db, configuration, {
-            healthApplicationName: await applicationName(env, 'platform-health'),
-          });
-          continue;
-        }
         const name = configuration.wildcardApplicationName;
         configuration = await withZeroTrustOperationLock(db, configuration, async (lockedDb) => {
-          // Health probes reach dispatch through this bypass of `/health` on
-          // the health hostname. It exists before the wildcard covers that
-          // hostname, and dispatch never routes that path to a project.
-          const health =
-            healthHostname && configuration.healthApplicationName
-              ? await client.ensureHealthApplication(
-                  configuration.healthApplicationName,
-                  healthHostname,
-                  configuration.healthApplication,
-                )
-              : configuration.healthApplication;
-          // In override mode the shared application admits health probes
-          // itself, and its write is verified before any bypass is removed.
+          // Health probes reach dispatch through the `/health` public path
+          // override on the shared application; dispatch never routes that
+          // path to a project.
           const wildcard = await client.ensureApplication(
             zeroTrustSharedApplication(
               configuration,
@@ -537,17 +510,18 @@ export async function runConfigureOperation(
             ),
             { id: configuration.wildcardApplication?.id, name },
           );
-          // A differently named exception is installer- or operator-owned; keep it.
-          const retireHealth =
-            overrideMode && (!health || health.name === configuration.healthApplicationName);
-          if (retireHealth) {
+          // Older versions used a bypass application instead. Remove the one
+          // Void created now that Cloudflare has kept the override; a
+          // differently named one is installer- or operator-owned and stays.
+          const health = configuration.healthApplication;
+          if (!health || health.name === configuration.healthApplicationName) {
             await client.deleteApplication(health?.id, configuration.healthApplicationName);
           }
           return advanceOperation(lockedDb, configuration, 'projects', {
             enabled: true,
             wildcardApplication: wildcard,
-            healthApplication: retireHealth ? null : health,
-            ...(retireHealth ? { healthApplicationName: null } : {}),
+            healthApplication: null,
+            healthApplicationName: null,
             lastError: null,
           });
         });

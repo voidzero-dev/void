@@ -13,8 +13,6 @@ export type PlatformAppAccessSetup = Readonly<{
   apiToken?: string;
   identityProviderIds: ReadonlyArray<string>;
   policyIds: ReadonlyArray<string>;
-  /** Admit dispatch health probes through a public path override instead of a Bypass application. */
-  healthAccessMode?: 'public-path-override';
 }>;
 
 export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSetup {
@@ -69,9 +67,6 @@ export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSe
       'Managed app access requires a token; unmanaged public access must not retain one.',
     );
   }
-  if (input.healthAccessMode !== undefined && input.healthAccessMode !== 'public-path-override') {
-    throw new Error('Invalid app access health mode.');
-  }
   return {
     version: 1,
     accountId: input.accountId,
@@ -80,6 +75,5 @@ export function parsePlatformAppAccessSetup(input: unknown): PlatformAppAccessSe
     ...(typeof input.apiToken === 'string' ? { apiToken: input.apiToken } : {}),
     identityProviderIds,
     policyIds,
-    ...(input.healthAccessMode ? { healthAccessMode: input.healthAccessMode } : {}),
   };
 }

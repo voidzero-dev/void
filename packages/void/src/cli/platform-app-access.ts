@@ -12,7 +12,6 @@ import type {
 } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { confirm, log, multiselect, password, select } from './interactive-prompts.ts';
-import { publicPathOverridesPreview } from './platform-access-health.ts';
 import {
   platformAccessDefaultDenyApplies,
   platformDefaultDenyInstructions,
@@ -369,7 +368,6 @@ export async function prepareInstallationAppAccess(input: {
     apiToken: token,
     identityProviderIds,
     policyIds,
-    ...(publicPathOverridesPreview() ? { healthAccessMode: 'public-path-override' } : {}),
   });
   if (setup.mode === 'protected') {
     try {

@@ -429,11 +429,5 @@ describe('guided installation app access', () => {
     expect(() => parsePlatformAppAccessSetup({ ...value, identityProviderIds: ['idp'] })).toThrow(
       'cannot include',
     );
-    expect(
-      parsePlatformAppAccessSetup({ ...value, healthAccessMode: 'public-path-override' }),
-    ).toMatchObject({ healthAccessMode: 'public-path-override' });
-    expect(() => parsePlatformAppAccessSetup({ ...value, healthAccessMode: 'bypass' })).toThrow(
-      'Invalid app access health mode',
-    );
   });
 });

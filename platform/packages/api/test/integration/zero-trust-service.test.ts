@@ -78,7 +78,7 @@ const PROTECTED_CONFIGURATION: ZeroTrustConfigureInput = {
 
 function accessApi(options?: {
   beforeCreateApplication?: (application: Record<string, unknown>) => Promise<void> | void;
-  /** Accept writes but drop public path overrides, as an account without the feature may. */
+  /** Accept writes but drop public path overrides. */
   stripOverrides?: () => boolean;
 }) {
   const applications = new Map<string, Record<string, unknown>>();
@@ -174,7 +174,7 @@ function accessApi(options?: {
 }
 
 describe('project Zero Trust reconciliation', () => {
-  it('resumes using the installer health exception, protects existing and new projects, and preserves it on disable', async () => {
+  it('resumes, protects existing and new projects, and never touches the installer health exception', async () => {
     let failWildcard = true;
     const cloudflare = accessApi({
       beforeCreateApplication: (app) => {
@@ -211,8 +211,7 @@ describe('project Zero Trust reconciliation', () => {
     await reconcilePlatformZeroTrust(bindings, env.db);
     const configured = (await readZeroTrustConfigurationStrict(env.db))!;
     expect(configured.operation).toBeNull();
-    expect(configured.healthApplication).toMatchObject({ id: existing.id, name: existing.name });
-    expect(configured.healthApplicationName).not.toBe(existing.name);
+    expect(configured).toMatchObject({ healthApplication: null, healthApplicationName: null });
     expect(await getProjectZeroTrustState(env.db, project.id)).toMatchObject({
       desired_protected: true,
       effective_protected: true,
@@ -366,217 +365,47 @@ describe('project Zero Trust reconciliation', () => {
     expect(cloudflare.fetcher).not.toHaveBeenCalled();
   });
 
-  it('keeps the platform health hostname outside the wildcard for its whole lifetime', async () => {
+  it('opens only /health on the platform health hostname with a public path override', async () => {
     const cloudflare = accessApi();
     vi.stubGlobal('fetch', cloudflare.fetcher);
     const bindings = platformBindings();
-    const applicationWrites = () =>
-      cloudflare.fetcher.mock.calls
-        .filter(([, init]) => init?.method === 'POST' || init?.method === 'DELETE')
-        .map(([input, init]) => ({
-          method: init!.method,
-          domain: init?.body
-            ? (JSON.parse(String(init.body)) as { domain: string }).domain
-            : new URL(input.toString()).pathname.split('/').at(-1),
-        }));
-
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-
-    const configured = (await readZeroTrustConfigurationStrict(env.db))!;
-    const health = configured.healthApplication!;
-    expect(health).toMatchObject({
-      name: configured.healthApplicationName,
-      destinations: ['void-platform-health.apps.example.com/health'],
-    });
-    expect(health.name).toMatch(/-platform-health$/);
-    // Only the probe path is exempt; the rest of the hostname stays under the wildcard.
-    expect(cloudflare.applications.get(health.id)).toMatchObject({
-      domain: 'void-platform-health.apps.example.com/health',
-      destinations: [{ type: 'public', uri: 'void-platform-health.apps.example.com/health' }],
-      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
-    });
-    // The exception exists before the wildcard covers its hostname.
-    expect(applicationWrites()).toEqual([
-      { method: 'POST', domain: 'void-platform-health.apps.example.com/health' },
-      { method: 'POST', domain: '*.apps.example.com' },
-    ]);
-    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
-      live: { present: true, drifted: false },
-    });
-
-    cloudflare.applications.delete(health.id);
-    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
-      live: { present: false, drifted: true },
-    });
-    await reconcilePlatformZeroTrust(bindings, env.db);
-    const restored = (await readZeroTrustConfigurationStrict(env.db))!.healthApplication!;
-    expect(restored.name).toBe(health.name);
-    expect(cloudflare.applications.get(restored.id)).toMatchObject({
-      domain: 'void-platform-health.apps.example.com/health',
-    });
-
-    cloudflare.fetcher.mockClear();
-    await disablePlatformZeroTrust(bindings, env.db);
-    const { wildcardApplication } = configured;
-    // The exception outlives the wildcard.
-    expect(applicationWrites()).toEqual([
-      { method: 'DELETE', domain: wildcardApplication!.id },
-      { method: 'DELETE', domain: restored.id },
-    ]);
-    expect(cloudflare.applications.size).toBe(0);
-    expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
-      enabled: false,
-      healthApplication: null,
-      healthApplicationName: health.name,
-    });
-  });
-
-  it('adds the health exception to a configuration saved before it existed', async () => {
-    const cloudflare = accessApi();
-    vi.stubGlobal('fetch', cloudflare.fetcher);
-    const bindings = platformBindings();
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-    const {
-      healthApplication,
-      healthApplicationName: _name,
-      ...legacy
-    } = (await readZeroTrustConfigurationStrict(env.db))!;
-    cloudflare.applications.delete(healthApplication!.id);
-    await env.db
-      .update(platformSettings)
-      .set({ value: legacy })
-      .where(eq(platformSettings.key, 'zeroTrust.configuration'));
-    await expect(readZeroTrustConfigurationStrict(env.db)).resolves.toMatchObject({
-      healthApplicationName: null,
-      healthApplication: null,
-    });
-
-    await reconcilePlatformZeroTrust(bindings, env.db);
-
-    const repaired = (await readZeroTrustConfigurationStrict(env.db))!;
-    expect(repaired.healthApplicationName).toMatch(/-platform-health$/);
-    expect(repaired.healthApplication).toMatchObject({
-      name: repaired.healthApplicationName,
-      destinations: ['void-platform-health.apps.example.com/health'],
-    });
-    expect(cloudflare.applications.has(repaired.healthApplication!.id)).toBe(true);
-  });
-
-  it('narrows a health exception that covers the whole hostname', async () => {
-    const cloudflare = accessApi();
-    vi.stubGlobal('fetch', cloudflare.fetcher);
-    const bindings = platformBindings();
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-    const configured = (await readZeroTrustConfigurationStrict(env.db))!;
-    const health = configured.healthApplication!;
-    // An exception saved for the whole hostname would leave every project path
-    // on it outside Access.
-    const hostOnly = 'void-platform-health.apps.example.com';
-    cloudflare.applications.set(health.id, {
-      ...cloudflare.applications.get(health.id),
-      domain: hostOnly,
-      destinations: [{ type: 'public', uri: hostOnly }],
-    });
-    await env.db
-      .update(platformSettings)
-      .set({ value: { ...configured, healthApplication: { ...health, destinations: [hostOnly] } } })
-      .where(eq(platformSettings.key, 'zeroTrust.configuration'));
-
-    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
-      live: { present: true, drifted: true },
-    });
-
-    cloudflare.fetcher.mockClear();
-    await reconcilePlatformZeroTrust(bindings, env.db);
-    // Updated in place, so the application keeps its id and audience.
-    expect(
-      cloudflare.fetcher.mock.calls.some(
-        ([input, init]) =>
-          init?.method === 'PUT' && input.toString().endsWith(`/apps/${health.id}`),
-      ),
-    ).toBe(true);
-    expect(cloudflare.applications.get(health.id)).toMatchObject({
-      domain: 'void-platform-health.apps.example.com/health',
-      destinations: [{ type: 'public', uri: 'void-platform-health.apps.example.com/health' }],
-    });
-    expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication).toEqual({
-      ...health,
-      destinations: ['void-platform-health.apps.example.com/health'],
-    });
-    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
-      live: { present: true, drifted: false },
-    });
-  });
-
-  it('creates no health exception for a workers.dev-only installation', async () => {
-    const cloudflare = accessApi();
-    vi.stubGlobal('fetch', cloudflare.fetcher);
-    const bindings = {
-      ...env,
-      SITE_DOMAIN: 'test-account.workers.dev',
-      PLATFORM_INSTALLATION_ID: 'example-123456abcdef',
-      PLATFORM_APPLICATION: JSON.stringify({
-        baseDomain: 'test-account.workers.dev',
-        zoneName: '',
-        dedicatedZone: false,
-        workersDev: { subdomain: 'test-account', installationId: 'example-123456abcdef' },
-      }),
-    } as unknown as ApiEnv['Bindings'];
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-    expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication).toBeNull();
-    expect([...cloudflare.applications.values()].map((application) => application.domain)).toEqual([
-      'void-123456abcdef-*.test-account.workers.dev',
-    ]);
-  });
-
-  it('moves the health exception to a public path override once Cloudflare keeps it', async () => {
-    let strip = true;
-    const cloudflare = accessApi({ stripOverrides: () => strip });
-    vi.stubGlobal('fetch', cloudflare.fetcher);
-    const bindings = platformBindings();
-    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
-    const health = (await readZeroTrustConfigurationStrict(env.db))!.healthApplication!;
-
-    // Without the override, the saved mode and the bypass both stay.
-    await expect(
-      reconcilePlatformZeroTrust(bindings, env.db, { healthAccessMode: 'public-path-override' }),
-    ).rejects.toThrow('Cloudflare Access did not keep the /health public path override.');
-    const unchanged = (await readZeroTrustConfigurationStrict(env.db))!;
-    expect(unchanged.healthAccessMode).toBeUndefined();
-    expect(unchanged).toMatchObject({ operation: null, healthApplication: { id: health.id } });
-    expect(cloudflare.applications.has(health.id)).toBe(true);
-
-    strip = false;
-    await reconcilePlatformZeroTrust(bindings, env.db, {
-      healthAccessMode: 'public-path-override',
-    });
-    const migrated = (await readZeroTrustConfigurationStrict(env.db))!;
-    expect(migrated).toMatchObject({
-      healthAccessMode: 'public-path-override',
-      healthApplicationName: null,
-      healthApplication: null,
-      operation: null,
-    });
-    expect(cloudflare.applications.has(health.id)).toBe(false);
-    expect(cloudflare.applications.get(migrated.wildcardApplication!.id)?.destinations).toEqual([
+    const destinations = [
       { type: 'public', uri: '*.apps.example.com' },
       {
         type: 'public',
         uri: 'void-platform-health.apps.example.com',
         overrides: [{ behavior: 'public', path_pattern: '/health' }],
       },
-    ]);
+    ];
+
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+
+    const configured = (await readZeroTrustConfigurationStrict(env.db))!;
+    expect(configured).toMatchObject({ healthApplication: null, healthApplicationName: null });
+    const shared = configured.wildcardApplication!.id;
+    // The shared application is the only one; no separate bypass exists.
+    expect([...cloudflare.applications.keys()]).toEqual([shared]);
+    expect(cloudflare.applications.get(shared)?.destinations).toEqual(destinations);
     await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
-      healthAccessMode: 'public-path-override',
       live: { present: true, drifted: false },
     });
 
-    // Later reconciles keep the mode without asking and never restore the bypass.
+    // Without the override, health probes would meet Access.
+    cloudflare.applications.set(shared, {
+      ...cloudflare.applications.get(shared),
+      destinations: destinations.map(({ type, uri }) => ({ type, uri })),
+    });
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      live: { present: true, drifted: true },
+    });
     await reconcilePlatformZeroTrust(bindings, env.db);
-    expect(cloudflare.applications.size).toBe(1);
+    expect(cloudflare.applications.get(shared)?.destinations).toEqual(destinations);
+
+    await disablePlatformZeroTrust(bindings, env.db);
+    expect(cloudflare.applications.size).toBe(0);
   });
 
-  it('creates no health bypass for a new configuration that uses the override', async () => {
+  it('opens /health on the dispatch host of a workers.dev-only installation', async () => {
     const cloudflare = accessApi();
     vi.stubGlobal('fetch', cloudflare.fetcher);
     const bindings = {
@@ -591,15 +420,8 @@ describe('project Zero Trust reconciliation', () => {
         workersDev: { subdomain: 'test-account', installationId: 'example-123456abcdef' },
       }),
     } as unknown as ApiEnv['Bindings'];
-    await configurePlatformZeroTrust(bindings, env.db, {
-      ...PROTECTED_CONFIGURATION,
-      healthAccessMode: 'public-path-override',
-    });
-    expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
-      healthAccessMode: 'public-path-override',
-      healthApplicationName: null,
-      healthApplication: null,
-    });
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication).toBeNull();
     expect([...cloudflare.applications.values()].map((app) => app.destinations)).toEqual([
       [
         { type: 'public', uri: 'void-123456abcdef-*.test-account.workers.dev' },
@@ -610,6 +432,65 @@ describe('project Zero Trust reconciliation', () => {
         },
       ],
     ]);
+  });
+
+  it('replaces the health bypass of an older version once Cloudflare keeps the override', async () => {
+    let strip = false;
+    const cloudflare = accessApi({ stripOverrides: () => strip });
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const configured = (await readZeroTrustConfigurationStrict(env.db))!;
+    const shared = configured.wildcardApplication!.id;
+    const destination = 'void-platform-health.apps.example.com/health';
+    const saveHealthApplication = async (id: string, name: string, ownName: string) => {
+      cloudflare.applications.set(id, { id, name, aud: `aud-${id}`, domain: destination });
+      await env.db
+        .update(platformSettings)
+        .set({
+          value: {
+            ...(await readZeroTrustConfigurationStrict(env.db))!,
+            healthApplicationName: ownName,
+            healthApplication: { id, name, audience: `aud-${id}`, destinations: [destination] },
+          },
+        })
+        .where(eq(platformSettings.key, 'zeroTrust.configuration'));
+    };
+    // As saved by an older version: a Void-owned bypass and no override.
+    await saveHealthApplication('bypass', 'void-platform-health', 'void-platform-health');
+    cloudflare.applications.set(shared, {
+      ...cloudflare.applications.get(shared),
+      destinations: [{ type: 'public', uri: '*.apps.example.com' }],
+    });
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      live: { present: true, drifted: true },
+    });
+
+    // The bypass stays until Cloudflare has kept the override.
+    strip = true;
+    await expect(reconcilePlatformZeroTrust(bindings, env.db)).rejects.toThrow(
+      'Cloudflare Access did not retain the requested application configuration.',
+    );
+    expect(cloudflare.applications.has('bypass')).toBe(true);
+    expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication?.id).toBe('bypass');
+
+    strip = false;
+    await reconcilePlatformZeroTrust(bindings, env.db);
+    expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({
+      healthApplicationName: null,
+      healthApplication: null,
+      operation: null,
+    });
+    expect([...cloudflare.applications.keys()]).toEqual([shared]);
+    await expect(zeroTrustStatus(bindings, env.db, { check: true })).resolves.toMatchObject({
+      live: { present: true, drifted: false },
+    });
+
+    // An installer- or operator-owned bypass is forgotten, never deleted.
+    await saveHealthApplication('installer', 'void-installation-health', 'void-platform-health');
+    await reconcilePlatformZeroTrust(bindings, env.db);
+    expect(cloudflare.applications.has('installer')).toBe(true);
+    expect((await readZeroTrustConfigurationStrict(env.db))!.healthApplication).toBeNull();
   });
 
   // Exercises several persisted reconciliation batches across more than 100 projects.

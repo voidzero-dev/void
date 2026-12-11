@@ -1,6 +1,5 @@
 import { isPlatformAccessIdentityRule } from '@void/platform';
 import type { ManagedAccessApplication } from './configuration.ts';
-import { ZeroTrustUnavailableError } from './errors.ts';
 
 type ObjectValue = Record<string, unknown>;
 
@@ -418,7 +417,8 @@ export class ZeroTrustCloudflareClient {
     spec: AccessApplicationSpec,
   ): ManagedAccessApplication {
     const id = text(application.id, 'application id');
-    const expectedDestinations = [...specDestinations(spec)].sort();
+    // The health hostname serves no project, so project routing never lists it.
+    const expectedDestinations = [...new Set(spec.destinations)].sort();
     if (applicationConfigurationDrift(application, spec)) {
       throw new Error('Cloudflare Access did not retain the requested application configuration.');
     }
@@ -479,56 +479,28 @@ export class ZeroTrustCloudflareClient {
         );
       }
     }
-    const healthHostname = spec.publicHealthHostname;
-    // A matching application may carry an override added in the dashboard,
-    // which a write could strip on accounts without API support.
-    if (healthHostname && application && !applicationConfigurationDrift(application, spec)) {
-      return this.verifyApplication(application, spec);
-    }
     const body = this.applicationBody(spec);
-    try {
-      if (application) {
-        const id = text(application.id, 'application id');
-        application = object(
-          await this.request(`apps/${encodeURIComponent(id)}`, {
-            method: 'PUT',
-            body: JSON.stringify(body),
-          }),
-          'updated Access application',
-        );
-        if (text(application.id, 'application id') !== id) {
-          throw new Error('Cloudflare returned a different Access application id.');
-        }
-      } else {
-        application = object(
-          await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
-          'created Access application',
-        );
-        const id = text(application.id, 'application id');
-        if (inventory?.has(id)) {
-          throw new Error('Cloudflare reused an existing Access application id.');
-        }
+    if (application) {
+      const id = text(application.id, 'application id');
+      application = object(
+        await this.request(`apps/${encodeURIComponent(id)}`, {
+          method: 'PUT',
+          body: JSON.stringify(body),
+        }),
+        'updated Access application',
+      );
+      if (text(application.id, 'application id') !== id) {
+        throw new Error('Cloudflare returned a different Access application id.');
       }
-    } catch (error) {
-      if (
-        healthHostname &&
-        error instanceof ZeroTrustCloudflareError &&
-        (error.status === 400 || error.status === 422)
-      ) {
-        throw publicHealthOverrideUnavailable(healthHostname, error.message);
+    } else {
+      application = object(
+        await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
+        'created Access application',
+      );
+      const id = text(application.id, 'application id');
+      if (inventory?.has(id)) {
+        throw new Error('Cloudflare reused an existing Access application id.');
       }
-      throw error;
-    }
-    if (healthHostname) {
-      // An accepted write does not prove that Cloudflare kept the override.
-      const saved = await this.application(text(application.id, 'application id'));
-      if (!saved || applicationConfigurationDrift(saved, spec)) {
-        throw publicHealthOverrideUnavailable(
-          healthHostname,
-          'Cloudflare Access did not keep the /health public path override.',
-        );
-      }
-      application = saved;
     }
     return this.verifyApplication(application, spec);
   }
@@ -560,118 +532,6 @@ export class ZeroTrustCloudflareClient {
     }
   }
 
-  /** An installer/operator-owned health exception is verified, never modified or adopted. */
-  private async verifyExistingHealthApplication(
-    application: ObjectValue,
-    hostname: string,
-    current?: ManagedAccessApplication,
-  ): Promise<ManagedAccessApplication> {
-    const id = text(application.id, 'application id');
-    const name = text(application.name, 'application name');
-    const audience = text(application.aud, 'application audience');
-    const destination = `${hostname}/health`;
-    if (
-      (current && (id !== current.id || name !== current.name || audience !== current.audience)) ||
-      application.type !== 'self_hosted' ||
-      application.domain !== destination ||
-      !sameDestinations(application, [destination]) ||
-      (application.destinations !== undefined &&
-        (!Array.isArray(application.destinations) ||
-          application.destinations.some((entry) => {
-            const value = object(entry, 'Access application destination');
-            return value.type !== 'public' || value.uri !== destination;
-          }))) ||
-      (application.target_criteria !== null &&
-        application.target_criteria !== undefined &&
-        (!Array.isArray(application.target_criteria) || application.target_criteria.length > 0))
-    ) {
-      throw new Error(
-        `The existing Access health application must cover only ${destination} and retain its recorded identity.`,
-      );
-    }
-    // Read policies directly: application inventory may contain only policy references.
-    // Two entries are enough to reject anything other than a single exact bypass.
-    const policies = await this.request<ReadonlyArray<ObjectValue>>(
-      `apps/${encodeURIComponent(id)}/policies?page=1&per_page=2`,
-    );
-    const policy = policies?.[0];
-    if (
-      !Array.isArray(policies) ||
-      policies.length !== 1 ||
-      policy?.decision !== 'bypass' ||
-      JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-      (policy.require !== undefined &&
-        (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-      (policy.exclude !== undefined &&
-        (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
-    ) {
-      throw new Error(
-        `The existing Access policy for ${destination} must remain the reserved health-check exception.`,
-      );
-    }
-    return { id, name, audience, destinations: [destination] };
-  }
-
-  async ensureHealthApplication(
-    name: string,
-    hostname: string,
-    current: ManagedAccessApplication | null,
-  ): Promise<ManagedAccessApplication> {
-    if (current && current.name !== name) {
-      const application = await this.application(current.id);
-      if (!application) {
-        throw new Error(
-          'The existing Access health application is missing. Restore it before reconciling project Zero Trust.',
-        );
-      }
-      return this.verifyExistingHealthApplication(application, hostname, current);
-    }
-    const { application, inventory } = await this.locateOwnedApplication(current?.id, name);
-    if (application) {
-      return this.ensureApplication(healthCheckApplication(name, hostname), {
-        id: text(application.id, 'application id'),
-        name,
-      });
-    }
-    if (!inventory) {
-      throw new Error('Access application inventory is unavailable.');
-    }
-    const matches = [...inventory.values()].filter((entry) =>
-      destinationList(entry).includes(`${hostname}/health`),
-    );
-    if (matches.length > 1) {
-      throw new Error(
-        `Multiple Access applications cover ${hostname}/health. Reconcile them before retrying.`,
-      );
-    }
-    if (matches[0]) {
-      const existing = await this.application(text(matches[0].id, 'application id'));
-      if (!existing) {
-        throw new Error(
-          'The existing Access health application disappeared. Inspect Access before retrying.',
-        );
-      }
-      return this.verifyExistingHealthApplication(existing, hostname);
-    }
-    return this.ensureApplication(healthCheckApplication(name, hostname), { name });
-  }
-
-  async inspectHealthApplication(
-    current: ManagedAccessApplication,
-    managedName: string | null,
-    hostname: string,
-  ): Promise<{ present: boolean; drifted: boolean }> {
-    if (current.name === managedName) {
-      return this.inspectApplication(current, healthCheckApplication(current.name, hostname));
-    }
-    const application = await this.application(current.id);
-    if (!application) {
-      return { present: false, drifted: true };
-    }
-    await this.verifyExistingHealthApplication(application, hostname, current);
-    return { present: true, drifted: false };
-  }
-
   async deleteApplication(
     id: string | null | undefined,
     expectedName?: string | null,
@@ -694,12 +554,6 @@ export class ZeroTrustCloudflareClient {
   }
 }
 
-function publicHealthOverrideUnavailable(hostname: string, detail: string) {
-  return new ZeroTrustUnavailableError(
-    `${detail} Public path overrides may not be available for this Cloudflare account yet. No health check exception was removed. To add the override yourself, edit the Access application, open Destinations → Public path overrides → Manage public paths, add /health for ${hostname}, save the application, and reconcile again.`,
-  );
-}
-
 export function reusablePolicyReferences(policyIds: ReadonlyArray<string>) {
   return policyIds.map((id, index) => ({ id, precedence: index + 1 }));
 }
@@ -713,19 +567,6 @@ export function bypassPolicy(name: string): ReadonlyArray<ObjectValue> {
       include: [{ everyone: {} }],
     },
   ];
-}
-
-/**
- * The bypass that keeps platform health probes outside project Access. It
- * covers only `/health` (and, as Access matches paths, its subpaths) on the
- * health hostname; every other path there stays under the wildcard application.
- */
-function healthCheckApplication(name: string, hostname: string): AccessApplicationSpec {
-  return {
-    name,
-    destinations: [`${hostname}/health`],
-    policies: bypassPolicy('Void platform health check'),
-  };
 }
 
 /** Prove app-management write authority without making an app namespace public. */

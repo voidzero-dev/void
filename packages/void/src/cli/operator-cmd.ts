@@ -824,18 +824,6 @@ export async function runOperatorCommand(args: OperatorArgs): Promise<void> {
         'unsupported',
       );
     }
-    // An older platform ignores healthAccessMode and would keep the health bypass.
-    if (
-      args.group === 'zero-trust' &&
-      args.action === 'reconcile' &&
-      args.body.healthAccessMode !== undefined &&
-      preview.healthAccessMode !== args.body.healthAccessMode
-    ) {
-      throw new OperatorClientError(
-        'This platform does not support Cloudflare Access public path overrides. Upgrade it first. No change was requested.',
-        'unsupported',
-      );
-    }
     if (aiLogging && args.plan && !args.json) {
       console.log(aiLoggingPreviewLines(aiLoggingProjectId(args), preview).join('\n'));
       return;

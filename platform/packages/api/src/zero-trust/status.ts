@@ -1,4 +1,4 @@
-import { platformHealthHostname, readPlatformApplication } from '@void/platform';
+import { readPlatformApplication } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -15,7 +15,7 @@ import { clientForConfiguration, projectZeroTrustState } from './state.ts';
 
 /**
  * Installation status from saved state. `check` also asks Cloudflare whether
- * the account, selections, wildcard application, and platform health exception
+ * the account, selections, and shared application with its health exception
  * still match; it makes several Access API calls, so reads leave it off unless
  * an operator asks.
  */
@@ -73,31 +73,17 @@ export async function zeroTrustStatus(
             identityProviderIds: configuration.identityProviderIds,
             policyIds: configuration.policyIds,
           });
-      const application = readPlatformApplication(env);
+      // The shared application carries the health exception: a missing
+      // override sends platform health probes to Access, and a wider one
+      // leaves project paths outside it. Both count as drift.
       live = await client.inspectApplication(
         configuration.wildcardApplication,
-        zeroTrustSharedApplication(configuration, application, env.DISPATCH_WORKER_NAME),
+        zeroTrustSharedApplication(
+          configuration,
+          readPlatformApplication(env),
+          env.DISPATCH_WORKER_NAME,
+        ),
       );
-      // In override mode the shared application above carries the health exception.
-      const healthHostname =
-        configuration.healthAccessMode === 'public-path-override'
-          ? null
-          : platformHealthHostname(application);
-      if (healthHostname) {
-        // A missing health exception sends platform health probes to Access;
-        // one that covers more than `/health` leaves project paths outside it.
-        const health = configuration.healthApplication
-          ? await client.inspectHealthApplication(
-              configuration.healthApplication,
-              configuration.healthApplicationName,
-              healthHostname,
-            )
-          : { present: false, drifted: true };
-        live = {
-          present: live.present && health.present,
-          drifted: live.drifted || health.drifted,
-        };
-      }
       if (selection.teamDomain !== configuration.teamDomain) {
         live = { ...live, drifted: true };
       }

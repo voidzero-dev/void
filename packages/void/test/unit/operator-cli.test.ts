@@ -134,24 +134,6 @@ describe('zero-trust operator output', () => {
     expect(output.terminal()).toContain('✓ Platform zero-trust reconcile completed.');
   });
 
-  it('requests the public path override in preview and refuses a platform that ignores it', async () => {
-    vi.stubEnv('VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES', '1');
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        Response.json({ dryRun: true, action: 'zero-trust.reconcile', target: 'platform' }),
-      );
-    stubOperator(fetcher);
-    await expect(
-      runOperatorCommand(parseOperatorArgs(['zero-trust', 'reconcile', '--yes'])),
-    ).rejects.toMatchObject({ code: 'unsupported' });
-    expect(fetcher).toHaveBeenCalledOnce();
-    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({
-      healthAccessMode: 'public-path-override',
-      dryRun: true,
-    });
-  });
-
   it('points to status instead of an unknown outcome when the request times out', async () => {
     vi.useFakeTimers();
     try {

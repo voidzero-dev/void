@@ -170,12 +170,11 @@ describe('Zero Trust disable public bypass lifecycle', () => {
     vi.stubGlobal('fetch', cloudflare.fetcher);
     const platform = bindings();
     await configurePublicProjects(platform);
-    const { wildcardApplication: wildcard, healthApplication: health } =
-      (await readZeroTrustConfigurationStrict(env.db))!;
+    const { wildcardApplication: wildcard } = (await readZeroTrustConfigurationStrict(env.db))!;
     const originalRows = await env.db.select().from(projectZeroTrust);
     expect(originalRows).toHaveLength(101);
-    // 101 public exceptions, the shared application, and the health exception.
-    expect(cloudflare.applications.size).toBe(103);
+    // 101 public exceptions and the shared application.
+    expect(cloudflare.applications.size).toBe(102);
 
     await disablePlatformZeroTrust(platform, env.db);
 
@@ -197,7 +196,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
       operation: { kind: 'disable', phase: 'bypass-delete', owner: null },
     });
     expect(cloudflare.applications.has(wildcard!.id)).toBe(false);
-    expect(cloudflare.deletedIds.slice(0, 2)).toEqual([wildcard!.id, health!.id]);
+    expect(cloudflare.deletedIds[0]).toBe(wildcard!.id);
     const remainingBypasses = (await env.db.select().from(projectZeroTrust)).filter(
       (row) => row.bypass_application_id !== null,
     );
@@ -248,8 +247,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
     });
     const platform = bindings();
     await configurePublicProjects(platform);
-    const { wildcardApplication: wildcard, healthApplication: health } =
-      (await readZeroTrustConfigurationStrict(env.db))!;
+    const { wildcardApplication: wildcard } = (await readZeroTrustConfigurationStrict(env.db))!;
     const bypass = (await getProjectZeroTrustState(env.db, project.id))!;
     failedWildcardId = wildcard!.id;
 
@@ -268,7 +266,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
 
     failedWildcardId = null;
     await reconcilePlatformZeroTrust(platform, env.db);
-    expect(cloudflare.deletedIds).toEqual([wildcard!.id, health!.id, bypass.bypass_application_id]);
+    expect(cloudflare.deletedIds).toEqual([wildcard!.id, bypass.bypass_application_id]);
     expect(cloudflare.applications.size).toBe(0);
   });
 
@@ -303,8 +301,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
     for (const project of [failingProject, unvisitedProject]) {
       await setProjectZeroTrustProtection(platform, env.db, project.id, true);
     }
-    const { wildcardApplication: wildcard, healthApplication: health } =
-      (await readZeroTrustConfigurationStrict(env.db))!;
+    const { wildcardApplication: wildcard } = (await readZeroTrustConfigurationStrict(env.db))!;
     const bypass = (await getProjectZeroTrustState(env.db, publicProject.id))!;
     const originalUnvisitedRoute = await env.ROUTING.get(unvisitedProject.slug);
     expect(JSON.parse(originalUnvisitedRoute!).zeroTrust).toBeDefined();
@@ -328,7 +325,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
       putSpy.mockRestore();
     }
 
-    expect(cloudflare.deletedIds).toEqual([wildcard!.id, health!.id, bypass.bypass_application_id]);
+    expect(cloudflare.deletedIds).toEqual([wildcard!.id, bypass.bypass_application_id]);
     expect(cloudflare.applications.size).toBe(0);
     await expect(resolveProjectZeroTrustRouting(env.db, publicProject.id)).resolves.toBeNull();
     expect(await getProjectZeroTrustState(env.db, unvisitedProject.id)).toMatchObject({
@@ -384,8 +381,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
       });
       const platform = bindings();
       await configurePublicProjects(platform);
-      const { wildcardApplication: wildcard, healthApplication: health } =
-        (await readZeroTrustConfigurationStrict(env.db))!;
+      const { wildcardApplication: wildcard } = (await readZeroTrustConfigurationStrict(env.db))!;
       const bypass = (await getProjectZeroTrustState(env.db, project.id))!;
       failedBypassId = bypass.bypass_application_id;
 
@@ -421,7 +417,6 @@ describe('Zero Trust disable public bypass lifecycle', () => {
       }
       expect(deleteAttempts).toEqual([
         wildcard!.id,
-        health!.id,
         bypass.bypass_application_id,
         bypass.bypass_application_id,
       ]);
@@ -441,8 +436,7 @@ describe('Zero Trust disable public bypass lifecycle', () => {
     vi.stubGlobal('fetch', cloudflare.fetcher);
     const platform = bindings();
     await configurePublicProjects(platform);
-    const { wildcardApplication: wildcard, healthApplication: health } =
-      (await readZeroTrustConfigurationStrict(env.db))!;
+    const { wildcardApplication: wildcard } = (await readZeroTrustConfigurationStrict(env.db))!;
     const bypass = (await getProjectZeroTrustState(env.db, project.id))!;
     await env.db
       .update(projectZeroTrust)
@@ -490,6 +484,6 @@ describe('Zero Trust disable public bypass lifecycle', () => {
       status: 'ready',
       desired_protected: false,
     });
-    expect(cloudflare.deletedIds).toEqual([wildcard!.id, health!.id, bypass.bypass_application_id]);
+    expect(cloudflare.deletedIds).toEqual([wildcard!.id, bypass.bypass_application_id]);
   });
 });

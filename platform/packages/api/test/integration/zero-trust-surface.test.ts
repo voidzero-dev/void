@@ -244,22 +244,6 @@ describe('Zero Trust routing publication', () => {
 });
 
 describe('Zero Trust request surfaces', () => {
-  it('echoes a requested public path override in the reconcile preview', async () => {
-    const preview = await operator('/zero-trust/reconcile', {
-      method: 'POST',
-      body: JSON.stringify({ dryRun: true, healthAccessMode: 'public-path-override' }),
-    });
-    expect(await preview.json()).toMatchObject({
-      dryRun: true,
-      healthAccessMode: 'public-path-override',
-    });
-    const invalid = await operator('/zero-trust/reconcile', {
-      method: 'POST',
-      body: JSON.stringify({ dryRun: true, healthAccessMode: 'bypass' }),
-    });
-    expect(invalid.status).toBe(400);
-  });
-
   it('reports an invalid saved configuration as server state, not a bad request', async () => {
     const owner = await createTestUser(env.db, 'surface-invalid-owner');
     const project = await createTestProject(env.db, owner.id, 'surface-invalid');

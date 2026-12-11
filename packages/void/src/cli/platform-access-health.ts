@@ -134,11 +134,6 @@ export function platformDefaultDenyInstructions(input: {
   ].join('\n');
 }
 
-/** Preview opt-in for Cloudflare Access public path overrides on the dispatch health check. */
-export function publicPathOverridesPreview(): boolean {
-  return process.env.VOID_PREVIEW_ACCESS_PUBLIC_PATH_OVERRIDES === '1';
-}
-
 /** Whether an Access application lets `/health` on this exact hostname skip Access. */
 async function hasPublicHealthOverride(
   access: PlatformAccessClient,
@@ -196,7 +191,7 @@ export function verifyPlatformAccessHealthChecks(input: AccessHealthInput): Prom
   return reconcilePlatformAccessHealthChecks(input);
 }
 
-/** Keep the same path-only exception used by project Zero Trust available during bootstrap. */
+/** Keep a `/health`-only Access exception available during bootstrap. */
 export function ensurePlatformAccessHealthChecks(
   input: AccessHealthInput & { save: (encoded: string) => void },
 ): Promise<void> {
@@ -485,14 +480,10 @@ async function reconcilePlatformAccessHealthChecks(
       if (missing) {
         throw missing;
       }
-      if (publicPathOverridesPreview() || appAccess?.healthAccessMode) {
-        // Project Zero Trust adds the override before the installer checks health.
-        if (appAccess?.managed) {
-          continue;
-        }
-        throw new Error(
-          `platform: Public path overrides need an Access application that covers ${hostname}. Enable project Zero Trust, or add the hostname to an Access application and add /health under Destinations → Public path overrides → Manage public paths, then resume.`,
-        );
+      // Project Zero Trust opens `/health` with a public path override on its
+      // shared application, so a managed setup needs no separate exception.
+      if (appAccess?.managed) {
+        continue;
       }
       if (inventory.some((app) => app.name === name)) {
         throw new Error(
