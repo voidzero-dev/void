@@ -117,11 +117,13 @@ function coversHostname(app: Record<string, unknown>, hostname: string): boolean
 export function platformDefaultDenyInstructions(input: {
   accountName: string;
   hostnames: ReadonlyArray<Pick<PlatformPublicAccessTarget, 'label' | 'hostname'>>;
+  /** Only installation reads `appAccess.tokenEnv` from --auth-config. */
+  authConfig?: boolean;
 }): string {
   return [
     `Cloudflare Access Default-Deny in account ${JSON.stringify(input.accountName)} blocks hostnames without an Access application, including:`,
     ...input.hostnames.map((target) => `  ${target.hostname} (platform ${target.label})`),
-    'Set VOID_PLATFORM_APP_ACCESS_TOKEN (or appAccess.tokenEnv in --auth-config) to an API token for that account with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read.',
+    `Set VOID_PLATFORM_APP_ACCESS_TOKEN${input.authConfig ? ' (or appAccess.tokenEnv in --auth-config)' : ''} to an API token for that account with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read.`,
     'Void then creates one public Access application per hostname, with a single Bypass policy for Everyone. Void’s own sign-in and tokens still protect them; keep Default-Deny on.',
     'To manage them yourself instead, create a self-hosted Access application for each hostname with an Action → Bypass, Include → Everyone policy.',
     'https://void.cloud/guide/platform/installation/maintenance#default-deny',

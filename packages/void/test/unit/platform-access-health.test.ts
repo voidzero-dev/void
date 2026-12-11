@@ -602,6 +602,9 @@ describe('platform hostnames under account Default-Deny', () => {
     expect(String(error)).toContain('VOID_PLATFORM_APP_ACCESS_TOKEN');
     expect(String(error)).toContain('Access: Apps and Policies Edit');
     expect(String(error)).toContain('Bypass');
+    // Upgrades read only the environment variable and reject --auth-config.
+    expect(String(error)).not.toContain('--auth-config');
+    expect(String(error)).not.toContain('tokenEnv');
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
