@@ -11,6 +11,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
 import {
@@ -780,6 +781,55 @@ describe('durable execution claim and revocation', () => {
     const operation = await getDeploymentOperation(env.db, id);
     expect(operation?.owner_id).toBe('replacement-owner');
     expect(Date.parse(operation.lease_expires_at!)).toBeGreaterThan(Date.now() + 4 * 60_000);
+  });
+
+  it('verifies many approved assets concurrently and still rejects a tampered one', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const tampered = 41;
+    for (let index = 0; index < 60; index++) {
+      const path = `/page-${index}.html`;
+      const content = new TextEncoder().encode(`<h1>page ${String(index).padStart(3, '0')}</h1>`);
+      const blake3 = computeAssetHash(content.buffer, path);
+      assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
+      const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${blake3}`, stored);
+    }
+    const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
+    expect(response.status).toBe(200);
+    const id = response.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    await env.db
+      .update(deploymentOperations)
+      .set({ payload: { ...operation.payload, oauthApproval: 'approval_test' } })
+      .where(eq(deploymentOperations.id, id));
+    // Approval authority has its own coverage; this test is about asset verification.
+    vi.spyOn(execution, 'assertDeploymentExecutionAuthority').mockResolvedValue();
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let reading = 0;
+    let mostReading = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        reading++;
+        mostReading = Math.max(mostReading, reading);
+        try {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1);
+          });
+          return await get(key, options);
+        } finally {
+          reading--;
+        }
+      },
+    );
+
+    await run(id);
+
+    expect(mostReading).toBeGreaterThan(1);
+    expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'Uploaded asset differs from the artifact approved on Void.',
+      step: 'asset_verify',
+    });
   });
 
   it('rejects admitted work from a collaborator suspended before queued execution', async () => {
