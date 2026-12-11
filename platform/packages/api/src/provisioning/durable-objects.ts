@@ -8,6 +8,7 @@ import {
   resolveAssetContentTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import { uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -29,9 +30,13 @@ import {
   workerUploadBody,
   workerUploadDeadline,
 } from '../worker-upload.ts';
-import type { WorkerModule } from '../worker-upload.ts';
+import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
-import { putDurableSnapshotModule, putDurableSnapshotObject } from './durable-snapshot.ts';
+import {
+  putDurableSnapshotModule,
+  putDurableSnapshotObject,
+  untilAborted,
+} from './durable-snapshot.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -422,6 +427,13 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/durable/modules/`;
 }
 
+/**
+ * Release snapshot module copies in flight at once. Each holds two of the six
+ * connections a Worker invocation may have open, an R2 read streaming into an
+ * R2 write, so more would only queue.
+ */
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = 3;
+
 /** Store the exact code and encrypted bindings before any namespace code can change. */
 export async function storeDurableObjectSnapshot(
   env: Env,
@@ -431,50 +443,102 @@ export async function storeDurableObjectSnapshot(
   metadata: Snapshot['metadata'],
   modules: ReadonlyArray<WorkerModule>,
   assetsByHash: ReadonlyMap<string, { bytes: Uint8Array }> = new Map(),
+  limit?: SnapshotLimit,
 ): Promise<void> {
   if (modules.some((module) => module.name === ENTRY)) {
     throw new Error('Reserved custom Durable Object module name.');
   }
-  const files: Snapshot['files'] = [];
-  for (const [path, asset] of Object.entries(
-    (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
-  )) {
-    if (!path.startsWith('/.void-deploy/')) {
-      continue;
+  // Every write checks the deadline before it starts, and the timer ends a
+  // write that does not return.
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const timer =
+    limit === undefined
+      ? undefined
+      : setTimeout(() => controller.abort(limit.timeout), Math.max(0, limit.deadline - Date.now()));
+  const checkDeadline = () => {
+    if (limit !== undefined && Date.now() >= limit.deadline) {
+      controller.abort(limit.timeout);
     }
-    const bytes = assetsByHash.get(asset.hash)?.bytes;
-    if (!bytes) {
-      throw new Error('Custom Durable Object deployment asset is missing.');
+    signal.throwIfAborted();
+  };
+  try {
+    for (const [path, asset] of Object.entries(
+      (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
+    )) {
+      if (!path.startsWith('/.void-deploy/')) {
+        continue;
+      }
+      const bytes = assetsByHash.get(asset.hash)?.bytes;
+      if (!bytes) {
+        throw new Error('Custom Durable Object deployment asset is missing.');
+      }
+      checkDeadline();
+      await putDurableSnapshotObject(
+        env.STATIC_ASSETS_R2,
+        `worker-bundles/${projectId}/${deploymentId}/durable/assets/${asset.hash}`,
+        bytes,
+        undefined,
+        signal,
+      );
     }
+    // Copies run a few at a time; `files` keeps the module order. The first
+    // failure aborts the others rather than letting them copy the rest.
+    const digests: Array<string> = [];
+    await uploadPool(
+      modules.map((module, index) => ({ module, index })),
+      DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+      async ({ module, index }) => {
+        try {
+          checkDeadline();
+          // Stored input modules carry their verified digest; inline modules are
+          // hashed from memory. The bytes then stream into the release copy.
+          const sha256 =
+            module.sha256 ??
+            (await untilAborted<string>(
+              module.open().then((stream) => streamSha256(stream, signal)),
+              signal,
+            ));
+          digests[index] = sha256;
+          await putDurableSnapshotModule(
+            env.STATIC_ASSETS_R2,
+            `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
+            module,
+            sha256,
+            signal,
+          );
+        } catch (error) {
+          controller.abort(error);
+          throw error;
+        }
+      },
+    );
+    const files: Snapshot['files'] = modules.map((module, index) => ({
+      name: module.name,
+      contentType: module.type,
+      sha256: digests[index],
+    }));
+    const credential = await encryptPlatformCredential(
+      env,
+      projectId,
+      `durable:${deploymentId}`,
+      JSON.stringify({ metadata, files } satisfies Snapshot),
+    );
+    checkDeadline();
     await putDurableSnapshotObject(
       env.STATIC_ASSETS_R2,
-      `worker-bundles/${projectId}/${deploymentId}/durable/assets/${asset.hash}`,
-      bytes,
+      snapshotKey(projectId, deploymentId),
+      JSON.stringify(credential),
+      undefined,
+      signal,
     );
+  } catch (error) {
+    // An aborted backoff rejects with its own AbortError; report the deadline.
+    signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-  for (const module of modules) {
-    // Stored input modules carry their verified digest; inline modules are
-    // hashed from memory. The bytes then stream into the release copy.
-    const sha256 = module.sha256 ?? (await streamSha256(await module.open()));
-    files.push({ name: module.name, contentType: module.type, sha256 });
-    await putDurableSnapshotModule(
-      env.STATIC_ASSETS_R2,
-      `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
-      module,
-      sha256,
-    );
-  }
-  const credential = await encryptPlatformCredential(
-    env,
-    projectId,
-    `durable:${deploymentId}`,
-    JSON.stringify({ metadata, files } satisfies Snapshot),
-  );
-  await putDurableSnapshotObject(
-    env.STATIC_ASSETS_R2,
-    snapshotKey(projectId, deploymentId),
-    JSON.stringify(credential),
-  );
   await db
     .update(deployments)
     .set({ bundle_stored: true })

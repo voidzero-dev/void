@@ -39,6 +39,7 @@ import type { DeployManifest, DeployEvent, Deployment, Project } from '../types.
 import {
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
+  durableSnapshotDeadline,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
@@ -527,6 +528,10 @@ export async function uploadDeploymentWorker(input: {
         throw new Error('Custom Durable Object binding collides with another application binding.');
       }
     }
+    // The snapshot copies every module before the upload starts. Without its
+    // own limit, a bundle of many modules held the step for longer than the run.
+    const snapshotLimit = durableSnapshotDeadline(input.deadline);
+    emit({ event: 'snapshot', modules: workerFiles.length });
     await storeDurableObjectSnapshot(
       context.env,
       context.get('db'),
@@ -547,7 +552,9 @@ export async function uploadDeploymentWorker(input: {
       },
       workerFiles,
       assetsByHash,
+      snapshotLimit,
     );
+    emit({ event: 'snapshot_done' });
   }
 
   const workerUploadUrl = `https://api.cloudflare.com/client/v4/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;

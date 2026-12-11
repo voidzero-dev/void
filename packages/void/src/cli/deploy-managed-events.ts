@@ -86,6 +86,13 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
     case 'worker_upload':
       s.message('Uploading worker...');
       return { kind: 'continue' };
+    case 'snapshot_done':
+      // The upload starts once the release snapshot is saved.
+      s.message('Uploading worker...');
+      return { kind: 'continue' };
+    case 'snapshot':
+      s.message(`Saving release snapshot (${formatCount(event.modules, 'module')})...`);
+      return { kind: 'continue' };
     case 'queue_setup':
       s.message(`Configuring queue consumers: ${event.queues.join(', ')}`);
       return { kind: 'continue' };
@@ -159,6 +166,9 @@ const EVENT_STEPS = new Map([
   ['migration_start', 'migration'],
   ['migration', 'migration'],
   ['worker_upload', 'worker_upload'],
+  // The platform saves the release snapshot as part of its Worker upload step.
+  ['snapshot', 'worker_upload'],
+  ['snapshot_done', 'worker_upload'],
   ['queue_setup', 'queue_setup'],
   ['prerender', 'prerender'],
 ]);

@@ -10,6 +10,7 @@ import { captureOutput } from '../helpers/cli-command.ts';
 import {
   conflictScenario,
   slowStepScenario,
+  durableSnapshotScenario,
   stallScenario,
   startFakePlatform,
   successScenario,
@@ -126,6 +127,16 @@ it('warns when the executor goes quiet and names the step that failed', async ()
   expect(shown).toContain('Deploy failed while running migrations');
   // A failed deploy says nothing about how long the next one takes.
   expect(existsSync(deployTimingsPath())).toBe(false);
+});
+
+it('says when the platform saves a release snapshot before the Worker upload', async () => {
+  const { site } = await linkFakePlatform(durableSnapshotScenario());
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const shown = stripVTControlCharacters(output.output());
+  expect(shown).toContain('Saving release snapshot (120 modules)...');
+  expect(shown).toContain('Successfully deployed');
 });
 
 it('does not warn about a long step while the executor reports', async () => {

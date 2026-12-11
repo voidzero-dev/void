@@ -361,6 +361,12 @@ export type DeployEvent =
   | { event: 'migration'; name: string; durationMs: number; stability?: 'stable' | 'legacy' }
   | { event: 'migration_warning'; message: string }
   | { event: 'worker_upload'; modules: number }
+  /**
+   * Saving the release snapshot of a Worker with custom Durable Objects, before
+   * its upload. Older CLIs ignore it.
+   */
+  | { event: 'snapshot'; modules: number }
+  | { event: 'snapshot_done' }
   | { event: 'worker_upload_done' }
   | { event: 'queue_setup'; queues: Array<string> }
   | { event: 'queue_consumer_conflict'; queue: string; ownerScript: string }
