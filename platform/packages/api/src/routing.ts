@@ -184,6 +184,13 @@ export type RoutingSuspensionUpdate =
   | { op: 'suspend'; reason: string; force: boolean }
   | { op: 'unsuspend'; matchReason: string | null };
 
+/** The routing reads and writes the suspension helpers make; `KVNamespace` satisfies it. */
+export type RoutingTextStore = Readonly<{
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}>;
+
 type RoutingUndo = { restore: boolean; value: string | null };
 
 /**
@@ -256,7 +263,7 @@ export function resolveRoutingUndo(
  * first rejection is thrown afterwards so the caller retries.
  */
 export async function applyRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   keys: ReadonlyArray<string>,
   update: RoutingSuspensionUpdate,
   project?: Readonly<{ id: string; protection: ProjectZeroTrustRouting | null }>,
@@ -330,7 +337,7 @@ export async function applyRoutingSuspension(
  * project was attempted. No-ops for an empty project list.
  */
 export async function setProjectsRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   db: Db,
   projects: ReadonlyArray<{
     id: string;
