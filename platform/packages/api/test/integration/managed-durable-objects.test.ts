@@ -39,6 +39,10 @@ import {
 import { deployments, projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
+  FAILED_BUNDLE_GRACE_MS,
+  sweepEndedDeploymentBundles,
+} from '../../src/worker-bundle-sweep.ts';
+import {
   WORKER_MODULE_PROTECTION_MS,
   collectWorkerModules,
   sweepOrphanWorkerModuleStores,
@@ -212,6 +216,7 @@ async function deploy(...args: Parameters<typeof deployBody>) {
     event: string;
     message?: string;
     deployment?: string;
+    deploymentId?: string;
   }>;
   const done = events.find((event) => event.event === 'done');
   return { response, events, id: done?.deployment };
@@ -235,6 +240,21 @@ async function rollback(id: string) {
     env,
     { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
   );
+}
+/** Walk every bundle prefix, including those earlier tests left behind. */
+async function sweepBundles(now?: number) {
+  for (let call = 0; call < 50; call++) {
+    const removed = await sweepEndedDeploymentBundles(
+      env.STATIC_ASSETS_R2,
+      env.ROUTING,
+      env.db,
+      now,
+    );
+    if (removed === 0 && (await env.ROUTING.get('worker-bundle-sweep:v1')) === null) {
+      return;
+    }
+  }
+  throw new Error('The bundle sweep did not finish.');
 }
 function currentRelease(worker: string) {
   return provider.state.hostScripts
@@ -759,6 +779,54 @@ describe('managed native Durable Objects', () => {
     expect(removed).toBeGreaterThanOrEqual(1);
     expect(await env.STATIC_ASSETS_R2.head(gone)).toBeNull();
     expect(await env.STATIC_ASSETS_R2.head(kept)).not.toBeNull();
+  });
+
+  it('removes the bundle a failed release snapshot leaves behind', async () => {
+    const live = await deploy();
+    expect(live.id).toBeDefined();
+    const r2 = env.STATIC_ASSETS_R2;
+    const put = r2.put.bind(r2);
+    vi.spyOn(r2, 'put').mockImplementation(async (key, value, options) => {
+      if (key === storeKey('export const chunk1 = 1;')) {
+        // A different object holds the key, so the copy fails without a retry.
+        await put(key, 'export const changed = true;');
+      }
+      return put(key, value, options);
+    });
+    const failed = await deploy('one', [binding], {}, {}, chunks(3));
+    vi.mocked(r2.put).mockRestore();
+    expect(failed.events.at(-1)).toMatchObject({ event: 'error', step: 'worker_upload' });
+    const failedId = failed.events.find((event) => event.event === 'start')?.deploymentId;
+    expect((await getDeployment(env.db, failedId!))?.status).toBe('failed');
+    const failedPrefix = `worker-bundles/${project.id}/${failedId}/`;
+    // Platforms before the module store copied modules under the release.
+    await r2.put(`${failedPrefix}durable/modules/index.js`, 'partial copy');
+    const listed = async (prefix: string) => (await r2.list({ prefix })).objects.length;
+    expect(await listed(failedPrefix)).toBeGreaterThanOrEqual(2);
+    const livePrefix = `worker-bundles/${project.id}/${live.id}/`;
+    const liveObjects = await listed(livePrefix);
+    expect(liveObjects).toBeGreaterThan(0);
+
+    // A run may still be writing just after the deployment fails.
+    await sweepBundles();
+    expect(await listed(failedPrefix)).toBeGreaterThanOrEqual(2);
+
+    await sweepBundles(Date.now() + FAILED_BUNDLE_GRACE_MS);
+    expect(await listed(failedPrefix)).toBe(0);
+    expect(await listed(livePrefix)).toBe(liveObjects);
+    expect((await getDeployment(env.db, failedId!))?.bundle_stored).toBe(false);
+    expect(await loadStoredWorkerModules(env, project.id, live.id!)).toHaveLength(1);
+  });
+
+  it('removes bundles whose deployment or project row is gone', async () => {
+    const r2 = env.STATIC_ASSETS_R2;
+    const late = `worker-bundles/prj_bundle_deleted/dpl_gone/modules.json`;
+    const stray = `worker-bundles/${project.id}/dpl_never_created/modules.json`;
+    await r2.put(late, '{}');
+    await r2.put(stray, '{}');
+    await sweepBundles();
+    expect(await r2.head(late)).toBeNull();
+    expect(await r2.head(stray)).toBeNull();
   });
 
   it('refuses to replace an existing Worker whose bindings are empty', async () => {
