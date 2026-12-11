@@ -1,11 +1,18 @@
 import type { CliLogger } from './log-file.ts';
 
 /**
- * Concurrency for direct-to-R2 PUTs from the CLI. Bounded to 10 so we don't
- * fan out unboundedly into the user's outbound bandwidth — empirically the
- * sweet spot for typical asset bundles on residential connections.
+ * Most PUTs from the CLI are open at once. Each one waits about 700 ms on R2
+ * whatever its size, so a bundle of many small files is bound by how many run
+ * together, not by bandwidth: 1,300 Worker modules took 100 s ten at a time.
  */
-export const R2_PUT_CONCURRENCY = 10;
+export const R2_PUT_CONCURRENCY = 32;
+
+/**
+ * Most body bytes the open PUTs may hold, so large files share the user's
+ * outbound bandwidth and memory like the earlier limit of 10 PUTs did. A file
+ * larger than this still uploads, on its own.
+ */
+export const R2_PUT_MAX_BYTES_IN_FLIGHT: number = 8 * 1024 * 1024;
 
 /**
  * Maximum retry attempts for a single R2 PUT before giving up. Matched to
@@ -147,7 +154,8 @@ export type DirectR2PutItem = {
 
 /**
  * Issue direct-to-R2 PUTs for every item in `items` (assets or Worker
- * modules), bounded to `R2_PUT_CONCURRENCY`. Surfaces the first failure
+ * modules), bounded to `R2_PUT_CONCURRENCY` requests and
+ * `R2_PUT_MAX_BYTES_IN_FLIGHT` bytes. Surfaces the first failure
  * (429/5xx after retry exhaustion, other 4xx immediately) as a `DirectR2PutError`
  * carrying the item path and hash so the user can correlate against the
  * JSONL log.
@@ -173,6 +181,23 @@ export async function uploadAssetsToR2(
   // oxlint-disable-next-line quality/no-known-value-widening -- Retain any rejected value from the first failed upload.
   let firstError: unknown = null;
   let nextIndex = 0;
+  let bytesInFlight = 0;
+  const waiting: Array<() => void> = [];
+  // Wait until `size` fits in the byte budget, or nothing else is in flight.
+  const reserve = async (size: number): Promise<void> => {
+    while (bytesInFlight > 0 && bytesInFlight + size > R2_PUT_MAX_BYTES_IN_FLIGHT) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+      });
+    }
+    bytesInFlight += size;
+  };
+  const release = (size: number): void => {
+    bytesInFlight -= size;
+    for (const wake of waiting.splice(0)) {
+      wake();
+    }
+  };
 
   // Bounded-pool worker pattern: each worker pulls the next index until
   // exhausted or a sibling worker captured an error. We surface the
@@ -187,6 +212,12 @@ export async function uploadAssetsToR2(
           if (i >= items.length) {
             return;
           }
+          const size = items[i].body?.length ?? 0;
+          await reserve(size);
+          if (firstError !== null) {
+            release(size);
+            return;
+          }
           try {
             await uploadOne(items[i], cliLog, fetchImpl);
           } catch (err) {
@@ -194,6 +225,8 @@ export async function uploadAssetsToR2(
               firstError = err;
             }
             return;
+          } finally {
+            release(size);
           }
           // Drop refs to the asset bytes now that R2 has them. Both the
           // local `body` ref on the item and any caller-side ref (via
