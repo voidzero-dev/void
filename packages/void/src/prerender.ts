@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import type { V4WorkerOptionsShape } from 'miniflare';
@@ -485,11 +485,11 @@ async function renderPaths(paths) {
 }
 
 // App code may log to stdout or keep timers alive, so the result goes to a file
-// and the runner exits once pending stdout has flushed.
+// and the runner exits once pending stdout and stderr have flushed.
 const { writeFileSync } = await import("node:fs");
 function writeResult(result) {
   writeFileSync(config.resultPath, JSON.stringify(result));
-  process.stdout.write("", () => process.exit(0));
+  process.stderr.write("", () => process.stdout.write("", () => process.exit(0)));
 }
 
 if (mode === "collect") {
@@ -503,31 +503,37 @@ if (mode === "collect") {
 `,
   );
 
+  rmSync(resultPath, { force: true });
   try {
     return await new Promise<T>((resolve, reject) => {
-      execFile(
+      const child = spawn(
         process.execPath,
         [runnerPath, JSON.stringify({ ...config, resultPath })],
-        { env: buildEnv(), cwd: root, maxBuffer: 10 * 1024 * 1024 },
-        (error, stdout, stderr) => {
-          if (stdout) {
-            process.stdout.write(stdout);
-          }
-          if (stderr) {
-            process.stderr.write(stderr);
-          }
-          if (error) {
-            reject(new Error(`Prerender child process failed: ${error.message}`));
-            return;
-          }
-          try {
-            // The generated child writes the result for this runner operation.
-            resolve(JSON.parse(readFileSync(resultPath, 'utf8')) as T);
-          } catch (cause) {
-            reject(new Error('Failed to read prerender result', { cause }));
-          }
+        {
+          env: buildEnv(),
+          cwd: root,
+          stdio: ['ignore', 'pipe', 'pipe'],
         },
       );
+      // Stream app logs as they arrive so their size is not capped.
+      child.stdout.on('data', (chunk: Buffer) => process.stdout.write(chunk));
+      child.stderr.on('data', (chunk: Buffer) => process.stderr.write(chunk));
+      child.on('error', (error) => {
+        reject(new Error(`Prerender child process failed: ${error.message}`));
+      });
+      child.on('close', (code, signal) => {
+        if (code !== 0) {
+          reject(new Error(`Prerender child process failed with ${signal ?? `exit code ${code}`}`));
+          return;
+        }
+        try {
+          // The generated child writes the result for this runner operation.
+          resolve(JSON.parse(readFileSync(resultPath, 'utf8')) as T);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          reject(new Error(`Failed to read prerender result: ${reason}`, { cause }));
+        }
+      });
     });
   } finally {
     for (const file of [runnerPath, resultPath]) {
