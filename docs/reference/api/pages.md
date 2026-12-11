@@ -76,11 +76,13 @@ type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 | ------------------- | --------------------------------------------------------------------------------------------- |
 | `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it gets keyboard focus, or on touch |
 | `'click'`           | When the mouse button or finger goes down, just before the click                              |
-| `'mount'`           | As soon as the link renders                                                                   |
-| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped          |
+| `'mount'`           | Queues a prefetch when the link renders                                                       |
+| `'visible'`         | Queues a prefetch after 300 ms in view. Leaving the viewport cancels queued work              |
 | `false`             | Never                                                                                         |
 
-Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
+Combine strategies with an array such as `['visible', 'hover']`. Links to the same destination share queued work. Hover, focus, mouse-down, and touch move a destination ahead of queued viewport and mount work. Moving the pointer away cancels queued work requested by that hover.
+
+Pages has two scheduling slots for automatic link prefetches and reserves one for user interaction. A stalled prefetch releases its slot after five seconds. Pending module imports and requests shared with an explicit `router.prefetch()` call can continue after that deadline. Navigation starts immediately and pauses new link prefetches until the destination has rendered. If a link changes destination or turns prefetch off, any queued work for that link is canceled.
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 

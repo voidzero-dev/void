@@ -2,8 +2,14 @@
 import type { Href } from 'void/routes';
 import { isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 import type { NavigationMethod, NavigationState, VoidRouter } from './client.ts';
-import type { PrefetchOptions } from './navigation-engine.ts';
-import type { CacheForInput, LinkPrefetchValue, LinkPrefetchStrategy } from './prefetch.ts';
+import { isConstrainedConnection } from './prefetch-scheduler.ts';
+import type { PrefetchPriority } from './prefetch-scheduler.ts';
+import type {
+  CacheForInput,
+  LinkPrefetchValue,
+  LinkPrefetchStrategy,
+  PrefetchOptions,
+} from './prefetch.ts';
 import { decodePagePath } from './url.ts';
 
 export type { LinkPrefetchValue, LinkPrefetchStrategy };
@@ -320,45 +326,138 @@ function resolveSameOrigin(href: string, base: URL): URL | null {
   return target;
 }
 
-/** The Network Information API fields Link reads. Only Chromium implements them. */
-type NetworkConnection = { saveData?: boolean; effectiveType?: string };
+/** Resolve against the route being rendered, which can precede the history update. */
+export function resolveLinkPrefetchUrl(
+  router: VoidRouter | null | undefined,
+  href: Href,
+): Href | undefined {
+  const url = linkPrefetchTarget(router, href);
+  if (url) {
+    url.hash = '';
+    return url.href;
+  }
+}
 
-/** Data saver is on, or the connection is 2G-class. Read per call: both change while the page is open. */
-function isConstrainedConnection(): boolean {
-  const connection = (navigator as Navigator & { connection?: NetworkConnection }).connection;
-  return (
-    connection?.saveData === true ||
-    connection?.effectiveType === '2g' ||
-    connection?.effectiveType === 'slow-2g'
-  );
+function linkPrefetchTarget(router: VoidRouter | null | undefined, href: Href): URL | null {
+  const base =
+    router?.url ?? (typeof window === 'undefined' ? undefined : new URL(window.location.href));
+  return base ? resolveSameOrigin(href, base) : null;
 }
 
 /** Link's automatic prefetch. `router.prefetch()` called directly is not limited by the connection. */
 export function prefetchLink(
   router: VoidRouter | null | undefined,
-  href: Href,
+  href: Href | undefined,
   cacheFor: CacheForInput | undefined,
-): void {
-  if (!router?.prefetch || isConstrainedConnection()) {
+  priority: PrefetchPriority = 'intent',
+  onStart?: (started: boolean) => void,
+): (() => void) | undefined {
+  if (!router?.prefetch || href === undefined || isConstrainedConnection()) {
+    onStart?.(false);
     return;
   }
 
-  // The router matches only the path, which on another site names a different page.
-  if (new URL(href, window.location.href).origin !== window.location.origin) {
+  const url = linkPrefetchTarget(router, href);
+  if (!url) {
+    onStart?.(false);
     return;
   }
 
-  const current = window.location.pathname + window.location.search;
-  if (href === current) {
-    return;
-  }
-
+  const destination = url.pathname + url.search;
   const options: PrefetchOptions = {};
   if (cacheFor !== undefined) {
     options.cacheFor = cacheFor;
   }
 
-  void router.prefetch(href, options);
+  if (router._schedulePrefetch) {
+    return router._schedulePrefetch(destination, options, priority, onStart);
+  }
+  const started = destination !== window.location.pathname + window.location.search;
+  onStart?.(started);
+  if (started) {
+    url.hash = '';
+    void router
+      .prefetch(destination.startsWith('//') ? url.href : destination, options)
+      .catch(() => {});
+  }
+}
+
+type RequestLinkPrefetch = () => (() => void) | undefined;
+
+type LinkIntentPrefetch = {
+  startHover(prefetch: RequestLinkPrefetch): void;
+  cancelHover(): void;
+  request(prefetch: RequestLinkPrefetch): void;
+  cancel(): void;
+};
+
+/** Keep queued interaction requests tied to the link that created them. */
+export function createLinkIntentPrefetch(delay: number): LinkIntentPrefetch {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let cancelQueuedHover: (() => void) | undefined;
+  let cancelQueuedIntent: (() => void) | undefined;
+
+  function cancelHover() {
+    clearTimeout(timer);
+    timer = undefined;
+    cancelQueuedHover?.();
+    cancelQueuedHover = undefined;
+  }
+
+  return {
+    startHover(prefetch) {
+      cancelHover();
+      timer = setTimeout(() => {
+        timer = undefined;
+        cancelQueuedHover = prefetch();
+      }, delay);
+    },
+    cancelHover,
+    request(prefetch) {
+      // For repeated interactions, register the new interest before releasing the old one.
+      const previous = cancelQueuedIntent;
+      cancelQueuedIntent = prefetch();
+      previous?.();
+    },
+    cancel() {
+      cancelHover();
+      cancelQueuedIntent?.();
+      cancelQueuedIntent = undefined;
+    },
+  };
+}
+
+/** Register a mounted Link's background work and release its interest on cleanup. */
+export function setupLinkPrefetch({
+  element,
+  router,
+  href,
+  cacheFor,
+  strategies,
+  intentPrefetch,
+}: {
+  element: Element | null | undefined;
+  router: VoidRouter | null | undefined;
+  href: Href | undefined;
+  cacheFor: CacheForInput | undefined;
+  strategies: ReadonlyArray<LinkPrefetchStrategy>;
+  intentPrefetch: LinkIntentPrefetch;
+}): () => void {
+  const cancelMount =
+    element && strategies.includes('mount')
+      ? prefetchLink(router, href, cacheFor, 'background')
+      : undefined;
+  const stopObserving =
+    element && strategies.includes('visible')
+      ? observeLinkVisible(element, (onStart) =>
+          prefetchLink(router, href, cacheFor, 'background', onStart),
+        )
+      : undefined;
+  return () => {
+    intentPrefetch.cancel();
+    cancelMount?.();
+    stopObserving?.();
+  };
 }
 
 /**
@@ -417,19 +516,26 @@ export function handleLinkClick(
 export const LINK_VISIBLE_PREFETCH_DELAY = 300;
 
 /**
- * Calls `onVisible` once, after `element` has stayed in the viewport for
- * `LINK_VISIBLE_PREFETCH_DELAY` ms. Leaving the viewport cancels the wait and entering
- * again restarts it. Returns a cleanup that also cancels a pending wait.
+ * Enqueues a prefetch after the visibility delay. Keep observing until the
+ * request starts so an exit can cancel a queued prefetch.
  */
-export function observeLinkVisible(element: Element, onVisible: () => void): () => void {
+export function observeLinkVisible(
+  element: Element,
+  onVisible: (onStart: (started?: boolean) => void) => (() => void) | void,
+): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // Set once the callback has run or the caller cleaned up. Entries queued before
-  // `disconnect()` can still be delivered, and must not start another wait.
+  let cancelQueued: (() => void) | void;
+  // Entries queued before disconnect can still be delivered.
   let done = false;
-  const stop = () => {
-    done = true;
+  const cancel = () => {
     clearTimeout(timer);
     timer = undefined;
+    cancelQueued?.();
+    cancelQueued = undefined;
+  };
+  const stop = () => {
+    done = true;
+    cancel();
     observer.disconnect();
   };
 
@@ -438,18 +544,28 @@ export function observeLinkVisible(element: Element, onVisible: () => void): () 
       if (done) {
         return;
       }
-      // Leaving the viewport resets the visibility delay even if a later entry is visible again.
+      // Restart the delay on exit even if a later entry is already visible again.
       if (entries.some((entry) => !entry.isIntersecting)) {
-        clearTimeout(timer);
-        timer = undefined;
+        cancel();
       }
       // Entries are in time order, so the last one is the element's current state.
-      if (!entries.at(-1)?.isIntersecting) {
+      if (cancelQueued || !entries.at(-1)?.isIntersecting) {
         return;
       }
       timer ??= setTimeout(() => {
-        stop();
-        onVisible();
+        timer = undefined;
+        let reported = false;
+        cancelQueued = onVisible((started = true) => {
+          reported = true;
+          if (started) {
+            stop();
+          } else {
+            cancelQueued = undefined;
+          }
+        });
+        if (!reported && !cancelQueued) {
+          stop();
+        }
       }, LINK_VISIBLE_PREFETCH_DELAY);
     },
     { rootMargin: '0px' },

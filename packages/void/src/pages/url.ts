@@ -1,3 +1,8 @@
+/** A route pathname beginning with two slashes still belongs to the rendered page's origin. */
+export function resolveRenderedPageUrl(path: string, base: string | URL): URL {
+  return new URL(path.startsWith('//') ? '/.' + path : path, base);
+}
+
 export function isSameOrigin(url: URL, origin: string): boolean {
   // Custom schemes have an opaque URL.origin, even for different hosts.
   if (url.protocol === 'capacitor:') {

@@ -196,6 +196,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         queryStore.set(routeQuery);
         layoutsStore.set(layouts);
         pageStore.set(comp);
+        return tick();
       },
       onDeferredUpdate(props) {
         propsStore.set({ ...props });

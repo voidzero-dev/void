@@ -546,6 +546,44 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   }
 
+  it('cancels a mount prefetch when a failed history write rolls back the rendered page', async () => {
+    const page = await newPage();
+    const prefetches: Array<string> = [];
+    page.on('request', (request) => {
+      if (request.headers().purpose === 'prefetch') {
+        prefetches.push(new URL(request.url()).pathname);
+      }
+    });
+    try {
+      await page.goto(BASE + '/users/1');
+      await waitForHydration(page);
+      const historyError = page.waitForEvent('pageerror', {
+        predicate: (error) => error.message.includes('History blocked for test'),
+      });
+      await page.locator('nav a[href="/"]').evaluate((link: HTMLAnchorElement) => {
+        const pushState = history.pushState;
+        history.pushState = () => {
+          history.pushState = pushState;
+          throw new DOMException('History blocked for test', 'SecurityError');
+        };
+        link.click();
+      });
+      await historyError;
+      await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+      expect(page.url()).toBe(BASE + '/users/1');
+
+      const deferred = page.waitForRequest(
+        (request) =>
+          request.url() === BASE + '/deferred' && request.headers().purpose === 'prefetch',
+      );
+      await page.hover('nav a[href="/deferred"]');
+      await deferred;
+      expect(prefetches).not.toContain('/users');
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it.for(['default', 'commit'] as const)(
     'router.visit resolves after the React navigation commits with %s completion',
     async (completion) => {
@@ -880,7 +918,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   });
 
   it.for(['default', 'data'] as const)(
-    'Link ignores aborted GET navigations from interrupted clicks with %s completion',
+    'Link ignores aborts and resumes prefetch after a hash with %s completion',
     async (completion) => {
       const page = await newPage();
       const errors: Array<string> = [];
@@ -904,6 +942,12 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
             ?.textContent?.startsWith('Passed:'),
         );
 
+        const prefetch = page.waitForRequest(
+          (request) =>
+            request.url() === BASE + '/deferred' && request.headers().purpose === 'prefetch',
+        );
+        await page.locator('nav a[href="/deferred"]').focus();
+        await prefetch;
         expect(errors.filter((error) => error.includes('Navigation aborted'))).toEqual([]);
         expect(errors.filter((error) => error.includes('AbortError'))).toEqual([]);
       } finally {
@@ -970,6 +1014,52 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
         '/link-behavior#hash-target',
       );
     } finally {
+      await page.context().close();
+    }
+  });
+
+  it('keeps a queued focus prefetch after a same-page hash navigation', async () => {
+    const page = await newPage();
+    const blockedPaths = ['/action-error', '/deferred'];
+    let releaseRequests!: () => void;
+    const release = new Promise<void>((resolve) => {
+      releaseRequests = resolve;
+    });
+    const waitForPrefetch = (path: string) =>
+      page.waitForRequest(
+        (request) => request.url() === BASE + path && request.headers().purpose === 'prefetch',
+      );
+
+    try {
+      await page.route('**/*', async (route) => {
+        const request = route.request();
+        if (
+          request.headers().purpose === 'prefetch' &&
+          blockedPaths.includes(new URL(request.url()).pathname)
+        ) {
+          await release;
+        }
+        await route.continue();
+      });
+      await page.goto(BASE + '/link-behavior');
+      await waitForHydration(page);
+      for (const path of blockedPaths) {
+        const started = waitForPrefetch(path);
+        await page.locator(`nav a[href="${path}"]`).focus();
+        await started;
+      }
+
+      await page.locator('nav a[href="/router-params"]').focus();
+      await page.getByTestId('hash-link').evaluate((link: HTMLAnchorElement) => link.click());
+      await expect
+        .poll(() => page.getByTestId('navigation-location').textContent())
+        .toBe('/link-behavior#hash-target');
+
+      const queued = waitForPrefetch('/router-params');
+      releaseRequests();
+      await queued;
+    } finally {
+      releaseRequests();
       await page.context().close();
     }
   });

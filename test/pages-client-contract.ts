@@ -192,6 +192,67 @@ export function registerSharedClientTests({
     }
   });
 
+  it.each(['the pointer leaves', 'the link unmounts'])(
+    'cancels queued prefetch when %s',
+    async (cleanup) => {
+      const page = await newPage();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const paths: Array<string> = [];
+      const prefetchFor = (path: string) =>
+        page.waitForRequest(
+          (request) => request.url() === BASE + path && request.headers().purpose === 'prefetch',
+        );
+      try {
+        await page.clock.install();
+        await page.route('**/*', async (route) => {
+          const request = route.request();
+          if (request.headers().purpose === 'prefetch') {
+            const { pathname } = new URL(request.url());
+            paths.push(pathname);
+            if (pathname === '/users/1' || pathname === '/deferred') {
+              await pending;
+            }
+          }
+          await route.continue();
+        });
+        const visible = prefetchFor('/users/1');
+        await page.goto(BASE + '/users');
+        await waitForHydration(page);
+        await visible;
+
+        const deferred = prefetchFor('/deferred');
+        await page.hover('a[href="/deferred"]');
+        await deferred;
+        const queuedLink = page.locator('a[href="/~1"]');
+        await queuedLink.hover();
+        await page.clock.runFor(100);
+        if (cleanup === 'the link unmounts') {
+          // Unmount must release both queued interests for this link.
+          await queuedLink.focus();
+          // Navigate without moving the pointer away from the queued link.
+          await page
+            .locator('a[href="/users/1"]')
+            .evaluate((link: HTMLAnchorElement) => link.click());
+          await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        }
+        await page.hover('a[href="/"]');
+        await page.clock.runFor(100);
+        expect(paths).not.toContain('/');
+
+        const home = prefetchFor('/');
+        release();
+        await home;
+        expect(paths).not.toContain('/~1');
+      } finally {
+        release();
+        await page.context().close();
+      }
+    },
+  );
+
   it.each(['Redirect to anchor', 'Submit to anchor'])(
     'preserves redirect hashes and scrolls to the target through %s',
     async (button) => {

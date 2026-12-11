@@ -24,14 +24,15 @@ import type {
   PageNavigationResult,
   VisitOptions,
   VoidRouterAdapter as PageNavigationAdapter,
-  PrefetchOptions,
 } from './navigation-engine.ts';
-import type { LinkPrefetchValue } from './prefetch.ts';
+import type { SchedulePrefetch } from './prefetch-scheduler.ts';
+import type { LinkPrefetchValue, PrefetchOptions } from './prefetch.ts';
 import { deserializePageData, ISLAND_FRONTMATTER_ID } from './serialize.ts';
-import { isSameOrigin, pageUrlQuery } from './url.ts';
+import { isSameOrigin, pageUrlQuery, resolveRenderedPageUrl } from './url.ts';
 
 export { getValidationErrors, isModifiedEvent, mergeDataIntoHref } from './adapter-helpers.ts';
 export {
+  createLinkIntentPrefetch,
   getLinkStatus,
   handleLinkClick,
   isLinkActive,
@@ -43,7 +44,9 @@ export {
   linkStatusEquals,
   observeLinkVisible,
   prefetchLink,
+  setupLinkPrefetch,
   resolveLink,
+  resolveLinkPrefetchUrl,
   getResolvedLinkStatus,
   matchResolvedLink,
   type BaseLinkProps,
@@ -76,6 +79,7 @@ export {
 } from './form-reset.ts';
 export { interpolateRouteParams };
 export { toUrlString };
+export { resolveRenderedPageUrl };
 export {
   createPageNavigationEngine,
   hasFiles,
@@ -86,9 +90,9 @@ export type {
   PageNavigationEngine,
   PageNavigationResource,
   PageNavigationResult,
-  PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export type { PrefetchOptions } from './prefetch.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 
 // --- Types ---
@@ -104,6 +108,8 @@ export type NavigationState = {
 
 export type VoidRouter = {
   _hoverDelay: number;
+  /** @internal Shared scheduling for automatic Link prefetches. */
+  _schedulePrefetch?: SchedulePrefetch;
   /** How Links without a `prefetch` prop prefetch. Absent during SSR. */
   _prefetchDefaultStrategy?: LinkPrefetchValue;
   readonly url: URL;
@@ -148,16 +154,12 @@ function getUrlBase(): string {
   return typeof window === 'undefined' ? 'http://localhost/' : getUrlOrigin() + currentUrl();
 }
 
-function toUrl(value: string | URL): URL {
-  return value instanceof URL ? new URL(value.href) : new URL(value || '/', getUrlBase());
-}
-
 function normalizeUrl(value: RouteUrlInput): string {
   const urlString = toUrlString(value);
   if (urlString.startsWith('#')) {
     return urlString;
   }
-  const url = toUrl(urlString);
+  const url = new URL(urlString || '/', getUrlBase());
   return isSameOrigin(url, getUrlOrigin()) ? url.pathname + url.search + url.hash : url.href;
 }
 
@@ -178,7 +180,7 @@ function navigationStateFor(url: string, method: string): NavigationState {
   const normalized = navigationMethod(method);
   return {
     state: normalized === 'GET' ? 'loading' : 'submitting',
-    location: toUrl(url),
+    location: resolveRenderedPageUrl(url || '/', getUrlBase()),
     method: normalized,
   };
 }
@@ -236,12 +238,16 @@ export function createRouterFacade(
       return router._prefetchDefaultStrategy;
     },
 
+    get _schedulePrefetch() {
+      return router._schedulePrefetch;
+    },
+
     get _pageQuery() {
       return getCurrentQuery();
     },
 
     get url() {
-      return new URL(getCurrentUrl() || '/', router.url);
+      return resolveRenderedPageUrl(getCurrentUrl() || '/', router.url);
     },
 
     get path() {
@@ -287,7 +293,7 @@ export function createSsrRouter(
   const router = {
     _hoverDelay: 75,
     get url() {
-      return new URL(url || '/', requestUrl ?? getUrlBase());
+      return resolveRenderedPageUrl(url || '/', requestUrl ?? getUrlBase());
     },
     get path() {
       return this.url.pathname;
@@ -489,8 +495,8 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   async function applyNavigationResource(resource: ReturnType<typeof engine.prepareVisit>) {
     activeNavigationId = resource.id;
-    setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     try {
+      setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
       const result = await resource.shell;
       if (!result) {
         return undefined;
@@ -501,6 +507,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
       const preserveState = resource.options.preserveState ?? resource.method !== 'GET';
       const applyUpdate = () => {
+        engine.startVisitRender(resource.id);
         renderedPage = result;
         failedRender = null;
         return config.adapter.applyUpdate(result.pageData, result.component, result.layouts, {
@@ -568,6 +575,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
           restored = true;
           const page = committedPage;
           try {
+            engine.startVisitRender(resource.id);
             await config.adapter.applyUpdate(page.pageData, page.component, page.layouts, {
               preserveState,
             });
@@ -598,10 +606,11 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
+    _schedulePrefetch: engine._schedulePrefetch,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
     get url() {
-      return toUrl(routeUrl);
+      return resolveRenderedPageUrl(routeUrl || '/', getUrlBase());
     },
 
     get path() {
@@ -622,7 +631,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
     visit(url, options = {}) {
       const resource = engine.prepareVisit(normalizeUrl(url), options);
-      return applyNavigationResource(resource);
+      // An immediate hash visit does not wait for an earlier adapter update or rollback.
+      return applyNavigationResource(resource).finally(() => {
+        engine.finishVisitRender(resource.id, { releaseNavigation: !resource.immediate });
+      });
     },
 
     refresh(options = {}) {

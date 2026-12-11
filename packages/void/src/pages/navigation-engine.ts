@@ -20,8 +20,15 @@ import type { BoundaryManifest } from './boundary-plans.ts';
 import { pagesBuildId } from './build-id.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
+import { createPrefetchScheduler, isConstrainedConnection } from './prefetch-scheduler.ts';
+import type { SchedulePrefetch } from './prefetch-scheduler.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
-import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
+import type {
+  CacheForInput,
+  CacheForResult,
+  LinkPrefetchValue,
+  PrefetchOptions,
+} from './prefetch.ts';
 import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
@@ -32,6 +39,24 @@ import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
 import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
+
+const AUTOMATIC_PREFETCH_TIMEOUT_MS = 5000;
+
+type AutomaticPrefetch = {
+  /** Cleared when the network work settles or an explicit caller adopts it. */
+  controller: AbortController | undefined;
+};
+
+/** Preserve the origin when a normalized pathname itself begins with two slashes. */
+function pageRequestUrl(url: string): string {
+  return url.startsWith('//') ? window.location.origin + url : url;
+}
+
+function cancelUnreadResponse(response: Response): Promise<void> | undefined {
+  if (!response.bodyUsed) {
+    return response.body?.cancel().catch(() => {});
+  }
+}
 
 /**
  * The server leaves a named action's key out of the page URL. When the page URL
@@ -89,11 +114,6 @@ export type VisitOptions = {
   _preservedQuery?: string;
   /** @internal Receives an action result without changing the visit return value. */
   _onActionResult?: (result: unknown) => void;
-};
-
-export type PrefetchOptions = {
-  method?: string;
-  cacheFor?: CacheForInput;
 };
 
 export type VoidRouterAdapter = {
@@ -158,7 +178,12 @@ export type PageNavigationEngine<Component = unknown> = {
   initialComponent: Component;
   initialLayouts: Array<Component>;
   prepareVisit(url: string, options?: VisitOptions): PageNavigationResource<Component>;
+  /** Keep prefetch paused while an adapter update or rollback can still change the DOM. */
+  startVisitRender(id: number): void;
+  /** Acknowledge a settled render and, by default, the navigation it belongs to. */
+  finishVisitRender(id: number, options?: { releaseNavigation?: boolean }): void;
   prefetch(url: string, options?: PrefetchOptions): Promise<unknown>;
+  _schedulePrefetch: SchedulePrefetch;
   flush(url: string, method?: string): void;
   flushAll(): void;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
@@ -307,15 +332,16 @@ function claimDeployReload(build: string, url: string): boolean {
  */
 function loadDocument(url: string): void {
   const { origin, pathname, search, hash } = window.location;
-  const target = new URL(url, `${origin}${pathname}${search}`);
+  const requestUrl = pageRequestUrl(url);
+  const target = new URL(requestUrl, `${origin}${pathname}${search}`);
   const sameDocument =
     isSameOrigin(target, origin) && target.pathname === pathname && target.search === search;
   if (!sameDocument || target.hash === '') {
-    window.location.href = url;
+    window.location.href = requestUrl;
     return;
   }
   if (target.hash !== hash) {
-    history.replaceState(history.state, '', url);
+    history.replaceState(history.state, '', requestUrl);
   }
   window.location.reload();
 }
@@ -409,13 +435,20 @@ export async function createPageNavigationEngine<Component>(
   } = config;
 
   const resolvePathname = (url: string) =>
-    resolveRoutingRules(new URL(url, window.location.origin), routingRules);
+    resolveRoutingRules(new URL(pageRequestUrl(url), window.location.origin), routingRules);
   const matchPathname = (pathname: string | null) =>
     pathname === null ? null : config.matchRoute(decodePagePath(pathname));
   const matchRoute = (url: string) => matchPathname(resolvePathname(url));
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
+  const automaticPrefetches = new WeakMap<Promise<unknown> | HTMLLinkElement, AutomaticPrefetch>();
+  const prefetchScheduler = createPrefetchScheduler(
+    runAutomaticPrefetch,
+    // Incoming links can queue during rendering, before the new URL is committed.
+    (url) =>
+      !isConstrainedConnection() && url !== window.location.pathname + window.location.search,
+  );
   // Page data belongs to the session that loaded it. Signing in or out in this tab
   // must not show the previous session's pages from memory.
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => _prefetchCache.flushAll());
@@ -692,12 +725,18 @@ export async function createPageNavigationEngine<Component>(
       ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
     };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(pathname), { headers, signal });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(pathname), {
+        headers,
+        signal,
+        priority: purpose === 'prefetch' ? 'low' : undefined,
+      });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
           return { pageData, resolvedDeferred: true };
         }
+      } else {
+        await cancelUnreadResponse(pageDataResponse);
       }
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) {
@@ -754,8 +793,9 @@ export async function createPageNavigationEngine<Component>(
     return { pageData, resolvedDeferred: false };
   }
 
-  /** Fetch page data for the prefetch cache; null means "fall back to a full page load". */
-  function fetchPrefetchPageData(url: string): Promise<unknown> {
+  /** Null requests a full page load. Undefined leaves a later visit free to retry. */
+  async function fetchPrefetchPageData(url: string, signal?: AbortSignal): Promise<unknown> {
+    const requestUrl = pageRequestUrl(url);
     const headers = {
       'X-VoidPages': 'true',
       'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
@@ -763,41 +803,55 @@ export async function createPageNavigationEngine<Component>(
       Accept: 'application/json',
       Purpose: 'prefetch',
     };
-    return (
-      STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH
-        ? loadStaticPageDataFile(url, undefined, 'prefetch').then((result) => result?.pageData)
-        : Promise.resolve(undefined)
-    ).then((pageData) => {
-      if (pageData !== undefined) {
-        return pageData;
+    if (STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH) {
+      const staticData = await loadStaticPageDataFile(requestUrl, signal, 'prefetch');
+      if (staticData) {
+        return staticData.pageData;
       }
-      return fetchPageResponse(url, { method: 'GET', headers }).then(async (result) => {
-        const r = result?.response;
-        if (!r || result?.redirectedTo) {
-          return null;
-        }
-        // Another deployment answered: cache nothing, so the visit that follows a
-        // hover reloads instead of rendering props this build's chunks cannot show.
-        const servedBy = r.headers.get(PAGES_BUILD_HEADER);
-        if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
-          stalePrefetches.set(url, servedBy);
-          return null;
-        }
-        if (!r.headers.get('X-VoidPages')) {
-          return (
-            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH, 'prefetch'))
-              ?.pageData ?? null
-          );
-        }
-        const data = decodePageData<PageData>(await r.json());
-        // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
-        // signed-in pages, which the server marks no-store, can still be reused.
-        if (!r.ok || data.deferredErrors) {
-          uncachedPayloads.add(data);
-        }
-        return data;
-      });
+    }
+    const result = await fetchPageResponse(requestUrl, {
+      method: 'GET',
+      headers,
+      signal,
+      priority: 'low',
     });
+    if (!result) {
+      return undefined;
+    }
+    const { response, redirectedTo } = result;
+    try {
+      if (redirectedTo) {
+        return null;
+      }
+      // Another deployment answered. The next visit reloads with the new build.
+      const servedBy = response.headers.get(PAGES_BUILD_HEADER);
+      if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+        stalePrefetches.set(url, servedBy);
+        return null;
+      }
+      if (!response.headers.get('X-VoidPages')) {
+        if (!response.ok) {
+          return undefined;
+        }
+        const staticData = await loadStaticPageData(
+          requestUrl,
+          response,
+          signal,
+          !STATIC_PAGE_DATA_FAST_PATH,
+          'prefetch',
+        );
+        return staticData?.pageData ?? null;
+      }
+      const data = decodePageData<PageData>(await response.json());
+      // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
+      // signed-in pages, which the server marks no-store, can still be reused.
+      if (!response.ok || data.deferredErrors) {
+        uncachedPayloads.add(data);
+      }
+      return data;
+    } finally {
+      await cancelUnreadResponse(response);
+    }
   }
 
   const deferredWindow = window as DeferredWindow;
@@ -813,7 +867,7 @@ export async function createPageNavigationEngine<Component>(
     writeHistory: boolean,
   ): void {
     if (writeHistory) {
-      scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
+      scrollRestoration.writeHistory(pageRequestUrl(effectiveFetchUrl + hash), !!options.replace);
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
@@ -834,7 +888,8 @@ export async function createPageNavigationEngine<Component>(
     // load. Capacitor's iOS WebView uses capacitor: for local pages.
     // Unsafe schemes (javascript:, data:, ...) must never reach location.href.
     // Check the scheme first: a blob: URL reports the origin that created it.
-    const target = new URL(url, window.location.origin);
+    const requestUrl = pageRequestUrl(url);
+    const target = new URL(requestUrl, window.location.origin);
     if (
       target.protocol !== 'http:' &&
       target.protocol !== 'https:' &&
@@ -924,7 +979,7 @@ export async function createPageNavigationEngine<Component>(
       // Deferred initialization and adapters mutate props; retain the cached wire payload.
       pageData = clonePageData(cachedPageData as PageData);
       deferredRegistry.setup(pageData, true);
-      if (!_prefetchCache.isFresh(cacheEntry)) {
+      if (!cacheEntry.singleUse && !_prefetchCache.isFresh(cacheEntry)) {
         void fetchPrefetchPageData(fetchUrl)
           .then((data) => {
             if (
@@ -962,8 +1017,8 @@ export async function createPageNavigationEngine<Component>(
       const fetched =
         pageData === undefined
           ? method === 'GET'
-            ? await fetchPageResponse(url, fetchOptions)
-            : await fetchPages(url, fetchOptions)
+            ? await fetchPageResponse(requestUrl, fetchOptions)
+            : await fetchPages(requestUrl, fetchOptions)
           : null;
       let response = fetched?.response ?? null;
       // A 307 or 308 answers a mutation with a mutation, whatever URL it lands on.
@@ -1251,7 +1306,7 @@ export async function createPageNavigationEngine<Component>(
           !!options.replace ||
           (resource.method !== 'GET' && historyUrl === currentDocumentUrl + commitTarget.hash);
         try {
-          scrollRestoration.writeHistory(historyUrl, replaceHistory);
+          scrollRestoration.writeHistory(pageRequestUrl(historyUrl), replaceHistory);
         } catch (error) {
           if (_pendingResource?.id === resourceId) {
             _pendingResource = null;
@@ -1362,6 +1417,146 @@ export async function createPageNavigationEngine<Component>(
   _committedDeferredRegistry = initialDeferredRegistry;
   _htmlDeferredRegistry = initialDeferredRegistry;
 
+  async function runAutomaticPrefetch(url: string, options: PrefetchOptions): Promise<void> {
+    const automatic: AutomaticPrefetch = { controller: new AbortController() };
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timeout = setTimeout(() => {
+        automatic.controller?.abort();
+        resolve();
+      }, AUTOMATIC_PREFETCH_TIMEOUT_MS);
+    });
+    try {
+      // Release the slot even if imports or work shared with an explicit caller are still pending.
+      await Promise.race([prefetch(url, options, automatic), deadline]);
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  function prefetch(
+    url: string,
+    options: PrefetchOptions = {},
+    automatic?: AutomaticPrefetch,
+  ): Promise<unknown> {
+    const method = (options.method || 'GET').toUpperCase();
+    if (method !== 'GET') {
+      throw new Error('Void Router: prefetch() only supports GET requests.');
+    }
+
+    const id = matchRoute(url);
+    if (!id) {
+      return Promise.resolve(undefined);
+    }
+
+    if (routeMeta[id]?.island) {
+      return prefetchIslandDocument(url, automatic);
+    }
+
+    const modules = Promise.allSettled(
+      [id, ...(layoutTree[id] || [])].map((componentId) => components[componentId]?.()),
+    );
+    const hashIdx = url.indexOf('#');
+    const prefetchUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
+    const response = prefetchPageData(prefetchUrl, method, options.cacheFor, automatic);
+    return automatic ? Promise.allSettled([response, modules]) : response;
+  }
+
+  function prefetchIslandDocument(url: string, automatic?: AutomaticPrefetch): Promise<void> {
+    const href = new URL(pageRequestUrl(url), window.location.origin).href;
+    const hints = document.querySelectorAll<HTMLLinkElement>('link[rel~="prefetch"][href]');
+    const existing = Array.from(hints).find((hint) => hint.href === href);
+    if (existing) {
+      const pending = automaticPrefetches.get(existing);
+      if (!automatic && pending) {
+        pending.controller = undefined;
+      }
+      return Promise.resolve(undefined);
+    }
+    const link = document.createElement('link');
+    const signal = automatic?.controller?.signal;
+    if (signal && !link.relList.supports('prefetch')) {
+      return Promise.resolve(undefined);
+    }
+    link.rel = 'prefetch';
+    link.href = href;
+    link.as = 'document';
+    if (automatic) {
+      automaticPrefetches.set(link, automatic);
+    }
+    const completion =
+      automatic && signal
+        ? new Promise<void>((resolve) => {
+            const finish = () => {
+              automatic.controller = undefined;
+              automaticPrefetches.delete(link);
+              signal.removeEventListener('abort', discard);
+              link.onload = link.onerror = null;
+              resolve();
+            };
+            const discard = () => {
+              finish();
+              link.remove();
+            };
+            signal.addEventListener('abort', discard, { once: true });
+            link.onload = finish;
+            link.onerror = discard;
+          })
+        : Promise.resolve(undefined);
+    // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
+    document.head.appendChild(link);
+    return completion;
+  }
+
+  function prefetchPageData(
+    prefetchUrl: string,
+    method: string,
+    cacheFor?: CacheForInput,
+    automatic?: AutomaticPrefetch,
+  ): Promise<unknown> {
+    const existing = _prefetchCache.get(prefetchUrl, method);
+    if (existing) {
+      const pending = automaticPrefetches.get(existing.response);
+      if (!pending?.controller?.signal.aborted) {
+        if (!automatic && pending) {
+          pending.controller = undefined;
+        }
+        return existing.response;
+      }
+      _prefetchCache.flush(prefetchUrl, method);
+    }
+    const ttl = cacheFor === undefined ? PREFETCH_DEFAULT_CACHE_FOR : parseCacheFor(cacheFor);
+    const fetchPromise = fetchPrefetchPageData(prefetchUrl, automatic?.controller?.signal)
+      .then(
+        (data) => {
+          const uncached =
+            data === undefined ||
+            (data !== null && typeof data === 'object' && uncachedPayloads.has(data));
+          if (uncached && _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise) {
+            _prefetchCache.flush(prefetchUrl, method);
+          }
+          return data;
+        },
+        (error: unknown) => {
+          if (_prefetchCache.get(prefetchUrl, method)?.response === fetchPromise) {
+            _prefetchCache.flush(prefetchUrl, method);
+          }
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (automatic) {
+          automatic.controller = undefined;
+          automaticPrefetches.delete(fetchPromise);
+        }
+      });
+    if (automatic) {
+      automaticPrefetches.set(fetchPromise, automatic);
+    }
+    _prefetchCache.set(prefetchUrl, method, fetchPromise, ttl);
+    return fetchPromise;
+  }
+
   const engine: PageNavigationEngine<Component> = {
     _hoverDelay: PREFETCH_HOVER_DELAY,
     _prefetchDefaultStrategy: PREFETCH_DEFAULT_STRATEGY,
@@ -1420,6 +1615,8 @@ export async function createPageNavigationEngine<Component>(
         };
       }
 
+      // A hash visit does not replace a page render that is still settling.
+      prefetchScheduler.pause(id);
       if (options._popstate) {
         // The browser has already moved to this entry. A same-page hash entry is left out
         // above: it renders nothing, so an older page on screen still commits its URL.
@@ -1439,7 +1636,6 @@ export async function createPageNavigationEngine<Component>(
         commitTarget,
         deferredRegistry,
       );
-
       let commitResource = skipCommit;
       const stop = () => {
         controller.abort(abortError());
@@ -1476,60 +1672,10 @@ export async function createPageNavigationEngine<Component>(
       return resource;
     },
 
-    prefetch(url, options = {}) {
-      const method = (options.method || 'GET').toUpperCase();
-      if (method !== 'GET') {
-        throw new Error('Void Router: prefetch() only supports GET requests.');
-      }
-
-      const id = matchRoute(url);
-      if (!id) {
-        return Promise.resolve(undefined);
-      }
-
-      if (routeMeta[id]?.island) {
-        if (!document.querySelector('link[rel="prefetch"][href="' + url + '"]')) {
-          const link = document.createElement('link');
-          link.rel = 'prefetch';
-          link.href = url;
-          link.as = 'document';
-          // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-          document.head.appendChild(link);
-        }
-        return Promise.resolve(undefined);
-      }
-
-      if (components[id]) {
-        void components[id]();
-      }
-      const layoutIds = layoutTree[id] || [];
-      for (const lid of layoutIds) {
-        if (components[lid]) {
-          void components[lid]();
-        }
-      }
-
-      const hashIdx = url.indexOf('#');
-      const prefetchUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
-      const existing = _prefetchCache.get(prefetchUrl, method);
-      if (existing) {
-        return existing.response;
-      }
-      const ttl = options.cacheFor ? parseCacheFor(options.cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
-      const fetchPromise = fetchPrefetchPageData(prefetchUrl).then((data) => {
-        if (
-          data &&
-          typeof data === 'object' &&
-          uncachedPayloads.has(data) &&
-          _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise
-        ) {
-          _prefetchCache.flush(prefetchUrl, method);
-        }
-        return data;
-      });
-      _prefetchCache.set(prefetchUrl, method, fetchPromise, ttl);
-      return fetchPromise;
-    },
+    startVisitRender: prefetchScheduler.startRender,
+    finishVisitRender: prefetchScheduler.finishRender,
+    prefetch,
+    _schedulePrefetch: prefetchScheduler.schedule,
 
     flush(url, method = 'GET') {
       const hashIdx = url.indexOf('#');
