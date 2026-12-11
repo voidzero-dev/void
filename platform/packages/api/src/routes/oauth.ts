@@ -447,27 +447,8 @@ app.post('/approve', async (context) => {
     throw new OAuthError('invalid_request', 'The application for this request is unavailable.');
   }
   const code = randomLoginProof();
-  const { slug } = request.data;
-  if (
-    body.decision === 'approve' &&
-    request.data.kind === 'deployment' &&
-    slug &&
-    !request.approved_at &&
-    !request.consumed_at
-  ) {
-    await activeOAuthClient(context.get('db'), clientId);
-    // Create the project with its own commits and after-response work, outside
-    // the approval transaction. The transaction re-reads it and checks ownership.
-    if (!(await getProjectBySlug(context.get('db'), slug))) {
-      const result = await createUserProject(context, { slug });
-      if (!result.ok && result.status !== 409) {
-        const payload = await result.json<{ error: string }>();
-        throw new OAuthError('invalid_request', payload.error);
-      }
-    }
-  }
-  await context.get('db').transaction(async (tx) => {
-    const client = await activeOAuthClient(tx, clientId, true);
+  const checkGrant = async (db: DbOrTx, lock = false) => {
+    const client = await activeOAuthClient(db, clientId, lock);
     if (
       request.data.kind === 'profile' &&
       request.data.scopes?.some((scope) => !client.scopes.includes(scope))
@@ -479,7 +460,7 @@ app.post('/approve', async (context) => {
       if (!grantId) {
         throw new OAuthError('invalid_request', 'The original deployment grant is unavailable.');
       }
-      const { grant } = await activeOAuthGrant(tx, grantId, context.get('companyIdentity'), true);
+      const { grant } = await activeOAuthGrant(db, grantId, context.get('companyIdentity'), lock);
       if (
         grant.user_id !== session.sub ||
         grant.client_id !== client.id ||
@@ -488,6 +469,33 @@ app.post('/approve', async (context) => {
         throw new OAuthError('access_denied', 'This publish is unavailable.', 403);
       }
     }
+    return client;
+  };
+  const { slug } = request.data;
+  let slugTaken: string | undefined;
+  if (
+    body.decision === 'approve' &&
+    request.data.kind === 'deployment' &&
+    slug &&
+    !request.approved_at &&
+    !request.consumed_at
+  ) {
+    await checkGrant(context.get('db'));
+    // Create the project with its own commits and after-response work, outside
+    // the approval transaction. The transaction re-reads it and checks ownership.
+    if (!(await getProjectBySlug(context.get('db'), slug))) {
+      const result = await createUserProject(context, { slug });
+      if (!result.ok) {
+        const payload = await result.json<{ error: string }>();
+        if (result.status !== 409) {
+          throw new OAuthError('invalid_request', payload.error);
+        }
+        slugTaken = payload.error;
+      }
+    }
+  }
+  await context.get('db').transaction(async (tx) => {
+    const client = await checkGrant(tx, true);
     const [locked] = await tx
       .select()
       .from(oauthRequests)
@@ -517,6 +525,9 @@ app.post('/approve', async (context) => {
         throw new OAuthError('invalid_request', 'The selected project is unavailable.');
       }
       const project = await getProjectBySlug(tx, slug);
+      if (!project && slugTaken) {
+        throw new OAuthError('invalid_request', slugTaken);
+      }
       if (
         !project ||
         project.user_id !== session.sub ||
