@@ -168,7 +168,8 @@ notes on token generations. For a forced rollback, an operator command
 `size` fields, so a materialized v2 `snapshot.json` restores under old code without
 rewriting it. Run it on the newer release before rolling back. Each call copies three
 modules at a time and starts no copy after four minutes, inside the CLI's 300-second
-operator request timeout. It returns the release it stopped in as `nextCursor`, so a
+operator request timeout, or once its R2 calls could pass the 10,000 subrequests a Workers
+Paid invocation may make. It reads up to six releases at once. It returns the release it stopped in as `nextCursor`, so a
 release too large for one call continues on the next. Older executors confirm inputs
 under the upload prefix, so an operation admitted with store keys and still queued fails
 with "Durable deployment input is missing" and must be deployed again. Older code does not
