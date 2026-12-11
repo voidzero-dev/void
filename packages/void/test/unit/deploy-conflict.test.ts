@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { DeployConflictError } from '../../src/cli/client.ts';
@@ -63,6 +64,7 @@ const conflict = new DeployConflictError('dpl_1', 'deploy in progress');
 
 beforeEach(() => {
   vi.mocked(select).mockReset();
+  vi.mocked(sleep).mockClear();
 });
 
 describe('describeRunningDeployment', () => {
@@ -172,6 +174,23 @@ describe('resolveDeployConflict', () => {
       }),
     ).rejects.toThrow('Deploy stopped. dpl_2 is still running.');
     expect(cancelDeployment.mock.calls).toEqual([['proj_1', 'dpl_1']]);
+  });
+
+  it('waits one interval when the list already shows the blocking deployment finished', async () => {
+    const { client } = fakeClient(['live']);
+    const spinner = fakeSpinner();
+
+    await resolveDeployConflict({
+      client,
+      projectId: 'proj_1',
+      conflict,
+      spinner,
+      choice: 'wait',
+      interactive: true,
+    });
+
+    expect(vi.mocked(sleep).mock.calls).toEqual([[5000]]);
+    expect(spinner.message).toHaveBeenCalledWith('Waiting for dpl_1 to finish...');
   });
 
   it('reuses an earlier answer instead of asking again', async () => {

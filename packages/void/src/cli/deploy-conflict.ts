@@ -142,17 +142,21 @@ export async function resolveDeployConflict({
   }
 
   const startedAt = Date.now();
+  let waited = false;
   while (deployment && !FINISHED_STATUSES.has(deployment.status)) {
+    waited = true;
     const activity = STATUS_ACTIVITIES.get(deployment.status) ?? deployment.status;
     s.message(`Waiting for ${deploymentId} (${activity}, ${formatWait(Date.now() - startedAt)})`);
     await sleep(CONFLICT_POLL_INTERVAL_MS);
     deployment = await findDeployment(client, projectId, deploymentId, cliLog);
   }
-  if (!deployment) {
-    // Nothing to watch: try again after one interval and let the platform say.
+  if (!deployment || !waited) {
+    // Nothing to watch, or the list already shows it finished while the platform still
+    // reports the conflict: try again after one interval and let the platform say.
     s.message(`Waiting for ${deploymentId} to finish...`);
     await sleep(CONFLICT_POLL_INTERVAL_MS);
-  } else {
+  }
+  if (deployment) {
     cliLog?.info('deploy_conflict_cleared', { deploymentId, status: deployment.status });
   }
   s.message('Finalizing deploy...');
