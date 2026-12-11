@@ -871,6 +871,41 @@ describe('security smoke diagnosis', () => {
     expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
   });
 
+  it.each([
+    [
+      'container_start_timeout',
+      { ms: 120_000, starts: 1 },
+      'The scanner container did not start within 120 s (container_start_timeout).',
+      '120 s, 1 start',
+    ],
+    [
+      'container_start_failed',
+      { ms: 4240, starts: 2 },
+      'The scanner container stopped while starting (container_start_failed).',
+      '4.2 s, 2 starts',
+    ],
+  ])(
+    'says in plain words when the scanner container did not start (%s)',
+    async (errorClass, containerStart, cause, start) => {
+      const { log, run } = harness({
+        routes: {
+          ...ended('failed', 'infrastructure'),
+          [DETAIL]: () => ({
+            ...detail({
+              scan: { status: 'failed', statusReason: 'infrastructure', errorClass },
+              runner: null,
+            }),
+            containerStart,
+          }),
+        },
+      });
+      expect(await run()).toBe(1);
+      const lines = block(log);
+      expect(lines).toContain(`    - ${cause}`);
+      expect(lines).toContain(`  container start: ${start}`);
+    },
+  );
+
   it('says which raw output part the API could not read', async () => {
     const { log, run } = harness({
       routes: {
