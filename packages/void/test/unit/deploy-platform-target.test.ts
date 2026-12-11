@@ -8,6 +8,7 @@ import { getApiUrl } from '../../src/cli/auth.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const { confirm, select, text, login, oidcAvailable, exchangeOidc } = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
@@ -17,6 +18,9 @@ const { confirm, select, text, login, oidcAvailable, exchangeOidc } = vi.hoisted
   oidcAvailable: vi.fn(() => false),
   exchangeOidc: vi.fn(),
 }));
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
+
 vi.mock('@voidzero-dev/vite-plus-prompts', async (original) => ({
   ...(await original<typeof import('@voidzero-dev/vite-plus-prompts')>()),
   confirm,
@@ -25,7 +29,14 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async (original) => ({
   intro: vi.fn(),
   outro: vi.fn(),
   note: vi.fn(),
-  log: { info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  log: {
+    info: vi.fn(),
+    step: vi.fn(),
+    success: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    message: vi.fn(),
+  },
   spinner: () => ({ start: vi.fn(), stop: vi.fn(), message: vi.fn() }),
 }));
 vi.mock('../../src/cli/login.ts', () => ({ promptForLoginToken: login }));

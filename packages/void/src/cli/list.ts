@@ -1,4 +1,4 @@
-import { outro, log } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import type { DeploymentResponse } from './client.ts';
@@ -13,6 +13,7 @@ import {
   pc,
   sanitizeTerminalText,
   tablePrefix,
+  log,
 } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import { resolveProjectBySlug } from './resolve-project.ts';

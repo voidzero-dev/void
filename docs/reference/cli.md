@@ -32,6 +32,10 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `email`                                    | [Email](./cli/email.md)                                       |
 | `platform`                                 | [Platform installation and administration](./cli/platform.md) |
 
+## Color Output {#color}
+
+`void` colors its output in a terminal and in CI. Pass `--no-color` or set `NO_COLOR=1` to turn color off. Pass `--color` or set `FORCE_COLOR=1` to keep color when you redirect the output. `NO_COLOR` wins over `--color`. The choice also applies to the commands `void` runs for you, such as your app's build.
+
 ## Cheat Sheet {#cheat-sheet}
 
 | Command                                                    | Purpose                                                                       |

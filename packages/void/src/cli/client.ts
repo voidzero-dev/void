@@ -155,6 +155,19 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
 }
 
+/**
+ * A finalize was refused because another deployment or rollback of the project
+ * is running. `deploymentId` names it.
+ */
+export class DeployConflictError extends Error {
+  readonly deploymentId: string;
+  constructor(deploymentId: string, message: string) {
+    super(message);
+    this.name = 'DeployConflictError';
+    this.deploymentId = deploymentId;
+  }
+}
+
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
@@ -741,7 +754,8 @@ const DEPLOY_EVENT_MAX_BYTES = 1024 * 1024;
 
 // Heartbeats carry no `seq`. Pipeline streams can omit `status`; observation
 // pages omit `heartbeat` when paging through a completed operation's events.
-// `recoveryAt` is sent only while an execution lease exists.
+// `recoveryAt` is sent only while an execution lease exists, and `quietMs` only
+// by platforms that record the executor's heartbeats.
 type SequencedDeployEvent = DeployEvent & { seq?: number };
 class DeploymentProtocolError extends Error {}
 class DeploymentObservationTimeoutError extends Error {
@@ -771,7 +785,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
           !['queued', 'running', 'recovering'].includes(event.status)) ||
         (event.recoveryAt !== undefined &&
           (typeof event.recoveryAt !== 'string' ||
-            !Number.isFinite(Date.parse(event.recoveryAt)))))) ||
+            !Number.isFinite(Date.parse(event.recoveryAt)))) ||
+        (event.quietMs !== undefined &&
+          (typeof event.quietMs !== 'number' ||
+            !Number.isFinite(event.quietMs) ||
+            event.quietMs < 0)))) ||
     (event.event === 'done' &&
       (typeof event.deployment !== 'string' ||
         typeof event.url !== 'string' ||
@@ -783,7 +801,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.workers < 0 ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
-      (typeof event.message !== 'string' || typeof event.step !== 'string'))
+      (typeof event.message !== 'string' ||
+        typeof event.step !== 'string' ||
+        (event.causes !== undefined &&
+          (!Array.isArray(event.causes) ||
+            !event.causes.every((cause) => typeof cause === 'string')))))
   ) {
     throw new DeploymentProtocolError('Invalid deployment result from platform.');
   }
@@ -1745,15 +1767,12 @@ export class PlatformClient {
             deploymentId: parsed.deployment,
             error: parsed.error,
           });
-          yield {
-            event: 'error',
-            step: 'finalize',
-            message:
-              `${platformErrorMessage(parsed) ?? platformErrorMessage({ message: parsed.error }) ?? 'deploy in progress'}: deployment ${parsed.deployment} — ` +
-              'it may be an earlier attempt of this deploy or a concurrent one; ' +
-              'inspect with `void project status` before redeploying',
-          };
-          return;
+          throw new DeployConflictError(
+            parsed.deployment,
+            platformErrorMessage(parsed) ??
+              platformErrorMessage({ message: parsed.error }) ??
+              'deploy in progress',
+          );
         }
       }
       throw new PlatformApiError(

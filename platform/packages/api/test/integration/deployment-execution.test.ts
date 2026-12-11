@@ -607,6 +607,41 @@ describe('durable deployment admission and observation', () => {
     }
   });
 
+  it('reports the executor step and how long it has been quiet without storing heartbeats', async () => {
+    const id = await admit();
+    const ownerId = crypto.randomUUID();
+    await env.db
+      .update(deploymentOperations)
+      .set({ owner_id: ownerId, status: 'running' })
+      .where(eq(deploymentOperations.id, id));
+    const heartbeat = async () =>
+      execution.deploymentEventPage(await getDeploymentOperation(env.db, id), 0);
+
+    await execution.appendDeploymentEvent(env.db, id, ownerId, {
+      event: 'heartbeat',
+      step: 'worker_upload',
+    });
+    const fresh = await heartbeat();
+    expect(fresh.events).toEqual([]);
+    expect(fresh.heartbeat).toMatchObject({ step: 'worker_upload', status: 'running' });
+    expect(fresh.heartbeat?.quietMs).toBeGreaterThanOrEqual(0);
+    expect(fresh.heartbeat?.quietMs).toBeLessThan(5000);
+
+    await env.db
+      .update(deploymentOperations)
+      .set({ progress_at: sql`LOCALTIMESTAMP - interval '2 minutes'` })
+      .where(eq(deploymentOperations.id, id));
+    // An executor that lost the lease cannot claim the run is alive.
+    await execution.appendDeploymentEvent(env.db, id, crypto.randomUUID(), {
+      event: 'heartbeat',
+      step: 'prerender',
+    });
+    const quiet = await heartbeat();
+    expect(quiet.heartbeat?.step).toBe('worker_upload');
+    expect(quiet.heartbeat?.quietMs).toBeGreaterThanOrEqual(120_000);
+    expect(quiet.heartbeat?.quietMs).toBeLessThan(130_000);
+  });
+
   it('protects observation with project authorization and rejects a receipt under another owned project', async () => {
     const id = await admit();
     const other = await createTestUser(env.db, 'other-observer');

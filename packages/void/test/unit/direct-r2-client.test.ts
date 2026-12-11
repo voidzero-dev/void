@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { DEPLOY_POST_ATTEMPTS, PlatformClient } from '../../src/cli/client.ts';
+import { DEPLOY_POST_ATTEMPTS, DeployConflictError, PlatformClient } from '../../src/cli/client.ts';
 import type { ManifestOnlyDeployPayload } from '../../src/cli/client.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { DeployManifest } from '../../src/cli/types.ts';
@@ -376,7 +376,7 @@ describe('PlatformClient.finalizeDeploy', () => {
     }
   });
 
-  it('surfaces the server 409 as an error event when a deploy is already in progress', async () => {
+  it('throws a conflict naming the running deployment when a deploy is already in progress', async () => {
     vi.useFakeTimers();
     // The replay hits the authoritative concurrency guard — possibly the
     // earlier attempt of this same deploy, or a concurrent one.
@@ -394,23 +394,21 @@ describe('PlatformClient.finalizeDeploy', () => {
     const cliLog = makeCliLog();
     const client = new PlatformClient(token, { apiUrl, cliLog });
     try {
-      const events: Array<unknown> = [];
       const consume = (async () => {
-        for await (const event of client.finalizeDeploy(projectId, makePayload())) {
-          events.push(event);
+        for await (const _event of client.finalizeDeploy(projectId, makePayload())) {
+          // A conflict ends the stream before any event.
         }
       })();
+      const settled = consume.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
       await vi.runAllTimersAsync();
-      await consume;
 
       expect(deployPostCalls()).toHaveLength(2);
-      expect(events).toEqual([
-        {
-          event: 'error',
-          step: 'finalize',
-          message: expect.stringContaining('dpl_conflict'),
-        },
-      ]);
+      const err = await settled;
+      expect(err).toBeInstanceOf(DeployConflictError);
+      expect(err).toMatchObject({ deploymentId: 'dpl_conflict', message: 'deploy in progress' });
       expect(cliLog.warn).toHaveBeenCalledWith(
         'deploy_conflict',
         expect.objectContaining({ deploymentId: 'dpl_conflict' }),
@@ -426,16 +424,10 @@ describe('PlatformClient.finalizeDeploy', () => {
     );
 
     const client = makeClient();
-    const events: Array<unknown> = [];
-    for await (const event of client.finalizeDeploy(projectId, makePayload())) {
-      events.push(event);
-    }
+    const gen = client.finalizeDeploy(projectId, makePayload());
 
+    await expect(gen.next()).rejects.toMatchObject({ deploymentId: 'dpl_busy' });
     expect(deployPostCalls()).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      event: 'error',
-      message: expect.stringContaining('dpl_busy'),
-    });
   });
 
   it('throws the platform error for a 409 without a deployment id', async () => {

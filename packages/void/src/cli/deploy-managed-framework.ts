@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
@@ -7,6 +6,7 @@ import { collectRevalidate } from '../isr-config.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   log,
@@ -23,12 +23,13 @@ import {
   streamDirectR2Deploy,
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
-import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
+import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCount, note } from './output.ts';
+import { createSpinner, formatCountBold, printDone } from './output.ts';
 import {
   collectAndHashAssets,
   buildFrameworkManifest,
@@ -71,20 +72,30 @@ export async function runFrameworkDeploy(
     await client.requireFlagsSupport();
   }
 
+  const progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: !skipBuild,
+  });
   const buildCmd = voidConfig.inference?.build ?? formatProjectCommand(root, fwPreset.buildCommand);
   if (!skipBuild) {
-    log.step(`Building (${buildCmd})...`);
-    cliLog?.info('build_start', { command: buildCmd });
-    const buildStartedAt = Date.now();
-    execSync(voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand), {
-      cwd: root,
-      stdio: 'inherit',
-      env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-    });
-    cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
+    progress.start('build');
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command:
+            voidConfig.inference?.build ?? resolveProjectCommand(root, fwPreset.buildCommand),
+          label: buildCmd,
+          cwd: root,
+          env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  // Everything from here to the change check, including the wrapper and analysis.
+  progress.start('check');
 
   const workerDir = join(root, fwPreset.workerDir);
   const assetsDir = join(root, fwPreset.assetsDir);
@@ -185,7 +196,7 @@ export async function runFrameworkDeploy(
 
   await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   // Preflight: hash assets and check which ones changed.
@@ -197,7 +208,8 @@ export async function runFrameworkDeploy(
     ignorePatterns: frameworkAssetIgnorePatterns,
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
-  s.stop('Checked for changes');
+  s.clear();
+  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
@@ -205,9 +217,10 @@ export async function runFrameworkDeploy(
   });
 
   if (skipped > 0) {
-    log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
+    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', {
     mode: 'framework',
@@ -271,10 +284,12 @@ export async function runFrameworkDeploy(
     root,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
-  note(
-    formatDeploySummary({
+  printDeploySummary(
+    {
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
@@ -284,7 +299,7 @@ export async function runFrameworkDeploy(
       prerenderedPages: prerender?.length,
       revalidate,
       framework: detected.name,
-    }),
+    },
     result.url,
   );
 

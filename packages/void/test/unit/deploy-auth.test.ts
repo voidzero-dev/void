@@ -6,6 +6,7 @@ import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { buildEnv } from '../../src/shared/untrusted-env.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const mockError = vi.fn<(...args: Array<unknown>) => void>();
 const mockInfo = vi.fn<(...args: Array<unknown>) => void>();
@@ -34,6 +35,9 @@ const mockMigrationSkipSupport =
 const originalIsTTY = process.stdin.isTTY;
 let savedVoidToken: string | undefined;
 let savedVoidApiUrl: string | undefined;
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   intro: vi.fn(),
