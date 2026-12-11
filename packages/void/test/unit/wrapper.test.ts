@@ -218,6 +218,17 @@ describe('repeated wrapper generation', () => {
       );
       expect(await data.json()).toEqual({ live: 2 });
       expect(env.renders).toBe(2);
+
+      const nextRoot = mkdtempSync(join(tmpdir(), 'void-framework-isr-'));
+      roots.push(nextRoot);
+      writeFileSync(join(nextRoot, 'index.mjs'), readFileSync(join(root, '__original.mjs')));
+      await generateWrapper(nextRoot, 'index.mjs', nextRoot, { ...base, isr: { revalidate: 1 } });
+      const nextWorker = await loadWrappedWorker(nextRoot);
+      const nextEnv = { ISR_CACHE: env.ISR_CACHE, renders: 0 };
+      const updated = await nextWorker.fetch(document, nextEnv, ctx);
+      expect(updated.headers.get('x-isr-cache')).toBe('MISS');
+      expect(nextEnv.renders).toBe(1);
+      await Promise.all(tasks);
     } finally {
       vi.unstubAllGlobals();
     }

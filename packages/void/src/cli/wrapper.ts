@@ -238,10 +238,12 @@ export async function generateWrapper(
   }
 
   const isrBuildId = features.isr
-    ? await hashWorkerFiles(workerDir, alreadyWrapped ? originalPath : mainPath, [
-        mainPath,
-        originalPath,
-      ])
+    ? await hashWorkerFiles(
+        workerDir,
+        alreadyWrapped ? originalPath : mainPath,
+        [mainPath, originalPath],
+        features.isr,
+      )
     : undefined;
   const wrapperSource = generateWrapperSource(
     renamedName,
@@ -292,6 +294,7 @@ async function hashWorkerFiles(
   workerDir: string,
   entryPath: string,
   skip: ReadonlyArray<string>,
+  policy: NonNullable<WrapperFeatures['isr']>,
 ): Promise<string> {
   const root = toSlash(workerDir);
   const skipped = new Set(skip.map(toSlash));
@@ -301,7 +304,11 @@ async function hashWorkerFiles(
     .filter((path) => !skipped.has(path) && !path.endsWith('.tmp'))
     .sort();
   const [entry, ...contents] = await readFilesInOrder([entryPath, ...files]);
-  const hash = createHash('sha256').update(entry).update('\0');
+  const hash = createHash('sha256')
+    .update(JSON.stringify([policy.revalidate, policy.queryAllowlist]))
+    .update('\0')
+    .update(entry)
+    .update('\0');
   for (const [index, path] of files.entries()) {
     hash.update(path.slice(root.length)).update('\0').update(contents[index]).update('\0');
   }
