@@ -3,22 +3,33 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import {
   EMPTY_VISIT_ROWS,
+  VISIT_BREAKDOWN_DEFAULT_LIMIT,
+  VISIT_BREAKDOWN_MAX_LIMIT,
   buildVisitBody,
+  buildVisitBreakdownBody,
+  buildVisitBreakdownQuery,
   buildVisitQueries,
   isVisitTraffic,
+  parseVisitBreakdownBy,
+  sliceVisitBreakdownBody,
   visitWindow,
 } from '../analytics/visit-queries.ts';
 import type {
   ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
   ProjectAnalyticsSettingsBody,
   VisitQuery,
   VisitQueryName,
   VisitRows,
   VisitTraffic,
 } from '../analytics/visit-queries.ts';
-import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
+import {
+  CACHE_MAX_BODY_BYTES,
+  DEFAULT_RATE_LIMIT_SECONDS,
+} from '../cloudflare-read-budget-store.ts';
 import {
   analyticsEngineQueryLimit,
   busyResponse,
@@ -232,11 +243,135 @@ async function visitCacheKey(parts: ReadonlyArray<unknown>): Promise<string> {
   return hex;
 }
 
-function cachedBody(copy: CachedBody): ProjectAnalyticsBody | null {
+function cachedBody<Body extends object>(copy: CachedBody): Body | null {
   const body = copy.body;
-  return body && typeof body === 'object' && !Array.isArray(body)
-    ? (body as ProjectAnalyticsBody)
-    : null;
+  return body && typeof body === 'object' && !Array.isArray(body) ? (body as Body) : null;
+}
+
+/**
+ * The last copy marked stale, or 503 busy when there is none. The setting
+ * stays current. `shape` turns the cached body into this request's answer.
+ */
+function staleAnswer<Body extends object>(
+  context: Context<ApiEnv>,
+  retryAfterSeconds: number,
+  copy: CachedBody | undefined,
+  live: { enabled: boolean; settingPending: boolean },
+  shape: (body: Body) => Body = (body) => body,
+): Response {
+  const body = copy ? cachedBody<Body>(copy) : null;
+  if (!body || !copy) {
+    return busyResponse(context, retryAfterSeconds);
+  }
+  const answer = {
+    ...shape(body),
+    ...live,
+    stale: {
+      cachedAt: new Date(copy.cachedAt).toISOString(),
+      reason: 'rate_limited',
+      retryAfterSeconds,
+    },
+  };
+  return context.json(answer, 200, { 'Cache-Control': 'private, no-store' });
+}
+
+/** A fresh cached copy with the current setting, or null when there is none. */
+function freshAnswer<Body extends object>(
+  context: Context<ApiEnv>,
+  copy: CachedBody,
+  live: { enabled: boolean; settingPending: boolean },
+  shape: (body: Body) => Body = (body) => body,
+): Response | null {
+  const body = cachedBody<Body>(copy);
+  if (!body) {
+    return null;
+  }
+  const age = Math.max(0, Math.floor((Date.now() - copy.cachedAt) / 1000));
+  return context.json({ ...shape(body), ...live }, 200, {
+    'Cache-Control': `private, max-age=${Math.max(0, 60 - age)}`,
+  });
+}
+
+type VisitFilters = Readonly<{
+  range: VisitRangeId;
+  traffic: VisitTraffic;
+  /** `PLATFORM_RUNTIME_LOGS=minimal`: paths and user agents are not recorded. */
+  pathsHidden: boolean;
+  path: string | null;
+}>;
+
+/** Reads `range`, `traffic` and `path`, shared by the visit reads. */
+function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
+  const range = context.req.query('range') || DEFAULT_RANGE;
+  if (!isVisitRangeId(range)) {
+    return context.json(badParam('range', 'Use one of 24h, 7d, 30d or 90d.'), 400);
+  }
+  const traffic = context.req.query('traffic') || DEFAULT_TRAFFIC;
+  if (!isVisitTraffic(traffic)) {
+    return context.json(badParam('traffic', 'Use one of human, bots or all.'), 400);
+  }
+  const pathsHidden = context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
+  const path = context.req.query('path') || null;
+  if (path !== null) {
+    if (pathsHidden) {
+      return context.json(
+        badParam('path', 'This platform does not record page paths, so it cannot filter by one.'),
+        400,
+      );
+    }
+    if (!validPath(path)) {
+      return context.json(
+        badParam(
+          'path',
+          'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
+        ),
+        400,
+      );
+    }
+  }
+  return { range, traffic, pathsHidden, path };
+}
+
+type VisitScope = Readonly<{
+  hosts: Array<string>;
+  host: string | null;
+  setting: { enabled: boolean; settingPending: boolean };
+}>;
+
+/** The project's hosts, the checked `host` filter and the current setting. */
+async function readVisitScope(
+  context: Context<ApiEnv>,
+  project: Project,
+): Promise<VisitScope | Response> {
+  const [hosts, setting] = await Promise.all([
+    projectHosts(context.get('db'), context.env, project),
+    effectiveAnalyticsSetting(context.env.ROUTING, project.id, project.analytics_enabled),
+  ]);
+  const host = context.req.query('host')?.toLowerCase() || null;
+  if (host !== null && !hosts.includes(host)) {
+    return context.json(
+      badParam('host', `Use one of this project's hosts: ${hosts.join(', ')}.`),
+      400,
+    );
+  }
+  return { hosts, host, setting };
+}
+
+/** `limit` for the breakdown: a whole number from 1 to 1000, default 100. */
+function parseBreakdownLimit(value: string | undefined): number | null {
+  if (value === undefined || value === '') {
+    return VISIT_BREAKDOWN_DEFAULT_LIMIT;
+  }
+  if (value.length > String(VISIT_BREAKDOWN_MAX_LIMIT).length) {
+    return null;
+  }
+  for (const char of value) {
+    if (char < '0' || char > '9') {
+      return null;
+    }
+  }
+  const limit = Number(value);
+  return limit >= 1 && limit <= VISIT_BREAKDOWN_MAX_LIMIT ? limit : null;
 }
 
 class AnalyticsSettingUnavailableError extends Error {}
@@ -326,46 +461,17 @@ const projectAnalytics = new Hono<ApiEnv>()
       return access;
     }
 
-    const rangeParam = context.req.query('range') || DEFAULT_RANGE;
-    if (!isVisitRangeId(rangeParam)) {
-      return context.json(badParam('range', 'Use one of 24h, 7d, 30d or 90d.'), 400);
+    const filters = readVisitFilters(context);
+    if (filters instanceof Response) {
+      return filters;
     }
-    const trafficParam = context.req.query('traffic') || DEFAULT_TRAFFIC;
-    if (!isVisitTraffic(trafficParam)) {
-      return context.json(badParam('traffic', 'Use one of human, bots or all.'), 400);
-    }
-    const pathsHidden = context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
-    const path = context.req.query('path') || null;
-    if (path !== null) {
-      if (pathsHidden) {
-        return context.json(
-          badParam('path', 'This platform does not record page paths, so it cannot filter by one.'),
-          400,
-        );
-      }
-      if (!validPath(path)) {
-        return context.json(
-          badParam(
-            'path',
-            'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
-          ),
-          400,
-        );
-      }
-    }
+    const { range: rangeParam, traffic: trafficParam, pathsHidden, path } = filters;
 
-    const db = context.get('db');
-    const [hosts, setting] = await Promise.all([
-      projectHosts(db, context.env, access.project),
-      effectiveAnalyticsSetting(context.env.ROUTING, projectId, access.project.analytics_enabled),
-    ]);
-    const hostParam = context.req.query('host')?.toLowerCase() || null;
-    if (hostParam !== null && !hosts.includes(hostParam)) {
-      return context.json(
-        badParam('host', `Use one of this project's hosts: ${hosts.join(', ')}.`),
-        400,
-      );
+    const scope = await readVisitScope(context, access.project);
+    if (scope instanceof Response) {
+      return scope;
     }
+    const { hosts, host: hostParam, setting } = scope;
 
     const window = visitWindow(VISIT_RANGES[rangeParam], new Date());
     const bodyInput = {
@@ -408,37 +514,17 @@ const projectAnalytics = new Hono<ApiEnv>()
     ]);
     // The setting is always current; only the numbers come from a cached copy.
     const live = { enabled: setting.enabled, settingPending: setting.settingPending };
-    const staleAnswer = (retryAfterSeconds: number, copy: CachedBody | undefined): Response => {
-      const body = copy ? cachedBody(copy) : null;
-      if (!body || !copy) {
-        return busyResponse(context, retryAfterSeconds);
-      }
-      const answer: ProjectAnalyticsBody = {
-        ...body,
-        ...live,
-        stale: {
-          cachedAt: new Date(copy.cachedAt).toISOString(),
-          reason: 'rate_limited',
-          retryAfterSeconds,
-        },
-      };
-      return context.json(answer, 200, { 'Cache-Control': 'private, no-store' });
-    };
 
     const budget = readBudgetFor(context);
     const begun = await budget.begin(queries.length, 'rest', cacheKey);
     if (begun.status === 'fresh') {
-      const body = cachedBody(begun);
-      if (body) {
-        const age = Math.max(0, Math.floor((Date.now() - begun.cachedAt) / 1000));
-        const answer: ProjectAnalyticsBody = { ...body, ...live };
-        return context.json(answer, 200, {
-          'Cache-Control': `private, max-age=${Math.max(0, 60 - age)}`,
-        });
+      const answer = freshAnswer<ProjectAnalyticsBody>(context, begun, live);
+      if (answer) {
+        return answer;
       }
     }
     if (begun.status === 'refused') {
-      return staleAnswer(begun.retryAfterSeconds, begun.stale);
+      return staleAnswer<ProjectAnalyticsBody>(context, begun.retryAfterSeconds, begun.stale, live);
     }
 
     let results: Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>;
@@ -450,7 +536,12 @@ const projectAnalytics = new Hono<ApiEnv>()
           `[analytics] Cloudflare rate limited the visit queries for project ${projectId}`,
         );
         const limited = await budget.rateLimited(error.retryAfterSeconds, cacheKey);
-        return staleAnswer(limited.retryAfterSeconds, limited.stale);
+        return staleAnswer<ProjectAnalyticsBody>(
+          context,
+          limited.retryAfterSeconds,
+          limited.stale,
+          live,
+        );
       }
       if (!(error instanceof AnalyticsUnavailableError)) {
         throw error;
@@ -470,6 +561,151 @@ const projectAnalytics = new Hono<ApiEnv>()
     const body: ProjectAnalyticsBody = buildVisitBody({ ...bodyInput, rows });
     await budget.store(cacheKey, body);
     return context.json(body, 200, headers);
+  })
+
+  // Views grouped by page path, raw user agent or both. One query from the
+  // same read budget and cache as /analytics, under its own cache key. It
+  // always reads the largest limit and caches that body, so every `limit`
+  // shares one read and one copy; each answer is that copy sliced to `limit`.
+  // A thousand long paths and user agents can pass the cache's size cap, so
+  // the least viewed rows are cut until the body fits and is always cached.
+  .get('/:id/analytics/breakdown', async (context) => {
+    const projectId = context.req.param('id');
+    const access = await requireProjectRouteCapability(context, projectId, 'read');
+    if (access instanceof Response) {
+      return access;
+    }
+
+    const by = parseVisitBreakdownBy(context.req.query('by') ?? '');
+    if (by === null) {
+      return context.json(badParam('by', 'Use one of path, userAgent or path,userAgent.'), 400);
+    }
+    const filters = readVisitFilters(context);
+    if (filters instanceof Response) {
+      return filters;
+    }
+    const limit = parseBreakdownLimit(context.req.query('limit'));
+    if (limit === null) {
+      return context.json(
+        badParam('limit', `Use a whole number from 1 to ${VISIT_BREAKDOWN_MAX_LIMIT}.`),
+        400,
+      );
+    }
+    const scope = await readVisitScope(context, access.project);
+    if (scope instanceof Response) {
+      return scope;
+    }
+
+    const { range, traffic, pathsHidden, path } = filters;
+    const { hosts, host, setting } = scope;
+    const window = visitWindow(VISIT_RANGES[range], new Date());
+    const bodyInput = {
+      projectId,
+      range,
+      window,
+      by,
+      limit,
+      ...setting,
+      pathsHidden,
+      hosts,
+      filter: { host, path, traffic },
+      maxBytes: CACHE_MAX_BODY_BYTES,
+    };
+    const headers = { 'Cache-Control': 'private, max-age=60' };
+
+    // Minimal runtime logs record no path or user agent, so there is nothing
+    // to group. Rows from before the switch are not read, as on /analytics.
+    if (pathsHidden) {
+      const body: ProjectAnalyticsBreakdownBody = buildVisitBreakdownBody({
+        ...bodyInput,
+        rows: null,
+      });
+      return context.json(body, 200, headers);
+    }
+    if (isDevBypass(context.env)) {
+      const body: ProjectAnalyticsBreakdownBody = buildVisitBreakdownBody({
+        ...bodyInput,
+        rows: [],
+      });
+      return context.json(body, 200, headers);
+    }
+
+    const dataset = getRequestsDataset(context.env);
+    const query = buildVisitBreakdownQuery({
+      dataset,
+      projectId,
+      window,
+      host,
+      path,
+      traffic,
+      by,
+      limit: VISIT_BREAKDOWN_MAX_LIMIT,
+    });
+    const cacheKey = await visitCacheKey([
+      'breakdown',
+      projectId,
+      dataset,
+      range,
+      traffic,
+      host,
+      path,
+      by.join(','),
+      [...hosts].sort(),
+    ]);
+    const live = { enabled: setting.enabled, settingPending: setting.settingPending };
+    const toLimit = (body: ProjectAnalyticsBreakdownBody) => sliceVisitBreakdownBody(body, limit);
+
+    const budget = readBudgetFor(context);
+    const begun = await budget.begin(1, 'rest', cacheKey);
+    if (begun.status === 'fresh') {
+      const answer = freshAnswer<ProjectAnalyticsBreakdownBody>(context, begun, live, toLimit);
+      if (answer) {
+        return answer;
+      }
+    }
+    if (begun.status === 'refused') {
+      return staleAnswer<ProjectAnalyticsBreakdownBody>(
+        context,
+        begun.retryAfterSeconds,
+        begun.stale,
+        live,
+        toLimit,
+      );
+    }
+
+    let rows: ReadonlyArray<Record<string, unknown>>;
+    try {
+      rows = (await runVisitQueries(context.env, [query])).get('breakdown') ?? [];
+    } catch (error) {
+      if (error instanceof AnalyticsRateLimitedError) {
+        console.warn(
+          `[analytics] Cloudflare rate limited the breakdown query for project ${projectId}`,
+        );
+        const limited = await budget.rateLimited(error.retryAfterSeconds, cacheKey);
+        return staleAnswer<ProjectAnalyticsBreakdownBody>(
+          context,
+          limited.retryAfterSeconds,
+          limited.stale,
+          live,
+          toLimit,
+        );
+      }
+      if (!(error instanceof AnalyticsUnavailableError)) {
+        throw error;
+      }
+      console.error(
+        `[analytics] breakdown query failed for project ${projectId}: ${error.message}`,
+      );
+      return context.json({ error: 'analytics unavailable' }, 503);
+    }
+
+    const body: ProjectAnalyticsBreakdownBody = buildVisitBreakdownBody({
+      ...bodyInput,
+      limit: VISIT_BREAKDOWN_MAX_LIMIT,
+      rows,
+    });
+    await budget.store(cacheKey, body);
+    return context.json(toLimit(body), 200, headers);
   })
 
   .put('/:id/analytics/settings', async (context) => {

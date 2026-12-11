@@ -48,8 +48,9 @@ export type ProjectSecurityFindingsBody = Awaited<ReturnType<typeof listSecurity
 /** `GET /projects/:id/security/scans`. */
 export type ProjectSecurityScansBody = Awaited<ReturnType<typeof listSecurityScans>>;
 
-/** `GET /projects/:id/analytics` and `PUT /projects/:id/analytics/settings`. */
+/** `GET /projects/:id/analytics`, its `/breakdown` and `PUT /projects/:id/analytics/settings`. */
 export type {
   ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
   ProjectAnalyticsSettingsBody,
 } from './analytics/visit-queries.ts';

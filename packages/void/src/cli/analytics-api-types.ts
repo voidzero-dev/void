@@ -2,7 +2,7 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 
 /**
  * Replies of the project visit analytics routes, as the CLI reads them. They mirror
- * `ProjectAnalyticsBody` and `ProjectAnalyticsSettingsBody` in
+ * `ProjectAnalyticsBody`, `ProjectAnalyticsBreakdownBody` and `ProjectAnalyticsSettingsBody` in
  * `platform/packages/api/src/analytics/visit-queries.ts`; SDK packages cannot import
  * from `platform/`.
  */
@@ -67,4 +67,38 @@ export type ProjectAnalyticsQuery = {
   host: string;
   path: string;
   traffic: VisitTraffic;
+};
+
+/** A column `--by` groups views on. The CLI's `ua` is `userAgent`. */
+export type AnalyticsBreakdownColumn = 'path' | 'userAgent';
+
+/** `GET /projects/:id/analytics/breakdown`: views grouped by page path, raw user agent, or both. */
+export type ProjectAnalyticsBreakdownBody = {
+  projectId: string;
+  range: VisitRangeId;
+  from: string;
+  to: string;
+  by: Array<AnalyticsBreakdownColumn>;
+  limit: number;
+  /** The platform samples busy datasets, so counts are estimates. */
+  estimated: boolean;
+  enabled: boolean;
+  settingPending?: boolean;
+  /** The platform records no paths or user agents (minimal runtime logs); `rows` is `null`. */
+  pathsHidden: boolean;
+  hosts: Array<string>;
+  filter: { host: string | null; path: string | null; traffic: VisitTraffic };
+  /**
+   * Most viewed first; only the `by` columns are set. `userAgent: ''` is a view with no stored
+   * user agent: recorded before the platform kept them, or sent without the header.
+   */
+  rows: Array<{ path?: string; userAgent?: string; views: number }> | null;
+  /** The least viewed rows were left out to keep the response small. Missing on older platforms. */
+  truncated?: boolean;
+  stale?: { cachedAt: string; reason: 'rate_limited'; retryAfterSeconds: number };
+};
+
+export type ProjectAnalyticsBreakdownQuery = ProjectAnalyticsQuery & {
+  by: ReadonlyArray<AnalyticsBreakdownColumn>;
+  limit: number;
 };

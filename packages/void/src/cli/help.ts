@@ -680,7 +680,10 @@ const HELP_TREE = {
         command: 'analytics [on|off]',
         description: 'Show page views, top pages, referrers, and AI & bot traffic',
       },
-      { command: 'requests', description: 'Show request-level traffic (status, method, timing)' },
+      {
+        command: 'requests',
+        description: 'Show recent requests (status, timing, path, user agent)',
+      },
       { command: 'rollback [deployId]', description: 'Roll back to a previous deployment' },
       {
         command: 'preview delete <name>',
@@ -914,7 +917,7 @@ const HELP_TREE = {
       },
       analytics: {
         summary:
-          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+          'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
         usage: [
           'void project analytics [options]',
           'void project analytics <on|off> [--project <name>] [--json]',
@@ -933,6 +936,11 @@ const HELP_TREE = {
             command: '--traffic <kind>',
             description: 'Top lists count human|bots|all (default: human); totals show both',
           },
+          {
+            command: '--by <columns>',
+            description: 'List views per path|ua|path,ua instead of the report',
+          },
+          { command: '--limit <n>', description: 'Rows of the --by list, 1-1000 (default: 100)' },
           { command: '--project <name>', description: 'Project name override' },
           { command: '--json', description: 'Print machine-readable output' },
         ],
@@ -942,19 +950,28 @@ const HELP_TREE = {
             command: 'void project analytics --traffic bots',
             description: 'See which pages AI & bots read',
           },
+          {
+            command: 'void project analytics --by path,ua --traffic all',
+            description: 'See which user agents read each page',
+          },
           { command: 'void project analytics off', description: 'Stop collecting page views' },
         ],
       },
       requests: {
         summary:
-          'Show request-level traffic (status, method, type, timing). Surfaces 5xx that the edge router generated itself and requests to static/SPA projects that never invoke a worker — neither of which appears in `project logs`.',
+          'Show recent requests, newest last: time, method, status, type, duration, host and path, and user agent. Surfaces 5xx that the edge router generated itself and requests to static/SPA projects that never invoke a worker — neither of which appears in `project logs`.',
         usage: ['void project requests [options]'],
         options: [
           {
             command: '--status <filter>',
             description: 'Filter by status: a class like 5xx or an exact code like 500',
           },
-          { command: '--range <range>', description: 'Time range to query (default: 1h)' },
+          { command: '--range <range>', description: 'Time range to query (default: 1h, max 7d)' },
+          {
+            command: '--limit <n>',
+            description: 'Show up to n of the newest requests, 1-500 (default: 200)',
+          },
+          { command: '--json', description: 'Print the request rows as JSON' },
         ],
         examples: [
           {

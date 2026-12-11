@@ -6,19 +6,26 @@ import { parseUserAgent } from '@void/edge/visit-analytics';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import {
+  buildZoneBreakdownQuery,
   buildZoneQuery,
   cloudflareWindow,
   foldAgents,
   foldSeries,
   readCloudflareAnalytics,
+  readCloudflareBreakdown,
 } from '../../src/cli/analytics-cloudflare.ts';
 import type {
   CloudflareAnalyticsBody,
   CloudflareAnalyticsInput,
+  CloudflareBreakdownBody,
   ZoneQuery,
   ZoneRows,
 } from '../../src/cli/analytics-cloudflare.ts';
-import { cloudflareAnalyticsLines, runAnalyticsCommand } from '../../src/cli/analytics.ts';
+import {
+  cloudflareAnalyticsLines,
+  cloudflareBreakdownLines,
+  runAnalyticsCommand,
+} from '../../src/cli/analytics.ts';
 import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { readWranglerZoneRouteHosts } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
@@ -264,6 +271,173 @@ describe('buildZoneQuery', () => {
     });
     expect(query).not.toContain('evil');
     expect(variables.filter).toMatchObject({ clientRequestPath: '/"){ evil }' });
+  });
+});
+
+describe('buildZoneBreakdownQuery', () => {
+  it('groups page loads on path and user agent with the top-list filter', () => {
+    const { query, variables } = buildZoneBreakdownQuery({
+      zoneTag: 'zone_example',
+      window: cloudflareWindow('7d', NOW),
+      hosts: ['www.example.com'],
+      path: '/"){ evil }',
+      traffic: 'human',
+      by: ['path', 'userAgent'],
+      limit: 25,
+    });
+    expect(query).toBe(
+      [
+        'query VoidVisitBreakdown($zone: string!, $lists: ZoneHttpRequestsAdaptiveGroupsFilter_InputObject!) {',
+        '  viewer {',
+        '    zones(filter: { zoneTag: $zone }) {',
+        '      breakdown: httpRequestsAdaptiveGroups(limit: 25, orderBy: [count_DESC], filter: $lists) { count dimensions { clientRequestPath userAgent } }',
+        '    }',
+        '  }',
+        '}',
+      ].join('\n'),
+    );
+    expect(variables).toEqual({
+      zone: 'zone_example',
+      lists: {
+        datetime_geq: '2026-11-29T18:00:00Z',
+        datetime_lt: '2026-12-06T13:20:00Z',
+        clientRequestHTTPHost_in: ['www.example.com', 'www.example.com:443', 'www.example.com:80'],
+        clientRequestHTTPMethodName: 'GET',
+        edgeResponseContentTypeName: 'html',
+        edgeResponseStatus_geq: 200,
+        edgeResponseStatus_lt: 300,
+        requestSource: 'eyeball',
+        clientRequestPath: '/"){ evil }',
+        verifiedBotCategory: '',
+      },
+    });
+  });
+
+  it('reads one dimension for --by ua', () => {
+    const { query } = buildZoneBreakdownQuery({
+      zoneTag: 'zone_example',
+      window: cloudflareWindow('24h', NOW),
+      hosts: ['www.example.com'],
+      path: '',
+      traffic: 'all',
+      by: ['userAgent'],
+      limit: 100,
+    });
+    expect(query).toContain('{ count dimensions { userAgent } }');
+    expect(query).not.toContain('clientRequestPath');
+  });
+});
+
+describe('readCloudflareBreakdown', () => {
+  it('merges zones, sorts by page loads then path and user agent, and cuts to --limit', async () => {
+    const api = cloudflare(({ variables }) =>
+      zoneData({
+        breakdown:
+          variables.zone === 'zone_example'
+            ? [
+                { count: 5, dimensions: { clientRequestPath: '/', userAgent: 'curl/8.7.1' } },
+                { count: 3, dimensions: { clientRequestPath: '/b', userAgent: 'GPTBot/1.2' } },
+              ]
+            : [
+                { count: 4, dimensions: { clientRequestPath: '/', userAgent: 'curl/8.7.1' } },
+                { count: 3, dimensions: { clientRequestPath: '/a', userAgent: 'GPTBot/1.2' } },
+                { count: 1, dimensions: { clientRequestPath: '/c', userAgent: '' } },
+              ],
+      }),
+    );
+    const body = await readCloudflareBreakdown({
+      ...input({ customDomains: ['www.example.com', 'shop.dev'], fetchImpl: api.fetchImpl }),
+      by: ['path', 'userAgent'],
+      limit: 3,
+    });
+    const graphql = api.requests.filter((request) => request.method === 'POST');
+    expect(graphql).toHaveLength(2);
+    // Each zone sends more rows than --limit, so a pair split across zones can still lead.
+    expect(graphql[0].body?.query).toContain('breakdown: httpRequestsAdaptiveGroups(limit: 1000,');
+    expect(body.rows).toEqual([
+      { path: '/', userAgent: 'curl/8.7.1', views: 9 },
+      { path: '/a', userAgent: 'GPTBot/1.2', views: 3 },
+      { path: '/b', userAgent: 'GPTBot/1.2', views: 3 },
+    ]);
+    expect(body).toMatchObject({
+      source: 'cloudflare',
+      range: '7d',
+      by: ['path', 'userAgent'],
+      limit: 3,
+      estimated: true,
+      pageLoadsOnly: true,
+      filter: { host: null, path: null, traffic: 'human' },
+    });
+    // No zone filled its list of 1,000, so the merge saw every group.
+    expect(body).not.toHaveProperty('partial');
+  });
+
+  it('marks a merge partial when a zone fills its top 1,000', async () => {
+    // Each zone lists 1,000 paths it alone serves, 3 page loads each. /leader has 2 page loads in
+    // each zone, just below both cuts, so it leads with 4 overall yet neither zone lists it.
+    const api = cloudflare(({ variables }) =>
+      zoneData({
+        breakdown: Array.from({ length: 1000 }, (_, index) => ({
+          count: 3,
+          dimensions: { clientRequestPath: `/${variables.zone}/${index}` },
+        })),
+      }),
+    );
+    const body = await readCloudflareBreakdown({
+      ...input({ customDomains: ['www.example.com', 'shop.dev'], fetchImpl: api.fetchImpl }),
+      by: ['path'],
+      limit: 5,
+    });
+    expect(body.rows).toHaveLength(5);
+    expect(body.rows.some((row) => row.path === '/leader')).toBe(false);
+    expect(body.partial).toBe(true);
+    const lines = cloudflareBreakdownLines(body, { columns: 200 }).map((line) =>
+      stripVTControlCharacters(line),
+    );
+    expect(lines.at(-2)).toBe(
+      "Note: counts merge each domain's top 1,000; a path or user agent outside one domain's top 1,000 may be missing or undercounted.",
+    );
+  });
+
+  it('does not mark one zone partial when it fills --limit', async () => {
+    const api = cloudflare(() =>
+      zoneData({ breakdown: [{ count: 2, dimensions: { clientRequestPath: '/' } }] }),
+    );
+    const body = await readCloudflareBreakdown({
+      ...input({ fetchImpl: api.fetchImpl }),
+      by: ['path'],
+      limit: 1,
+    });
+    expect(body.rows).toEqual([{ path: '/', views: 2 }]);
+    expect(body).not.toHaveProperty('partial');
+  });
+
+  it('asks one zone for --limit rows and keeps only the --by columns', async () => {
+    const api = cloudflare(() =>
+      zoneData({ breakdown: [{ count: 2, dimensions: { userAgent: 'curl/8.7.1' } }] }),
+    );
+    const body = await readCloudflareBreakdown({
+      ...input({ fetchImpl: api.fetchImpl }),
+      by: ['userAgent'],
+      limit: 50,
+    });
+    const graphql = api.requests.find((request) => request.method === 'POST');
+    expect(graphql?.body?.query).toContain('breakdown: httpRequestsAdaptiveGroups(limit: 50,');
+    expect(body.rows).toEqual([{ userAgent: 'curl/8.7.1', views: 2 }]);
+  });
+
+  it('names the token permission when an API token is refused', async () => {
+    const api = cloudflare(() => ({
+      data: null,
+      errors: [{ message: 'not authorized for that zone', extensions: { code: 'authz' } }],
+    }));
+    await expect(
+      readCloudflareBreakdown({
+        ...input({ runWrangler: runner({ authType: 'API Token' }).run, fetchImpl: api.fetchImpl }),
+        by: ['path'],
+        limit: 10,
+      }),
+    ).rejects.toThrow('for zone example.com. To read analytics, add Zone → Analytics → Read');
   });
 });
 
@@ -875,8 +1049,77 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
     host: '',
     path: '',
     traffic: 'human',
+    by: [],
+    limit: 100,
     json: true,
   };
+
+  it('reads --by from the zone and prints the JSON body', async () => {
+    const root = project({
+      name: 'shop',
+      account_id: ACCOUNT,
+      routes: [{ pattern: 'www.example.com', custom_domain: true }],
+    });
+    vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
+    const session = runner({ authType: 'OAuth Token' });
+    const api = cloudflare(() =>
+      zoneData({
+        breakdown: [{ count: 7, dimensions: { clientRequestPath: '/docs', userAgent: 'curl/8' } }],
+      }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runAnalyticsCommand(
+        root,
+        { ...show, by: ['path', 'userAgent'], limit: 5 },
+        { runner: session.run, fetchImpl: api.fetchImpl, now: () => NOW },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const body = JSON.parse(String(log.mock.calls[0][0])) as CloudflareBreakdownBody;
+    expect(body.rows).toEqual([{ path: '/docs', userAgent: 'curl/8', views: 7 }]);
+    expect(body.hosts).toEqual(['www.example.com']);
+    const graphql = api.requests.filter((request) => request.method === 'POST');
+    expect(graphql).toHaveLength(1);
+    expect(graphql[0].body?.query).toContain('limit: 5,');
+  });
+
+  it('prints the --by table from the zone', async () => {
+    const root = project({
+      name: 'shop',
+      account_id: ACCOUNT,
+      routes: [{ pattern: 'www.example.com', custom_domain: true }],
+    });
+    vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
+    const session = runner({ authType: 'OAuth Token' });
+    const api = cloudflare(() =>
+      zoneData({
+        breakdown: [
+          { count: 7, dimensions: { clientRequestPath: '/docs', userAgent: 'curl/8' } },
+          { count: 2, dimensions: { clientRequestPath: '/', userAgent: '' } },
+        ],
+      }),
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      await runAnalyticsCommand(
+        root,
+        { ...show, by: ['path', 'userAgent'], json: false },
+        { runner: session.run, fetchImpl: api.fetchImpl, now: () => NOW },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const lines = stripVTControlCharacters(String(log.mock.calls[0][0])).split('\n');
+    expect(lines).toContain(
+      'Views by path and user agent (7d, all hosts)   (Cloudflare zone data, page loads only)',
+    );
+    expect(lines.find((line) => line.includes('/docs'))).toContain('≈7');
+    expect(lines.find((line) => line.includes('curl/8'))).toContain('/docs');
+    expect(lines.find((line) => line.includes('(none)'))).toContain('≈2  /');
+    expect(lines.some((line) => line.startsWith('Note: counts every page load'))).toBe(true);
+  });
 
   it('has no switch, refuses --project and 90d before reading anything', async () => {
     const root = project({ name: 'shop', account_id: ACCOUNT });
@@ -999,6 +1242,40 @@ describe('cloudflareAnalyticsLines', () => {
     ).map((line) => stripVTControlCharacters(line));
     expect(lines.slice(-2)).toEqual([
       'Note: ≈1,200 page loads from less common user agents were not checked for bots and count as human.',
+      'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
+    ]);
+  });
+
+  it('prints the --by table marked as zone data, with skipped hosts and the host note', () => {
+    const breakdown: CloudflareBreakdownBody = {
+      source: 'cloudflare',
+      workerName: 'shop',
+      range: '7d',
+      from: body.from,
+      to: body.to,
+      estimated: true,
+      pageLoadsOnly: true,
+      hosts: body.hosts,
+      zones: body.zones,
+      skipped: body.skipped,
+      filter: body.filter,
+      by: ['userAgent'],
+      limit: 100,
+      rows: [
+        { userAgent: 'curl/8.7.1', views: 20 },
+        { userAgent: '', views: 3 },
+      ],
+    };
+    const lines = cloudflareBreakdownLines(breakdown, { columns: 120 }).map((line) =>
+      stripVTControlCharacters(line),
+    );
+    expect(lines).toEqual([
+      'Views by user agent (7d, all hosts)   (Cloudflare zone data, page loads only)',
+      'The table below leaves out bots Cloudflare verified; other bots can still show.',
+      'Views  User agent',
+      '  ≈20  curl/8.7.1',
+      '   ≈3  (none)',
+      'Skipped *.example.com/*: a wildcard route names no single host.',
       'Note: counts every page load on these hosts, also paths another Worker serves; numbers are not comparable with Void hosting.',
     ]);
   });
