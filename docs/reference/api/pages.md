@@ -121,7 +121,7 @@ const openingProfile = () => navigation.page?.pattern === '/people/[username]';
 | `params`  | The decoded params from the URL. A catch-all param holds the rest of the path, like `'guide/intro'`. |
 | `id`      | The page file under `pages/` without its extension, such as `(tools)/convert/[tool]`.                |
 
-Both are `null` when no page matches, such as on a not-found page, and `navigation.page` is `null` while idle. They're set during the server render too, so the first render matches the browser. They use the same rules as [`matchPage()`](#matchpage). A page reached only through a middleware rewrite or a fallback has `null`, since only the server sees those. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
+Both follow the URL's route match, not what renders. They're `null` only when no page matches the URL. When a matched page's loader returns a 404 or throws, they keep that page while [`_not-found` or `_error`](../../guide/pages-routing/errors.md) renders, so a layout still knows the section. `navigation.page` is `null` while idle. They're set during the server render too, so the first render matches the browser. They use the same rules as [`matchPage()`](#matchpage). A page reached only through a middleware rewrite or a fallback has `null`, since only the server sees those. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
 
 Read them during render so they follow navigation.
 

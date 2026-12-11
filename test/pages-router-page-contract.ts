@@ -28,7 +28,10 @@ export type RouterPageFramework = {
    * `router.visit('/@jdoe/settings')`, and sets `window.__routerProbeReady` once mounted.
    */
   probe: string;
-  /** A page that renders the probe, given the import path of `_RouterProbe`. */
+  /**
+   * A page that renders the probe, given the import path of `_RouterProbe`. It is
+   * also written as `pages/_not-found.<extension>`.
+   */
   page: (probeImport: string) => string;
 };
 
@@ -37,6 +40,7 @@ export const PROBE_LINKS = {
   'to-profile': '/~jdoe',
   'to-tool': '/t/pdf',
   'to-docs': '/d/guide/intro',
+  'to-missing': '/~missing',
 } as const;
 
 type RouterPage = { pattern: string; params: Record<string, string>; id: string };
@@ -56,6 +60,12 @@ const TOOL: RouterPage = {
   pattern: '/convert/[tool]',
   params: { tool: 'pdf' },
   id: '(tools)/convert/[tool]',
+};
+// The page matches, but its loader answers 404, so `_not-found` renders.
+const MISSING: RouterPage = {
+  pattern: '/people/[username]',
+  params: { username: 'missing' },
+  id: 'people/[username]',
 };
 const DOCS: RouterPage = {
   pattern: '/docs/[...path]',
@@ -115,6 +125,10 @@ export function defineRouterPageContract(
     );
     const pagesDir = join(fixture.root, 'pages');
     writeFileSync(join(pagesDir, `_RouterProbe.${framework.extension}`), framework.probe);
+    writeFileSync(
+      join(pagesDir, `_not-found.${framework.extension}`),
+      framework.page('./_RouterProbe'),
+    );
     for (const page of PAGES) {
       const file = join(pagesDir, `${page}.${framework.extension}`);
       mkdirSync(join(file, '..'), { recursive: true });
@@ -124,6 +138,15 @@ export function defineRouterPageContract(
         framework.page(probeImport.startsWith('.') ? probeImport : `./${probeImport}`),
       );
     }
+    writeFileSync(
+      join(pagesDir, 'people/[username].server.ts'),
+      `import { defineHandler } from 'void';
+
+export const loader = defineHandler((c) =>
+  c.req.param('username') === 'missing' ? c.notFound() : {},
+);
+`,
+    );
     browser = await launchPagesBrowser();
   });
 
@@ -134,12 +157,17 @@ export function defineRouterPageContract(
 
   function defineTests(getBase: () => string): void {
     it('renders router.page on the server', async () => {
-      for (const [path, expected] of [
-        ['/~jdoe', PROFILE],
-        ['/@jdoe/settings', SETTINGS],
-        ['/t/pdf', TOOL],
+      for (const [path, expected, status] of [
+        ['/~jdoe', PROFILE, 200],
+        ['/@jdoe/settings', SETTINGS, 200],
+        ['/t/pdf', TOOL, 200],
+        // _not-found renders, and page still follows the URL's match.
+        ['/~missing', MISSING, 404],
+        ['/no/page/here', null, 404],
       ] as const) {
-        const html = await (await fetch(getBase() + path)).text();
+        const response = await fetch(getBase() + path);
+        expect(response.status, path).toBe(status);
+        const html = await response.text();
         const probe = html.match(/<pre id="router-page"[^>]*>([\s\S]*?)<\/pre>/);
         assert(probe, `Expected the router probe in ${path}.`);
         expect(JSON.parse(decodeHtml(probe[1]))).toEqual({
@@ -198,6 +226,14 @@ export function defineRouterPageContract(
         await navigate((page) => page.getByTestId('visit-settings').click(), SETTINGS);
         await navigate((page) => page.evaluate(() => history.go(-3)), PROFILE);
         expect(new URL(page.url()).pathname).toBe('/~jdoe');
+        await navigate((page) => page.getByTestId('to-missing').click(), MISSING);
+
+        // Hydrating _not-found keeps the server's value.
+        await page.goto(getBase() + '/~missing');
+        await page.waitForFunction(
+          () => (window as Window & { __routerProbeReady?: boolean }).__routerProbeReady,
+        );
+        expect(await read()).toEqual({ page: MISSING, navigation: null, state: 'idle' });
       } finally {
         holding = false;
         for (const release of releases.splice(0)) {

@@ -129,8 +129,10 @@ export type VoidRouter = {
   readonly _pageQuery?: Record<string, unknown>;
   readonly params: Record<string, string>;
   /**
-   * The page the router matched for `url`, after `routing.rewrites`. Null when
-   * no page matches, such as on a not-found page.
+   * The page the router matched for `url`, after `routing.rewrites`. It follows
+   * the URL, not what rendered: it is null only when no page matches the URL, and
+   * stays set on `_not-found` or `_error` when that page's loader returns a 404
+   * or throws.
    */
   readonly page: RouterPage | null;
   visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
