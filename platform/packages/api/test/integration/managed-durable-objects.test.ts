@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import {
@@ -14,8 +15,12 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { getDeployment, getProjectResources } from '../../src/db.ts';
-import { getDeploymentOperation, processDeploymentBatch } from '../../src/deployment-execution.ts';
+import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
+import {
+  deploymentInputModule,
+  getDeploymentOperation,
+  processDeploymentBatch,
+} from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
@@ -25,6 +30,7 @@ import {
   deleteManagedDurableObject,
   loadStoredWorkerModules,
   reconcileManagedDurableObjects,
+  storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
 import {
   advanceProxyTokenRotation,
@@ -675,6 +681,51 @@ describe('managed native Durable Objects', () => {
     expect(writes.filter((write) => write.name === worker).at(-1)!.modules['chunk-0.js']).toBe(
       'export const chunk0 = 0;',
     );
+  });
+
+  it('restores an older-CLI module reused while the collector is deleting it', async () => {
+    const deployment = await createDeployment(env.db, project.id, null);
+    const r2 = env.STATIC_ASSETS_R2;
+    const code = 'export default {};';
+    const digest = createHash('sha256').update(code).digest('hex');
+    const input = {
+      name: 'index.js',
+      key: `deployment-inputs/${project.id}/${crypto.randomUUID()}/0`,
+      digest,
+      type: 'application/javascript',
+    };
+    await r2.put(input.key, code);
+    await r2.put(storeKey(code), code);
+    const module = deploymentInputModule(r2, input, code.length);
+
+    let snapshot: Promise<void> | undefined;
+    const remove = r2.delete.bind(r2);
+    vi.spyOn(r2, 'delete').mockImplementationOnce(async (keys) => {
+      // GC already read the references and holds the project lock. Start the
+      // snapshot before deletion. The staged module has a digest, so all R2
+      // calls up to the reuse decision can complete in memory on this turn.
+      snapshot = storeDurableObjectSnapshot(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        deployment.id,
+        { bindings: [] },
+        [module],
+      );
+      await setImmediate();
+      await remove(keys);
+    });
+    expect(
+      await collectWorkerModules(
+        env.db,
+        r2,
+        project.id,
+        Date.now() + WORKER_MODULE_PROTECTION_MS + 1,
+      ),
+    ).toBe(1);
+    await snapshot;
+    const [restored] = await loadStoredWorkerModules(env, project.id, deployment.id);
+    expect(await new Response(await restored.open()).text()).toBe(code);
   });
 
   it('collects store modules that nothing references', async () => {

@@ -507,16 +507,7 @@ export async function storeDurableObjectSnapshot(
           )),
       );
     }
-    // The index protects the store objects this release names from the
-    // collector, so it is written before the first one is relied upon.
-    checkDeadline();
-    await untilAborted(
-      writeWorkerModuleIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, hashes),
-      signal,
-    );
-    // A module the CLI uploaded to the store was found there at admission, and
-    // the operation holds it since. Copy the others in only when the store
-    // lacks their bytes; an unchanged module costs nothing.
+    // Admission already indexed store uploads under the project lock.
     const toPromote = new Map<string, WorkerModule>();
     modules.forEach((module, index) => {
       const key = workerModuleKey(projectId, hashes[index]);
@@ -525,6 +516,20 @@ export async function storeDurableObjectSnapshot(
       }
     });
     if (toPromote.size > 0) {
+      // A collector that read the old index must finish deleting before we
+      // decide which modules to reuse. Later collectors will see this index.
+      checkDeadline();
+      await untilAborted(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          checkDeadline();
+          await untilAborted(
+            writeWorkerModuleIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, hashes),
+            signal,
+          );
+        }),
+        signal,
+      );
       checkDeadline();
       const stored = await untilAborted(
         listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
