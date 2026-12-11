@@ -2269,6 +2269,67 @@ describe('managed native Durable Objects', () => {
     expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
   });
 
+  it('stops moving class hosts after a committed takeover even when its cutover read is stale', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const workers = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    // Once the next release lands on its first host, a takeover commits: the
+    // deployment row leaves its cutover status. Workers KV is eventually
+    // consistent, so this runner still reads its own cutover intent.
+    let superseded: string | undefined;
+    const routingGet = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<unknown>;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await stubbed(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const release = workers
+        .filter((worker) => url.endsWith(`/scripts/${worker}`))
+        .map(currentRelease)[0];
+      if (
+        init?.method === 'PUT' &&
+        !superseded &&
+        typeof release === 'string' &&
+        release &&
+        release !== first.id
+      ) {
+        superseded = release;
+        const key = cutoverIntentKey(release);
+        const stale = await routingGet(key);
+        await env.ROUTING.put(
+          key,
+          JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
+        );
+        vi.spyOn(env.ROUTING, 'get').mockImplementation(((name: string, options?: unknown) =>
+          name === key
+            ? Promise.resolve(stale)
+            : (routingGet as (...args: Array<unknown>) => Promise<unknown>)(
+                name,
+                options,
+              )) as never);
+        await env.db
+          .update(deployments)
+          .set({ status: 'failed', error_message: 'abandoned cutover recovered' })
+          .where(eq(deployments.id, release));
+      }
+      return response;
+    });
+
+    const result = await deploy('two', [binding, counter]);
+
+    expect(superseded).toBeDefined();
+    expect(result.id).toBeUndefined();
+    const releasesWritten = writes.map(
+      (write) =>
+        ((write.metadata.bindings ?? []) as Array<{ name: string; text?: string }>).find(
+          (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
+        )?.text,
+    );
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
+    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+  });
+
   it('ends each release upload at the deployment run deadline', async () => {
     const first = await deploy();
     const second = await deploy('two');

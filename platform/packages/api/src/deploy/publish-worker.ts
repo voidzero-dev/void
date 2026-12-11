@@ -427,6 +427,13 @@ export async function publishWorkerDeployment(input: {
       });
     throw error;
   };
+  // Workers KV can serve an old cutover intent for up to a minute, so the
+  // PostgreSQL status is the check that holds: a takeover commits this
+  // deployment as live, failed or compensating, all of which stop here.
+  // Known gap: a takeover writes its intent inside the admission transaction,
+  // before that status commits, and no committed row marks it earlier. Until
+  // it commits, a stale KV read lets one more host move start. Closing that
+  // needs a committed takeover record or the project lock before each move.
   const assertOwnsCutover = async (): Promise<void> => {
     const intent = parseCutoverMarker(
       await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
