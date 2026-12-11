@@ -12,9 +12,6 @@ import { createHash } from 'node:crypto';
 import { withKnownLength } from '../worker-upload.ts';
 import type { ModuleCopy, WorkerModule } from '../worker-upload.ts';
 
-/** A pack write that waits this long for one chunk is dropped. */
-export const RELEASE_PACK_STALL_MS = 15_000;
-
 export function releasePackKey(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/durable/modules.pack`;
 }
@@ -22,18 +19,23 @@ export function releasePackKey(projectId: string, deploymentId: string): string 
 const noop = () => {};
 
 /** A pack write in step with an upload body, and whether it was stored. */
-export type ReleasePackWriter = ModuleCopy & Readonly<{ stored(): Promise<boolean> }>;
+export type ReleasePackWriter = ModuleCopy &
+  Readonly<{
+    /** Whether the pack was stored; false once `signal` aborts first. */
+    stored(signal: AbortSignal): Promise<boolean>;
+  }>;
 
 /**
  * Write `length` bytes of modules to `key` as an upload body yields them.
- * Any failure or stall drops the pack without failing the body. The write has
- * a fixed length, so a body that stops early stores nothing.
+ * A failed write drops the pack without failing the body. The write has a
+ * fixed length, so a body that stops early stores nothing. The writer has no
+ * timer of its own: a write that hangs holds the body, and the upload's idle
+ * watchdog (`WORKER_UPLOAD_IDLE_MS`) cuts it and reports a stall on the copy.
  */
 export function writeReleasePack(
   bucket: Pick<R2Bucket, 'put'>,
   key: string,
   length: number,
-  stallMs = RELEASE_PACK_STALL_MS,
 ): ReleasePackWriter {
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
@@ -61,20 +63,16 @@ export function writeReleasePack(
       if (failed) {
         return;
       }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const outcome = await Promise.race([
+      // A put that ended early never reads the rest, so stop waiting for it.
+      const written = await Promise.race([
         writer.write(chunk).then(
-          () => 'written' as const,
-          () => 'failed' as const,
+          () => true,
+          () => false,
         ),
-        settled.then(() => 'failed' as const),
-        new Promise<'stalled'>((resolve) => {
-          timer = setTimeout(() => resolve('stalled'), stallMs);
-        }),
+        settled.then(() => false),
       ]);
-      clearTimeout(timer);
-      if (outcome !== 'written') {
-        fail(new Error(`The release pack write ${outcome}.`));
+      if (!written) {
+        fail(new Error('The release pack write failed.'));
       }
     },
     close() {
@@ -85,16 +83,23 @@ export function writeReleasePack(
     abort(reason) {
       fail(reason ?? new Error('The upload body stopped.'));
     },
-    async stored() {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const result = await Promise.race([
-        put,
-        new Promise<false>((resolve) => {
-          timer = setTimeout(() => resolve(false), stallMs);
-        }),
-      ]);
-      clearTimeout(timer);
-      return result;
+    async stored(signal) {
+      if (signal.aborted) {
+        fail(signal.reason);
+        return false;
+      }
+      const abort = () => fail(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      try {
+        return await Promise.race([
+          put,
+          new Promise<false>((resolve) => {
+            signal.addEventListener('abort', () => resolve(false), { once: true });
+          }),
+        ]);
+      } finally {
+        signal.removeEventListener('abort', abort);
+      }
     },
   };
 }

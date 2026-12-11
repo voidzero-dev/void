@@ -14,19 +14,29 @@ modules, written as a single R2 object, so each host replay takes one read.
 
 ## Where the time goes
 
-The platform logs each application upload (`worker_upload attempt_done`). On a test installation,
-a 2,612-module app with a 10.2 MB body took 41 to 128 seconds. Waiting for R2 reads
-(`sourceWaitMs`) accounted for 99.9% of it, and Cloudflare answered about 1.5 seconds after the
-body ended. A 52-module app took 1.3 to 2.2 seconds.
+The platform logs each application upload (`worker_upload attempt_done`). Workers Logs of a
+test installation, 2026-12-11, five deploys of a 2,612-module app with a 10.2 MB body:
 
-The upload opens up to four modules ahead of the one it sends. A local run with a 50 ms mocked
-read finished 200 modules in 2.55 seconds, against 10 seconds one at a time, so each live read
-takes about 100 to 200 ms. Workers count R2 calls toward six connections waiting for response
-headers. The PUT to Cloudflare holds one of those until its body ends, so at most five reads can
-be in flight. Opening more modules ahead would gain about 20%.
+| Field          |          Range |
+| -------------- | -------------: |
+| `sendMs`       | 41,549–127,977 |
+| `sourceWaitMs` | 41,548–127,905 |
+| `responseMs`   |    1,177–1,817 |
 
-Bytes are not the cost, and neither are source maps. They make up 69% of a 51.7 MB bundle
-(35.5 MB of maps beside 16.2 MB of JavaScript, 1,331 files), but dropping them from the host
+Waiting for R2 reads accounted for 99.9% of the send. Three deploys of a 52-module app took
+1,305–2,169 ms. The 1,307-module app with two classes spent about 115 seconds in
+`worker_upload` on each of two deploys, by the CLI's event timestamps.
+
+The upload opens up to four modules ahead of the one it sends (`WORKER_UPLOAD_READ_AHEAD`). A
+local run of `workerUploadBody` with a 50 ms mocked read finished 200 modules in 2.55 seconds,
+against 10 seconds one at a time, with four reads in flight. So the live numbers mean
+41.5–128 s × 4 / 2,612 modules ≈ 64–196 ms per read. Workers count R2 calls toward
+[six connections waiting for response headers](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
+The PUT to Cloudflare holds one of those until its body ends, so at most five reads can be in
+flight: 5/4, or 25% more throughput at best.
+
+Bytes are not the cost, and neither are source maps. In the 1,307-module app's build output
+they make up 69% of 51.7 MB (650 maps, 35.5 MB, beside 681 JavaScript files, 16.2 MB), but dropping them from the host
 would remove only half of its reads and would lose source-mapped stack traces in Durable Object
 code. Cloudflare has no API that reuses modules across scripts or versions. The settings endpoint
 changes bindings and tags without code, but cannot attach assets, and a host's code changes
@@ -45,13 +55,21 @@ The bytes are copied in step with the upload body as they stream from the store.
 holds about one chunk for the pack at a time. No module is read twice and no extra read is
 made. The copy holds one more connection while the upload runs, so the four reads ahead,
 the Cloudflare PUT and the pack PUT use all six. Other I/O in that window queues until a read
-gets its headers, which takes about 100 to 200 ms.
+gets its headers, which the measurements above put at 64–196 ms.
 
-The pack is an optimization, not a record. If it cannot be written, or a write stalls for 15
-seconds, the platform drops it and the upload goes on. A pack that does not end at the expected
-length is not stored, because the write has a fixed length. A retried upload writes the pack
-again only if no earlier attempt stored it. An app without custom Durable Objects writes no pack
-and makes no extra call.
+The pack is an optimization, not a record. A write that fails drops the pack, and the upload
+goes on. The writer adds no timer. A write that hangs holds the body like a storage read that
+hangs, and the upload's existing idle limit (`WORKER_UPLOAD_IDLE_MS`) cuts the attempt. The
+watchdog then reports a stall on the copy, and later attempts go without a pack. After the body
+ends, the platform waits for the pack only as long as the existing response limit
+(`WORKER_UPLOAD_RESPONSE_MS`) and the deployment deadline allow. A pack that does not end at
+the expected length is not stored, because the write has a fixed length. A retried upload writes
+the pack again only if no earlier attempt stored it. An app without custom Durable Objects writes
+no pack and makes no extra call.
+
+A pack holds the module bytes of one upload body, which Cloudflare takes in one request. R2
+takes [up to 4.995 GiB in one PUT](https://developers.cloudflare.com/r2/platform/limits/). A
+larger pack would fail to store and be dropped like any failed write, so no size check is added.
 
 ## Reading a pack
 
@@ -73,8 +91,8 @@ and the collector keeps the store objects of a release as long as the release ke
 `bundle_stored` mark. The pack never stands in for a store object, so losing it costs time and
 not correctness.
 
-Each pack is about the size of its bundle. For the 1,307-module app that is 51.7 MB per retained
-release with custom Durable Objects. That is the same order as the per-release module copies
+Each pack is the size of its upload's modules. For the 1,307-module app that is 51.7 MB per
+retained release with custom Durable Objects. That is the same order as the per-release module copies
 snapshots kept before the store.
 
 ## Cleanup and older platforms
@@ -89,6 +107,18 @@ that already deletes a release's bundle:
 Older platform code ignores the object, and it is deleted with the prefix. A rollback below
 this release keeps working. Releases saved before packs, and version 1 snapshots, replay from
 the store or the legacy prefix as before.
+
+## Limits
+
+The design adds no numeric constant. It relies on these:
+
+| Limit                                      | Value                                         | Source                                                                                                     |
+| ------------------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Connections waiting for headers            | 6 per invocation                              | [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections) |
+| R2 single PUT                              | 4.995 GiB                                     | [R2 limits](https://developers.cloudflare.com/r2/platform/limits/)                                         |
+| Modules read ahead                         | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
+| Idle limit, bounds a hung pack write       | `WORKER_UPLOAD_IDLE_MS`, 60 s                 | Existing upload watchdog                                                                                   |
+| Response limit, bounds the final pack wait | `WORKER_UPLOAD_RESPONSE_MS`, 120 s            | Existing upload watchdog                                                                                   |
 
 ## Not in this design
 
@@ -107,3 +137,4 @@ the store or the legacy prefix as before.
 - A missing pack falls back to the store. A corrupted pack is deleted, and the replay succeeds
   from the store. A changed store module still fails closed when the pack is gone.
 - A failed pack write does not fail the deployment.
+- A pack write that hangs is cut by the idle limit and reported as a stall on the copy.

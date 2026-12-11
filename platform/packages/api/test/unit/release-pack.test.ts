@@ -124,20 +124,32 @@ describe('release packs', () => {
     const pack = writeReleasePack(bucket, KEY, total);
     const body = workerUploadBody({ secret: 'not-in-pack' }, modules, undefined, pack);
     await text(body.stream);
-    expect(await pack.stored()).toBe(true);
+    expect(await pack.stored(new AbortController().signal)).toBe(true);
     expect(stored).toBe(Object.values(sources).join(''));
   });
 
-  it('drops a stalled pack write and finishes the body', async () => {
+  it('drops a pack whose write fails and finishes the body', async () => {
     const reads: Array<string> = [];
+    const bucket = {
+      // Fails without reading the body.
+      put: () => Promise.reject(new Error('put: internal error (10001)')),
+    } as unknown as R2Bucket;
+    const pack = writeReleasePack(bucket, KEY, 39);
+    const body = workerUploadBody({}, release(reads), undefined, pack);
+    expect(await text(body.stream)).toContain('export const b = 22;');
+    expect(await pack.stored(new AbortController().signal)).toBe(false);
+  });
+
+  it('stops waiting for a pack when the upload watchdog fires', async () => {
     const bucket = {
       // Never reads the body.
       put: () => new Promise(() => {}),
     } as unknown as R2Bucket;
-    const pack = writeReleasePack(bucket, KEY, 39, 20);
-    const body = workerUploadBody({}, release(reads), undefined, pack);
-    expect(await text(body.stream)).toContain('export const b = 22;');
-    expect(await pack.stored()).toBe(false);
+    const pack = writeReleasePack(bucket, KEY, 39);
+    const watchdog = new AbortController();
+    const stored = pack.stored(watchdog.signal);
+    watchdog.abort(new Error('idle'));
+    expect(await stored).toBe(false);
   });
 
   it('stores nothing when the body stops early', async () => {
@@ -161,7 +173,7 @@ describe('release packs', () => {
     const pack = writeReleasePack(bucket, KEY, 24);
     const body = workerUploadBody({}, [...release([]).slice(0, 1), failing], undefined, pack);
     await expect(text(body.stream)).rejects.toThrow('read failed');
-    expect(await pack.stored()).toBe(false);
+    expect(await pack.stored(new AbortController().signal)).toBe(false);
     await expect(result).rejects.toBeDefined();
   });
 });
