@@ -16,6 +16,7 @@ import {
   getDeployment,
   createDeployment,
   updateDeploymentStatus,
+  releaseDeploymentCompensation,
   updateProjectType,
   getActiveDeployment,
   listProjectSecretNames,
@@ -1010,12 +1011,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             protectedBuildInactive = true;
           }
           const protectedUpdatedAtMs = databaseTimestampMs(protectedDeployment.updated_at);
+          const protectedFresh =
+            protectedUpdatedAtMs === null ||
+            Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS;
+          // A compensating deployment moves Durable Object hosts back outside
+          // the project lock. Taking over then could publish this deploy while
+          // a delayed restore still lands on top of it.
           if (
-            protectedDeployment.status !== 'compensating' &&
-            !protectedBuildInactive &&
-            !protectedAssetsMissing &&
-            (protectedUpdatedAtMs === null ||
-              Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS)
+            protectedFresh &&
+            (protectedDeployment.status === 'compensating' ||
+              (!protectedBuildInactive && !protectedAssetsMissing))
           ) {
             throw new ConcurrentDeployError(protectedDeployment.id);
           }
@@ -1069,6 +1074,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 'cutover recovery compensation incomplete',
                 { force: true },
               );
+              // This recovery wrote only under the lock: the next deploy may
+              // retry it at once.
+              await releaseDeploymentCompensation(tx, protectedDeployment.id);
               recoveryFailedDeploymentId = protectedDeployment.id;
               logger.error('precheck', 'cutover_recovery_compensation_failed', compensationError, {
                 deploymentId: protectedDeployment.id,

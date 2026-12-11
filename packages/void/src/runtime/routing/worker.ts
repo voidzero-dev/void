@@ -207,7 +207,8 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
-    deploymentId: string;
+    /** The Worker version id on a native deploy, else the build's id. */
+    deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
       request: Request,
       env: RuntimeEnvironment,
@@ -255,7 +256,7 @@ export function createWorkerFetch(
         ? options.remoteEnv(originalEnv)
         : originalEnv;
     if (options.isr) {
-      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId;
+      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId(env);
       env.__VOID_ISR_HOST = url.hostname;
     }
     return options.withRawEnv(env, () =>

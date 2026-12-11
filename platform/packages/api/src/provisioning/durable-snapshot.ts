@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  consumeStream,
   streamSha256,
   trackedModuleStream,
   withKnownLength,
@@ -46,6 +47,23 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undef
   });
 }
 
+/** Buffer one full R2 asset for the upload, within the restore's deadline. */
+export async function readSnapshotAsset(
+  object: Pick<R2ObjectBody, 'body' | 'size'>,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  if (offset !== bytes.length) {
+    throw new Error('Custom Durable Object asset ended before its recorded size.');
+  }
+  return bytes;
+}
+
 /** Immutable release writes can be recovered after a lost R2 acknowledgement. */
 export async function putDurableSnapshotObject(
   bucket: Pick<R2Bucket, 'put' | 'get'>,
@@ -62,6 +80,9 @@ export async function putDurableSnapshotObject(
     signal,
   );
 }
+
+/** Writes one snapshot object tries before it gives up. */
+export const SNAPSHOT_PUT_ATTEMPTS = 3;
 
 /** Stream one Worker module into an immutable release copy. */
 export async function putDurableSnapshotModule(
@@ -96,7 +117,7 @@ async function putVerifiedSnapshotObject(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   let failure: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < SNAPSHOT_PUT_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
     const { value, failure: sourceFailure, release } = body();
     try {
@@ -134,7 +155,7 @@ async function putVerifiedSnapshotObject(
       }
       throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
     }
-    if (attempt < 2) {
+    if (attempt < SNAPSHOT_PUT_ATTEMPTS - 1) {
       await delay(200 * 2 ** attempt, undefined, { signal });
     }
   }

@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { DirectR2PutError, r2ErrorCode, uploadAssetsToR2 } from '../../src/cli/direct-r2-upload.ts';
+import {
+  DirectR2PutError,
+  R2_PUT_CONCURRENCY,
+  R2_PUT_MAX_BYTES_IN_FLIGHT,
+  r2ErrorCode,
+  uploadAssetsToR2,
+} from '../../src/cli/direct-r2-upload.ts';
 import type { DirectR2PutItem } from '../../src/cli/direct-r2-upload.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 
@@ -210,7 +216,7 @@ describe('uploadAssetsToR2', () => {
     expect(err.message).toContain('SignatureMismatch');
   });
 
-  it('respects bounded concurrency (max 10 in flight)', async () => {
+  it('runs up to R2_PUT_CONCURRENCY small PUTs at once', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const fetchMock = vi.fn().mockImplementation(async () => {
@@ -224,12 +230,46 @@ describe('uploadAssetsToR2', () => {
       return new Response(null, { status: 200 });
     });
 
-    const items = Array.from({ length: 25 }, (_, i) => makeItem(`/f${i}.html`, `h${i}`));
+    const items = Array.from({ length: 80 }, (_, i) => makeItem(`/f${i}.html`, `h${i}`));
     await uploadAssetsToR2(items, cliLog, fetchMock);
 
-    expect(fetchMock).toHaveBeenCalledTimes(25);
-    expect(maxInFlight).toBeGreaterThan(1);
-    expect(maxInFlight).toBeLessThanOrEqual(10);
+    expect(fetchMock).toHaveBeenCalledTimes(80);
+    expect(maxInFlight).toBe(R2_PUT_CONCURRENCY);
+  });
+
+  it('keeps the bytes of open PUTs within R2_PUT_MAX_BYTES_IN_FLIGHT', async () => {
+    let bytesInFlight = 0;
+    let maxBytesInFlight = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const fetchMock = vi.fn().mockImplementation(async (_url: string, init: RequestInit) => {
+      const size = (init.body as Uint8Array).byteLength;
+      bytesInFlight += size;
+      inFlight++;
+      maxBytesInFlight = Math.max(maxBytesInFlight, bytesInFlight);
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5);
+      });
+      bytesInFlight -= size;
+      inFlight--;
+      return new Response(null, { status: 200 });
+    });
+
+    const large = Math.floor(R2_PUT_MAX_BYTES_IN_FLIGHT / 3);
+    const items = [
+      // Larger than the whole budget: uploads on its own.
+      makeItem('/huge.js', 'huge', Buffer.alloc(R2_PUT_MAX_BYTES_IN_FLIGHT + 1)),
+      ...Array.from({ length: 9 }, (_, i) =>
+        makeItem(`/large${i}.js`, `large${i}`, Buffer.alloc(large)),
+      ),
+    ];
+    await uploadAssetsToR2(items, cliLog, fetchMock);
+
+    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(maxBytesInFlight).toBe(R2_PUT_MAX_BYTES_IN_FLIGHT + 1);
+    // Three of the large files fit in the budget at once.
+    expect(maxInFlight).toBe(3);
   });
 
   it('returns immediately when items is empty', async () => {

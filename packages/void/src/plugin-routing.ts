@@ -55,6 +55,7 @@ import type {
   PagesCompileOptions,
   WorkerEntryOptions,
 } from './router/compile.ts';
+import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
@@ -887,6 +888,9 @@ export function routingPlugin(
       order: 'post',
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
+        if (this.environment.name !== 'client') {
+          stampIsrBuildId(bundle);
+        }
         if (this.environment.name === 'client') {
           clientAssets = manifest
             ? stampClientAssetCachePolicy(

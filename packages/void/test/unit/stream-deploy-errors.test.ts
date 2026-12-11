@@ -25,6 +25,12 @@ describe('formatDeployFailureMessage', () => {
 
   it('names the step the platform failed at', () => {
     expect(deployFailureHeadline('migration')).toBe('Deploy failed while running migrations');
+    expect(deployFailureHeadline('durable_objects')).toBe(
+      'Deploy failed while updating Durable Objects',
+    );
+    expect(deployFailureHeadline('routing_switch')).toBe(
+      'Deploy failed while switching traffic to the new deployment',
+    );
     expect(deployFailureHeadline('canceled')).toBe('Deploy was canceled');
     expect(deployFailureHeadline(undefined)).toBe('Deploy failed');
   });

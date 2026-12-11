@@ -26,6 +26,8 @@ import {
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
+import { releasePackKey, writeReleasePack } from '../provisioning/release-pack.ts';
+import type { ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
   provisionSandboxController,
   sandboxControllerWorkerName,
@@ -37,6 +39,7 @@ import { ensureProjectUsagePolicy } from '../routing.ts';
 import { deployments } from '../schema.ts';
 import type { DeployManifest, DeployEvent, Deployment, Project } from '../types.ts';
 import {
+  WORKER_UPLOAD_READ_AHEAD,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
   durableSnapshotDeadline,
@@ -81,9 +84,14 @@ function uploadTimeoutMessage(
 ): string {
   switch (kind) {
     case 'idle':
-      return watchdog.stalledOn() === 'storage'
-        ? `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`
-        : `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+      switch (watchdog.stalledOn()) {
+        case 'storage':
+          return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+        case 'copy':
+          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+        default:
+          return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+      }
     case 'response':
       return `Cloudflare did not answer the Worker upload within ${WORKER_UPLOAD_RESPONSE_MS / 1000} seconds after receiving it. Deploy again.`;
     case 'deadline':
@@ -587,11 +595,27 @@ export async function uploadDeploymentWorker(input: {
   // when at least WORKER_UPLOAD_MIN_ATTEMPT_MS is left after its backoff.
   const budgetEndsAt = workerUploadDeadline(input.deadline);
   const runLimited = budgetEndsAt === input.deadline;
+  // A release with custom Durable Objects also keeps its modules in one pack,
+  // so each host replay takes one read (design doc 0098). Attempts write it
+  // until one stores it, unless an attempt stalled on it: the pack is only a
+  // cache, so a retry goes without it.
+  const writesPack = !!manifest.durableObjects?.bindings.length;
+  const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
+  let packStored = false;
+  let packStalled = false;
   await retryWithBackoff(
     async (attempt) => {
       const attemptStart = Date.now();
       // A streamed body is sent once, so each attempt reopens the modules.
-      const upload = workerUploadBody(metadata, workerFiles);
+      const pack: ReleasePackWriter | undefined =
+        writesPack && !packStored && !packStalled
+          ? writeReleasePack(
+              context.env.STATIC_ASSETS_R2,
+              releasePackKey(projectId, deployment.id),
+              packLength,
+            )
+          : undefined;
+      const upload = workerUploadBody(metadata, workerFiles, WORKER_UPLOAD_READ_AHEAD, pack);
       const watchdog = uploadWatchdog(upload.progress, {
         idleMs: WORKER_UPLOAD_IDLE_MS,
         responseMs: WORKER_UPLOAD_RESPONSE_MS,
@@ -661,8 +685,15 @@ export async function uploadDeploymentWorker(input: {
         return undefined;
       } finally {
         // Frees the storage reads of a failed attempt before the backoff.
-        watchdog.dispose();
         upload.release();
+        // A body that ended stored the pack, whatever Cloudflare answered.
+        // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
+        // the body ended, or the deadline.
+        if (pack) {
+          packStored = await pack.stored(watchdog.signal);
+          packStalled ||= watchdog.stalledOn() === 'copy';
+        }
+        watchdog.dispose();
       }
 
       if (!cfResponse.ok) {
@@ -720,6 +751,7 @@ export async function uploadDeploymentWorker(input: {
         sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
         sourceWaitMs: progress.sourceWaitMs,
         responseMs: progress.doneAt === undefined ? null : Date.now() - progress.doneAt,
+        ...(writesPack ? { packStored } : {}),
       });
       return true;
     },

@@ -275,6 +275,28 @@ describe('guided installation app access', () => {
     expect(prompts.confirm).toHaveBeenCalledOnce();
     expect(prompts.multiselect).not.toHaveBeenCalled();
   });
+  it('names blocked platform hostnames before provisioning when Default-Deny needs a headless token', async () => {
+    const { input, checkpoint } = fixture('public');
+    const unprotected = {
+      ...input,
+      authentication: { authentication: { providers: ['github'] } } as PlatformAuthSelection,
+      plan: {
+        ...input.plan,
+        deployment: createPlatformDeploymentManifest({
+          ...input.plan.deployment,
+          authentication: { providers: ['github'] },
+        }),
+      },
+    };
+    const error = await prepareInstallationAppAccess(unprotected).catch(
+      (caught: unknown) => caught,
+    );
+    expect(String(error)).toContain('platform.example.test (platform API)');
+    expect(String(error)).toContain('proxy.example.test (platform proxy)');
+    expect(String(error)).toContain('VOID_PLATFORM_APP_ACCESS_TOKEN');
+    expect(String(error)).toContain('Access: Apps and Policies Edit');
+    expect(checkpoint.appAccessSetupJson).toBeUndefined();
+  });
   it('retains selections while replacing rejected or explicitly renewed credentials', async () => {
     tty(true);
     const { input, checkpoint } = fixture();

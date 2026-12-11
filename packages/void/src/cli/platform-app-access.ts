@@ -13,6 +13,11 @@ import type {
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { confirm, log, multiselect, password, select } from './interactive-prompts.ts';
 import {
+  platformAccessDefaultDenyApplies,
+  platformDefaultDenyInstructions,
+  platformPublicAccessTargets,
+} from './platform-access-health.ts';
+import {
   PlatformAccessClient,
   platformAccessIdentityProvider,
   inspectPlatformAccess,
@@ -174,10 +179,14 @@ export async function prepareInstallationAppAccess(input: {
         }),
       instructions: `Scope the token to ${input.plan.account.name}: Access Apps and Policies Edit; Organizations, Identity Providers, and Groups Read. Void stores it encrypted to manage app access.`,
     });
+  // Without platform Access protection, Default-Deny also blocks the platform's own hostnames.
+  let blockedPlatformHostnames: ReturnType<typeof platformPublicAccessTargets> = [];
   const collectToken = async () => {
     if (!process.stdin.isTTY) {
       throw new Error(
-        'platform: App access requires VOID_PLATFORM_APP_ACCESS_TOKEN or appAccess.tokenEnv in --auth-config, scoped to the hosting account.',
+        blockedPlatformHostnames.length
+          ? `platform: App access requires an Access-management token.\n${platformDefaultDenyInstructions({ accountName: input.plan.account.name, hostnames: blockedPlatformHostnames })}`
+          : 'platform: App access requires VOID_PLATFORM_APP_ACCESS_TOKEN or appAccess.tokenEnv in --auth-config, scoped to the hosting account with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read.',
       );
     }
     tokenPage();
@@ -236,6 +245,11 @@ export async function prepareInstallationAppAccess(input: {
     organization = await readOrganization();
   }
   const defaultDeny = organization?.deny_unmatched_requests === true;
+  if (!input.plan.deployment.authentication.accessProtection) {
+    blockedPlatformHostnames = platformPublicAccessTargets(input.plan).filter((target) =>
+      platformAccessDefaultDenyApplies(organization, target.hostname),
+    );
+  }
   if (choice === 'public' && !defaultDeny) {
     const result = JSON.stringify({
       version: 1,
@@ -247,6 +261,17 @@ export async function prepareInstallationAppAccess(input: {
     } satisfies PlatformAppAccessSetup);
     input.save({ appAccessSetupJson: result });
     return result;
+  }
+  if (blockedPlatformHostnames.length) {
+    log.info(
+      [
+        'This account uses Access Default-Deny. Void will create public Access applications for these platform hostnames, each with a Bypass policy for Everyone:',
+        ...blockedPlatformHostnames.map(
+          (target) => `  ${target.hostname} (platform ${target.label})`,
+        ),
+        'Void’s own sign-in and tokens still protect them. To keep them behind Access, install with --access-protection instead.',
+      ].join('\n'),
+    );
   }
   if (!organization) {
     throw new Error(

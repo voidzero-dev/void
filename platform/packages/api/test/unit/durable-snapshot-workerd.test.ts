@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { expect, it } from 'vite-plus/test';
 
-it('aborting a stalled R2 copy cancels its source and ends the R2 PUT in workerd', async () => {
+async function runSnapshotWorker(contents: string) {
   const root = resolve(import.meta.dirname, '../../src');
   const runtime = new Miniflare(
     convertV4MiniflareOptions({
@@ -16,7 +16,26 @@ it('aborting a stalled R2 copy cancels its source and ends the R2 PUT in workerd
         {
           type: 'ESModule',
           path: resolve(root, 'test.mjs'),
-          contents: `
+          contents,
+        },
+        ...['worker-upload.ts', 'provisioning/durable-snapshot.ts'].map((name) => ({
+          type: 'ESModule' as const,
+          path: resolve(root, name),
+          contents: stripTypeScriptTypes(readFileSync(resolve(root, name), 'utf8')),
+        })),
+      ],
+    }),
+  );
+  try {
+    const response = await runtime.dispatchFetch('http://localhost/');
+    return await response.json();
+  } finally {
+    await runtime.dispose();
+  }
+}
+
+it('aborting a stalled R2 copy cancels its source and ends the R2 PUT in workerd', async () => {
+  const result = await runSnapshotWorker(`
 import { putDurableSnapshotModule } from './provisioning/durable-snapshot.ts';
 import { r2WorkerModule } from './worker-upload.ts';
 export default {
@@ -49,20 +68,31 @@ export default {
     ]);
     return Response.json({ error, stopped });
   },
-};`,
-        },
-        ...['worker-upload.ts', 'provisioning/durable-snapshot.ts'].map((name) => ({
-          type: 'ESModule' as const,
-          path: resolve(root, name),
-          contents: stripTypeScriptTypes(readFileSync(resolve(root, name), 'utf8')),
-        })),
-      ],
-    }),
-  );
-  try {
-    const response = await runtime.dispatchFetch('http://localhost/');
-    expect(await response.json()).toEqual({ error: 'snapshot deadline', stopped: true });
-  } finally {
-    await runtime.dispose();
-  }
+};`);
+  expect(result).toEqual({ error: 'snapshot deadline', stopped: true });
+});
+
+it('cancels the upstream asset reader when a restore stalls after receiving bytes', async () => {
+  const result = await runSnapshotWorker(`
+import { readSnapshotAsset } from './provisioning/durable-snapshot.ts';
+export default {
+  async fetch() {
+    const stalled = Promise.withResolvers();
+    const canceled = Promise.withResolvers();
+    const body = new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1])); },
+      pull() { stalled.resolve(); },
+      cancel() { canceled.resolve(true); },
+    }, { highWaterMark: 0 });
+    const controller = new AbortController();
+    const reading = readSnapshotAsset({ body, size: 2 }, controller.signal).catch(e => e.message);
+    await stalled.promise;
+    controller.abort(new Error('restore deadline'));
+    return Response.json({
+      error: await reading,
+      canceled: await Promise.race([canceled.promise, scheduler.wait(500).then(() => false)]),
+    });
+  },
+};`);
+  expect(result).toEqual({ error: 'restore deadline', canceled: true });
 });

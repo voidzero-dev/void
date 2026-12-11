@@ -268,6 +268,12 @@ describe('Cloudflare Access provisioning', () => {
       domain: 'api.example.com/admin',
       type: 'self_hosted',
     });
+    env.apps.set('proxy-app', {
+      id: 'proxy-app',
+      name: 'Proxy access',
+      domain: 'proxy.example.com',
+      type: 'self_hosted',
+    });
     await expect(
       provisionPlatformAccess(
         env.client,
@@ -275,7 +281,7 @@ describe('Cloudflare Access provisioning', () => {
         fresh(),
         () => {},
       ),
-    ).rejects.toThrow('overlaps');
+    ).rejects.toThrow('Existing admin route (foreign), Proxy access (proxy-app)');
     expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
   });
 

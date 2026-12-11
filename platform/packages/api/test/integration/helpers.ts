@@ -532,32 +532,59 @@ class MemoryR2Bucket {
     };
   }
 
-  async list(options?: { prefix?: string; delimiter?: string }): Promise<{
+  async list(options?: {
+    prefix?: string;
+    delimiter?: string;
+    startAfter?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{
     objects: Array<{ key: string; size: number; uploaded: Date }>;
     delimitedPrefixes: Array<string>;
     truncated: boolean;
+    cursor?: string;
   }> {
     const prefix = options?.prefix ?? '';
     const delimiter = options?.delimiter;
-    const delimitedPrefixes = new Set<string>();
-    const objects = Array.from(this.store.entries())
-      .filter(([key]) => key.startsWith(prefix))
-      .filter(([key]) => {
-        // As R2 does, roll keys up to the first delimiter after the prefix.
-        const end = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
-        if (!delimiter || end === -1) {
-          return true;
-        }
-        delimitedPrefixes.add(key.slice(0, end + delimiter.length));
-        return false;
-      })
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, entry]) => ({
-        key,
-        size: entry.body.byteLength,
-        uploaded: entry.uploaded,
-      }));
-    return { objects, delimitedPrefixes: [...delimitedPrefixes].sort(), truncated: false };
+    // As R2 does: keys after `startAfter` and the cursor, in order, with each
+    // rolled-up prefix counting once toward a page of `limit` (default 1000).
+    const after = [options?.startAfter, options?.cursor]
+      .filter((value): value is string => value !== undefined)
+      .reduce<string | undefined>((a, b) => (a === undefined || b > a ? b : a), undefined);
+    const entries = new Map<string, { size: number; uploaded: Date } | null>();
+    for (const [key, entry] of this.store) {
+      if (!key.startsWith(prefix)) {
+        continue;
+      }
+      const end = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
+      const name = delimiter && end !== -1 ? key.slice(0, end + delimiter.length) : key;
+      if (after !== undefined && name <= after) {
+        continue;
+      }
+      entries.set(
+        name,
+        name === key ? { size: entry.body.byteLength, uploaded: entry.uploaded } : null,
+      );
+    }
+    const sorted = [...entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const page = sorted.slice(0, options?.limit ?? 1000);
+    const truncated = page.length < sorted.length;
+    const objects: Array<{ key: string; size: number; uploaded: Date }> = [];
+    const delimitedPrefixes: Array<string> = [];
+    for (const name of page) {
+      const object = entries.get(name);
+      if (object) {
+        objects.push({ key: name, ...object });
+      } else {
+        delimitedPrefixes.push(name);
+      }
+    }
+    return {
+      objects,
+      delimitedPrefixes,
+      truncated,
+      ...(truncated ? { cursor: page.at(-1) } : {}),
+    };
   }
 
   /**
