@@ -18,11 +18,10 @@ events. This avoids an all-users, all-projects analytics query on every
 enforcement interval.
 
 Rollover runs in budgeted slices from a saved cursor, so it scales past one
-Worker invocation's 1000 KV operations and subrequests. Users suspended for a
-usage limit are visited hourly, because dispatch rejects their requests before
-recording usage and nothing else advances their counter. Everyone else is
-visited daily: their counters advance on their next usage event, so the daily
-visit only repairs the counter's project set and stale routing state. A slice
+Worker invocation's 1000 KV operations and subrequests. Users suspended for
+request or sandbox usage are visited hourly. A counter with an AI or Browser Run
+block checks its billing period on its own alarm so it can clear the block even
+without new usage. The daily pass repairs project membership and routing state. A slice
 visits 74 single-project users while the one-time owner backfill is pending and
 99 after it retires. At 10,000 such users a daily pass takes about 135 slices
 (four and a half hours on the two-minute tier), then about 100 (three and a half
