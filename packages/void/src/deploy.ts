@@ -18,6 +18,10 @@ import {
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
+  findIgnoredManagedCloudflareSettings,
+  formatIgnoredManagedCloudflareWarning,
+} from './cli/managed-cloudflare-config.ts';
+import {
   buildStaticManifest,
   collectAndHashAssets,
   collectWorkerFiles,
@@ -79,6 +83,8 @@ export type PreparedDeployArtifact = {
   artifact: DeployArtifact;
   /** Static asset bytes keyed by URL path, encoded as base64. */
   assets: Record<string, string>;
+  /** Human-readable notices about the app's configuration, such as settings the deployment ignores. */
+  warnings: Array<string>;
 };
 
 /** Package an already-built app for managed deployment, without platform credentials. */
@@ -90,6 +96,10 @@ export async function prepareDeployArtifact(
   if (isNodeTarget(config.target) || config.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
+  const ignoredCloudflareWarning = formatIgnoredManagedCloudflareWarning(
+    findIgnoredManagedCloudflareSettings(root, config),
+  );
+  const warnings = ignoredCloudflareWarning ? [ignoredCloudflareWarning] : [];
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
   if (!preset) {
@@ -128,6 +138,7 @@ export async function prepareDeployArtifact(
       assets: Object.fromEntries(
         [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
       ),
+      warnings,
     };
   }
   analysis ??= await analyzeApplication(root, { config, environment: 'prod' });
@@ -225,5 +236,6 @@ export async function prepareDeployArtifact(
     assets: Object.fromEntries(
       [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
     ),
+    warnings,
   };
 }

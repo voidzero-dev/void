@@ -130,6 +130,31 @@ it.each([undefined, false, true])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+it('reports the cloudflare settings a managed deployment ignores', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default ${JSON.stringify({
+      cloudflare: {
+        name: 'my-app',
+        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'my_app' }],
+        r2_buckets: [{ binding: 'UPLOADS', bucket_name: 'uploads' }],
+      },
+    })};`,
+  );
+  const { warnings } = await prepareDeployArtifact(root);
+  expect(warnings).toEqual([
+    expect.stringContaining(
+      'Void platform deploys ignore cloudflare.analytics_engine_datasets, cloudflare.r2_buckets binding UPLOADS in void.config.ts',
+    ),
+  ]);
+});
+it('reports no warnings when a managed deployment honors every setting', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    "export default { cloudflare: { name: 'my-app', compatibility_date: '2026-10-08' } };",
+  );
+  expect((await prepareDeployArtifact(root)).warnings).toEqual([]);
+});
 it('fails when Worker build output is missing', async () => {
   rmSync(join(root, 'dist/server'), { recursive: true });
   await expect(prepareDeployArtifact(root)).rejects.toThrow('Worker output not found');
@@ -165,6 +190,7 @@ it('packages a detected Vite SPA as assets without a Worker or provider calls', 
   expect(Buffer.from(result.assets['/index.html'], 'base64').toString()).toBe(
     '<div id="root"></div>',
   );
+  expect(result.warnings).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
 });
 
