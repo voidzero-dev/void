@@ -28,7 +28,7 @@ Static deploys upload files from the site's output directory. For fully static V
 
 If you already have a Worker and a root `wrangler.jsonc` or `wrangler.json`, `void deploy` can link it and preserve its resources. See [Deploy an existing Worker](../integrations/cloudflare.md#deploy-an-existing-worker).
 
-Void stops a Cloudflare step that doesn't finish in time: 30 minutes for uploads, migrations and SQL imports, and 10 minutes for other steps. The error names the step. Check your network connection and [Cloudflare's status page](https://www.cloudflarestatus.com), then retry.
+Void waits up to 30 minutes for uploads, migrations and SQL imports, and 10 minutes for other Cloudflare steps. A timeout names the step that was running. Check your network connection and [Cloudflare's status page](https://www.cloudflarestatus.com). Before retrying a write, check whether Cloudflare already applied it.
 
 ## Prepare your app
 

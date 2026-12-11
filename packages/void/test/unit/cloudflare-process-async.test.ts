@@ -34,6 +34,9 @@ if (mode === 'hang') {
   // A cf process that would keep uploading after its parent was killed.
   spawn(process.execPath, ['-e', 'setTimeout(() => require("fs").writeFileSync(process.argv[1], ""), 1500)', process.env.FAKE_MARKER], { stdio: 'inherit' });
   setTimeout(() => {}, 60_000);
+} else if (mode === 'delayed-write-reply') {
+  writeFileSync(process.env.FAKE_MARKER, 'committed');
+  setTimeout(() => respond({ success: true }), 60_000);
 } else if (mode === 'echo') {
   const input = readFileSync(0, 'utf8');
   respond({ NO_COLOR: process.env.NO_COLOR ?? null, FORCE_COLOR: process.env.FORCE_COLOR ?? null, input });
@@ -77,9 +80,9 @@ describe('Cloudflare operation child', () => {
       });
       expect(result.status).not.toBe(0);
       expect(result.error).toBe(
-        'Cloudflare operation versions.upload did not finish within 1 second, so Void stopped it. Check your network connection and https://www.cloudflarestatus.com, then retry.',
+        'Void stopped waiting for Cloudflare operation versions.upload after 1 second. Check your network connection and https://www.cloudflarestatus.com. Before retrying a write, verify whether Cloudflare already applied it.',
       );
-      expect(result.stderr).toContain('versions.upload did not finish');
+      expect(result.stderr).toContain('versions.upload after 1 second');
       expect(performance.now() - startedAt).toBeLessThan(5000);
       // The CLI's event loop ran while it waited.
       expect(ticks).toBeGreaterThan(5);
@@ -91,6 +94,33 @@ describe('Cloudflare operation child', () => {
     });
     expect(existsSync(marker)).toBe(false);
   }, 20_000);
+
+  it('asks the user to verify a write when its reply times out after commit', async () => {
+    const committed = join(directory, 'committed');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = runner({ FAKE_MODE: 'delayed-write-reply', FAKE_MARKER: committed })(
+        {
+          type: 'd1.execute',
+          database: 'test',
+          configPath: 'wrangler.json',
+          sql: 'UPDATE counts SET n = n + 1',
+        },
+        { capture: true },
+      );
+      await vi.waitFor(() => expect(existsSync(committed)).toBe(true), { timeout: 5000 });
+      vi.advanceTimersByTime(30 * 60_000);
+      const result = await pending;
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('d1.execute after 30 minutes');
+      expect(result.stderr).toContain(
+        'Before retrying a write, verify whether Cloudflare already applied it.',
+      );
+    } finally {
+      vi.runAllTimers();
+      vi.useRealTimers();
+    }
+  }, 10_000);
 
   it('gives uploads and SQL imports longer than other operations', async () => {
     expect(cloudflareOperationTimeoutMs('versions.upload')).toBe(30 * 60 * 1000);

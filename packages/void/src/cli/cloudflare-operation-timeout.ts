@@ -36,7 +36,7 @@ export function cloudflareOperationTimeoutMessage(
   type: CloudflareOperation['type'],
   ms: number,
 ): string {
-  return `Cloudflare operation ${type} did not finish within ${formatDuration(ms)}, so Void stopped it. Check your network connection and https://www.cloudflarestatus.com, then retry.`;
+  return `Void stopped waiting for Cloudflare operation ${type} after ${formatDuration(ms)}. Check your network connection and https://www.cloudflarestatus.com. Before retrying a write, verify whether Cloudflare already applied it.`;
 }
 
 // A prebuilt operation may page through several cf commands, or use the HTTP uploader.
