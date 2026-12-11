@@ -734,12 +734,16 @@ export function routingPlugin(
   // so generated types (.void/routes.d.ts) are discovered automatically.
   const outDir = join(root, '.void');
   mkdirSync(outDir, { recursive: true });
-  // Write initial entry — will be re-written with hasQueues once scan completes
+  // Write an initial entry only when none exists; buildStart writes the complete one from the
+  // scan. Every dev server, editor integration and `void prepare` in the project creates a plugin
+  // and shares this file. Replacing a complete entry here would drop its WebSocket exports while
+  // another dev server reads the Worker's exports at startup.
+  const entryPath = join(outDir, 'entry.ts');
   if (options.target) {
     writeNodeEntries(options.target);
-  } else {
+  } else if (!existsSync(entryPath)) {
     writeFileIfChanged(
-      join(outDir, 'entry.ts'),
+      entryPath,
       compileWorkerEntry({
         versionMetadataBinding: options.getVersionMetadataBinding?.(),
         remote,

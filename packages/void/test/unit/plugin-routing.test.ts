@@ -1127,6 +1127,29 @@ describe('routingPlugin', () => {
     },
   );
 
+  // A plugin instance created later must not replace the dev server's WebSocket exports.
+  it('keeps the scanned Worker entry when another plugin instance is created', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes', 'presence.ws.ts'), 'export default defineWebSocket({});\n');
+    const entryPath = join(root, '.void', 'entry.ts');
+    const options = {
+      isAuthEnabled: () => false,
+      live: { bindingName: 'VOID_LIVE', className: 'VoidLiveStreamDurableObject' },
+    };
+    const plugin = createRoutingPlugin(root, options);
+    runConfig(plugin, { command: 'serve', mode: 'development' });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    const scanned = readFileSync(entryPath, 'utf8');
+    expect(scanned).toContain('export { PresenceWs };');
+    expect(scanned).toContain('__setLiveDev(true);');
+
+    // Another dev server, `void prepare` or an editor integration loads the same config.
+    createRoutingPlugin(root, options);
+
+    expect(readFileSync(entryPath, 'utf8')).toBe(scanned);
+  });
+
   // void/live sends the real error message only from the dev server's entry.
   it.each([
     { command: 'serve' as const, isPreview: false, dev: true },
