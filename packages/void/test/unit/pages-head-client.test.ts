@@ -491,3 +491,122 @@ describe('client head overrides', () => {
     expect(hrefs(children, 'icon')).toEqual(['/early.png']);
   });
 });
+
+describe('client head link overrides', () => {
+  type HeadClient = typeof import('../../src/pages/head-client.ts');
+
+  async function loadHeadClient(): Promise<HeadClient> {
+    vi.resetModules();
+    return import('../../src/pages/head-client.ts');
+  }
+
+  const links = (children: Array<HeadElement>) =>
+    children.flatMap((el) =>
+      !el.removed && el.tagName === 'LINK'
+        ? [
+            [el.getAttribute('rel'), el.getAttribute('hreflang'), el.getAttribute('href')]
+              .filter(Boolean)
+              .join(' '),
+          ]
+        : [],
+    );
+
+  const loader = {
+    title: 'Page',
+    link: [
+      { rel: 'stylesheet', href: '/app.css' },
+      { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
+      { rel: 'shortcut icon', type: 'image/svg+xml', href: '/app.svg' },
+      { rel: 'apple-touch-icon', href: '/touch.png' },
+      { rel: 'canonical', href: 'https://example.com/page' },
+      { rel: 'alternate', hreflang: 'en', href: '/en/page' },
+      { rel: 'alternate', hreflang: 'de', href: '/de/page' },
+    ],
+  };
+  const loaderLinks = [
+    'stylesheet /app.css',
+    'icon /favicon.ico',
+    'shortcut icon /app.svg',
+    'apple-touch-icon /touch.png',
+    'canonical https://example.com/page',
+    'alternate en /en/page',
+    'alternate de /de/page',
+  ];
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces both icons with one, and keeps the apple-touch-icon', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const entry = addClientHead({ link: [{ rel: 'Icon', href: '/avatar.png' }] });
+
+    expect(links(children)).toEqual([
+      'stylesheet /app.css',
+      'apple-touch-icon /touch.png',
+      'canonical https://example.com/page',
+      'alternate en /en/page',
+      'alternate de /de/page',
+      'Icon /avatar.png',
+    ]);
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
+  });
+
+  it('replaces canonical, and an alternate only for the same language and type', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const entry = addClientHead({
+      link: [
+        { rel: 'canonical', href: 'https://example.com/other' },
+        { rel: 'alternate', hrefLang: 'de', href: '/de/other' },
+        { rel: 'alternate', type: 'application/rss+xml', href: '/feed.xml' },
+      ],
+    });
+
+    expect(links(children)).toEqual([
+      'stylesheet /app.css',
+      'icon /favicon.ico',
+      'shortcut icon /app.svg',
+      'apple-touch-icon /touch.png',
+      'alternate en /en/page',
+      'canonical https://example.com/other',
+      'alternate de /de/other',
+      'alternate /feed.xml',
+    ]);
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
+  });
+
+  it('adds other links alongside the page links, without duplicating an exact match', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const stylesheets = () => links(children).filter((link) => link.startsWith('stylesheet'));
+    const entry = addClientHead({
+      link: [
+        { rel: 'stylesheet', href: '/profile.css' },
+        { rel: 'preconnect', href: 'https://cdn.example.com' },
+      ],
+    });
+    expect(stylesheets()).toEqual(['stylesheet /app.css', 'stylesheet /profile.css']);
+    expect(links(children)).toEqual([
+      ...loaderLinks,
+      'stylesheet /profile.css',
+      'preconnect https://cdn.example.com',
+    ]);
+
+    const again = addClientHead({ link: [{ rel: 'stylesheet', href: '/app.css' }] });
+    expect(stylesheets()).toEqual(['stylesheet /profile.css', 'stylesheet /app.css']);
+
+    again.dispose();
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
+  });
+});

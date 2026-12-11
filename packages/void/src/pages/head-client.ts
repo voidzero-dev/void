@@ -97,10 +97,45 @@ function metaKey(entry: NonNullable<HeadDescriptor['meta']>[number]): string {
       : `name:${entry.name ?? ''}`;
 }
 
+type HeadLink = NonNullable<HeadDescriptor['link']>[number];
+
+/** Read a link attribute whatever its case, as the DOM does (`hrefLang` is `hreflang`). */
+function linkAttr(entry: HeadLink, name: string): string {
+  for (const [key, value] of Object.entries(entry)) {
+    if (key.toLowerCase() === name && value !== undefined) {
+      return value.toLowerCase();
+    }
+  }
+  return '';
+}
+
+/**
+ * Which existing links an override link replaces: those with the same key. Icons share one key,
+ * single-instance rels and alternates (by language, type and media) have their own, and any
+ * other link only replaces an exact copy of itself, so it is added alongside the rest.
+ */
+function linkKey(entry: HeadLink): string {
+  const tokens = entry.rel.toLowerCase().split(/\s+/).filter(Boolean);
+  const rel = tokens.join(' ');
+  if (
+    tokens.includes('icon') &&
+    tokens.every((token) => token === 'icon' || token === 'shortcut')
+  ) {
+    return 'icon';
+  }
+  if (['apple-touch-icon', 'mask-icon', 'canonical', 'manifest'].includes(rel)) {
+    return rel;
+  }
+  if (rel === 'alternate') {
+    return [rel, ...['hreflang', 'type', 'media'].map((name) => linkAttr(entry, name))].join('\n');
+  }
+  return [rel, entry.href].join('\n');
+}
+
 /**
  * The loader's head with the overrides applied in order. A title is wrapped by the latest
  * override's `titleTemplate`, else the loader's. Meta entries replace the one with the same
- * `name` or `property`, and links replace every earlier link with the same `rel`.
+ * `name` or `property`, and links replace the earlier links {@link linkKey} matches.
  */
 function mergeClientHead(
   base: HeadConfig | undefined,
@@ -124,8 +159,8 @@ function mergeClientHead(
       meta.set(metaKey(entry), entry);
     }
     if (layer.link?.length) {
-      const rels = new Set(layer.link.map((entry) => entry.rel));
-      link = [...link.filter((entry) => !rels.has(entry.rel)), ...layer.link];
+      const keys = new Set(layer.link.map(linkKey));
+      link = [...link.filter((entry) => !keys.has(linkKey(entry))), ...layer.link];
     }
   }
   const { titleTemplate: _, ...head } = base ?? {};
