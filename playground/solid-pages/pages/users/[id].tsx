@@ -1,4 +1,4 @@
-import { Link } from '@void/solid';
+import { Link, useRouter } from '@void/solid';
 import type { PagePrefetch } from 'void/routes';
 import type { Props } from './[id].server.ts';
 
@@ -23,6 +23,11 @@ export const prefetch: PagePrefetch<'/users/[id]'> = ({ params, url, context }) 
 };
 
 export default function UserDetailPage(props: Props) {
+  const router = useRouter();
+  // Lets the browser tests refresh this page and read `isPrefetched`.
+  if (typeof window !== 'undefined') {
+    (window as Window & { __userRouter?: typeof router }).__userRouter = router;
+  }
   return (
     <div>
       <h1>{props.user.name}</h1>

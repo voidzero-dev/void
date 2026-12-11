@@ -1,4 +1,5 @@
-import { Link } from '@void/react';
+import { Link, useRouter } from '@void/react';
+import { useEffect } from 'react';
 import type { PagePrefetch } from 'void/routes';
 import type { Props } from './[id].server.ts';
 
@@ -23,6 +24,11 @@ export const prefetch: PagePrefetch<'/users/[id]'> = ({ params, url, context }) 
 };
 
 export default function UserDetailPage({ user }: Props) {
+  const router = useRouter();
+  // Lets the browser tests refresh this page and read `isPrefetched`.
+  useEffect(() => {
+    (window as Window & { __userRouter?: typeof router }).__userRouter = router;
+  }, [router]);
   return (
     <div>
       <h1>{user.name}</h1>
