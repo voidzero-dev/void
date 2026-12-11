@@ -2253,6 +2253,38 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(next.id);
   });
 
+  it('lets the next deploy recover a compensation whose marker write failed', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    let markerFailures = 0;
+    const routingPut = vi
+      .spyOn(env.ROUTING, 'put')
+      .mockImplementation(async (key, value, options) => {
+        if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+          failed = true;
+          throw new Error('routing publication failed');
+        }
+        if (key.startsWith('cutover-compensated:')) {
+          markerFailures++;
+          throw new Error('KV is unavailable');
+        }
+        return put(key, value, options);
+      });
+
+    const broken = await deploy('two');
+    expect(broken.events.at(-1)).toMatchObject({ event: 'error' });
+    expect(markerFailures).toBeGreaterThan(0);
+    expect(currentRelease(worker)).toBe(first.id);
+    routingPut.mockRestore();
+    const next = await deploy('three');
+
+    expect(next.response.status).toBe(200);
+    expect(next.id).toBeDefined();
+    expect(currentRelease(worker)).toBe(next.id);
+  });
+
   it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
     const first = await deploy();
     const second = await deploy('two');

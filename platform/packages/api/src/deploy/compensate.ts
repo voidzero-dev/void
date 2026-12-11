@@ -484,18 +484,28 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    if (needsProtectedClaim) {
-      const compensatedKey = cutoverCompensatedKey(deployment.id);
-      try {
-        await context.env.ROUTING.put(compensatedKey, projectId);
-      } catch (markerError) {
-        const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
-        if (confirmed !== projectId) {
-          throw markerError;
+    let latestAfterFailure: Awaited<ReturnType<typeof getDeployment>>;
+    try {
+      if (needsProtectedClaim) {
+        const compensatedKey = cutoverCompensatedKey(deployment.id);
+        try {
+          await context.env.ROUTING.put(compensatedKey, projectId);
+        } catch (markerError) {
+          const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
+          if (confirmed !== projectId) {
+            throw markerError;
+          }
         }
       }
+      latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
+    } catch (error) {
+      // The restore is done; let the next deploy recover this one now rather
+      // than once the claim is stale.
+      if (needsProtectedClaim) {
+        await releaseDeploymentCompensation(context.get('db'), deployment.id).catch(() => {});
+      }
+      throw error;
     }
-    const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&
       CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
