@@ -246,7 +246,7 @@ export async function runBehindSpinner(
       const run = (resolve: (status: number | null) => void, reject: (error: Error) => void) => {
         // Both writers share the same file offset. Inheriting a file instead
         // of a pipe lets the CLI finish even if a background child keeps it open.
-        const fd = openSync(path, 'wx');
+        const fd = openSync(path, 'wx', 0o600);
         try {
           child = spawn(command, args, {
             ...spawnOptions,

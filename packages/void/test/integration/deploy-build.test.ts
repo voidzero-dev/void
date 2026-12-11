@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -64,6 +64,9 @@ it('shows one summary line and saves the build output next to the deploy log', a
   expect(shown).not.toContain('chunk-0.js');
   expect(shown).not.toContain('Vite+ built-in command');
   const saved = readFileSync(join(dir, 'deploy.build.log'), 'utf8');
+  if (process.platform !== 'win32') {
+    expect(statSync(join(dir, 'deploy.build.log')).mode & 0o077).toBe(0);
+  }
   expect(saved).toContain('Vite+ built-in command');
   expect(saved).toContain('chunk-199.js');
   expect(saved).toContain('computing gzip size...');
