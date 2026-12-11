@@ -4630,6 +4630,39 @@ describe('router.isPrefetched()', () => {
     expect(router.isPrefetched('/people/ada?tab=posts')).toBe(false);
   });
 
+  it('is false once the response renders another page than the one prefetched', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    // Middleware rewrites /~ada to the home page, which the browser can't know.
+    const rewritten = { current: true };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        pageJson({
+          component: rewritten.current ? 'home' : 'people/[username]',
+          props: {},
+          url,
+          query: {},
+        }),
+      ),
+    );
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(router.isPrefetched('/people/ada')).toBe(false);
+
+    // The next response that renders the matched page counts again.
+    rewritten.current = false;
+    router.flush('/~ada');
+    await router.prefetch('/~ada');
+    await settle();
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
   it('is false during SSR', () => {
     expect(createSsrRouter('/~ada').isPrefetched('/~ada')).toBe(false);
   });
