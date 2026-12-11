@@ -819,19 +819,67 @@ async function restoreObject(
       const hashes = [...new Set(session.buckets.flat())];
       const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
       const bytesByHash = new Map<string, { bytes: Uint8Array; contentType: string }>();
-      for (const hash of hashes) {
-        const object =
-          (await env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`)) ??
-          (await env.STATIC_ASSETS_R2.get(
-            `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
-          ));
-        if (!object) {
-          throw new Error('Custom Durable Object release asset is missing.');
+      // The bucket upload needs every requested asset in memory at once, so
+      // parallel reads hold no more bytes than a serial loop would. Reads end
+      // at the release deadline rather than spending the upload's time.
+      const controller = new AbortController();
+      const timer =
+        deadline === undefined
+          ? undefined
+          : setTimeout(
+              () =>
+                controller.abort(
+                  new Error(
+                    'The deployment reached its time limit while reading custom Durable Object assets.',
+                  ),
+                ),
+              Math.max(0, deadline - Date.now()),
+            );
+      const { signal } = controller;
+      // Once the restore has failed, nothing new starts: no fallback read, and
+      // a read that answers late has its body cancelled rather than read.
+      const read = async (key: string) => {
+        signal.throwIfAborted();
+        const pending = env.STATIC_ASSETS_R2.get(key);
+        let object: R2ObjectBody | null;
+        try {
+          object = await untilAborted(pending, signal);
+        } catch (error) {
+          pending.then((late) => late?.body.cancel()).catch(() => {});
+          throw error;
         }
-        bytesByHash.set(hash, {
-          bytes: new Uint8Array(await object.arrayBuffer()),
-          contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-        });
+        if (object && signal.aborted) {
+          await object.body.cancel();
+        }
+        signal.throwIfAborted();
+        return object ? new Uint8Array(await object.arrayBuffer()) : null;
+      };
+      try {
+        await uploadPool(
+          hashes,
+          R2_CONCURRENCY,
+          async (hash) => {
+            try {
+              const bytes =
+                (await read(`assets/${projectId}/${hash}`)) ??
+                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              if (!bytes) {
+                throw new Error('Custom Durable Object release asset is missing.');
+              }
+              bytesByHash.set(hash, {
+                bytes,
+                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
+              });
+            } catch (error) {
+              // The first failure is the one reported; stop the other reads.
+              controller.abort(error);
+              throw error;
+            }
+          },
+          signal,
+        );
+      } finally {
+        clearTimeout(timer);
       }
       const jwt = await uploadAssetBuckets(
         env.CF_ACCOUNT_ID,

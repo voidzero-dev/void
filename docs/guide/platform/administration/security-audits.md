@@ -210,14 +210,14 @@ Use `--scan-usd` to set how much one scan can spend, even if you haven't set a m
 void platform security limits --scan-usd 2.50
 ```
 
-Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete and keeps its findings. The final cost can exceed the limit if a call costs more than estimated.
+Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
 
 Choose a limit from $0.01 to $12, or pass `--scan-usd auto` to price the configured input and output allowances. The automatic limit counts up to 1.2 million input tokens. For Anthropic models, both the automatic limit and each call estimate use the 5-minute cache-write rate (1.25 times the input list price). With the default token settings, the Opus scan limit is $8.40.
 
-Upgrades preserve your saved scan limits. If scans stop early, check which limit they reached before changing it. For example, to allow up to 500 calls and an hour per scan:
+Upgrades preserve your saved scan limits. An installation that saved its limits before 1.13 keeps the defaults of that time unless it changed them: 1,200,000 input tokens, 80 calls, and 20 minutes per scan. These can stop a full scan of a large app early. If scans stop early, check which limit they reached before changing it. For example, to use the current defaults:
 
 ```sh
-void platform security limits --scan-calls 500 --scan-timeout 60
+void platform security limits --scan-input-tokens 10000000 --scan-calls 500 --scan-timeout 60
 ```
 
 ## Emails
