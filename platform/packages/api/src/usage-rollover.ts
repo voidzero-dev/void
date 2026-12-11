@@ -133,18 +133,32 @@ async function claim(db: Db, now: number): Promise<RolloverState | null> {
   });
 }
 
-function startPassIfDue(pass: PassState, intervalMs: number, now: number): boolean {
+function passDue(pass: PassState, intervalMs: number, now: number): boolean {
   if (!pass.done) {
     return false;
   }
   const startedAt = pass.startedAt === null ? Number.NaN : Date.parse(pass.startedAt);
-  if (Number.isFinite(startedAt) && now - startedAt < intervalMs - PASS_START_TOLERANCE_MS) {
+  return !Number.isFinite(startedAt) || now - startedAt >= intervalMs - PASS_START_TOLERANCE_MS;
+}
+
+function startPassIfDue(pass: PassState, intervalMs: number, now: number): boolean {
+  if (!passDue(pass, intervalMs, now)) {
     return false;
   }
   pass.startedAt = new Date(now).toISOString();
   pass.cursor = null;
   pass.done = false;
   return true;
+}
+
+/** Whether a slice has anything to do; idle ticks skip the lease writes. */
+function hasWork(state: RolloverState, now: number): boolean {
+  return (
+    !state.suspended.done ||
+    !state.full.done ||
+    passDue(state.suspended, USAGE_ROLLOVER_SUSPENDED_PASS_INTERVAL_MS, now) ||
+    passDue(state.full, USAGE_ROLLOVER_FULL_PASS_INTERVAL_MS, now)
+  );
 }
 
 /**
@@ -200,6 +214,9 @@ export async function runUsageRolloverSlice(
   options: Readonly<{ now?: number; budget?: Readonly<Budget> }> = {},
 ): Promise<UsageRolloverResult> {
   const now = options.now ?? Date.now();
+  if (!hasWork(parseState(await getPlatformSetting(db, STATE_KEY)), now)) {
+    return { ran: true, visited: 0, unfinished: false };
+  }
   const state = await claim(db, now);
   if (!state) {
     return { ran: false, visited: 0, unfinished: true };
