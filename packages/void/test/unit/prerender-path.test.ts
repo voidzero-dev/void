@@ -16,6 +16,8 @@ describe('buildPrerenderPath', () => {
     ['/blog/:slug', { slug: 'hello', title: 'Hello' }, '/blog/hello'],
     ['/docs/:slug{.+}', { slug: 'guides/a b' }, '/docs/guides/a%20b'],
     ['/files/*', { '*': 'a/b' }, '/files/a/b'],
+    ['/~[username]', { username: 'ada' }, '/~ada'],
+    ['/posts/[id].json', { id: 7 }, '/posts/7.json'],
   ])('builds %s from %j', (pattern, params, expected) => {
     expect(buildPrerenderPath(pattern, params, FILE, 0)).toBe(expected);
   });
@@ -30,6 +32,12 @@ describe('buildPrerenderPath', () => {
       { slug: 'x/y' },
       'Route param "slug" cannot contain "/". Use a catch-all page ([...slug]) for nested paths.',
     ],
+    [
+      '/~[username]',
+      { username: 'a/b' },
+      'Route param "username" cannot contain "/". Use a catch-all page ([...username]) for nested paths.',
+    ],
+    ['/~[username]', { username: null }, 'Route param "username" must be a string or number.'],
     ['/blog/:slug', { slug: true }, 'Route param "slug" must be a string or number.'],
     ['/docs/:slug{.+}', { slug: ['a', 'b'] }, 'Route param "slug" must be a string or number.'],
     ['/blog/:slug', 'hello', 'Expected an object of route params, got a string.'],

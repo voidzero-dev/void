@@ -715,6 +715,19 @@ describe('routingPlugin', () => {
     expect(invalidated).toEqual(['virtual:void-routes']);
   });
 
+  it('types routing.rewrites sources as route URLs', async () => {
+    const root = createTempRoot();
+    const plugin = createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      routing: { rewrites: { '/@:handle': '/users/:handle' } },
+    });
+    resolveConfig(plugin, 'serve');
+    await runBuildStart(plugin);
+    expect(readFileSync(join(root, '.void', 'routes.d.ts'), 'utf8')).toContain(
+      '"/@:handle": `/@${string}`;',
+    );
+  });
+
   it('regenerates a reverted edit after the update before it failed', async () => {
     const root = createTempRoot();
     const routePath = join(root, 'routes', 'health.ts');

@@ -13,6 +13,9 @@ describe('route URL interpolation', () => {
     ['/docs/[...]', '/docs/*', { '*': 'a/b ?#%' }, '/docs/a/b%20%3F%23%25'],
     ['/[id2]/[id]/[id]', '/:id2/:id/:id', { id: 'one', id2: 'two' }, '/two/one/one'],
     ['/docs/[...]', '/docs/*', { '*': '' }, '/docs/'],
+    ['/~[username]', '/~[username]', { username: 'ada' }, '/~ada'],
+    ['/posts/[id].json', '/posts/[id].json', { id: 'a b' }, '/posts/a%20b.json'],
+    ['/v[major]-beta/[id]', '/v[major]-beta/:id', { major: '2', id: 'x' }, '/v2-beta/x'],
   ] as const)(
     'resolves public %s and legacy %s patterns identically',
     (path, legacy, params, url) => {
@@ -22,8 +25,14 @@ describe('route URL interpolation', () => {
   );
 
   it('preserves literal brackets, missing params, queries and named action suffixes', () => {
-    expect(interpolateRouteParams('/x[id]/[id]/[missing]?save#/[id]', { id: 'one' })).toBe(
-      '/x[id]/one/[missing]?save#/[id]',
+    expect(
+      interpolateRouteParams('/[id]-[id]/x[...id]/[id]/x[missing]?save#/[id]', { id: 'one' }),
+    ).toBe('/[id]-[id]/x[...id]/one/x[missing]?save#/[id]');
+    expect(() => interpolateRouteParams('/~[username]', {}, true)).toThrow(
+      'Missing route param "username".',
+    );
+    expect(() => interpolateRouteParams('/~[username]', { username: '' }, true)).toThrow(
+      'must not be empty',
     );
     expect(interpolateRouteParams('/[id]', undefined)).toBe('/[id]');
     expect(interpolateRouteParams('/[toString]', {})).toBe('/[toString]');
@@ -65,6 +74,14 @@ describe('route URL interpolation', () => {
   ])('rejects dot segments that would change the path of %s (%j)', (path, params) => {
     expect(() => interpolateRouteParams(path, params)).toThrow(TypeError);
     expect(() => interpolateRouteParams(path, params)).toThrow(/it would change the request path/);
+  });
+
+  it('keeps fixed text around a param and rejects only a resulting dot segment', () => {
+    expect(interpolateRouteParams('/~[username]', { username: 'a/b' })).toBe('/~a%2Fb');
+    expect(interpolateRouteParams('/~[username]', { username: '..' })).toBe('/~..');
+    expect(() => interpolateRouteParams('/.[name]', { name: '.' })).toThrow(
+      /it would change the request path/,
+    );
   });
 
   it('rejects a leading param that would make the path start with //', () => {
