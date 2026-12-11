@@ -1,3 +1,4 @@
+import { PLATFORM_HEALTH_HOSTNAME_LABEL } from '@void/platform';
 import { beforeEach, expect, it, vi } from 'vite-plus/test';
 import { verifyPlatformHealth } from '../../src/cli/platform-installer-health.ts';
 
@@ -63,6 +64,38 @@ it('identifies the unreachable endpoint after bounded transport retries', async 
   });
   expect(String(error)).not.toContain('private-probe');
   expect(wait.mock.calls).toEqual([[250], [500]]);
+});
+
+const dispatch = `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.apps.example.com/health`;
+const accessLogin = () =>
+  new Response(null, {
+    status: 302,
+    headers: { Location: 'https://team.cloudflareaccess.com/cdn-cgi/access/login/dispatch' },
+  });
+
+it('waits for a new Access health exception to take effect on dispatch', async () => {
+  const calls: Array<string> = [];
+  const fetcher = vi.fn(async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    return url === dispatch && calls.filter((value) => value === url).length < 3
+      ? accessLogin()
+      : healthy(url);
+  }) as typeof fetch;
+  await expect(check(fetcher)).resolves.toBeUndefined();
+  expect(calls.filter((url) => url === dispatch)).toHaveLength(3);
+  expect(calls.filter((url) => url === `${api}/health`)).toHaveLength(1);
+  expect(wait.mock.calls).toEqual([[2000], [2000]]);
+});
+
+it('reports a dispatch health check that Access keeps redirecting to login', async () => {
+  const fetcher = vi.fn(async (input: string | URL | Request) =>
+    String(input) === dispatch ? accessLogin() : healthy(String(input)),
+  ) as typeof fetch;
+  await expect(check(fetcher)).rejects.toThrow(
+    `Dispatch health check failed at ${dispatch} (HTTP 302)`,
+  );
+  expect(wait).toHaveBeenCalledTimes(30);
 });
 
 it('does not retry HTTP failures or follow an authentication redirect', async () => {
