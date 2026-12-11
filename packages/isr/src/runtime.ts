@@ -1,5 +1,4 @@
 import {
-  dependsOnRequestKind,
   isStaleBuildReload,
   matchSegmentPattern,
   pagesPayloadFitsBuild,
@@ -359,8 +358,7 @@ function jsonCacheResponse(
 /**
  * Fill the JSON edge cache from a response's page data (the `x-void-page-data`
  * header or the `__VOID_PAGE_DATA__` script). Does nothing without page data;
- * cache errors are ignored. A render whose loader asked how it was requested
- * holds document props, so it clears the entry and client navigations render.
+ * cache errors are ignored.
  */
 export async function populateJsonEdgeCache(
   cache: Cache | undefined,
@@ -373,10 +371,6 @@ export async function populateJsonEdgeCache(
     return;
   }
   try {
-    if (dependsOnRequestKind(response.headers)) {
-      await cache.delete(cacheKey);
-      return;
-    }
     const build = response.headers.get(PAGES_BUILD_HEADER);
     const fromHeader = response.headers.get('x-void-page-data');
     const pageData = fromHeader

@@ -1,23 +1,28 @@
-import { PAGE_REQUEST_KIND_HEADER } from '@void/edge';
 import type { Context } from 'hono';
-import { getRawRuntimeEnv } from '../runtime/env/raw.ts';
+
+/**
+ * Sent by the prerender runner when it fetches a page-data file. Like a prefetch,
+ * the answer resolves deferred props inline; unlike one, the file serves client
+ * navigations, so the loader sees a client navigation.
+ */
+export const PAGES_PRERENDER_HEADER = 'X-VoidPages-Prerender';
+
+// Pages whose loader asked how the page was requested, by request context.
+const kindReaders = new WeakSet<Context>();
 
 /** A page-data request from the Pages client, for a navigation or a prefetch. */
 function isPagesRequest(c: Context): boolean {
   return c.req.header('X-VoidPages') === 'true';
 }
 
-/**
- * A prerender renders the HTML and the page-data file that later serves both
- * navigations and prefetches, so it never reports a prefetch.
- */
-function isPrerender(): boolean {
-  // The app's env hides internal bindings, so read the raw one.
-  try {
-    return getRawRuntimeEnv().__VOID_PRERENDER === '1';
-  } catch {
-    return false;
-  }
+/** Whether the Pages client sent this page-data request to prefetch the page. */
+export function isPagesPrefetch(c: Context): boolean {
+  return isPagesRequest(c) && c.req.header('Purpose')?.trim().toLowerCase() === 'prefetch';
+}
+
+/** Whether a page-data answer resolves deferred props inline instead of streaming them. */
+export function resolvesDeferredInline(c: Context): boolean {
+  return isPagesPrefetch(c) || c.req.header(PAGES_PRERENDER_HEADER) === 'true';
 }
 
 function varyOn(c: Context, name: string): void {
@@ -28,32 +33,36 @@ function varyOn(c: Context, name: string): void {
   }
 }
 
-/**
- * A document's HTML embeds the props its loader returned. Once the loader has
- * asked how it was requested, those props are not the navigation's, and caches
- * that derive the navigation payload from the HTML must render it instead.
- */
-function markKindDependent(c: Context): void {
-  if (!isPagesRequest(c)) {
-    c.header(PAGE_REQUEST_KIND_HEADER, 'read');
-  }
+/** Outside a page's loader, both methods answer `false` and change nothing. */
+export function installRequestKindDefaults(c: Context): void {
+  c.isClientNavigation = () => false;
+  c.isPrefetch = () => false;
 }
 
-/** Installs `c.isClientNavigation()` and `c.isPrefetch()` on a request's context. */
+/** Installs `c.isClientNavigation()` and `c.isPrefetch()` for a page's loader. */
 export function installRequestKind(c: Context): void {
   c.isClientNavigation = () => {
-    markKindDependent(c);
+    kindReaders.add(c);
     // The response already varies on the Pages request header.
     return isPagesRequest(c);
   };
   c.isPrefetch = () => {
-    markKindDependent(c);
+    kindReaders.add(c);
     if (!isPagesRequest(c)) {
       return false;
     }
     // A prefetch and a navigation now get different answers. The Pages client
     // does not reuse a prefetch that varies on Purpose for the navigation.
     varyOn(c, 'Purpose');
-    return c.req.header('Purpose')?.trim().toLowerCase() === 'prefetch' && !isPrerender();
+    return isPagesPrefetch(c);
   };
+}
+
+/**
+ * Whether a full page load's loader asked how the page was requested. Its props
+ * then belong to that document only, and must not stand in for a client
+ * navigation's page data.
+ */
+export function hasDocumentProps(c: Context): boolean {
+  return !isPagesRequest(c) && kindReaders.has(c);
 }

@@ -121,8 +121,9 @@ declare module 'hono' {
      * navigation or a prefetch, and `false` for a full page load.
      *
      * A prefetch counts as a client navigation: its result is what the
-     * navigation that follows renders. Call it before the loader returns, not in a
-     * deferred prop.
+     * navigation that follows renders. Answers in a page's loader and the
+     * middleware passed to its `defineHandler()`, before the loader returns; returns
+     * `false` elsewhere.
      */
     isClientNavigation: () => boolean;
 
@@ -131,8 +132,9 @@ declare module 'hono' {
      * such as on hover.
      *
      * Calling it makes the response vary between prefetches and navigations, so
-     * the navigation that follows a prefetch requests the page again. Call it
-     * before the loader returns, not in a deferred prop.
+     * the navigation that follows a prefetch requests the page again. Answers in a
+     * page's loader and the middleware passed to its `defineHandler()`, before the
+     * loader returns; returns `false` elsewhere.
      */
     isPrefetch: () => boolean;
   }

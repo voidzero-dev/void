@@ -8,18 +8,6 @@ export const PAGES_PROTOCOL_VERSION = '2';
  */
 export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
 
-/**
- * Set on a page response whose loader asked how it was requested, with
- * `c.isClientNavigation()` or `c.isPrefetch()`. The page data its HTML embeds was
- * loaded for a document, so it must not stand in for a client navigation's payload.
- */
-export const PAGE_REQUEST_KIND_HEADER = 'X-Void-Request-Kind';
-
-/** Whether a page response depends on how it was requested; see {@link PAGE_REQUEST_KIND_HEADER}. */
-export function dependsOnRequestKind(headers: Headers): boolean {
-  return headers.has(PAGE_REQUEST_KIND_HEADER);
-}
-
 export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
 export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
 export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';

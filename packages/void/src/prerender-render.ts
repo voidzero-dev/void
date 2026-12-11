@@ -1,5 +1,4 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dependsOnRequestKind } from '@void/edge';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
@@ -265,12 +264,8 @@ export async function renderPrerenderPaths(
             writeFileSync(outputPath, html);
             // Reuse the page object the HTML embeds for hydration, re-stringified to drop
             // the \u003c-style escapes. Deferred props embed unresolved, so those pages
-            // still make the X-VoidPages request. So does a page whose loader asked how
-            // it was requested: the HTML holds its document props, and the file serves
-            // client navigations. HTML without the script gets no JSON.
-            const embeddedPageData = dependsOnRequestKind(response.headers)
-              ? null
-              : extractPageDataFromHtml(html);
+            // still make the X-VoidPages request. HTML without the script gets no JSON.
+            const embeddedPageData = extractPageDataFromHtml(html);
             let pageData: unknown;
             if (embeddedPageData !== null) {
               pageData = JSON.parse(embeddedPageData);

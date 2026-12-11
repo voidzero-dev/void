@@ -22,7 +22,7 @@ import {
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
-import { installRequestKind } from '../../pages/request-kind.ts';
+import { installRequestKindDefaults } from '../../pages/request-kind.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
@@ -437,7 +437,7 @@ export function createRoutingRuntime(
     };
     c.originalUrl = () => originalUrls.get(c.req.raw) ?? null;
     c.isRewritten = () => originalUrls.has(c.req.raw);
-    installRequestKind(c);
+    installRequestKindDefaults(c);
     await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     protectPageActionResultCache(c.res.headers);

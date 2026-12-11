@@ -30,6 +30,7 @@ import {
 } from './head.ts';
 import type { HeadDescriptor, HeadConfig } from './head.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
+import { hasDocumentProps, installRequestKind, resolvesDeferredInline } from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
 import type { DevCssAsset, PageRenderMode } from './types.ts';
@@ -49,6 +50,11 @@ export function safeJsonStringify(value: unknown): string {
 export type PageObject = {
   /** Build-only server document; never bootstraps an interactive Pages root. */
   documentOnly?: boolean;
+  /**
+   * The loader asked how the page was requested, so these props are the full page
+   * load's. A client navigation fetches its own page data instead of reusing them.
+   */
+  documentProps?: true;
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
@@ -463,6 +469,7 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
+  installRequestKind(c);
   return runPageHandler(handler, c, async (leaf) => {
     let result: unknown;
     let validatedQuery: ValidatedPageQuery | undefined;
@@ -1023,6 +1030,7 @@ async function runPageGet(
           url,
           errors: null,
           ...(head && { head }),
+          ...(hasDocumentProps(c) && { documentProps: true as const }),
           ...(hasDeferred && {
             deferred: Object.keys(deferredMap),
             deferredKeys,
@@ -1034,9 +1042,9 @@ async function runPageGet(
 
         // Island pages always render HTML — no Inertia JSON navigation
         if (renderMode !== 'island' && isPagesRequest(c)) {
-          // Prefetch requests: resolve all deferred props inline (plain JSON, no streaming)
-          const isPrefetch = c.req.header('purpose') === 'prefetch';
-          if (isPrefetch && hasDeferred) {
+          // Prefetch and prerender requests: resolve all deferred props inline
+          // (plain JSON, no streaming).
+          if (resolvesDeferredInline(c) && hasDeferred) {
             const resolvedProps = { ...immediateProps };
             let deferredErrors: Record<string, string> | undefined;
             await Promise.all(

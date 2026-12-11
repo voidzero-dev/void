@@ -3,7 +3,6 @@ export type { ClientManifest } from './client-manifest.ts';
 export type { ProjectZeroTrustRouting } from './access.ts';
 export {
   buildHeaders,
-  dependsOnRequestKind,
   hasProtectedPageActionContentType,
   isPageActionResult,
   isStaleBuild,
@@ -11,7 +10,6 @@ export {
   PAGE_ACTION_RESULT_HEADER,
   PAGE_ACTION_RESULT_TYPE,
   PAGE_ACTION_VALIDATION_HEADER,
-  PAGE_REQUEST_KIND_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,

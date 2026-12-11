@@ -163,6 +163,20 @@ describe('typed HTTP execution', () => {
     expect(await response.json()).toEqual({ id: 'a/b', tab: 'activity', original: '/old' });
   });
 
+  it('answers request-kind checks only in page loaders', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    app.get('/api/kind', (c) => c.json({ nav: c.isClientNavigation(), pre: c.isPrefetch() }));
+    const response = await app.fetch(
+      new Request('https://app.test/api/kind', {
+        headers: { 'X-VoidPages': 'true', Purpose: 'prefetch' },
+      }),
+    );
+    expect(await response.json()).toEqual({ nav: false, pre: false });
+    expect(response.headers.has('Vary')).toBe(false);
+  });
+
   it('caches successful production loads, retries rejected loads and refreshes dev loads', async () => {
     let count = 0;
     const load = createModuleLoader(async () => {
