@@ -310,6 +310,7 @@ Void deploys native apps, static sites, SPAs, supported SSGs, and Cloudflare bui
 - Sandbox requires Workers Paid and Docker. See [Sandbox requirements](../guide/sandboxes.md#deployment) for plan and token permissions.
 - Email to arbitrary recipients, and all sending from apps without `email/` handlers, requires Workers Paid. Apps with handlers keep inbound mail and verified recipients on Workers Free. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 - Node.js, Bun, and Deno use their [own deployment path](./nodejs-bun-deno.md).
+- The experimental [workerd](./workerd.md) target is not deployed. You run its build yourself.
 
 Commit Durable Object migration history in `void.lock.json`. Do not delete or reorder deployed steps.
 

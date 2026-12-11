@@ -1,8 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { join, resolve } from 'pathslash';
+import { join, relative, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
-import { analyzeApplicationSync, getNativeWorkerSourceFiles } from './application-analysis.ts';
+import {
+  analyzeApplicationBindings,
+  analyzeApplicationSync,
+  getNativeWorkerSourceFiles,
+} from './application-analysis.ts';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { applyBindingOverrides } from './application-features.ts';
 import {
@@ -89,6 +93,22 @@ import {
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
+import { workerdPreviewPlugin } from './plugin-workerd-preview.ts';
+import {
+  findWorkerdBuildProblems,
+  viteOutputDirectories,
+  workerdDevWarningPlugin,
+  workerdInferredFields,
+  workerdOutputPlugin,
+  workerdTargetGuardPlugin,
+} from './plugin-workerd-target.ts';
+import type {
+  WorkerdBuildSource,
+  WorkerdDevWorkerConfig,
+  WorkerdOutputDirectory,
+  WorkerdResolvedViteConfig,
+  WorkerdTargetFacts,
+} from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
@@ -96,6 +116,8 @@ import type { RouteEnvironment } from './router/parse-filename.ts';
 import { resolveSandboxConfig } from './sandbox/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv, resolveRemoteMode } from './shared/env.ts';
 import { getSsrServerEntryPath, validateSsrEntry } from './ssr/entry.ts';
+import { workerdServerEnvKeys } from './workerd-config.ts';
+import type { WorkerdServerEnvKey } from './workerd-config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
 
 const scheduledPointerCleanups = new Set<string>();
@@ -207,7 +229,8 @@ export function voidPlugin(options?: {
         syncBindingTypes(root, config, workflows, bindings.needsFlags);
         syncTypeInProjectTsconfig(root, 'bindings.d.ts');
       }
-      if (previewing) {
+      // A workerd preview reads only `.void/workerd/` and writes no file.
+      if (previewing && !previewsWithWorkerd) {
         restorePreviewPointer();
       }
     },
@@ -257,6 +280,9 @@ export function voidPlugin(options?: {
   const scanDirs = config.inference?.scanDirs ?? (detected ? FRAMEWORK_SCAN_DIRS : undefined);
   const frameworkOwnsCloudflareRuntime =
     detected !== undefined && (detected.class === 'b' || detected.class === 'c');
+  // `vite preview` of a `target: "workerd"` app serves `.void/workerd/` with standalone workerd,
+  // wherever Void runs the Cloudflare plugin.
+  const previewsWithWorkerd = config.target === 'workerd' && !frameworkOwnsCloudflareRuntime;
   const localD1PersistRoot = frameworkOwnsCloudflareRuntime
     ? join(root, '.wrangler', 'state')
     : (options?.persistTo ?? join(root, '.void'));
@@ -293,6 +319,61 @@ export function voidPlugin(options?: {
       'email: inbound email handlers are only supported in Void apps. Remove the email/ directory — `sendEmail` from void/email keeps working.',
     );
   }
+
+  // `target: "workerd"` rearranges the Cloudflare build for standalone workerd. A build of an
+  // app that uses a feature workerd cannot run fails, and `vp dev`, which stays on Miniflare,
+  // warns about it. The Worker config fields are checked only in a Void app: a framework app
+  // fails for its framework first.
+  const workerdTarget = (sources?: {
+    readServerEnvKeys?: () => ReadonlyArray<string>;
+    /** Where a build writes each Vite environment, for the config that Vite resolved. */
+    readOutputDirectories?: (
+      resolved: WorkerdResolvedViteConfig,
+    ) => ReadonlyArray<WorkerdOutputDirectory>;
+    /** The Worker config of the dev server, for an app whose build has the bindings `built`. */
+    readDevWorkerConfig?: (
+      built: ApplicationAnalysis['bindings'],
+    ) => WorkerdDevWorkerConfig | undefined;
+  }): Array<Plugin> => {
+    if (config.target !== 'workerd') {
+      return [];
+    }
+    // `used` are the features of the files that a build reads. A build is the running command
+    // of the guard, so the features of that command are the ones it checks.
+    const getFacts = (
+      resolved: WorkerdResolvedViteConfig,
+      used: Pick<ApplicationAnalysis, 'bindings' | 'authEnabled'> = { bindings, authEnabled },
+    ): WorkerdTargetFacts => ({
+      root,
+      framework: detected?.name,
+      output: config.output,
+      usesDatabase: used.bindings.needsD1,
+      hasDatabaseDirectory: existsSync(paths.dbDir),
+      dialect,
+      authEnabled: used.authEnabled,
+      usesEmail: used.bindings.needsEmail === true,
+      hasInboundEmail,
+      serverEnvKeys: sources?.readServerEnvKeys?.() ?? [],
+      outputDirectories: sources?.readOutputDirectories?.(resolved) ?? [],
+    });
+    return [
+      workerdTargetGuardPlugin(root, (resolved) => getFacts(resolved)),
+      workerdDevWarningPlugin((resolved) => {
+        // The dev server reads the routes and pages of its own environment (`.dev.ts`), and a
+        // build those of production (`.prod.ts`). The warning gives the reasons of a build, so
+        // it reads the files of one.
+        const built = analyzeApplicationBindings(root, {
+          config,
+          environment: 'prod',
+          hasWorkflows: application.workflows.length > 0,
+        });
+        return findWorkerdBuildProblems(
+          getFacts(resolved, built),
+          sources?.readDevWorkerConfig?.(built.bindings),
+        );
+      }),
+    ];
+  };
 
   // Server-only void/* imports (db, kv, ai, etc.) must not pull in
   // cloudflare:workers or node: builtins when bundled for the browser.
@@ -389,23 +470,26 @@ export function voidPlugin(options?: {
   // Class B/C: the framework's own adapter handles the CF worker build and dev
   // server. Void adds only its supporting plugins (see `createFrameworkPlugins`).
   if (detected && (detected.class === 'b' || detected.class === 'c')) {
-    return createFrameworkPlugins({
-      localD1,
-      root,
-      directCloudflareDestination,
-      bindings,
-      config,
-      dialect,
-      application,
-      bindingNames,
-      websocketRoutes,
-      liveConfig,
-      detected,
-      clientStubsPlugin,
-      serverRuntimeOptimizerPlugin,
-      devTriggerToken,
-      implicitDeployGuard,
-    });
+    return [
+      ...createFrameworkPlugins({
+        localD1,
+        root,
+        directCloudflareDestination,
+        bindings,
+        config,
+        dialect,
+        application,
+        bindingNames,
+        websocketRoutes,
+        liveConfig,
+        detected,
+        clientStubsPlugin,
+        serverRuntimeOptimizerPlugin,
+        devTriggerToken,
+        implicitDeployGuard,
+      }),
+      ...workerdTarget(),
+    ];
   }
 
   // Remote mode — use platform proxy for D1/KV/R2 instead of local miniflare.
@@ -422,6 +506,15 @@ export function voidPlugin(options?: {
     };
   }
   let envSchemaFacts: EnvSchemaFacts | undefined;
+  // The secrets that the Worker config requires, known once `mergeBindings` ran.
+  let requiredSecrets: ReadonlyArray<string> = [];
+  // The server env values that workerd passes to a `target: "workerd"` app: its build binds
+  // them, and its Worker entry loads them and does not run the app without a required one.
+  // Complete after the `config` hooks, which read `env.ts` and merge the bindings.
+  const readWorkerdServerEnv = (): Array<WorkerdServerEnvKey> =>
+    workerdServerEnvKeys({ secrets: { required: requiredSecrets } }, envSchemaFacts?.serverKeys);
+  const readWorkerdServerEnvKeys = (): Array<string> =>
+    readWorkerdServerEnv().map(({ key }) => key);
   let assetRouting: AssetRoutingPolicy;
   if (config.worker?.vars) {
     workerConfig.vars = { ...config.worker.vars };
@@ -489,6 +582,11 @@ export function voidPlugin(options?: {
       flagsCredentials,
     });
     versionMetadataBinding = merged.versionMetadataBinding;
+    // The Cloudflare plugin puts the names of the patch before the config's own.
+    requiredSecrets = [
+      ...(merged.patch.secrets?.required ?? []),
+      ...(resolved.secrets?.required ?? []),
+    ];
     return merged.patch;
   }
 
@@ -612,8 +710,10 @@ export function voidPlugin(options?: {
         // The Cloudflare preview server runs the already-built wrangler
         // artifact and sources its declared secrets from process.env instead
         // of the in-memory worker config. Populate only missing entries so the
-        // shell still wins and `.env` remains a local runtime input.
-        if (isPreview) {
+        // shell still wins and `.env` remains a local runtime input. A workerd
+        // preview passes the values to the workerd it starts, under the names
+        // that workerd reads (`workerdPreviewPlugin`).
+        if (isPreview && !previewsWithWorkerd) {
           for (const [key, value] of Object.entries(env)) {
             process.env[key] ??= value;
           }
@@ -1023,8 +1123,11 @@ export function voidPlugin(options?: {
           queues: application.queues,
           reserved: envSchemaFacts?.serverKeys ?? [],
         }),
+        preview: !previewsWithWorkerd,
       }),
       implicitDeployGuard,
+      ...workerdTarget(),
+      ...(previewsWithWorkerd ? [workerdPreviewPlugin(root)] : []),
     ];
   }
 
@@ -1148,6 +1251,12 @@ export function voidPlugin(options?: {
 
   const ssrEntry = validateSsrEntry(root, paths);
   const hasPages = existsSync(paths.pagesDir);
+  let workerdBuildSource: WorkerdBuildSource | undefined;
+  // The Worker config of the dev server, and the app's own Cloudflare config before Void added to it.
+  let workerdDevConfig:
+    | { config: Readonly<WorkerConfig>; declared: Readonly<WorkerConfig> }
+    | undefined;
+  let workerdOutputDirectories: ReadonlyArray<WorkerdOutputDirectory> = [];
   let assetRoutingPublicDir: string | null = join(root, 'public');
   let managedCloudflareBuild = false;
 
@@ -1232,6 +1341,10 @@ export function voidPlugin(options?: {
     getApplicationAnalysis,
     isAuthEnabled: () => authEnabled,
     getVersionMetadataBinding: () => versionMetadataBinding,
+    ...(config.target === 'workerd' && {
+      getWorkerdServerEnv: readWorkerdServerEnv,
+      standaloneWorkerd: true,
+    }),
     devTriggerToken,
     headConfig: config.head,
     prerenderPaths: config.routing?.prerender,
@@ -1311,8 +1424,60 @@ export function voidPlugin(options?: {
           | undefined;
         clientRoutes?.api.finalizeCloudflareAssets(clientDir, environment.config.build.assetsDir);
       },
+      onBuildOutput(output) {
+        workerdBuildSource = output;
+      },
+      ...(config.target === 'workerd' && {
+        onDevConfig(devConfig: Readonly<WorkerConfig>, declared: Readonly<WorkerConfig>) {
+          workerdDevConfig = { config: devConfig, declared };
+        },
+        onOutputDirectories(directories: ReadonlyMap<string, string>) {
+          workerdOutputDirectories = Array.from(directories, ([environment, directory]) => ({
+            environment,
+            directory: relative(root, directory),
+          }));
+        },
+      }),
+      preview: !previewsWithWorkerd,
     }),
     prerenderPlugin(root, config),
+    // After the plugins above, whose `buildApp` hooks complete `dist/`.
+    ...(config.target === 'workerd'
+      ? [
+          ...workerdTarget({
+            readServerEnvKeys: readWorkerdServerEnvKeys,
+            // Where the Cloudflare build copies the output of each environment that it builds,
+            // and where Vite itself writes the build of such an environment. The guard checks
+            // an environment that the app builds itself when that build starts.
+            readOutputDirectories: (resolved) => [
+              ...workerdOutputDirectories,
+              ...viteOutputDirectories(
+                root,
+                resolved,
+                workerdOutputDirectories.map(({ environment }) => environment),
+              ),
+            ],
+            // What Void adds to the Worker config for the files of a build, which are not
+            // always those that the dev server reads.
+            readDevWorkerConfig: (built) =>
+              workerdDevConfig && { ...workerdDevConfig, inferred: workerdInferredFields(built) },
+          }),
+          workerdOutputPlugin(
+            root,
+            () => workerdBuildSource,
+            readWorkerdServerEnvKeys,
+            // Vite gives each environment plugins of its own, so the routing plugin that
+            // compiled the Worker is the one of the Worker's environment, not `routes`.
+            (builder) =>
+              (
+                builder.environments[DEFAULT_WORKER_ENVIRONMENT_NAME]?.config.plugins.find(
+                  (plugin) => plugin.name === routes.name,
+                ) as { api: { emitsIsr(): boolean } } | undefined
+              )?.api.emitsIsr() === true,
+          ),
+          workerdPreviewPlugin(root, () => envSchemaFacts?.requiredServerKeys ?? []),
+        ]
+      : []),
     implicitDeployGuard,
     workerMinifyPlugin,
   ];

@@ -163,6 +163,7 @@ const integrationItems = [
   { text: 'Hono', link: '/integrations/hono' },
   { text: 'Cloudflare', link: '/integrations/cloudflare' },
   { text: 'Node.js / Bun / Deno', link: '/integrations/nodejs-bun-deno' },
+  { text: 'workerd', link: '/integrations/workerd' },
 ];
 
 const integrationLinks = {
@@ -416,6 +417,7 @@ export default extendConfig(
             Hono: 'logos:hono',
             Cloudflare: 'devicon:cloudflare',
             'Node.js / Bun / Deno': 'material-icon-theme:nodejs-alt',
+            workerd: 'local:workerd',
           };
           return integrationItems.map((item) =>
             item.text === 'Meta Frameworks'

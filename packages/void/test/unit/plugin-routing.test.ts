@@ -77,6 +77,11 @@ async function runBuildStart(plugin: RoutingPlugin, warn = vi.fn()): Promise<voi
   } as never);
 }
 
+/** Whether the last build of `plugin` compiled ISR into the Worker entry. */
+function emitsIsr(plugin: RoutingPlugin): boolean {
+  return (plugin.api as { emitsIsr(): boolean }).emitsIsr();
+}
+
 function fakeDevServer(
   moduleIds: Array<string> = [],
   extraEnvironments: Record<string, unknown> = {},
@@ -386,6 +391,20 @@ describe('routingPlugin', () => {
         'export const __VOID_ISR_PAGES = [{"pattern":"/private","revalidate":0}];',
       );
       expect(routes).toContain('export const __VOID_ISR_PATH_REVALIDATE = {"/private":60};');
+      // A build for workerd adds the cache of the pages to its config when this says so.
+      expect(emitsIsr(plugin)).toBe(true);
+
+      // The dev server caches no page, and neither does a build of an app without a time.
+      const dev = createRoutingPlugin(root, { isAuthEnabled: () => false });
+      resolveConfig(dev, 'serve');
+      await runBuildStart(dev);
+      expect(emitsIsr(dev)).toBe(false);
+      rmSync(join(root, 'void.json'));
+      rmSync(join(root, 'pages', 'private.server.ts'));
+      const without = createRoutingPlugin(root, { isAuthEnabled: () => false });
+      resolveConfig(without, 'build');
+      await runBuildStart(without);
+      expect(emitsIsr(without)).toBe(false);
     } finally {
       if (savedProjectId === undefined) {
         delete process.env.VOID_DEPLOY_PROJECT_ID;

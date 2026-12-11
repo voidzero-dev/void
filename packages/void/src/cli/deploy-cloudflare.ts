@@ -23,7 +23,7 @@ import {
   resolveCloudflareVoidStaticPreset,
   runCloudflareStaticDeploy,
 } from './deploy-cloudflare-static.ts';
-import { log } from './deploy-helpers.ts';
+import { log, WORKERD_DEPLOY_ERROR } from './deploy-helpers.ts';
 import { logD1RestoreAfterDeployFailure } from './deploy-migrations.ts';
 import { DeployProgress } from './deploy-progress.ts';
 import { printDeploySuccess } from './deploy-summary.ts';
@@ -106,6 +106,12 @@ export async function runCloudflareDeploy(
         'own host/runtime, or use the default Cloudflare target for --platform cloudflare.',
       ].join('\n'),
     );
+    return exit(1);
+  }
+
+  // A workerd build is the same Worker, but its owner chose to run it on their own machine.
+  if (voidConfig.target === 'workerd') {
+    log.error(WORKERD_DEPLOY_ERROR);
     return exit(1);
   }
 

@@ -93,6 +93,16 @@ type RoutingPluginOptions = {
   getApplicationAnalysis: (environment: RouteEnvironment, refresh?: boolean) => ApplicationAnalysis;
   isAuthEnabled: () => boolean;
   getVersionMetadataBinding?: () => string | undefined;
+  /**
+   * The server env values of a `target: "workerd"` app (`workerdServerEnvKeys`). A build
+   * compiles the Worker entry to load them, see `WorkerEntryOptions`.
+   */
+  getWorkerdServerEnv?: () => ReadonlyArray<{ key: string; required: boolean }>;
+  /**
+   * The app builds for standalone workerd (`target: "workerd"`). A build compiles the Worker
+   * entry to take the scheme of a request from `X-Forwarded-Proto`, see `WorkerEntryOptions`.
+   */
+  standaloneWorkerd?: boolean;
   devTriggerToken?: string;
   headConfig?: import('./pages/head.ts').HeadConfig;
   prerenderPaths?: Array<string>;
@@ -172,7 +182,11 @@ export function routingPlugin(
   root: string,
   options: RoutingPluginOptions,
 ): Plugin & {
-  api: { finalizeCloudflareAssets(clientDir: string, assetsDir: string): void };
+  api: {
+    finalizeCloudflareAssets(clientDir: string, assetsDir: string): void;
+    /** Whether the build of this plugin's environment compiled ISR into the Worker entry. */
+    emitsIsr(): boolean;
+  };
 } {
   let scan: ScanResult | null = null;
   let directoryMiddleware: ScanResult['directoryMiddleware'];
@@ -726,6 +740,11 @@ export function routingPlugin(
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
         workflows: options.workflows,
+        // The dev server runs on Miniflare, which gives the Worker the values themselves.
+        workerdServerEnv:
+          resolvedConfig?.command === 'build' ? options.getWorkerdServerEnv?.() : undefined,
+        // The dev server takes the scheme from the same header before the Worker runs.
+        forwardedProto: options.standaloneWorkerd === true && resolvedConfig?.command === 'build',
       }),
       // Replace the inode even if another process still has the initial entry open for writing.
       writeFileAtomic,
@@ -770,7 +789,7 @@ export function routingPlugin(
 
   return {
     name: 'void:routing',
-    api: { finalizeCloudflareAssets },
+    api: { finalizeCloudflareAssets, emitsIsr: () => isrRevalidate !== undefined },
     enforce: 'pre',
     configResolved(config) {
       resolvedConfig = config;

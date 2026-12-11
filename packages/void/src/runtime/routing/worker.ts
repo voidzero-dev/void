@@ -176,6 +176,155 @@ export function filterInternalBindings<E extends Record<string, unknown>>(
   });
 }
 
+/** A Secrets Store binding: `get()` resolves to the value of the secret. */
+function isSecretBinding(value: unknown): value is { get: () => Promise<string> } {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { get?: unknown }).get === 'function'
+  );
+}
+
+/**
+ * True for what `get()` of the Secrets Store binding of the server env value `key` throws when
+ * workerd has no value for the secret, because its variable is not set: an error with exactly
+ * the message `Secret "<name>" not found`, where a workerd build names the secret after the
+ * value. Another error says nothing about the value, also one that says `not found` about
+ * something else.
+ */
+function isSecretNotFound(error: unknown, key: string): boolean {
+  return error instanceof Error && error.message === `Secret "${key}" not found`;
+}
+
+/** A server env value of a workerd build. The app does not run while a `required` one is unset. */
+export type ServerEnvValue = { key: string; required?: boolean };
+
+/** Loads the server env values into `env`, then calls `validate`, the check of an env schema. */
+export type ServerEnvLoader = (
+  env: RuntimeEnvironment,
+  validate?: (env: RuntimeEnvironment) => Promise<void>,
+) => Promise<void>;
+
+/**
+ * For a Worker that standalone workerd serves (`target: "workerd"`). There, a server env value
+ * reaches the Worker as a Secrets Store binding: an object whose `get()` reads an environment
+ * variable of the workerd process, where Cloudflare puts the value itself in `env`. The returned
+ * function replaces the binding of each value with what `get()` resolves to, and removes the key
+ * of a value whose variable is not set, so the app reads from `env` what it reads on Cloudflare.
+ *
+ * It rejects while a `required` value has no variable: Cloudflare deploys no Worker without a
+ * secret that its config requires, and workerd starts without one. `validate` runs before that
+ * check, since the error of an env schema names every key that is missing or invalid.
+ *
+ * `get()` can also fail for another reason than a variable that is not set. The function then
+ * rejects before `validate` and leaves the binding in place, so the next call reads it again. A
+ * key removed for such a failure would be gone until workerd starts again.
+ *
+ * `get()` cannot run while the Worker's modules load, so every entry point awaits this function
+ * before it validates `env` or runs app code. workerd passes one `env` object to every request
+ * and Durable Object, so only the first calls find a binding to replace.
+ */
+export function createServerEnvLoader(values: ReadonlyArray<ServerEnvValue>): ServerEnvLoader {
+  // The required values without a variable. workerd reads its environment when it starts, so
+  // they stay without one for as long as this Worker runs.
+  const unset = new Set<string>();
+  return async (env, validate) => {
+    await Promise.all(
+      values.map(async ({ key, required }) => {
+        const binding = env[key];
+        if (!isSecretBinding(binding)) {
+          return;
+        }
+        let value: string | undefined;
+        try {
+          value = await binding.get();
+        } catch (error) {
+          // Not when a concurrent call settled the key in the meantime.
+          if (env[key] === binding && !isSecretNotFound(error, key)) {
+            throw error;
+          }
+        }
+        if (env[key] !== binding) {
+          // A concurrent call replaced the binding first.
+          return;
+        }
+        if (value === undefined) {
+          delete env[key];
+          if (required) {
+            unset.add(key);
+          }
+        } else {
+          env[key] = value;
+        }
+      }),
+    );
+    await validate?.(env);
+    const missing = values.filter(({ key }) => unset.has(key));
+    if (missing.length > 0) {
+      // In the words of the env schema's error, which has no say over a value that only the
+      // Worker config requires.
+      throw new Error(
+        [
+          'Env validation failed at worker boot:',
+          ...missing.map(({ key }) => `  • ${key} is required but missing`),
+        ].join('\n'),
+      );
+    }
+  };
+}
+
+type DurableObjectGate = {
+  blockConcurrencyWhile: (callback: () => Promise<void>) => Promise<void>;
+};
+type DurableObjectClass = new (state: DurableObjectGate, env: RuntimeEnvironment) => object;
+
+/**
+ * A Durable Object can run before any request, for an alarm or after a restart. The returned
+ * class loads the server env values before `Base` handles an event and before a
+ * `blockConcurrencyWhile` callback that `Base` starts in its constructor, since workerd runs
+ * those callbacks in order. Code in the constructor itself still runs first. workerd ends an
+ * object whose callback rejects, so no event runs without a value that could not be loaded, or
+ * without a required one: the next event creates the object and loads the values again.
+ */
+export function loadServerEnvFirst(
+  Base: DurableObjectClass,
+  loadServerEnv: (env: RuntimeEnvironment) => Promise<void>,
+): DurableObjectClass {
+  const Loaded = class extends Base {
+    constructor(state: DurableObjectGate, env: RuntimeEnvironment) {
+      void state.blockConcurrencyWhile(() => loadServerEnv(env));
+      super(state, env);
+    }
+  };
+  // The class keeps its name in logs and in the debugger.
+  Object.defineProperty(Loaded, 'name', { value: Base.name });
+  return Loaded;
+}
+
+/**
+ * For a Worker that standalone workerd serves (`target: "workerd"`). workerd listens on plain
+ * HTTP and gives the Worker an `http:` URL, also behind a proxy that serves HTTPS. Such a proxy
+ * names the scheme of its client in `X-Forwarded-Proto`. Returns the request with that scheme in
+ * its URL: the first value of the header, when it is `http` or `https`.
+ *
+ * The dev server reads the header in the same way (the Cloudflare plugin and Miniflare), and
+ * Cloudflare gives a Worker the scheme of the client. Without this, `routing.alwaysUseHttps`
+ * redirects every request behind such a proxy to itself, and a redirect that Void writes from
+ * the URL of the request leaves HTTPS.
+ */
+export function withForwardedProto(request: Request): Request {
+  const scheme = request.headers.get('X-Forwarded-Proto')?.split(',')[0].trim().toLowerCase();
+  if (scheme !== 'http' && scheme !== 'https') {
+    return request;
+  }
+  const url = new URL(request.url);
+  if (url.protocol === `${scheme}:`) {
+    return request;
+  }
+  url.protocol = `${scheme}:`;
+  return new Request(url.toString(), request);
+}
+
 export type WorkerFetchOptions = {
   app: {
     fetch: (
@@ -191,6 +340,8 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
+  /** Take the scheme of each request from `X-Forwarded-Proto` (`withForwardedProto`). */
+  forwardedProto?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
   versionMetadataBinding?: string;
   remoteEnv?: (env: RuntimeEnvironment) => RuntimeEnvironment;
@@ -237,7 +388,8 @@ export async function prerenderPathsResponse(
 export function createWorkerFetch(
   options: WorkerFetchOptions,
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
-  return async (request, originalEnv, ctx) => {
+  return async (incoming, originalEnv, ctx) => {
+    const request = options.forwardedProto ? withForwardedProto(incoming) : incoming;
     const url = new URL(request.url);
     // Only the build-time prerender runner skips env validation for discovery.
     const discovery =

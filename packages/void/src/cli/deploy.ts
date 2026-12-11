@@ -20,6 +20,7 @@ import {
   resolveStaticDeployPreset,
   getGitCommit,
   resolveStaticBuildCommand,
+  WORKERD_DEPLOY_ERROR,
 } from './deploy-helpers.ts';
 import { runFrameworkDeploy } from './deploy-managed-framework.ts';
 import { runFullDeploy } from './deploy-managed-full.ts';
@@ -175,6 +176,24 @@ async function runDeployInner(
   }
 }
 
+/**
+ * Stops a deploy of a `target: "workerd"` app before it creates a project for the app, or asks
+ * which project to link: a deploy that cannot go on must leave no project and no link behind.
+ * The access to a project that exists is checked before this, and a deploy to one stops where
+ * it reads the config for itself. A config that cannot be read is reported there too.
+ */
+function refuseWorkerdTargetBeforeProjectSetup(root: string): void {
+  let target: ReturnType<typeof readConfig>['target'];
+  try {
+    target = readConfig(root).target;
+  } catch {
+    return;
+  }
+  if (target === 'workerd') {
+    throw new Error(WORKERD_DEPLOY_ERROR);
+  }
+}
+
 async function runManagedDeploy(
   root: string,
   options: RunDeployOptions,
@@ -252,6 +271,7 @@ async function runManagedDeploy(
         config = project ? { projectId: project.id, slug: project.slug } : null;
 
         if (!config) {
+          refuseWorkerdTargetBeforeProjectSetup(root);
           if (!process.stdin.isTTY) {
             // CI: auto-create when --project is explicitly specified
             config = await createProjectFromSlug(root, client, requestedProjectSlug, cliLog);
@@ -290,6 +310,7 @@ async function runManagedDeploy(
       }
 
       if (!config) {
+        refuseWorkerdTargetBeforeProjectSetup(root);
         config = await promptDeployProjectConfig(root, client, cliLog);
       }
 
@@ -318,6 +339,9 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
+      if (voidConfig.target === 'workerd') {
+        throw new Error(WORKERD_DEPLOY_ERROR);
+      }
       function warnIgnoredCloudflare(manifest: DeployManifest): void {
         if (warnedIgnoredCloudflare) {
           return;

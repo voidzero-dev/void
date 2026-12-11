@@ -1,6 +1,7 @@
 import { rmSync } from 'node:fs';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
+import { isNodeTarget } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
 import type { WorkflowModule } from '../workflows/scan.ts';
 import { writeFileIfChanged } from './write-if-changed.ts';
@@ -58,7 +59,7 @@ export function generateBindingTypes(
   workflows: ReadonlyArray<WorkflowModule> = [],
   needsFlags = false,
 ): string | null {
-  if (config.target && config.target !== 'cloudflare') {
+  if (isNodeTarget(config.target)) {
     return null;
   }
   const bindings = new Map<string, string>();

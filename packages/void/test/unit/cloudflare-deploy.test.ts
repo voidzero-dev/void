@@ -3967,6 +3967,30 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(trace).toEqual([]);
   });
 
+  it('rejects an app built for standalone workerd before any account operation', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'workerd-app', dependencies: { vite: '6.0.0' } }),
+      'void.json': JSON.stringify({ target: 'workerd' }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'index.html': '<!doctype html><div id="app"></div>',
+    });
+    const { deps, trace, exitCalls } = harness();
+    const output = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+
+      expect(exitCalls).toEqual([1]);
+      expect(trace).toEqual([]);
+      expect(output).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("deploy: `void deploy` is not available with target: 'workerd'."),
+      );
+    } finally {
+      output.mockRestore();
+    }
+  });
+
   it('serves a configured SPA from assets, with the thin edge Worker only for /__void', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'spaapp' }),

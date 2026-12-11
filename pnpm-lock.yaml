@@ -457,6 +457,9 @@ catalogs:
     vue:
       specifier: ^3.5.47
       version: 3.5.47
+    workerd:
+      specifier: 1.20261207.1
+      version: 1.20261207.1
     wrangler:
       specifier: ^4.172.1
       version: 4.172.1
@@ -2365,6 +2368,49 @@ importers:
       void:
         specifier: workspace:*
         version: link:../../packages/void
+
+  playground/workerd-app:
+    dependencies:
+      hono:
+        specifier: 'catalog:'
+        version: 4.13.24
+      react:
+        specifier: 'catalog:'
+        version: 19.3.1
+      react-dom:
+        specifier: 'catalog:'
+        version: 19.3.1(react@19.3.1)
+      valibot:
+        specifier: ^1.5.0
+        version: 1.6.0(typescript@7.0.2)
+    devDependencies:
+      '@types/react':
+        specifier: ^19.3.0
+        version: 19.3.3
+      '@types/react-dom':
+        specifier: ^19.3.0
+        version: 19.3.0(@types/react@19.3.3)
+      '@void/react':
+        specifier: workspace:*
+        version: link:../../packages/react
+      tsrs:
+        specifier: 'catalog:'
+        version: 7.1.0-rc.1
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vite:
+        specifier: 'catalog:'
+        version: '@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)'
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.10.0(@astrojs/compiler-rs@0.5.3)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(playwright@1.65.2)(sass-embedded@1.108.2)(sass@1.108.2)(svelte@5.60.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(vitest@5.1.2)(yaml@2.9.1)
+      void:
+        specifier: workspace:*
+        version: link:../../packages/void
+      workerd:
+        specifier: 'catalog:'
+        version: 1.20261207.1
 
   playground/zero-js:
     dependencies:

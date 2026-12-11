@@ -19,6 +19,7 @@ import {
   databaseConfigValue,
   getDatabaseCasing,
   getDatabaseDialect,
+  isNodeTarget,
   readConfig,
 } from '../config.ts';
 import type { DatabaseDialect, VoidConfig } from '../config.ts';
@@ -1133,7 +1134,7 @@ function setupWranglerConfig(root: string, framework: DetectedFramework, report:
 export function ensureVoidWorkerCompatibilityDate(root: string, report: InitReport): void {
   const config = readConfig(root) as Record<string, unknown>;
 
-  if (typeof config.target === 'string' && config.target !== 'cloudflare') {
+  if (isNodeTarget(config.target as VoidConfig['target'])) {
     return;
   }
 
