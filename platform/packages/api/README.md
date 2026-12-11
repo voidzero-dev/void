@@ -267,9 +267,10 @@ older `receipt` markers. No additional R2 write or analytics binding is needed.
 3. upload the Worker’s static assets through the Cloudflare asset upload session
 4. verify the project-scoped R2 mirror and write the serving manifest to `ROUTING` for the [dispatch fallback](../../meta/design-docs/0066-wfp-asset-r2-fallback.md)
 5. upload a versioned worker: `user-{slug}-{deploymentId}`
-6. call `POST /__void/migrate` on that new worker
-7. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
-8. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window)
+6. call `POST /__void/migrate` on that new worker, with each request bounded by the time left in a queued run
+7. prewarm up to 1,000 ISR pages, skipping any page that takes over 30 seconds or is still waiting at the run deadline
+8. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
+9. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window). Evicted ISR entries are bulk-deleted after `done`
 
 ### Static/SPA deploys
 
