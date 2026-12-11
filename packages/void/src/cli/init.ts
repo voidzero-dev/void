@@ -2547,20 +2547,28 @@ function findInstalledPackageVersion(start: string, name: string): string | unde
  * Whether this project's release of `name` is inside `range`, which the
  * adapter that init adds declares for that peer. The installed release
  * decides. Without one, the declared range must start inside `range`, so that
- * every release it can install is supported.
+ * every release it can install is supported. `outdated` says that the release
+ * is older than every release in `range`, so that an update to it helps.
  */
 function checkAdapterPeer(root: string, name: string, range: string) {
   const installed = findInstalledPackageVersion(root, name);
   const declared = resolveScaffoldDependencySpec(root, name, '');
   const lowest = installed ?? /^[~^]?(\d+\.\d+\.\d+)$/.exec(declared)?.[1];
   const version = lowest === undefined ? null : parseVersion(lowest);
+  // Each alternative of the range starts at one release.
+  const floors = range.match(/\d+\.\d+\.\d+/g) ?? [];
   let supported = false;
+  let outdated = false;
   try {
     supported = version !== null && satisfiesRange(version, range);
+    outdated =
+      version !== null &&
+      floors.length > 0 &&
+      floors.every((floor) => !satisfiesRange(version, `>=${floor}`));
   } catch {
     // A range in a form that init cannot read does not confirm support.
   }
-  return { supported, installed };
+  return { supported, installed, outdated };
 }
 
 /**
@@ -2588,7 +2596,7 @@ function setupExistingAstroProject(root: string, report: InitReport): boolean {
         : []),
     ];
     for (const peer of peers) {
-      const { supported, installed } = checkAdapterPeer(root, peer.name, peer.range);
+      const { supported, installed, outdated } = checkAdapterPeer(root, peer.name, peer.range);
       if (!supported) {
         const needs = `\`${adapter.name}\` ${adapter.version} needs ${peer.label} ${peer.range}`;
         note(
@@ -2596,7 +2604,12 @@ function setupExistingAstroProject(root: string, report: InitReport): boolean {
             ? `${needs}, and Void found no installed ${peer.label} to check.\n\n` +
                 `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`
             : `${needs}, and this project uses ${peer.label} ${installed}.\n\n` +
-                `Update ${peer.label} and run \`void init\` again to set up the Cloudflare adapter.`,
+                // A release past the range needs a newer adapter than this Void adds.
+                // Init sets up an adapter that the app declares, whatever its release.
+                (outdated
+                  ? `Update ${peer.label}`
+                  : `Update Void, or install an \`${adapter.name}\` release that supports ${peer.label} ${installed},`) +
+                ` and run \`void init\` again to set up the Cloudflare adapter.`,
           MANUAL_ASTRO_STEP,
         );
         return addVoidOnly();
