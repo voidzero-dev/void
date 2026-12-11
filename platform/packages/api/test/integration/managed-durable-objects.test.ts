@@ -16,6 +16,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
+import { CUTOVER_RECOVERY_STALE_MS } from '../../src/deploy/recovery.ts';
 import {
   deploymentInputModule,
   getDeploymentOperation,
@@ -1045,7 +1046,9 @@ describe('managed native Durable Objects', () => {
 
   it('keeps the live release on class hosts when a superseded upload lands late', async () => {
     const worker = await durableObjectWorkerName(project.id, binding.className);
+    const baselineStarted = performance.now();
     await deploy();
+    const deployMs = performance.now() - baselineStarted;
     // Hold the next release replay until a later deployment has gone live.
     let releaseHeld: () => void = () => {};
     const held = new Promise<void>((resolve) => {
@@ -1072,13 +1075,15 @@ describe('managed native Durable Objects', () => {
     // upload keeps the project locked; release the upload either way.
     const pending = env.db
       .update(deployments)
-      .set({ updated_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString() })
+      .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
       .where(eq(deployments.status, 'cutover'))
       .then(() => deploy('three'));
+    // An unblocked deploy goes live in about the time the baseline deploy took;
+    // allow ten times that for a loaded machine before treating it as blocked.
     await Promise.race([
       pending,
       new Promise((resolve) => {
-        setTimeout(resolve, 1000);
+        setTimeout(resolve, deployMs * 10);
       }),
     ]);
     releaseHeld();
