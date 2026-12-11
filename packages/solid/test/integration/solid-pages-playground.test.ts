@@ -17,6 +17,7 @@ import {
   assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
+  writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
@@ -42,6 +43,7 @@ let browser: Browser;
 
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
+  writeHeadOverrideFixture(fixture.root, 'solid');
   browser = await launchPagesBrowser();
 });
 

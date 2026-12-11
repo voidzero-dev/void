@@ -17,6 +17,7 @@ import {
   assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
+  writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
@@ -35,6 +36,7 @@ let browser: Browser;
 
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
+  writeHeadOverrideFixture(fixture.root, 'svelte');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.svelte'),
     `<script>

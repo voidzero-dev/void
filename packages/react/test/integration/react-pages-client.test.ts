@@ -18,6 +18,7 @@ import {
   assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
+  writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
@@ -245,57 +246,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   </NavigationContext.Provider>{children}</>;
 }`,
   );
-  const headFixture = join(REACT_PAGES_ROOT, 'pages/head-override');
-  mkdirSync(headFixture);
-  writeFileSync(
-    join(headFixture, '_head.ts'),
-    `import { defineHead } from 'void';
-export const pageHead = (title: string) =>
-  defineHead(() => ({
-    title,
-    link: [
-      { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
-      { rel: 'icon', type: 'image/svg+xml', href: '/app.svg' },
-    ],
-  }));`,
-  );
-  writeFileSync(
-    join(headFixture, 'index.server.ts'),
-    `import { pageHead } from './_head';
-export const head = pageHead('~ada');`,
-  );
-  writeFileSync(
-    join(headFixture, 'next.server.ts'),
-    `import { pageHead } from './_head';
-export const head = pageHead('Next');`,
-  );
-  writeFileSync(
-    join(headFixture, 'next.tsx'),
-    'export default function Page() { return <h1>Next</h1>; }',
-  );
-  writeFileSync(
-    join(headFixture, 'index.tsx'),
-    `import { useEffect, useState } from 'react';
-import { Link, useHead } from '@void/react';
-function Profile() {
-  // The name arrives after the first render, as it would from a client-side cache.
-  const [name, setName] = useState<string | null>(null);
-  useEffect(() => setName('Ada Lovelace'), []);
-  useHead({
-    title: name ? '~ada · ' + name : '~ada',
-    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
-  });
-  return <h1>{name ?? '~ada'}</h1>;
-}
-export default function Page() {
-  const [shown, setShown] = useState(true);
-  return <>
-    {shown && <Profile />}
-    <button onClick={() => setShown(!shown)}>{shown ? 'Hide' : 'Show'}</button>
-    <Link href="/head-override/next" prefetch={false}>Next</Link>
-  </>;
-}`,
-  );
+  writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   browser = await launchPagesBrowser();
 });
 
@@ -686,64 +637,6 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       expect(await page.locator('#outer output').textContent()).not.toContain('idle/true');
     } finally {
       release();
-      await page.context().close();
-    }
-  });
-
-  it('useHead replaces the title and icons, and the loader head returns without duplicates', async () => {
-    const page = await newPage();
-    const loaderIcons = ['/favicon.ico', '/app.svg'];
-    const avatar = ['/avatars/ada.png'];
-    const icons = () =>
-      page.evaluate(() =>
-        Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
-          el.getAttribute('href'),
-        ),
-      );
-    const waitForTitle = (title: string) =>
-      page.waitForFunction((expected) => document.title === expected, title);
-
-    try {
-      await page.goto(BASE + '/head-override');
-      await waitForHydration(page);
-      await page.evaluate(() => {
-        // Every icon set the head passes through, after each batch of changes.
-        const seen: Array<string> = [];
-        (window as unknown as { __iconSets: Array<string> }).__iconSets = seen;
-        new MutationObserver(() => {
-          seen.push(
-            Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
-              el.getAttribute('href'),
-            ).join(),
-          );
-        }).observe(document.head, { childList: true, subtree: true, attributes: true });
-      });
-
-      await waitForTitle('~ada · Ada Lovelace | React Pages Demo');
-      expect(await icons()).toEqual(avatar);
-
-      await page.click('button:has-text("Hide")');
-      await waitForTitle('~ada | React Pages Demo');
-      expect(await icons()).toEqual(loaderIcons);
-
-      await page.click('button:has-text("Show")');
-      await waitForTitle('~ada · Ada Lovelace | React Pages Demo');
-      expect(await icons()).toEqual(avatar);
-
-      await page.click('a:has-text("Next")');
-      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Next');
-      await waitForTitle('Next | React Pages Demo');
-      expect(await icons()).toEqual(loaderIcons);
-
-      await page.goBack();
-      await waitForTitle('~ada · Ada Lovelace | React Pages Demo');
-      expect(await icons()).toEqual(avatar);
-
-      const iconSets = await page.evaluate(
-        () => (window as unknown as { __iconSets: Array<string> }).__iconSets,
-      );
-      expect(new Set(iconSets)).toEqual(new Set([avatar.join(), loaderIcons.join()]));
-    } finally {
       await page.context().close();
     }
   });
