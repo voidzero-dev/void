@@ -176,6 +176,28 @@ describe('routingPlugin', () => {
     expect(readFileSync(typesPath)).toEqual(prepared);
   });
 
+  it('preserves an entry another process scans during initial config resolution', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'build');
+    await runBuildStart(plugin);
+    const entry = join(root, '.void', 'entry.ts');
+    const scanned = readFileSync(entry, 'utf8');
+    expect(scanned).toContain('export { ChatWs };');
+    rmSync(entry);
+
+    createRoutingPlugin(root, {
+      isAuthEnabled: () => false,
+      getVersionMetadataBinding() {
+        // The other process finishes its scan while this one compiles its initial entry.
+        writeFileSync(entry, scanned);
+        return undefined;
+      },
+    });
+    expect(readFileSync(entry, 'utf8')).toBe(scanned);
+  });
+
   it('enables the worker SPA fallback for websocket-only routes', async () => {
     const root = createTempRoot();
     writeFileSync(

@@ -58,6 +58,7 @@ import type {
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import { writeFileAtomic } from './shared/atomic-write.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
@@ -725,6 +726,8 @@ export function routingPlugin(
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
+      // Replace the inode even if another process still has the initial entry open for writing.
+      writeFileAtomic,
     );
   }
 
@@ -743,21 +746,25 @@ export function routingPlugin(
   if (options.target) {
     writeNodeEntries(options.target);
   } else if (!existsSync(entryPath)) {
-    writeFileIfChanged(
-      entryPath,
-      compileWorkerEntry({
-        versionMetadataBinding: options.getVersionMetadataBinding?.(),
-        remote,
-        webSocketClasses: options.websocketTombstones,
-        runtimeEnvPath: compileOptions.runtimeEnvPath,
-        runtimeEmailPath,
-        envSchemaModule: getEnvSchemaModule(),
-        sandbox: sandboxEntry,
-        live: options.live,
-        durableObjects: options.durableObjects,
-        workflows: options.workflows,
-      }),
-    );
+    const initialEntry = compileWorkerEntry({
+      versionMetadataBinding: options.getVersionMetadataBinding?.(),
+      remote,
+      webSocketClasses: options.websocketTombstones,
+      runtimeEnvPath: compileOptions.runtimeEnvPath,
+      runtimeEmailPath,
+      envSchemaModule: getEnvSchemaModule(),
+      sandbox: sandboxEntry,
+      live: options.live,
+      durableObjects: options.durableObjects,
+      workflows: options.workflows,
+    });
+    try {
+      writeFileSync(entryPath, initialEntry, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
   }
 
   return {
