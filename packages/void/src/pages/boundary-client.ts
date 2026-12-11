@@ -55,8 +55,8 @@ export type TerminalPageErrorOptions = {
 };
 
 /**
- * Marks the terminal screen. Void's dev client reloads the page on the next Vite
- * update while it is shown, since the framework root it replaced cannot take updates.
+ * Marks the terminal screen. Void's dev client reloads the page when a file changes
+ * while it is shown, since the framework root it replaced cannot take updates.
  */
 export const TERMINAL_PAGE_ERROR_ATTRIBUTE = 'data-void-page-error';
 
