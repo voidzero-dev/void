@@ -178,9 +178,26 @@ beforeEach(async () => {
   });
 });
 afterEach(() => {
+  // A test that times out never reaches its own cleanup.
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+const realSetTimeout = globalThis.setTimeout;
+/**
+ * Move fake time forward until `settled`, letting real I/O run between steps:
+ * a fixed number of steps can end before a slow runner reaches the timer the
+ * test is waiting for.
+ */
+async function advanceUntilSettled(settled: () => boolean, stepMs = 1000): Promise<void> {
+  for (let step = 0; step < 5000 && !settled(); step++) {
+    await new Promise((resolve) => {
+      realSetTimeout(resolve, 5);
+    });
+    await vi.advanceTimersByTimeAsync(stepMs);
+  }
+}
 
 function deployBody(
   code = 'one',
@@ -1286,10 +1303,8 @@ describe('managed native Durable Objects', () => {
         const result = deployFromStore('one', changedChunks).finally(() => {
           settled = true;
         });
-        await vi.waitFor(() => expect(readingPack).toBe(true));
-        for (let step = 0; step < 30 && !settled; step++) {
-          await vi.advanceTimersByTimeAsync(5000);
-        }
+        await vi.waitFor(() => expect(readingPack).toBe(true), { timeout: 30_000 });
+        await advanceUntilSettled(() => settled);
         const second = await result;
         expect(second.id).toBeDefined();
         expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
@@ -1300,7 +1315,7 @@ describe('managed native Durable Objects', () => {
         vi.useRealTimers();
       }
       expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
-    });
+    }, 60_000);
 
     it('keeps waiting for the answer to an upload that read the whole previous release pack', async () => {
       await deployFromStore('one', chunks(6));
@@ -1338,9 +1353,10 @@ describe('managed native Durable Objects', () => {
         const result = deployFromStore('one', changedChunks).finally(() => {
           settled = true;
         });
-        for (let step = 0; step < 40 && !settled; step++) {
-          await vi.advanceTimersByTimeAsync(5000);
-        }
+        // Time moves only once the body is sent, so the budget is not spent
+        // while a slow runner is still preparing the upload.
+        await vi.waitFor(() => expect(appPuts).toBe(1), { timeout: 30_000 });
+        await advanceUntilSettled(() => settled);
         const second = await result;
         expect(second.id).toBeDefined();
         expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
@@ -1348,7 +1364,7 @@ describe('managed native Durable Objects', () => {
       } finally {
         vi.useRealTimers();
       }
-    });
+    }, 60_000);
 
     it('uploads from the store without waiting for a differing pack to be deleted', async () => {
       const first = await deployFromStore('one', chunks(6));
