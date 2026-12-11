@@ -754,15 +754,6 @@ async function runScheduledMaintenance(
   await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, db).catch(
     (error: unknown) => console.error('[scheduled] worker module store sweep failed', error),
   );
-  // Failed and canceled deployments are never retained, so retention never
-  // evicts their bundles.
-  await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db)
-    .then(({ unfinished }) => {
-      fastTier.unfinished ||= unfinished;
-    })
-    .catch((error: unknown) =>
-      console.error('[scheduled] ended deployment bundle sweep failed', error),
-    );
 
   // Fast tier: a resumable Zero Trust batch owns the rest of this invocation so
   // it stays within the per-invocation subrequest budget. A failed batch does
@@ -851,6 +842,12 @@ async function runScheduledMaintenance(
   }
 
   // Hourly tier (every :00): full maintenance.
+
+  // Failed and canceled deployments are never retained, so retention never
+  // evicts their bundles.
+  await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
+    console.error('[scheduled] ended deployment bundle sweep failed', error),
+  );
 
   // Security audits: reaper, re-poke, backlog skip, sweeps, retention, daily probe.
   if (capabilities.securityAudits) {

@@ -63,15 +63,15 @@ type Progress = { removed: number; complete: boolean };
  * without going live, are not retained or active, and ended more than
  * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose deployment or project row is
  * gone go too. Each R2 or KV call spends one unit of
- * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`. `unfinished` is true when the budget ran
- * out while deleting, so the two-minute tier can continue.
+ * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`; what does not fit waits for the next
+ * hourly run. Returns the number of objects deleted.
  */
 export async function sweepEndedDeploymentBundles(
   r2: R2Bucket,
   kv: Pick<KVNamespace, 'get' | 'put' | 'delete'>,
   db: Db,
   now = Date.now(),
-): Promise<{ removed: number; unfinished: boolean }> {
+): Promise<number> {
   // The cursor read, the project listing and the closing cursor write.
   const budget: Budget = { left: BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3 };
   const cursor = await kv.get(SWEEP_KEY);
@@ -114,14 +114,14 @@ export async function sweepEndedDeploymentBundles(
   // Out of budget: list the same page again next time. Deleted prefixes no
   // longer appear in it, so the walk still moves on.
   if (!complete) {
-    return { removed, unfinished: removed > 0 };
+    return removed;
   }
   if (page.truncated) {
     await kv.put(SWEEP_KEY, page.cursor);
   } else if (cursor) {
     await kv.delete(SWEEP_KEY);
   }
-  return { removed, unfinished: false };
+  return removed;
 }
 
 async function sweepProject(
@@ -169,20 +169,22 @@ async function sweepProject(
       if (row && (deploymentId === activeId || !row.ended)) {
         continue;
       }
-      const result = await deletePrefix(r2, `${prefix}${deploymentId}/`, budget);
-      removed += result.removed;
-      if (!result.complete) {
-        return { removed, complete: false };
-      }
       if (row) {
-        // As retention eviction does: the asset GC fence keeps protecting a
-        // stored bundle's migrated asset copies until the bundle is gone.
+        // Clear the flag first: a delete whose response is lost leaves the
+        // prefix for the next pass to find, but nothing would find a flag
+        // left set on a prefix that is gone. Nothing reads an ended
+        // deployment's bundle, so its asset copies need no protection.
         await db
           .update(deployments)
           .set({ bundle_stored: false })
           .where(
             and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId), ended),
           );
+      }
+      const result = await deletePrefix(r2, `${prefix}${deploymentId}/`, budget);
+      removed += result.removed;
+      if (!result.complete) {
+        return { removed, complete: false };
       }
     }
     cursor = listed.truncated ? listed.cursor : undefined;

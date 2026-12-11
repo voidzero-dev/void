@@ -245,7 +245,7 @@ async function rollback(id: string) {
 /** Walk every bundle prefix, including those earlier tests left behind. */
 async function sweepBundles(now?: number) {
   for (let call = 0; call < 50; call++) {
-    const { removed } = await sweepEndedDeploymentBundles(
+    const removed = await sweepEndedDeploymentBundles(
       env.STATIC_ASSETS_R2,
       env.ROUTING,
       env.db,
@@ -819,6 +819,30 @@ describe('managed native Durable Objects', () => {
     expect(await loadStoredWorkerModules(env, project.id, live.id!)).toHaveLength(1);
   });
 
+  it('clears a stored bundle flag even when the delete response is lost', async () => {
+    const r2 = env.STATIC_ASSETS_R2;
+    const deployment = await createDeployment(env.db, project.id, '{}');
+    await env.db
+      .update(deployments)
+      .set({ status: 'failed', bundle_stored: true })
+      .where(eq(deployments.id, deployment.id));
+    const key = `worker-bundles/${project.id}/${deployment.id}/durable/snapshot.json`;
+    await r2.put(key, '{}');
+    const remove = r2.delete.bind(r2);
+    vi.spyOn(r2, 'delete').mockImplementationOnce(async (keys) => {
+      await remove(keys);
+      throw new Error('connection lost after the delete');
+    });
+    const later = Date.now() + FAILED_BUNDLE_GRACE_MS;
+    await expect(sweepEndedDeploymentBundles(r2, env.ROUTING, env.db, later)).rejects.toThrow(
+      'connection lost',
+    );
+    vi.mocked(r2.delete).mockRestore();
+    await sweepBundles(later);
+    expect(await r2.head(key)).toBeNull();
+    expect((await getDeployment(env.db, deployment.id))?.bundle_stored).toBe(false);
+  });
+
   it('removes bundles whose deployment or project row is gone', async () => {
     const r2 = env.STATIC_ASSETS_R2;
     const late = `worker-bundles/prj_bundle_deleted/dpl_gone/modules.json`;
@@ -830,7 +854,7 @@ describe('managed native Durable Objects', () => {
     expect(await r2.head(stray)).toBeNull();
   });
 
-  it('stays within its subrequest budget and asks to continue', async () => {
+  it('stays within its subrequest budget and resumes on the next run', async () => {
     await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;
     const strays = Array.from(
@@ -860,9 +884,8 @@ describe('managed native Durable Objects', () => {
     }
     const first = await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
     expect(calls).toBeLessThanOrEqual(BUNDLE_SWEEP_SUBREQUEST_BUDGET);
-    expect(first.unfinished).toBe(true);
-    expect(first.removed).toBeGreaterThan(0);
-    expect(first.removed).toBeLessThan(strays.length);
+    expect(first).toBeGreaterThan(0);
+    expect(first).toBeLessThan(strays.length);
     vi.restoreAllMocks();
     await sweepBundles();
     for (const key of strays) {
