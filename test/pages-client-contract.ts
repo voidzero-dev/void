@@ -264,7 +264,7 @@ export function registerSharedClientTests({
   });
 
   describe("a page's client prefetch", () => {
-    // The /users/[id] links on the page prefetch when visible; count only the rewritten link.
+    // Count only the rewritten link's calls.
     // `context` merges the playground's integration context and its own prefetch.context.
     const userPrefetches = (page: Page) =>
       page.evaluate(() =>
@@ -287,6 +287,18 @@ export function registerSharedClientTests({
 
     async function openUsers() {
       const page = await newPage();
+      // The page's /users/[id] links prefetch when visible, and /users/1 is the same
+      // destination as /~1. Keep them still so only the link under test prefetches.
+      await page.addInitScript(() => {
+        window.IntersectionObserver = class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+          takeRecords() {
+            return [];
+          }
+        } as unknown as typeof IntersectionObserver;
+      });
       await page.goto(BASE + '/users');
       await waitForHydration(page);
       await page.evaluate(() => {
