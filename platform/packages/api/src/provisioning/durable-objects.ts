@@ -8,6 +8,7 @@ import {
   resolveAssetContentTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import { uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -426,6 +427,13 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/durable/modules/`;
 }
 
+/**
+ * Release snapshot module copies in flight at once. Each holds two of the six
+ * connections a Worker invocation may have open, an R2 read streaming into an
+ * R2 write, so more would only queue.
+ */
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = 3;
+
 /** Store the exact code and encrypted bindings before any namespace code can change. */
 export async function storeDurableObjectSnapshot(
   env: Env,
@@ -455,7 +463,6 @@ export async function storeDurableObjectSnapshot(
     signal.throwIfAborted();
   };
   try {
-    const files: Snapshot['files'] = [];
     for (const [path, asset] of Object.entries(
       (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
     )) {
@@ -475,21 +482,38 @@ export async function storeDurableObjectSnapshot(
         signal,
       );
     }
-    for (const module of modules) {
-      checkDeadline();
-      // Stored input modules carry their verified digest; inline modules are
-      // hashed from memory. The bytes then stream into the release copy.
-      const sha256 =
-        module.sha256 ?? (await untilAborted<string>(module.open().then(streamSha256), signal));
-      files.push({ name: module.name, contentType: module.type, sha256 });
-      await putDurableSnapshotModule(
-        env.STATIC_ASSETS_R2,
-        `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
-        module,
-        sha256,
-        signal,
-      );
-    }
+    // Copies run a few at a time; `files` keeps the module order. The first
+    // failure aborts the others rather than letting them copy the rest.
+    const digests: Array<string> = [];
+    await uploadPool(
+      modules.map((module, index) => ({ module, index })),
+      DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+      async ({ module, index }) => {
+        try {
+          checkDeadline();
+          // Stored input modules carry their verified digest; inline modules are
+          // hashed from memory. The bytes then stream into the release copy.
+          const sha256 =
+            module.sha256 ?? (await untilAborted<string>(module.open().then(streamSha256), signal));
+          digests[index] = sha256;
+          await putDurableSnapshotModule(
+            env.STATIC_ASSETS_R2,
+            `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
+            module,
+            sha256,
+            signal,
+          );
+        } catch (error) {
+          controller.abort(error);
+          throw error;
+        }
+      },
+    );
+    const files: Snapshot['files'] = modules.map((module, index) => ({
+      name: module.name,
+      contentType: module.type,
+      sha256: digests[index],
+    }));
     const credential = await encryptPlatformCredential(
       env,
       projectId,

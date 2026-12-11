@@ -18,8 +18,10 @@ import { getDeploymentOperation, processDeploymentBatch } from '../../src/deploy
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import {
+  DURABLE_SNAPSHOT_COPY_CONCURRENCY,
   durableObjectWorkerName,
   deleteManagedDurableObject,
+  loadStoredWorkerModules,
   reconcileManagedDurableObjects,
 } from '../../src/provisioning/durable-objects.ts';
 import {
@@ -276,6 +278,62 @@ describe('managed native Durable Objects', () => {
     const result = await deploy('plain', [], {}, {}, chunks(3));
     expect(result.id).toBeDefined();
     expect(result.events.map((event) => event.event)).not.toContain('snapshot');
+  });
+
+  it('copies a few release modules at a time and keeps their order', async () => {
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let inFlight = 0;
+    let most = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (!key.includes('/durable/modules/')) {
+        return put(key, value, options);
+      }
+      inFlight++;
+      most = Math.max(most, inFlight);
+      try {
+        // Later modules finish first, so completion order differs from module order.
+        const index = Number(/chunk-(\d+)/.exec(key)?.[1] ?? 0);
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 20 - index);
+        });
+        return await put(key, value, options);
+      } finally {
+        inFlight--;
+      }
+    });
+    const result = await deploy('one', [binding], {}, {}, chunks(12));
+    expect(result.id).toBeDefined();
+    expect(most).toBe(DURABLE_SNAPSHOT_COPY_CONCURRENCY);
+    const stored = await loadStoredWorkerModules(env, project.id, result.id!);
+    expect(stored.map((module) => module.name)).toEqual(['index.js', ...Object.keys(chunks(12))]);
+  });
+
+  it('stops copying release modules after one copy fails', async () => {
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    const copied: Array<string> = [];
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.includes('/durable/modules/')) {
+        copied.push(key);
+        if (key.endsWith('/chunk-1.js')) {
+          // A different object already holds the key, so the conditional
+          // write is refused and the copy fails without a retry.
+          await put(key, 'export const changed = true;');
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 20);
+        });
+      }
+      return put(key, value, options);
+    });
+    const result = await deploy('one', [binding], {}, {}, chunks(30));
+    // Copies that kept going would show up here.
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    expect(result.events.at(-1)).toMatchObject({ event: 'error', step: 'worker_upload' });
+    // The copies already started when it failed, and no more.
+    expect(copied.length).toBeLessThanOrEqual(2 + DURABLE_SNAPSHOT_COPY_CONCURRENCY);
+    expect(applicationUploads()).toBe(0);
   });
 
   it('fails a release snapshot that runs past its time limit instead of waiting for every copy', async () => {
