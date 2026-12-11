@@ -29,6 +29,9 @@ async function readJsonText(locator: Locator): Promise<unknown> {
 
 type TestWindow = Window & {
   __SPA_MARKER?: boolean;
+  __userPrefetches?: Array<{ id: string; path: string; appName: string }>;
+  /** The path whose next page prefetch rejects. */
+  __failUserPrefetch?: string;
   __linkOnClick?: boolean;
   __preventedClick?: boolean;
   __preventedNavigate?: boolean;
@@ -258,6 +261,118 @@ export function registerSharedClientTests({
     } finally {
       await page.context().close();
     }
+  });
+
+  describe("a page's client prefetch", () => {
+    // The /users/[id] links on the page prefetch when visible; count only the rewritten link.
+    // `context` is the default export of the playground's prefetch.context module.
+    const userPrefetches = (page: Page) =>
+      page.evaluate(() =>
+        ((window as TestWindow).__userPrefetches ?? [])
+          .filter((call) => call.path === '/~1')
+          .map(({ id, path, appName }) => ({ id, path, context: appName.endsWith(' Pages Demo') })),
+      );
+    const waitForPrefetches = (page: Page, count: number) =>
+      page.waitForFunction(
+        (count) =>
+          ((window as TestWindow).__userPrefetches ?? []).filter((call) => call.path === '/~1')
+            .length === count,
+        count,
+      );
+    const alice = { id: '1', path: '/~1', context: true };
+
+    async function openUsers() {
+      const page = await newPage();
+      await page.goto(BASE + '/users');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+      return page;
+    }
+
+    async function hoverAway(page: Page) {
+      await page.getByRole('heading', { name: 'Users', exact: true }).hover();
+    }
+
+    it('runs once per hover or press within cacheFor, with the rewritten params', async () => {
+      const page = await openUsers();
+      try {
+        await page.hover('a[href="/~1"]');
+        await waitForPrefetches(page, 1);
+        await hoverAway(page);
+        await page.hover('a[href="/~1"]');
+        await page.dispatchEvent('a[href="/~1"]', 'mousedown');
+        await page.click('a[href="/~1"]');
+        await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+
+        expect(await userPrefetches(page)).toEqual([alice]);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('runs when pressing a link, before the hover delay', async () => {
+      const page = await openUsers();
+      try {
+        await page.dispatchEvent('a[href="/~1"]', 'mousedown');
+        await waitForPrefetches(page, 1);
+
+        expect(await userPrefetches(page)).toEqual([alice]);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('runs as a visit starts, before the page data arrives', async () => {
+      const page = await openUsers();
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      try {
+        await page.route('**/~1', async (route) => {
+          const headers = route.request().headers();
+          if (headers['x-voidpages'] === 'true' && headers['purpose'] !== 'prefetch') {
+            await held;
+          }
+          await route.continue();
+        });
+        // A click without hover or press: nothing prefetched the page.
+        await page.evaluate(() => {
+          document.querySelector<HTMLAnchorElement>('a[href="/~1"]')?.click();
+        });
+        await waitForPrefetches(page, 1);
+        expect(await page.getByRole('heading', { name: 'Alice', exact: true }).count()).toBe(0);
+
+        release();
+        await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        expect(await userPrefetches(page)).toEqual([alice]);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        release();
+        await page.context().close();
+      }
+    });
+
+    it('retries a rejected call on the next hover', async () => {
+      const page = await openUsers();
+      try {
+        await page.evaluate(() => {
+          (window as TestWindow).__failUserPrefetch = '/~1';
+        });
+        await page.hover('a[href="/~1"]');
+        await waitForPrefetches(page, 1);
+        await hoverAway(page);
+        await page.hover('a[href="/~1"]');
+        await waitForPrefetches(page, 2);
+
+        expect(await userPrefetches(page)).toEqual([alice, alice]);
+      } finally {
+        await page.context().close();
+      }
+    });
   });
 
   it.each(['Redirect to anchor', 'Submit to anchor'])(
