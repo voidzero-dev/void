@@ -75,10 +75,11 @@ container/
   Dockerfile                  # node:26.12.1-slim + pinned corepack + bun build image
   build-agent.mjs             # Downloads source tarball, installs deps, runs `npx void deploy`
 drizzle/
-  0000_*.sql
+  0000_*.sql                  # Append-only migrations, generated with `db:generate`
   ...
-  0027_github_deploy.sql      # builds, github_connections, github_installations tables
-  0028_check_runs.sql         # builds.check_run_id
+  compatibility.json          # Runtimes verified against the current schema
+  meta/_journal.json          # Migration order
+  meta/snapshot.json          # Newest schema snapshot; `db:generate` replaces it
 ```
 
 ## Main Route Groups

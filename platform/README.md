@@ -31,6 +31,9 @@ for its environments, credentials and smoke checks.
 ## Contributor guidance
 
 - Read [the operating lessons](./meta/lessons.md) before changing the platform.
+- After changing `packages/api/src/schema.ts`, run `vp run --filter @voidcloud/api db:generate`,
+  not a bare `drizzle-kit generate`. It keeps one schema snapshot in `drizzle/meta/snapshot.json`.
+  [Schema and CI](./meta/development/schema-ci.md)
 - **Never** commit without asking for confirmation.
 - Follow the [workspace instructions](../AGENTS.md) and [testing guide](../TESTING.md).
   This README is also the source for the `AGENTS.md` and `CLAUDE.md` symlinks.
