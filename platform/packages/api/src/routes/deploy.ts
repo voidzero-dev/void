@@ -37,7 +37,8 @@ import {
   listStoredWorkerModules,
   workerModuleKey,
 } from '../worker-modules.ts';
-import { listR2Objects } from '../worker-upload.ts';
+import type { StoredWorkerModule } from '../worker-modules.ts';
+import { discardWrongObject, listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
@@ -732,7 +733,7 @@ export async function executeQueuedDeployment(
           ...(await listStoredWorkerModules(env.STATIC_ASSETS_R2, operation.project_id)).values(),
         ].map((object) => [object.key, object]),
       )
-    : new Map<string, { size: number }>();
+    : new Map<string, StoredWorkerModule>();
   for (const module of modules) {
     const object = (isWorkerModuleStoreKey(module.key) ? stored : staged).get(module.key);
     if (!object) {
@@ -740,8 +741,9 @@ export async function executeQueuedDeployment(
     }
     if (module.size !== undefined && module.size !== object.size) {
       // A stored module of the wrong size would fail every later deploy.
-      if (isWorkerModuleStoreKey(module.key)) {
-        await env.STATIC_ASSETS_R2.delete(module.key);
+      const listed = stored.get(module.key);
+      if (listed) {
+        await discardWrongObject(env.STATIC_ASSETS_R2, module.key, module.size, listed.etag, false);
       }
       throw new Error('Durable deployment input digest mismatch');
     }

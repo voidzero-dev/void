@@ -1954,4 +1954,60 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect((await getDeployment(env.db, id))?.status).toBe('failed');
     expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
   });
+
+  it('keeps a stored module whose read ended before its size', async () => {
+    mockCfApi();
+    const worker = 'export default { fetch() { return new Response("kept"); } };';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    // The connection ends cleanly after part of the right bytes.
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    vi.spyOn(r2, 'get').mockImplementation(async (name: string, options?: R2GetOptions) => {
+      const object = await get(name, options);
+      if (name !== key || !object) {
+        return object;
+      }
+      const bytes = new Uint8Array(await object.arrayBuffer()).slice(0, 10);
+      return {
+        ...object,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+      } as R2ObjectBody;
+    });
+    await run(id);
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
+    vi.mocked(r2.get).mockRestore();
+    expect(await (await r2.get(key))?.text()).toBe(worker);
+  });
+
+  it('keeps a store module another deploy replaced after the run listed it', async () => {
+    mockCfApi();
+    const worker = 'export default {};';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    const r2 = env.STATIC_ASSETS_R2;
+    await r2.put(key, 'export default { old: 1 };');
+    // The run lists the wrong size; a conditional PUT then repairs the object.
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation(async (options?: R2ListOptions) => {
+      const page = await list(options);
+      if (options?.prefix === `worker-modules/${project.id}/`) {
+        await r2.put(key, worker);
+      }
+      return page;
+    });
+    // The run stops before execution and is retried later.
+    const message = await run(id);
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(await (await r2.get(key))?.text()).toBe(worker);
+  });
 });

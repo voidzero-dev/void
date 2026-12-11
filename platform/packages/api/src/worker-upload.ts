@@ -172,14 +172,14 @@ export function blobWorkerModule(name: string, content: Blob): WorkerModule {
 
 /**
  * A module stored in R2, checked against its size and digest as it streams.
- * With `discard`, bytes that end complete but differ are deleted, so a
- * content-addressed key that holds the wrong bytes can be uploaded again.
+ * With `discard`, an object found to hold wrong bytes is deleted, so a
+ * content-addressed key can be uploaded again (see `discardWrongObject`).
  */
 export function r2WorkerModule(
   bucket: Pick<R2Bucket, 'get'>,
   module: Readonly<{ name: string; key: string; type: string; size: number; sha256: string }>,
   errors: Readonly<{ missing: string; changed: string }>,
-  discard?: Pick<R2Bucket, 'delete'>,
+  discard?: Pick<R2Bucket, 'head' | 'delete'>,
 ): WorkerModule {
   return {
     name: module.name,
@@ -197,10 +197,36 @@ export function r2WorkerModule(
         module.size,
         module.sha256,
         errors.changed,
-        discard && (() => discard.delete(module.key).catch(() => {})),
+        discard &&
+          ((complete) =>
+            discardWrongObject(discard, module.key, module.size, object.etag, complete)),
       );
     },
   };
+}
+
+/**
+ * Delete an object that holds wrong bytes. R2 deletes take no condition, so a
+ * HEAD first checks it is still the object that was read (`etag`). Another
+ * size is always wrong. With the right size, only a read of the full length
+ * whose digest differed (`complete`) proves it: a short read can be the
+ * connection, and the bytes may be ones retained releases need.
+ */
+export async function discardWrongObject(
+  r2: Pick<R2Bucket, 'head' | 'delete'>,
+  key: string,
+  size: number,
+  etag: string,
+  complete: boolean,
+): Promise<void> {
+  try {
+    const head = await r2.head(key);
+    if (head && head.etag === etag && (head.size !== size || complete)) {
+      await r2.delete(key);
+    }
+  } catch {
+    // The next reader finds the object again.
+  }
 }
 
 /**
@@ -213,7 +239,7 @@ function verifiedStream(
   size: number,
   sha256: string,
   message: string,
-  onChanged?: () => Promise<void>,
+  onChanged?: (complete: boolean) => Promise<void>,
 ): ReadableStream<Uint8Array> {
   // node:crypto hashes incrementally in both workerd (nodejs_compat) and the
   // Node integration tests; crypto.DigestStream exists only in workerd.
@@ -224,7 +250,7 @@ function verifiedStream(
       transform(chunk, controller) {
         received += chunk.byteLength;
         if (received > size) {
-          void onChanged?.();
+          void onChanged?.(false);
           throw new WorkerModuleIntegrityError(message);
         }
         hash.update(chunk);
@@ -232,7 +258,7 @@ function verifiedStream(
       },
       async flush() {
         if (received !== size || hash.digest('hex') !== sha256) {
-          await onChanged?.();
+          await onChanged?.(received === size);
           throw new WorkerModuleIntegrityError(message);
         }
       },

@@ -48,8 +48,11 @@ The bytes stored under a key must hash to that key. Each writer enforces this:
   catch such an object instead.
 - **Every reader checks the bytes again.** `r2WorkerModule` verifies size and SHA-256 as it
   streams, so a store object with the wrong bytes fails the deploy or restore. It cannot
-  ship different code. When a run finds such an object, it deletes it with a condition on
-  that object's ETag, and the next deploy uploads the module again.
+  ship different code. Repairs overwrite with an ETag condition, as above. R2 deletes take
+  no condition, so a queued run deletes an object only after a HEAD shows it is still the
+  object it read, and only when the HEAD size is wrong or a read of the full length had
+  another digest. A read that ended short leaves the object, because the bytes may be good
+  and retained releases share them. The next deploy uploads a deleted module again.
 
 ### Rejected: S3 `CopyObject` for promotion
 
