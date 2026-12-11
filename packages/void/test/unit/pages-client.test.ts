@@ -4429,4 +4429,178 @@ describe('page client prefetch', () => {
 
     expect(pagePrefetch).toHaveBeenCalledTimes(calls);
   });
+
+  it("doesn't call it again when a Link with cacheFor 0 is clicked after hovering", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    // `Link` passes its `cacheFor` to both: the hover's prefetch and the click's visit.
+    await router.prefetch('/~ada', { cacheFor: 0 });
+    await settle();
+    await router.visit('/~ada', { _prefetchCacheFor: 0 });
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a prefetch with cacheFor '0s' for the next visit only", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a visit use up a pending prefetch with cacheFor '0s' once it settles", async () => {
+    const call = controlledPromise<void>();
+    const { router, pagePrefetch } = await createRouter(() => call.promise);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    await router.visit('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    call.resolve();
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+});
+
+describe('router.isPrefetched()', () => {
+  const people: PageDefinition = {
+    componentId: 'people/[username]',
+    componentPath: 'people/[username].tsx',
+    pattern: '/people/:username',
+    params: ['username'],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+  };
+  const source = generateComponentManifest(
+    { pages: [people], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const manifest = new Function(`${source}\nreturn { matchRoute, matchRouteParams };`)() as Pick<
+    VoidRouterConfig,
+    'matchRoute' | 'matchRouteParams'
+  >;
+
+  async function createRouter(page: Record<string, unknown>) {
+    stubClientGlobals();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
+      ),
+    );
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': async () => ({ default: {}, ...page }),
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    });
+    return router;
+  }
+
+  const settle = () =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
+
+  it('is true while the page prefetch is running', async () => {
+    const call = controlledPromise<void>();
+    const router = await createRouter({ prefetch: () => call.promise });
+
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    call.resolve();
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('is true after a visit starts the page prefetch', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('is false after the page prefetch rejects', async () => {
+    const router = await createRouter({ prefetch: () => Promise.reject(new Error('offline')) });
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('is false once cacheFor has passed', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('is false for a page without a prefetch export', async () => {
+    const router = await createRouter({});
+
+    await router.prefetch('/~ada');
+    await router.visit('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('gives every spelling of a destination the same answer', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.prefetch('/people/ada?tab=posts');
+    await settle();
+
+    for (const href of [
+      '/~ada?tab=posts',
+      '~ada?tab=posts',
+      'http://localhost/~ada?tab=posts#bio',
+      '/people/ada?tab=posts',
+    ]) {
+      expect(router.isPrefetched(href), href).toBe(true);
+    }
+    for (const href of [
+      '/~ada',
+      '/~ada?tab=likes',
+      '/~grace?tab=posts',
+      'https://example.com/~ada?tab=posts',
+    ]) {
+      expect(router.isPrefetched(href), href).toBe(false);
+    }
+
+    router.flush('/~ada?tab=posts');
+    expect(router.isPrefetched('/people/ada?tab=posts')).toBe(false);
+  });
+
+  it('is false during SSR', () => {
+    expect(createSsrRouter('/~ada').isPrefetched('/~ada')).toBe(false);
+  });
 });
