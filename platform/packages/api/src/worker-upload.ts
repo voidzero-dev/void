@@ -66,6 +66,43 @@ export function workerUploadDeadline(runDeadline: number | undefined): number {
   return Math.min(now + WORKER_UPLOAD_BUDGET_MS, runDeadline);
 }
 
+/**
+ * The release snapshot of a Worker with custom Durable Objects gets this long.
+ * It copies every module, so its time grows with the module count, not with
+ * the bytes the upload sends: it has its own budget rather than a share of
+ * `WORKER_UPLOAD_BUDGET_MS`.
+ */
+export const DURABLE_SNAPSHOT_BUDGET_MS = 240_000;
+
+/** When a release snapshot must end (epoch ms), and the error it then fails with. */
+export type SnapshotLimit = Readonly<{ deadline: number; timeout: Error }>;
+
+/**
+ * When the release snapshot must end (epoch ms), and the error that ends it:
+ * `DURABLE_SNAPSHOT_BUDGET_MS` from now, or, in a deployment run, early enough
+ * to leave the Worker upload one attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`). A
+ * snapshot that finishes therefore never leaves the upload too little time to start.
+ */
+export function durableSnapshotDeadline(runDeadline: number | undefined): SnapshotLimit {
+  const budgetEndsAt = Date.now() + DURABLE_SNAPSHOT_BUDGET_MS;
+  const runEndsAt =
+    runDeadline === undefined ? Infinity : runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  if (runEndsAt < budgetEndsAt) {
+    return {
+      deadline: runEndsAt,
+      timeout: new Error(
+        'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+      ),
+    };
+  }
+  return {
+    deadline: budgetEndsAt,
+    timeout: new Error(
+      `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+    ),
+  };
+}
+
 /** How far a tracked stream has got. Counts and times only. */
 export type UploadProgress = Readonly<{
   /** Bytes enqueued so far, and the total the stream will produce. */

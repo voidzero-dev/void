@@ -130,3 +130,60 @@ it('accepts an identical existing object after its conditional write is rejected
   expect(f.put).toHaveBeenCalledOnce();
   expect(f.get).toHaveBeenCalledOnce();
 });
+
+it('stops waiting for a module write when the snapshot is aborted, and ends its body', async () => {
+  const digest = await snapshotDigest(value);
+  const module = {
+    name: 'index.js',
+    type: 'application/javascript+module',
+    size: value.byteLength + 1,
+    sha256: digest,
+    // A source that never finishes, like a stalled storage read.
+    open: async () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(value);
+        },
+      }),
+  };
+  let bodyError: unknown;
+  const put = vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
+    try {
+      await new Response(body).arrayBuffer();
+    } catch (error) {
+      bodyError = error;
+    }
+    // R2 does not take a signal: this write never answers.
+    return new Promise<never>(() => {});
+  });
+  const get = vi.fn();
+  const controller = new AbortController();
+  const timeout = new Error('snapshot deadline');
+  const result = putDurableSnapshotModule(
+    { put, get },
+    'release/index.js',
+    module,
+    digest,
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+  controller.abort(timeout);
+  await expect(result).rejects.toBe(timeout);
+  await vi.waitFor(() => expect(bodyError).toBe(timeout));
+  expect(get).not.toHaveBeenCalled();
+});
+
+it('does not start a write after the snapshot is aborted', async () => {
+  const f = fixture();
+  const timeout = new Error('snapshot deadline');
+  await expect(
+    putDurableSnapshotObject(
+      f.bucket,
+      'release/module.js',
+      value,
+      undefined,
+      AbortSignal.abort(timeout),
+    ),
+  ).rejects.toBe(timeout);
+  expect(f.put).not.toHaveBeenCalled();
+});

@@ -11,6 +11,8 @@ import {
   workerUploadBody,
   workerUploadDeadline,
   WorkerModuleIntegrityError,
+  DURABLE_SNAPSHOT_BUDGET_MS,
+  durableSnapshotDeadline,
 } from '../../src/worker-upload.ts';
 import type { UploadProgress, WorkerModule } from '../../src/worker-upload.ts';
 
@@ -623,5 +625,30 @@ describe('workerUploadDeadline', () => {
     expect(workerUploadDeadline(1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS)).toBe(
       1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS,
     );
+  });
+});
+
+describe('durableSnapshotDeadline', () => {
+  it('gives its own budget outside a deployment run', () => {
+    vi.useFakeTimers({ now: 1000 });
+    expect(durableSnapshotDeadline(undefined)).toEqual({
+      deadline: 1000 + DURABLE_SNAPSHOT_BUDGET_MS,
+      timeout: new Error(
+        `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+      ),
+    });
+  });
+
+  it('leaves the Worker upload one attempt before the run deadline', () => {
+    vi.useFakeTimers({ now: 1000 });
+    const runDeadline = 1000 + 200_000;
+    const limit = durableSnapshotDeadline(runDeadline);
+    expect(limit.deadline).toBe(runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS);
+    expect(limit.timeout.message).toBe(
+      'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+    );
+    // A snapshot that ends at its deadline still lets the upload start.
+    vi.setSystemTime(limit.deadline);
+    expect(workerUploadDeadline(runDeadline)).toBe(runDeadline);
   });
 });

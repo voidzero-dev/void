@@ -28,7 +28,11 @@ import {
 } from '../../src/proxy-token-rotation.ts';
 import { projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
-import { WORKER_UPLOAD_BUDGET_MS, WORKER_UPLOAD_OUT_OF_TIME } from '../../src/worker-upload.ts';
+import {
+  DURABLE_SNAPSHOT_BUDGET_MS,
+  WORKER_UPLOAD_BUDGET_MS,
+  WORKER_UPLOAD_OUT_OF_TIME,
+} from '../../src/worker-upload.ts';
 import {
   cfSuccess,
   clearTables,
@@ -149,6 +153,7 @@ function deployBody(
   customBindings = [binding],
   extra: Partial<DeployManifest> = {},
   assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {},
+  extraModules: Record<string, string> = {},
 ) {
   const manifest: DeployManifest = {
     version: customBindings.length ? 4 : 3,
@@ -169,7 +174,11 @@ function deployBody(
       )
       .join('\n')}
     export default {async fetch(request,env){ return Response.json({code: ${JSON.stringify(code)}, value: await env.WORKSPACE.getByName('workspace').increment()}); }};`;
-  return { manifest, assetManifest, workerFiles: { 'index.js': btoa(source) } };
+  const workerFiles: Record<string, string> = { 'index.js': btoa(source) };
+  for (const [name, code] of Object.entries(extraModules)) {
+    workerFiles[name] = btoa(code);
+  }
+  return { manifest, assetManifest, workerFiles };
 }
 
 async function deploy(...args: Parameters<typeof deployBody>) {
@@ -233,6 +242,99 @@ describe('managed native Durable Objects', () => {
       expect((await getDeployment(env.db, result.id!))?.status).toBe('live');
     },
   );
+
+  // Many small modules, as a bundle with per-file source maps has.
+  const chunks = (count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [
+        `chunk-${index}.js`,
+        `export const chunk${index} = ${index};`,
+      ]),
+    );
+  // The application Worker; the class host Worker is published before the snapshot.
+  const applicationUploads = () =>
+    provider.mock.calls.filter(
+      ([input, init]) =>
+        String(input).includes('/dispatch/namespaces/') &&
+        /\/scripts\/(?!void-do-)[^/]+$/.test(String(input)) &&
+        init?.method === 'PUT',
+    ).length;
+
+  it('reports the release snapshot before the Worker upload', async () => {
+    const result = await deploy('one', [binding], {}, {}, chunks(3));
+    expect(result.id).toBeDefined();
+    const names = result.events.map((event) => event.event);
+    expect(result.events).toContainEqual(
+      expect.objectContaining({ event: 'snapshot', modules: 4 }),
+    );
+    expect(names.indexOf('worker_upload')).toBeLessThan(names.indexOf('snapshot'));
+    expect(names.indexOf('snapshot')).toBeLessThan(names.indexOf('snapshot_done'));
+    expect(names.indexOf('snapshot_done')).toBeLessThan(names.indexOf('worker_upload_done'));
+  });
+
+  it('does not report a release snapshot for an ordinary app', async () => {
+    const result = await deploy('plain', [], {}, {}, chunks(3));
+    expect(result.id).toBeDefined();
+    expect(result.events.map((event) => event.event)).not.toContain('snapshot');
+  });
+
+  it('fails a release snapshot that runs past its time limit instead of waiting for every copy', async () => {
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    let copies = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.includes('/durable/modules/')) {
+        copies++;
+        // Each copy takes 20 seconds.
+        offset += 20_000;
+      }
+      return put(key, value, options);
+    });
+    const result = await deploy('one', [binding], {}, {}, chunks(39));
+    expect(result.id).toBeUndefined();
+    expect(result.events.at(-1)).toMatchObject({
+      event: 'error',
+      step: 'worker_upload',
+      message: `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+    });
+    expect(copies).toBe(DURABLE_SNAPSHOT_BUDGET_MS / 20_000);
+    expect(applicationUploads()).toBe(0);
+  });
+
+  it('ends a release snapshot copy that never returns at the time limit', async () => {
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let hung = false;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.includes('/durable/modules/chunk-1.js')) {
+        hung = true;
+        return new Promise<never>(() => {});
+      }
+      return put(key, value, options);
+    });
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    try {
+      let outcome: Awaited<ReturnType<typeof deploy>> | undefined;
+      const settled = deploy('one', [binding], {}, {}, chunks(3)).then(
+        (value) => (outcome = value),
+      );
+      await vi.waitFor(() => expect(hung).toBe(true));
+      await vi.advanceTimersByTimeAsync(DURABLE_SNAPSHOT_BUDGET_MS);
+      await vi.waitFor(() => expect(outcome).toBeDefined());
+      await settled;
+      expect(outcome!.events.at(-1)).toMatchObject({
+        event: 'error',
+        step: 'worker_upload',
+        message: expect.stringContaining('Deploy again.'),
+      });
+      expect(applicationUploads()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('refuses to replace an existing Worker whose bindings are empty', async () => {
     const worker = await durableObjectWorkerName(project.id, binding.className);
