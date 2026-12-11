@@ -91,6 +91,10 @@ describe('matchPage', () => {
       ' //localhost/~jdoe',
       '\t//localhost/~jdoe',
       '//LOCALHOST:80/~jdoe',
+      'http:/~jdoe',
+      'http:~jdoe',
+      'HTTP:/~jdoe',
+      String.raw`http:\~jdoe`,
     ];
     expect(Object.fromEntries(hostHrefs.map((href) => [href, matchPage(href)]))).toEqual(
       Object.fromEntries(hostHrefs.map((href) => [href, null])),

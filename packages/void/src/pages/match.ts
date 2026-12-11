@@ -139,10 +139,11 @@ const SERVER_BASE = 'http://localhost/';
 /**
  * Whether an href is a path that can't name a host. Protocol-relative and
  * backslash spellings such as `//host/x` or `\\host\x` take their host from the
- * href, so they resolve to a different host for each base.
+ * href, so they resolve to a different host for each base. The bases differ in
+ * scheme too, since a same-scheme href such as `http:/x` is relative to its base.
  */
 function isPathOnly(href: string | URL): boolean {
-  return ['http://a.invalid/', 'http://b.invalid/'].every((base) => {
+  return ['http://a.invalid/', 'https://b.invalid/'].every((base) => {
     try {
       return new URL(href, base).host === new URL(base).host;
     } catch {
