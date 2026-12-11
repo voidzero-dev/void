@@ -9,6 +9,7 @@ import {
   copyFileSync,
   readdirSync,
 } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, toSlash } from 'pathslash';
@@ -236,18 +237,19 @@ export async function generateWrapper(
     await bundleFrameworkIsr(root, workerDir);
   }
 
+  const isrBuildId = features.isr
+    ? await hashWorkerFiles(workerDir, alreadyWrapped ? originalPath : mainPath, [
+        mainPath,
+        originalPath,
+      ])
+    : undefined;
   const wrapperSource = generateWrapperSource(
     renamedName,
     handlerFilename,
     features,
     migrations,
     migrationPlanBundle,
-    features.isr
-      ? hashWorkerFiles(workerDir, alreadyWrapped ? originalPath : mainPath, [
-          mainPath,
-          originalPath,
-        ])
-      : undefined,
+    isrBuildId,
   );
   // Compile first, then atomically replace the entry. A failed build must leave
   // it usable; a repeated --skip-build must never copy the wrapper over the app.
@@ -263,31 +265,45 @@ export async function generateWrapper(
   }
 }
 
+// `node:fs/promises` reads run on the libuv threadpool, which has UV_THREADPOOL_SIZE threads
+// (default 4, https://docs.libuv.org/en/v1.x/threadpool.html). More reads in flight only queue.
+const FILE_READ_CONCURRENCY = Number(process.env.UV_THREADPOOL_SIZE) || 4;
+
+/** Read `paths` with at most FILE_READ_CONCURRENCY reads in flight, keeping their order. */
+async function readFilesInOrder(paths: ReadonlyArray<string>): Promise<Array<Buffer>> {
+  const contents: Array<Buffer> = [];
+  let next = 0;
+  const reader = async () => {
+    while (next < paths.length) {
+      const index = next++;
+      contents[index] = await readFile(paths[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(FILE_READ_CONCURRENCY, paths.length) }, reader));
+  return contents;
+}
+
 /**
  * Digest of the Worker's files, with the original entry in place of the wrapper. The
  * wrapper keys the ISR cache by it when the Worker has no version metadata binding, so
  * the same build yields the same wrapper and a changed build gets a fresh cache.
  */
-function hashWorkerFiles(workerDir: string, entryPath: string, skip: Array<string>): string {
-  const hash = createHash('sha256').update(readFileSync(entryPath)).update('\0');
-  const files: Array<string> = [];
-  const walk = (directory: string) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) {
-        walk(path);
-      } else if (!skip.includes(path) && !path.endsWith('.tmp')) {
-        files.push(path);
-      }
-    }
-  };
-  walk(workerDir);
-  for (const path of files.sort()) {
-    hash
-      .update(toSlash(path.slice(workerDir.length)))
-      .update('\0')
-      .update(readFileSync(path))
-      .update('\0');
+async function hashWorkerFiles(
+  workerDir: string,
+  entryPath: string,
+  skip: ReadonlyArray<string>,
+): Promise<string> {
+  const root = toSlash(workerDir);
+  const skipped = new Set(skip.map(toSlash));
+  const files = (await readdir(root, { recursive: true, withFileTypes: true }))
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => toSlash(join(entry.parentPath, entry.name)))
+    .filter((path) => !skipped.has(path) && !path.endsWith('.tmp'))
+    .sort();
+  const [entry, ...contents] = await readFilesInOrder([entryPath, ...files]);
+  const hash = createHash('sha256').update(entry).update('\0');
+  for (const [index, path] of files.entries()) {
+    hash.update(path.slice(root.length)).update('\0').update(contents[index]).update('\0');
   }
   return hash.digest('hex');
 }

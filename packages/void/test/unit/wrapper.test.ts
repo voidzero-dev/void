@@ -229,10 +229,12 @@ describe('repeated wrapper generation', () => {
       isr: { revalidate: 60 },
       versionMetadataBinding: '__VOID_VERSION_METADATA',
     };
-    const wrap = async (source: string) => {
+    const wrap = async (source: string, chunk = 'export const page = "a";') => {
       const root = mkdtempSync(join(tmpdir(), 'void-framework-isr-id-'));
       roots.push(root);
       writeFileSync(join(root, 'index.mjs'), source);
+      mkdirSync(join(root, 'chunks'));
+      writeFileSync(join(root, 'chunks', 'page.mjs'), chunk);
       await generateWrapper(root, 'index.mjs', root, features);
       return root;
     };
@@ -242,6 +244,9 @@ describe('repeated wrapper generation', () => {
     expect(readFileSync(join(await wrap(app), 'index.mjs'), 'utf8')).toBe(wrapper);
     expect(
       readFileSync(join(await wrap(app.replace('a</html>', 'b</html>')), 'index.mjs'), 'utf8'),
+    ).not.toBe(wrapper);
+    expect(
+      readFileSync(join(await wrap(app, 'export const page = "b";'), 'index.mjs'), 'utf8'),
     ).not.toBe(wrapper);
 
     const worker = await loadWrappedWorker(first);
