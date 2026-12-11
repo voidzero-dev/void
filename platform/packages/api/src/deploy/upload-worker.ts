@@ -152,11 +152,13 @@ async function liveReleasePack(
   projectId: string,
   project: Project,
   deploymentId: string,
+  modules: ReadonlyArray<WorkerModule>,
   limitMs: number,
   logger: DeployLogger,
 ): Promise<LiveReleasePack | undefined> {
   const live = project.active_deployment_id;
-  if (!live || live === deploymentId) {
+  // Inline modules from older CLIs have no digest, so none can match the base.
+  if (!live || live === deploymentId || !modules.some((module) => module.sha256 !== undefined)) {
     return undefined;
   }
   if (limitMs <= 0) {
@@ -673,6 +675,7 @@ export async function uploadDeploymentWorker(input: {
         projectId,
         project,
         deployment.id,
+        workerFiles,
         Math.min(WORKER_UPLOAD_IDLE_MS, budgetEndsAt - Date.now() - WORKER_UPLOAD_MIN_ATTEMPT_MS),
         logger,
       )

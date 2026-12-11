@@ -1288,6 +1288,17 @@ describe('managed native Durable Objects', () => {
       expect(storeReads).toBe(7);
     });
 
+    it('reads no previous release snapshot for inline modules, which have no digest', async () => {
+      const first = await deploy('one', [binding], {}, {}, chunks(3));
+      expect(first.id).toBeDefined();
+      const reads = countKeyReads();
+      const second = await deploy('two', [binding], {}, {}, chunks(3));
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      expect(reads.of(snapshotKeyOf(first.id!))).toBe(0);
+      expect(reads.of(packKey(first.id!))).toBe(0);
+    });
+
     it('deploys when the pack cannot be stored', async () => {
       const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
       vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {

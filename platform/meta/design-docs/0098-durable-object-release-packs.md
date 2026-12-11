@@ -124,10 +124,11 @@ differs from the live release's own snapshot proves the pack wrong for every rea
 deleted, as a host replay would delete it. A stall or read error proves nothing about the bytes.
 
 The snapshot read's limit is `WORKER_UPLOAD_IDLE_MS`, cut to what the upload budget leaves
-after `WORKER_UPLOAD_MIN_ATTEMPT_MS` for the first attempt. With nothing left, it is skipped.
-The read adds one R2 read and a decryption to each such deployment. Only apps with
-custom Durable Objects write packs, so only they get a base. Writing packs for other apps would
-store a copy of every release and is not part of this design.
+after `WORKER_UPLOAD_MIN_ATTEMPT_MS` for the first attempt. With nothing left it is skipped, as
+it is when no module has a digest (inline modules). The read adds one R2 read and a decryption
+to each such deployment. Only apps with custom Durable Objects write packs, so only they get a
+base. Writing packs for other apps would store a copy of every release and is not part of this
+design.
 
 ## Relation to the module store
 
