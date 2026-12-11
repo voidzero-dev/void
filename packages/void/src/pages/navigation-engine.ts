@@ -476,6 +476,29 @@ export async function createPageNavigationEngine<Component>(
   // even if the call never settles; a rejected call removes it so the next intent retries. Like the loader cache, a
   // `cacheFor` of zero keeps the entry for the next visit only.
   const _pagePrefetches = new Map<string, PagePrefetchEntry>();
+  // Destinations whose last response rendered another page than the browser matched, such as after a
+  // middleware rewrite. Their page `prefetch` warmed the wrong page, so `router.isPrefetched()` reports false.
+  const _reroutedPagePrefetches = new Set<string>();
+  let initialRender: { url: string; component: string } | null = null;
+  function noteInitialRender(): void {
+    if (initialRender) {
+      const { url, component } = initialRender;
+      initialRender = null;
+      notePageRendered(matchRouteParams(url), url, component);
+    }
+  }
+  function notePageRendered(match: PageRouteMatch | null, url: string, component: string): void {
+    noteInitialRender();
+    if (!match) {
+      return;
+    }
+    const key = pagePrefetchKey(match, url);
+    if (component === match.id) {
+      _reroutedPagePrefetches.delete(key);
+    } else {
+      _reroutedPagePrefetches.add(key);
+    }
+  }
   let _pagePrefetchContext: Promise<PagePrefetchContext> | null = null;
   // Page data belongs to the session that loaded it. Signing in or out in this tab
   // must not show the previous session's pages from memory.
@@ -1356,6 +1379,8 @@ export async function createPageNavigationEngine<Component>(
       commitTarget.fetchUrl = withoutActionKey(fetchUrl, pageData.url);
     }
 
+    notePageRendered(matchedPage, fetchUrl, pageData.component);
+
     // Reuse the preload only if the response selects the matched page; redirects
     // or rewrites may select another. Cancellation stops waiting for the imports.
     if (!components[pageData.component]) {
@@ -1509,6 +1534,8 @@ export async function createPageNavigationEngine<Component>(
   }
 
   let initialPageData = withPageQuery(readInitialPageData(), _currentFetchUrl);
+  // Matched on first use: start-up doesn't run the route matcher.
+  initialRender = { url: _currentFetchUrl, component: initialPageData.component };
   let initialComponent: Component;
   let initialLayouts: Array<Component>;
   try {
@@ -1745,13 +1772,18 @@ export async function createPageNavigationEngine<Component>(
     },
 
     isPrefetched(url) {
+      noteInitialRender();
       const target = new URL(url, window.location.origin);
       if (target.origin !== window.location.origin) {
         return false;
       }
       const path = target.pathname + target.search;
       const match = matchRouteParams(path);
-      return match !== null && isPagePrefetchCurrent(pagePrefetchKey(match, path));
+      if (match === null) {
+        return false;
+      }
+      const key = pagePrefetchKey(match, path);
+      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(key);
     },
 
     setPopStateHandler(handler) {
