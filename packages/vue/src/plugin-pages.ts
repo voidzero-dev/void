@@ -461,6 +461,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       navigation.state = next.state;
       navigation.location = next.location;
       navigation.method = next.method;
+      navigation.page = next.page;
     },
   }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 

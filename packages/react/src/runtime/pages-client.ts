@@ -16,10 +16,12 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
+  createRouterPageReader,
   createPageNavigationEngine,
   idleNavigationState,
   isAbortError,
   isCallSiteActionError,
+  matchRouterPage,
   refreshPage,
   pageBoundarySlots,
   showTerminalPageError,
@@ -237,9 +239,11 @@ function prerenderedRouteUrl(pageData: ReactPageData): string | null {
 function navigationForResource(resource: PageNavigationResource): NavigationState {
   const method = resource.method.toUpperCase();
   const isSubmitting = method !== 'GET';
+  const location = new URL(resource.fetchUrl + resource.hash, window.location.origin);
   return {
     state: isSubmitting ? 'submitting' : 'loading',
-    location: new URL(resource.fetchUrl + resource.hash, window.location.origin),
+    location,
+    page: matchRouterPage(location),
     method:
       method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         ? method
@@ -303,6 +307,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
 }
 
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
+  const readPage = createRouterPageReader();
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
@@ -317,6 +322,9 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     },
     get params() {
       return {};
+    },
+    get page() {
+      return readPage(this.url);
     },
     get _pageQuery() {
       return EMPTY_QUERY;

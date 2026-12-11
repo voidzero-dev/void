@@ -37,6 +37,7 @@ function createRouter(defaultStrategy?: LinkPrefetchValue) {
     get params() {
       return {};
     },
+    page: null,
     get _pageQuery() {
       return {};
     },
