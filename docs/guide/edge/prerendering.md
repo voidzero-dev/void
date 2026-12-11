@@ -38,7 +38,7 @@ Return an object for each path, with every required parameter. Values can be str
 
 ## Custom SSR
 
-For custom SSR, export `getPrerenderPaths()` from `src/main.ssr.ts` and return full paths:
+For custom SSR, export `getPrerenderPaths()` from `src/main.ssr.ts` and return an array of pathname strings, using the same format as [`routing.prerender`](../../reference/config.md#routing-prerender). A query string, fragment, or non-string entry fails path discovery.
 
 ```ts
 // src/main.ssr.ts
@@ -69,7 +69,7 @@ If the cached page expires before your next deploy, the next request waits for a
 
 - Prerender happens once per deployment, before traffic is routed to the new version. Prerendered pages are cached at the edge.
 - Only paths with a positive revalidate TTL are prerendered (TTL `0` is skipped).
-- Prerender failures never block the deploy. A page that fails, or takes longer than 30 seconds, is skipped with a warning and renders on its first request.
+- A page that fails to render while warming the edge cache, or takes longer than 30 seconds, is skipped with a warning and renders on its first request. Invalid path declarations fail discovery before warming starts.
 - A deploy can prerender up to 1,000 pages with a positive revalidate TTL. A deploy with more fails before it starts; set `export const prerender = false` on some pages to render them on request.
 
 ## Build-time GET responses

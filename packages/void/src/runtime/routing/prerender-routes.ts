@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono';
 import {
   isPrerenderAssetPath,
+  normalizePrerenderPath,
   PRERENDER_ROUTE_HEADER,
   PRERENDER_ROUTE_HEADERS,
   PRERENDER_ROUTES_DIR,
@@ -12,7 +13,7 @@ import type { HandlerContinuation, HandlerLeaf } from '../handler/composition.ts
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { markRouteHandler } from './pages.ts';
-import { buildPrerenderPath } from './prerender-path.ts';
+import { buildPrerenderPaths } from './prerender-path.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -26,34 +27,21 @@ export async function collectPrerenderRoutePaths(
   sources: Array<RouteSource>,
 ): Promise<Array<PrerenderRoutePath>> {
   const routes = new Map<string, string>();
-  for (const [pattern, route, load] of sources) {
-    const paths = load ? await (await load()).getPrerenderPaths?.() : null;
-    if (load && !Array.isArray(paths)) {
-      throw new TypeError(`${route} getPrerenderPaths() must return an array of params.`);
-    }
-    const candidates = paths
-      ? paths.map((params: unknown, index: number) =>
-          buildPrerenderPath(pattern, params, route, index),
-        )
-      : [pattern];
-    for (const candidate of candidates) {
-      const url = new URL(`http://localhost${candidate}`);
-      if (
-        candidate.startsWith('//') ||
-        url.search ||
-        url.hash ||
-        isPrerenderAssetPath(url.pathname)
-      ) {
-        throw new Error(`${route}: invalid prerender path '${candidate}'.`);
+  for (const [pattern, file, load] of sources) {
+    const paths = load
+      ? buildPrerenderPaths(pattern, await (await load()).getPrerenderPaths?.(), file)
+      : [normalizePrerenderPath(pattern, file)];
+    for (const path of paths) {
+      const previous = routes.get(path);
+      if (previous !== undefined && previous !== file) {
+        throw new Error(
+          `${previous} and ${file} both prerender "${path}". List it in only one route.`,
+        );
       }
-      const path = url.pathname;
-      if (routes.has(path) && routes.get(path) !== route) {
-        throw new Error(`${route}: '${path}' is also prerendered by ${routes.get(path)}.`);
-      }
-      routes.set(path, route);
+      routes.set(path, file);
     }
   }
-  return Array.from(routes, ([path, route]) => ({ path, route }));
+  return Array.from(routes, ([path, file]) => ({ path, route: encodeURIComponent(file) }));
 }
 
 type Capture = { route: string; response?: Response; error?: string };

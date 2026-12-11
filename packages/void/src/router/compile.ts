@@ -14,6 +14,7 @@ import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runt
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
+import { normalizePrerenderPath } from '../shared/prerender-routes.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
@@ -243,6 +244,7 @@ export function compileRouteTable(
   const auth = options.auth;
   const webSockets = scan.websockets ?? [];
   const prerenderRoutes = options.dev ? [] : scan.routes.filter((route) => route.prerender);
+  const projectRouteFile = (file: string) => relative(options.projectRoot, `${routesDir}/${file}`);
   const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
   if (directoryDiagnostic && !options.dev) {
     throw new Error(directoryDiagnostic);
@@ -266,7 +268,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPaths as __buildPrerenderPaths, normalizePrerenderPaths as __normalizePrerenderPaths } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -491,7 +493,7 @@ export function compileRouteTable(
     const handler = (method: string) => {
       const unguarded =
         !options.dev && route.prerender && method === 'GET'
-          ? `__prerenderedGet(${loaderName}, ${JSON.stringify(encodeURIComponent(route.filePath))})`
+          ? `__prerenderedGet(${loaderName}, ${JSON.stringify(encodeURIComponent(projectRouteFile(route.filePath)))})`
           : `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
       return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
@@ -632,7 +634,7 @@ export function compileRouteTable(
   }
 
   const routeSources = prerenderRoutes.map((route) => {
-    const source = `${JSON.stringify(route.pattern)}, ${JSON.stringify(encodeURIComponent(route.filePath))}`;
+    const source = `${JSON.stringify(route.pattern)}, ${JSON.stringify(projectRouteFile(route.filePath))}`;
     return route.params.length > 0 || route.catchAll
       ? `[${source}, _load_${routeNames(route.filePath)}]`
       : `[${source}]`;
@@ -1071,7 +1073,12 @@ function compilePrerenderCollector(
 ): void {
   const staticPaths = scan.pages.pages
     .filter((page) => page.shouldPrerender && page.params.length === 0 && !page.catchAll)
-    .map((page) => page.pattern);
+    .map((page) =>
+      normalizePrerenderPath(
+        page.pattern,
+        [pagesDirRelative, page.componentPath].filter(Boolean).join('/'),
+      ),
+    );
   const dynamicPages = scan.pages.pages.filter(
     (page) =>
       page.shouldPrerender &&
@@ -1104,38 +1111,28 @@ function compilePrerenderCollector(
 
   for (const page of dynamicPages) {
     const loaderName = `_pload_${pageNames(page.componentId)}`;
-    lines.push(
-      `      {`,
-      `        const mod = await ${loaderName}();`,
-      `        if (typeof mod.getPrerenderPaths === "function") {`,
-      `          const paramSets = await mod.getPrerenderPaths();`,
-      `          if (Array.isArray(paramSets)) {`,
-    );
     // Name the file that defines getPrerenderPaths() in build errors.
     const file = [pagesDirRelative, page.serverPath ?? page.componentPath]
       .filter(Boolean)
       .join('/');
     lines.push(
-      `            for (let index = 0; index < paramSets.length; index++) {`,
-      `              paths.push(__buildPrerenderPath(${JSON.stringify(page.pattern)}, paramSets[index], ${JSON.stringify(file)}, index));`,
-      `            }`,
-      `          }`,
+      `      {`,
+      `        const mod = await ${loaderName}();`,
+      `        if (typeof mod.getPrerenderPaths === "function") {`,
+      `          for (const path of __buildPrerenderPaths(${JSON.stringify(page.pattern)}, await mod.getPrerenderPaths(), ${JSON.stringify(file)})) paths.push(path);`,
       `        }`,
       `      }`,
     );
   }
 
   if (ssr) {
+    const source = `${relative(options.projectRoot, ssr.serverEntryPath)} getPrerenderPaths()`;
     lines.push(
       `      {`,
       `        const mod = await import(${JSON.stringify(ssr.serverEntryPath)});`,
       `        if (typeof mod.getPrerenderPaths === "function") {`,
       `          const ssrPaths = await mod.getPrerenderPaths();`,
-      `          if (Array.isArray(ssrPaths)) {`,
-      `            for (const path of ssrPaths) {`,
-      `              if (typeof path === "string") paths.push(path);`,
-      `            }`,
-      `          }`,
+      `          for (const path of __normalizePrerenderPaths(ssrPaths, ${JSON.stringify(source)})) paths.push(path);`,
       `        }`,
       `      }`,
     );

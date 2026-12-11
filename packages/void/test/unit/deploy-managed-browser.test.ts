@@ -7,6 +7,7 @@ import type { PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import type { VoidConfig } from '../../src/config.ts';
+import { validateConfig } from '../../src/config.ts';
 import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const { upload } = vi.hoisted(() => ({
@@ -120,6 +121,11 @@ async function deployedManifest(
   expect(upload).toHaveBeenCalledOnce();
   return upload.mock.calls[0][0].manifest;
 }
+
+it('sends the resolved framework warm list using request pathnames', async () => {
+  const config = validateConfig({ routing: { prerender: ['/café', '/caf%C3%A9'] } });
+  expect((await deployedManifest('framework', config)).prerender).toEqual(['/caf%C3%A9']);
+});
 
 describe.each([
   { capability: 'Browser Run', importPath: 'void/image', check: requireBrowserRunSupport },

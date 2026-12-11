@@ -9,6 +9,39 @@ export type PrerenderRouteManifest = Record<
   { route: string; digest: string; headers: Array<[string, string]> }
 >;
 
+export function normalizePrerenderPath(value: unknown, source: string): string {
+  if (typeof value !== 'string') {
+    throw new TypeError(`${source}: expected a pathname string.`);
+  }
+  if (!value.startsWith('/') || value.startsWith('//')) {
+    throw new TypeError(`${source}: ${JSON.stringify(value)} must start with a single "/".`);
+  }
+  if (/[?#]/.test(value)) {
+    throw new TypeError(
+      `${source}: ${JSON.stringify(value)} cannot include a query string or fragment.`,
+    );
+  }
+  const path = new URL(`http://localhost${value}`).pathname;
+  if (path.startsWith('//')) {
+    throw new TypeError(
+      `${source}: ${JSON.stringify(value)} resolves to a path starting with "//".`,
+    );
+  }
+  if (isPrerenderAssetPath(path)) {
+    throw new TypeError(`${source}: ${JSON.stringify(value)} is reserved for Void's build output.`);
+  }
+  return path;
+}
+
+export function normalizePrerenderPaths(values: unknown, source: string): Array<string> {
+  if (!Array.isArray(values)) {
+    throw new TypeError(`${source} must be an array of pathname strings.`);
+  }
+  return Array.from(values, (value: unknown, index) =>
+    normalizePrerenderPath(value, `${source}[${index}]`),
+  );
+}
+
 export function isPrerenderAssetPath(pathname: string): boolean {
   let path = pathname;
   if (path.includes('%') || path.includes('//')) {

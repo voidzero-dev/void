@@ -158,13 +158,20 @@ describe('__voidCollectPrerenderPaths — sources that can push a path', () => {
   it('emits a push for a prerenderable page', () => {
     const body = collectorBody(
       compile(
-        { ...emptyScan, pages: { pages: [prerenderablePage], layouts: [], namedLayouts: [] } },
+        {
+          ...emptyScan,
+          pages: {
+            pages: [{ ...prerenderablePage, pattern: '/café' }],
+            layouts: [],
+            namedLayouts: [],
+          },
+        },
         null,
         undefined,
         true,
       ),
     );
-    expect(body).toContain('paths.push("/about")');
+    expect(body).toContain('paths.push("/caf%C3%A9")');
   });
 
   it('emits a push for the custom SSR entry getPrerenderPaths()', () => {
@@ -175,7 +182,9 @@ describe('__voidCollectPrerenderPaths — sources that can push a path', () => {
       }),
     );
     expect(body).toContain('mod.getPrerenderPaths');
-    expect(body).toContain('paths.push(path)');
+    expect(body).toContain(
+      '__normalizePrerenderPaths(ssrPaths, "src/main.ssr.ts getPrerenderPaths()")',
+    );
   });
 
   it('emits a push for each routing.prerender path', () => {

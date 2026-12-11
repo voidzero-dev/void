@@ -845,7 +845,8 @@ export {
 } from './worker.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';
-export { buildPrerenderPath } from './prerender-path.ts';
+export { buildPrerenderPath, buildPrerenderPaths } from './prerender-path.ts';
+export { normalizePrerenderPaths } from '../../shared/prerender-routes.ts';
 export { isPrerenderAssetPath } from '../../shared/prerender-routes.ts';
 export {
   collectPrerenderRoutePaths,

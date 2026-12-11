@@ -1623,9 +1623,11 @@ describe('compileRouteTable — prerender path collector', () => {
       { pagesDir: '/pages', pagesDirRelative: 'pages', clientEntryId: 'virtual:void-pages-client' },
     );
 
-    expect(code).toMatch(/buildPrerenderPath as __buildPrerenderPath[,\s][^;]*from "[^"]*routing/);
+    expect(code).toMatch(
+      /buildPrerenderPaths as __buildPrerenderPaths[,\s][^;]*from "[^"]*routing/,
+    );
     expect(code).toContain(
-      'paths.push(__buildPrerenderPath("/blog/:slug", paramSets[index], "pages/blog/[slug].server.ts", index));',
+      '__buildPrerenderPaths("/blog/:slug", await mod.getPrerenderPaths(), "pages/blog/[slug].server.ts")',
     );
     expect(code).not.toContain('__voidBuildPrerenderPath');
   });
