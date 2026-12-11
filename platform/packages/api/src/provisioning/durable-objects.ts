@@ -43,6 +43,7 @@ import {
   putDurableSnapshotObject,
   untilAborted,
 } from './durable-snapshot.ts';
+import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -800,38 +801,45 @@ async function restoreObject(
         (originalAssets as ReturnType<typeof buildAssetMetadata>)?.config,
       );
     }
-    await upload(
-      env,
-      resource.cf_id,
-      {
-        ...base,
-        // A saved release keeps the Workers Logs setting it was deployed with;
-        // the installation's current setting wins.
-        observability: projectObservability(env),
-        ...(assets ? { assets } : {}),
-        main_module: ENTRY,
-        tags: [`void-project:${snapshot.metadata.logProject}`, `void-deployment:${deploymentId}`],
-        bindings: [
-          ...bindings,
-          { type: 'plain_text', name: OWNER, text: marker(env, projectId, resource.binding_name) },
-          { type: 'plain_text', name: RELEASE, text: deploymentId },
-        ],
-      },
-      [
-        ...modules,
-        blobWorkerModule(
-          ENTRY,
-          new Blob(
-            [
-              `export {${resource.binding_name}} from ${JSON.stringify('./' + main)};\nexport default {fetch(){return new Response(null,{status:404});}};`,
-            ],
-            { type: 'application/javascript+module' },
-          ),
-        ),
+    const metadata = {
+      ...base,
+      // A saved release keeps the Workers Logs setting it was deployed with;
+      // the installation's current setting wins.
+      observability: projectObservability(env),
+      ...(assets ? { assets } : {}),
+      main_module: ENTRY,
+      tags: [`void-project:${snapshot.metadata.logProject}`, `void-deployment:${deploymentId}`],
+      bindings: [
+        ...bindings,
+        { type: 'plain_text', name: OWNER, text: marker(env, projectId, resource.binding_name) },
+        { type: 'plain_text', name: RELEASE, text: deploymentId },
       ],
-      false,
-      deadline,
+    };
+    const entry = blobWorkerModule(
+      ENTRY,
+      new Blob(
+        [
+          `export {${resource.binding_name}} from ${JSON.stringify('./' + main)};\nexport default {fetch(){return new Response(null,{status:404});}};`,
+        ],
+        { type: 'application/javascript+module' },
+      ),
     );
+    // One read of the release pack instead of one per module (design doc 0098).
+    const packKey = releasePackKey(projectId, deploymentId);
+    const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules);
+    try {
+      await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline);
+    } catch (error) {
+      if (!(error instanceof ReleasePackError)) {
+        throw error;
+      }
+      // The body stopped before its closing boundary, so Cloudflare saved
+      // nothing and the asset token is unused. Replay from the store.
+      if (error.corrupt) {
+        await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
+      }
+      await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline);
+    }
   }
   const after = await readBindings(env, resource.cf_id);
   if (
