@@ -15,6 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import { CUTOVER_RECOVERY_STALE_MS } from '../../src/deploy/recovery.ts';
 import {
@@ -237,6 +238,55 @@ async function rollback(id: string) {
     { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
   );
 }
+/**
+ * Holds every read of the project's shared assets open until the test settles
+ * it, and counts the work a restore does after `settleLate` releases them:
+ * fallback reads it starts and bodies it reads.
+ */
+function holdAssetReads() {
+  const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+  const held = new Map<
+    string,
+    { resolve: (value: R2ObjectBody | null) => void; reject: (error: unknown) => void }
+  >();
+  const late = { fallbacks: 0, bodies: 0 };
+  let settled = false;
+  vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+    async (key: string, options?: R2GetOptions) => {
+      if (key.startsWith(`assets/${project.id}/`)) {
+        return new Promise<R2ObjectBody | null>((resolve, reject) => {
+          held.set(key, { resolve, reject });
+        });
+      }
+      if (settled && key.includes('/durable/assets/')) {
+        late.fallbacks++;
+      }
+      return get(key, options);
+    },
+  );
+  return {
+    held,
+    late,
+    /** Answers every held read: present assets with their object, the rest with null. */
+    async settleLate() {
+      settled = true;
+      for (const [key, { resolve }] of held) {
+        const object = await get(key);
+        if (object) {
+          const arrayBuffer = object.arrayBuffer.bind(object);
+          object.arrayBuffer = () => {
+            late.bodies++;
+            return arrayBuffer();
+          };
+        }
+        resolve(object);
+      }
+      // Everything a released read starts begins before the next macrotask.
+      await setImmediate();
+    },
+  };
+}
+
 function currentRelease(worker: string) {
   return provider.state.hostScripts
     .get(worker)
@@ -1332,6 +1382,144 @@ describe('managed native Durable Objects', () => {
       String(url).includes(`/scripts/${worker}/assets-upload-session`),
     );
     expect(sessions).toHaveLength(3);
+  });
+
+  it('reads a restored host’s assets a few at a time', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const keys: Array<string> = [];
+    // More assets than the pool runs at once, so it refills several times.
+    for (let index = 0; index < 4 * R2_CONCURRENCY; index++) {
+      const hash = index.toString(16).padStart(32, '0');
+      keys.push(`assets/${project.id}/${hash}`);
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
+    }
+    const first = await deploy('one', [binding], {}, assetManifest);
+    expect(first.id).toBeDefined();
+    const second = await deploy('two', [binding], {}, assetManifest);
+    expect(second.id).toBeDefined();
+
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    const read = new Set<string>();
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        if (!key.startsWith(`assets/${project.id}/`)) {
+          return get(key, options);
+        }
+        active++;
+        peak = Math.max(peak, active);
+        try {
+          read.add(key);
+          return await get(key, options);
+        } finally {
+          active--;
+        }
+      },
+    );
+
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      await stored(first.id!),
+    );
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect(currentRelease(worker)).toBe(first.id);
+    // The deploy cache buster is read too.
+    expect([...read]).toEqual(expect.arrayContaining(keys));
+    expect(peak).toBe(R2_CONCURRENCY);
+  });
+
+  it('ends a restored host’s asset reads at the release deadline', async () => {
+    const hash = 'a'.repeat(32);
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
+    const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
+    const first = await deploy('one', [binding], {}, assetManifest);
+    await deploy('two', [binding], {}, assetManifest);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+
+    const reads = holdAssetReads();
+    const manifest = await stored(first.id!);
+    const sent = writes.length;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let outcome: unknown = 'pending';
+      void reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        manifest,
+        undefined,
+        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+      ).then(
+        () => (outcome = 'published'),
+        (error: unknown) => (outcome = error),
+      );
+      await vi.waitFor(() => expect(reads.held.size).toBeGreaterThan(0));
+      // The host may use half of what is left of the run.
+      await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
+      await vi.waitFor(() => expect(outcome).not.toBe('pending'));
+      expect(outcome).toMatchObject({
+        message:
+          'The deployment reached its time limit while reading custom Durable Object assets.',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await reads.settleLate();
+    expect(reads.late).toEqual({ fallbacks: 0, bodies: 0 });
+    expect(writes).toHaveLength(sent);
+    expect(currentRelease(worker)).not.toBe(first.id);
+  });
+
+  it('stops a restored host’s other asset reads when one fails', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    // Fill the pool, so every other read is in flight when one fails.
+    for (let index = 0; index < R2_CONCURRENCY; index++) {
+      const hash = index.toString(16).padStart(32, '0');
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
+    }
+    const first = await deploy('one', [binding], {}, assetManifest);
+    await deploy('two', [binding], {}, assetManifest);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    // Half the assets are only in the release, so their reads fall back.
+    for (const [index, { blake3: hash }] of Object.values(assetManifest).entries()) {
+      if (index % 2) {
+        await env.STATIC_ASSETS_R2.put(
+          `worker-bundles/${project.id}/${first.id}/durable/assets/${hash}`,
+          new Uint8Array([index]),
+        );
+        await env.STATIC_ASSETS_R2.delete(`assets/${project.id}/${hash}`);
+      }
+    }
+
+    const reads = holdAssetReads();
+    let outcome: unknown = 'pending';
+    void reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      await stored(first.id!),
+    ).then(
+      () => (outcome = 'published'),
+      (error: unknown) => (outcome = error),
+    );
+    await vi.waitFor(() => expect(reads.held.size).toBe(R2_CONCURRENCY));
+    const [failing] = reads.held.values();
+    failing.reject(new Error('R2 read failed'));
+    await vi.waitFor(() => expect(outcome).toMatchObject({ message: 'R2 read failed' }));
+
+    await reads.settleLate();
+    expect(reads.late).toEqual({ fallbacks: 0, bodies: 0 });
+    // The asset the pool had not reached is never read.
+    expect(reads.held.size).toBe(R2_CONCURRENCY);
+    expect(currentRelease(worker)).not.toBe(first.id);
   });
 
   it('restores the rotated application token when rolling back encrypted class snapshots', async () => {
