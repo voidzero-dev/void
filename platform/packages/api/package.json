@@ -16,7 +16,7 @@
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",
-    "db:generate": "drizzle-kit generate",
+    "db:generate": "node scripts/db-generate.ts",
     "deploy": "node ../../scripts/wrangler-deploy.ts",
     "deploy:github-webhook-ingress": "node ../../scripts/wrangler-deploy.ts --config wrangler.github-webhook-ingress.jsonc",
     "dev": "wrangler dev",
