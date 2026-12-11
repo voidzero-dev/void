@@ -389,6 +389,26 @@ export function registerSharedClientTests({
         await page.context().close();
       }
     });
+
+    it('reports no prefetch on a page that middleware rendered instead', async () => {
+      const page = await openUsers();
+      try {
+        // The browser matches /users/rerouted to the users/[id] page; middleware renders /rerouted.
+        await page.hover('a[href="/users/rerouted"]');
+        await page.waitForFunction(() =>
+          ((window as TestWindow).__userPrefetches ?? []).some(
+            (call) => call.path === '/users/rerouted',
+          ),
+        );
+        await page.click('a[href="/users/rerouted"]');
+        await page.getByRole('heading', { name: 'Rerouted', exact: true }).waitFor();
+
+        expect(await page.textContent('[data-testid="rerouted-prefetched"]')).toBe('false');
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
   });
 
   it.each(['Redirect to anchor', 'Submit to anchor'])(

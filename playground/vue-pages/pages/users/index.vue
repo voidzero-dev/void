@@ -21,6 +21,7 @@ const form = useForm('/users', {
       </li>
     </ul>
     <p><Link href="/~1" prefetch="hover">Alice's profile</Link></p>
+    <p><Link href="/users/rerouted" prefetch="hover">Rerouted profile</Link></p>
 
     <h2>Add User</h2>
     <Form :form="form">
