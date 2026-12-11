@@ -21,6 +21,7 @@ import {
   isAbortError,
   isCallSiteActionError,
   refreshPage,
+  resolveRenderedPageUrl,
   pageBoundarySlots,
   showTerminalPageError,
   toUrlString,
@@ -104,6 +105,7 @@ type AppState = {
   navigation: NavigationState;
   routeUrl: string;
   pendingId: number | null;
+  settledId: number | null;
 };
 
 type AppAction =
@@ -194,7 +196,7 @@ function encodedPageUrl(url: string): string {
   if (!url) {
     return url;
   }
-  const parsed = new URL(url, window.location.origin);
+  const parsed = resolveRenderedPageUrl(url, window.location.origin);
   return parsed.pathname + parsed.search;
 }
 
@@ -239,7 +241,7 @@ function navigationForResource(resource: PageNavigationResource): NavigationStat
   const isSubmitting = method !== 'GET';
   return {
     state: isSubmitting ? 'submitting' : 'loading',
-    location: new URL(resource.fetchUrl + resource.hash, window.location.origin),
+    location: resolveRenderedPageUrl(resource.fetchUrl + resource.hash, window.location.origin),
     method:
       method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         ? method
@@ -251,10 +253,9 @@ function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case 'begin':
       return {
-        resource: state.resource,
+        ...state,
         rollbackResource: state.rollbackResource || state.resource,
         pendingId: action.resource.id,
-        routeUrl: state.routeUrl,
         navigation: action.navigation,
       };
     case 'reveal':
@@ -273,21 +274,11 @@ function appReducer(state: AppState, action: AppAction): AppState {
         resource: action.resource.immediate ? state.resource : action.resource,
         rollbackResource: null,
         pendingId: null,
+        settledId: action.resource.id,
         routeUrl: action.location,
         navigation: idleNavigationState(),
       };
     case 'fail':
-      if (state.pendingId !== action.resource.id) {
-        return state;
-      }
-      return {
-        ...state,
-        resource: state.rollbackResource || state.resource,
-        rollbackResource: null,
-        pendingId: null,
-        routeUrl: action.location,
-        navigation: idleNavigationState(),
-      };
     case 'abandon':
       if (state.pendingId !== action.resource.id) {
         return state;
@@ -296,6 +287,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
         resource: state.rollbackResource || state.resource,
         rollbackResource: null,
         pendingId: null,
+        settledId: action.resource.id,
         routeUrl: action.location,
         navigation: idleNavigationState(),
       };
@@ -305,9 +297,10 @@ function appReducer(state: AppState, action: AppAction): AppState {
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
+    _schedulePrefetch: engine._schedulePrefetch,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
     get url() {
-      return new URL(currentUrl(), window.location.origin);
+      return resolveRenderedPageUrl(currentUrl(), window.location.origin);
     },
     get path() {
       return this.url.pathname;
@@ -526,6 +519,7 @@ function App({
     resource: initialResource,
     rollbackResource: null,
     pendingId: null,
+    settledId: null,
     routeUrl: currentUrl(),
     navigation: idleNavigationState(),
   });
@@ -781,6 +775,14 @@ function App({
     };
   }, [schedule]);
 
+  // The DOM commit also removes Links from a page that failed to commit its URL.
+  // A committed hash update can settle a superseded page visit in this reducer.
+  useLayoutEffect(() => {
+    if (state.settledId !== null) {
+      engine.finishVisitRender(state.settledId);
+    }
+  }, [engine, state.settledId]);
+
   useEffect(() => {
     engine.setPopStateHandler((url, options) => {
       void router.visit(url, options);
@@ -935,6 +937,9 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
                   ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash)
                   : currentUrl(),
               );
+              if (resource) {
+                engine.finishVisitRender(resource.id);
+              }
             },
           }
         : { onRecoverableError };

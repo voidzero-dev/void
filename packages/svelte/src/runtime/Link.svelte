@@ -1,6 +1,16 @@
 <script lang="ts">
-  import { getContext, onDestroy, onMount } from "svelte";
-  import { handleLinkClick, linkStatusAttributes, getResolvedLinkStatus, linkPrefetchStrategies, observeLinkVisible, prefetchLink, resolveLink } from 'void/pages-client';
+  import { getContext } from "svelte";
+  import {
+    createLinkIntentPrefetch,
+    getResolvedLinkStatus,
+    handleLinkClick,
+    linkPrefetchStrategies,
+    linkStatusAttributes,
+    prefetchLink,
+    resolveLink,
+    resolveLinkPrefetchUrl,
+    setupLinkPrefetch,
+  } from 'void/pages-client';
   import type { NavigationState, VoidRouter } from 'void/pages-client';
   import type { LinkProps } from "./link-props.ts";
 
@@ -31,10 +41,6 @@
   const router = getContext<VoidRouter>("__void_router");
   const navigation = getContext<{ value: NavigationState } | undefined>("__void_navigation");
 
-  function doPrefetch() {
-    prefetchLink(router, link.href, cacheFor);
-  }
-
   function onClick(e: MouseEvent) {
     onclickProp?.(e);
     handleLinkClick(e, router, link, {
@@ -48,8 +54,8 @@
     });
   }
 
-  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopObserving: (() => void) | null = null;
+  const requestPrefetch = () => prefetchLink(router, prefetchHref, cacheFor);
+  const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
   let el = $state<HTMLElement | null>(null);
 
   function onMouseEnter(e: MouseEvent) {
@@ -57,55 +63,44 @@
     if (e.defaultPrevented) {
       return;
     }
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-    }
-    hoverTimer = setTimeout(doPrefetch, router?._hoverDelay ?? 75);
+    intentPrefetch.startHover(requestPrefetch);
   }
 
   function onMouseLeave(e: MouseEvent) {
     onMouseLeaveProp?.(e);
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
+    intentPrefetch.cancelHover();
   }
 
   function onFocus(e: FocusEvent) {
     onFocusProp?.(e);
     if (!e.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
   function onMouseDown(e: MouseEvent) {
     onMouseDownProp?.(e);
     if (!e.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
   function onTouchStart(e: TouchEvent) {
     onTouchStartProp?.(e);
     if (!e.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
-  onMount(() => {
-    if (strategies.includes("mount")) {
-      doPrefetch();
-    }
-    if (strategies.includes("visible") && el) {
-      stopObserving = observeLinkVisible(el, doPrefetch);
-    }
-  });
-
-  onDestroy(() => {
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-    }
-    stopObserving?.();
+  $effect(() => {
+    return setupLinkPrefetch({
+      element: el,
+      router,
+      href: prefetchHref,
+      cacheFor,
+      strategies,
+      intentPrefetch,
+    });
   });
 
   const link = $derived(
@@ -117,6 +112,9 @@
       link,
       router?._prefetchDefaultStrategy,
     ),
+  );
+  const prefetchHref = $derived(
+    strategies.length ? resolveLinkPrefetchUrl(router, link.href) : undefined,
   );
   const resolvedStatus = $derived(getResolvedLinkStatus(router, navigation?.value, link, activeMatch));
   // Rebuild the status object only when a field changes, so snippet children and

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useContext, useLayoutEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import type {
   MouseEvent,
@@ -12,13 +12,15 @@ import type {
   ButtonHTMLAttributes,
 } from 'react';
 import {
+  createLinkIntentPrefetch,
   handleLinkClick,
   linkStatusAttributes,
   matchResolvedLink,
   linkPrefetchStrategies,
-  observeLinkVisible,
   prefetchLink,
+  setupLinkPrefetch,
   resolveLink,
+  resolveLinkPrefetchUrl,
 } from 'void/pages-client';
 import type {
   BaseLinkProps,
@@ -100,7 +102,6 @@ export function Link({
   const setElementRef = useCallback((element: HTMLElement | null) => {
     elementRef.current = element;
   }, []);
-  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const link = useMemo(
     () => resolveLink({ href, method, data, prefetch, reloadDocument }),
     [data, href, method, prefetch, reloadDocument],
@@ -116,11 +117,24 @@ export function Link({
     [activeMatch, link, router],
   );
   const hoverDelay = router?._hoverDelay ?? 75;
-
-  const doPrefetch = useCallback(
-    () => prefetchLink(router, link.href, cacheFor),
-    [cacheFor, link.href, router],
+  const prefetchHref = strategies.length ? resolveLinkPrefetchUrl(router, link.href) : undefined;
+  const prefetchSource = router?._schedulePrefetch ?? router;
+  const prefetchRouter = useRef(router);
+  const requestPrefetch = useCallback(
+    () => prefetchLink(router, prefetchHref, cacheFor),
+    [cacheFor, prefetchHref, router],
   );
+  const intentPrefetch = useMemo(() => {
+    if (!prefetchSource || strategies.length === 0) {
+      return;
+    }
+    return createLinkIntentPrefetch(hoverDelay);
+  }, [hoverDelay, prefetchSource, strategies]);
+
+  // Route updates replace the facade while keeping the same prefetch scheduler.
+  useLayoutEffect(() => {
+    prefetchRouter.current = router;
+  }, [router]);
 
   const onClick = useCallback(
     (event: MouseEvent) => {
@@ -157,24 +171,18 @@ export function Link({
       if (event.defaultPrevented) {
         return;
       }
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-      }
-      hoverTimerRef.current = setTimeout(doPrefetch, hoverDelay);
+      intentPrefetch?.startHover(requestPrefetch);
     },
-    [doPrefetch, hoverDelay, onMouseEnterProp],
+    [intentPrefetch, onMouseEnterProp, requestPrefetch],
   );
 
   const onMouseLeave = useCallback(
     (event: MouseEvent) => {
       const callback: MouseEventHandler | undefined = onMouseLeaveProp;
       callback?.(event);
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
+      intentPrefetch?.cancelHover();
     },
-    [onMouseLeaveProp],
+    [intentPrefetch, onMouseLeaveProp],
   );
 
   const onFocus = useCallback(
@@ -182,10 +190,10 @@ export function Link({
       const callback: FocusEventHandler | undefined = onFocusProp;
       callback?.(event);
       if (!event.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch?.request(requestPrefetch);
       }
     },
-    [doPrefetch, onFocusProp],
+    [intentPrefetch, onFocusProp, requestPrefetch],
   );
 
   const onMouseDown = useCallback(
@@ -193,10 +201,10 @@ export function Link({
       const callback: MouseEventHandler | undefined = onMouseDownProp;
       callback?.(event);
       if (!event.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch?.request(requestPrefetch);
       }
     },
-    [doPrefetch, onMouseDownProp],
+    [intentPrefetch, onMouseDownProp, requestPrefetch],
   );
 
   const onTouchStart = useCallback(
@@ -204,34 +212,27 @@ export function Link({
       const callback: TouchEventHandler | undefined = onTouchStartProp;
       callback?.(event);
       if (!event.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch?.request(requestPrefetch);
       }
     },
-    [doPrefetch, onTouchStartProp],
+    [intentPrefetch, onTouchStartProp, requestPrefetch],
   );
 
-  useEffect(() => {
-    if (strategies.length === 0) {
+  // Cancel outgoing link work during the DOM commit, before the router refills the queue.
+  useLayoutEffect(() => {
+    if (!intentPrefetch) {
       return;
     }
 
-    if (strategies.includes('mount')) {
-      doPrefetch();
-    }
-
-    const stopObserving =
-      strategies.includes('visible') && elementRef.current
-        ? observeLinkVisible(elementRef.current, doPrefetch)
-        : null;
-
-    return () => {
-      if (hoverTimerRef.current) {
-        clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = null;
-      }
-      stopObserving?.();
-    };
-  }, [doPrefetch, strategies]);
+    return setupLinkPrefetch({
+      element: elementRef.current,
+      router: prefetchRouter.current,
+      href: prefetchHref,
+      cacheFor,
+      strategies,
+      intentPrefetch,
+    });
+  }, [cacheFor, intentPrefetch, prefetchHref, strategies]);
 
   const eventHandlers = useMemo(() => {
     const handlers: LinkEventHandlers = {

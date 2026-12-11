@@ -437,10 +437,15 @@ describe('prefetchLink', () => {
   it('prefetches same-origin URLs and skips other sites and schemes', () => {
     const router = createRouter();
     prefetchLink(router, 'https://app.test/users/42', undefined);
+    prefetchLink(router, 'https://app.test//users/42#details', undefined);
     prefetchLink(router, 'https://example.com/users/42', undefined);
     prefetchLink(router, 'mailto:ada@example.com', undefined);
+    prefetchLink(router, 'https://[', undefined);
 
-    expect(router.prefetch.mock.calls).toEqual([['https://app.test/users/42', {}]]);
+    expect(router.prefetch.mock.calls).toEqual([
+      ['/users/42', {}],
+      ['https://app.test//users/42', {}],
+    ]);
   });
 
   it('skips while data saver is on or the connection is 2G-class', () => {
@@ -546,7 +551,7 @@ describe('handleLinkClick', () => {
 });
 
 describe('observeLinkVisible', () => {
-  function observeStub() {
+  function observeStub(onVisible = vi.fn<(onStart: () => void) => (() => void) | void>()) {
     let notify: (entries: Array<{ isIntersecting: boolean }>) => void = () => {};
     const disconnect = vi.fn();
     const observe = vi.fn();
@@ -561,7 +566,6 @@ describe('observeLinkVisible', () => {
       },
     );
     const element = {} as Element;
-    const onVisible = vi.fn();
     const stop = observeLinkVisible(element, onVisible);
     const show = (isIntersecting: boolean) => notify([{ isIntersecting }]);
     return {
@@ -667,6 +671,39 @@ describe('observeLinkVisible', () => {
     vi.advanceTimersByTime(LINK_VISIBLE_PREFETCH_DELAY * 2);
 
     expect(onVisible).toHaveBeenCalledOnce();
+  });
+
+  it('cancels queued work on exit and stops observing once the request starts', () => {
+    const cancelQueued = vi.fn();
+    const onVisible = vi.fn((_onStart: () => void) => cancelQueued);
+    const { show, disconnect } = observeStub(onVisible);
+
+    show(true);
+    vi.advanceTimersByTime(LINK_VISIBLE_PREFETCH_DELAY);
+    expect(disconnect).not.toHaveBeenCalled();
+    show(false);
+    expect(cancelQueued).toHaveBeenCalledOnce();
+
+    show(true);
+    vi.advanceTimersByTime(LINK_VISIBLE_PREFETCH_DELAY);
+    expect(onVisible).toHaveBeenCalledTimes(2);
+    onVisible.mock.lastCall![0]();
+    expect(disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('keeps observing when a queued request is skipped', () => {
+    const onVisible = vi.fn((_onStart: (started?: boolean) => void) => vi.fn());
+    const { show, disconnect } = observeStub(onVisible);
+
+    show(true);
+    vi.advanceTimersByTime(LINK_VISIBLE_PREFETCH_DELAY);
+    onVisible.mock.lastCall![0](false);
+    expect(disconnect).not.toHaveBeenCalled();
+
+    show(false);
+    show(true);
+    vi.advanceTimersByTime(LINK_VISIBLE_PREFETCH_DELAY);
+    expect(onVisible).toHaveBeenCalledTimes(2);
   });
 
   it('cancels a pending callback on cleanup', () => {

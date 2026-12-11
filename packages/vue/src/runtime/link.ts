@@ -1,12 +1,14 @@
 import {
+  createLinkIntentPrefetch,
   handleLinkClick,
   linkStatusAttributes,
   linkStatusEquals,
   getResolvedLinkStatus,
   linkPrefetchStrategies,
-  observeLinkVisible,
   prefetchLink,
+  setupLinkPrefetch,
   resolveLink,
+  resolveLinkPrefetchUrl,
 } from 'void/pages-client';
 import type {
   BaseLinkProps,
@@ -18,7 +20,7 @@ import type {
   VoidRouter,
 } from 'void/pages-client';
 import type { Href } from 'void/routes';
-import { computed, defineComponent, h, inject, onMounted, onUnmounted, ref } from 'vue';
+import { computed, defineComponent, h, inject, ref, watchPostEffect } from 'vue';
 import type {
   AnchorHTMLAttributes,
   ButtonHTMLAttributes,
@@ -98,78 +100,68 @@ const LinkComponent = defineComponent({
     const strategies = computed(() =>
       linkPrefetchStrategies(props, link.value, router?._prefetchDefaultStrategy),
     );
+    const prefetchHref = computed(() =>
+      strategies.value.length ? resolveLinkPrefetchUrl(router, link.value.href) : undefined,
+    );
     // Keep the previous object for an equal status so the render skips unchanged updates.
     const status = computed<LinkStatus>((previous) => {
       const next = getResolvedLinkStatus(router, navigation, link.value, props.activeMatch);
       return previous && linkStatusEquals(previous, next) ? previous : next;
     });
 
-    function doPrefetch() {
-      prefetchLink(router, link.value.href, props.cacheFor);
-    }
-
     function onClick(e: MouseEvent) {
       callHandler(attrs.onClick, e);
       handleLinkClick(e, router, link.value, props);
     }
 
-    let hoverTimer: ReturnType<typeof setTimeout> | null = null;
-    let stopObserving: (() => void) | null = null;
+    const requestPrefetch = () => prefetchLink(router, prefetchHref.value, props.cacheFor);
+    const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
 
     function onMouseEnter(e: MouseEvent) {
       callHandler(attrs.onMouseenter ?? attrs.onMouseEnter, e);
       if (e.defaultPrevented) {
         return;
       }
-      if (hoverTimer) {
-        clearTimeout(hoverTimer);
-      }
-      hoverTimer = setTimeout(doPrefetch, router?._hoverDelay ?? 75);
+      intentPrefetch.startHover(requestPrefetch);
     }
 
     function onMouseLeave(e: MouseEvent) {
       callHandler(attrs.onMouseleave ?? attrs.onMouseLeave, e);
-      if (hoverTimer) {
-        clearTimeout(hoverTimer);
-        hoverTimer = null;
-      }
+      intentPrefetch.cancelHover();
     }
 
     function onFocus(e: FocusEvent) {
       callHandler(attrs.onFocus, e);
       if (!e.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch.request(requestPrefetch);
       }
     }
 
     function onMouseDown(e: MouseEvent) {
       callHandler(attrs.onMousedown ?? attrs.onMouseDown, e);
       if (!e.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch.request(requestPrefetch);
       }
     }
 
     function onTouchStart(e: TouchEvent) {
       callHandler(attrs.onTouchstart ?? attrs.onTouchStart, e);
       if (!e.defaultPrevented) {
-        doPrefetch();
+        intentPrefetch.request(requestPrefetch);
       }
     }
 
-    onMounted(() => {
-      if (strategies.value.includes('mount')) {
-        doPrefetch();
-      }
-      if (strategies.value.includes('visible') && elRef.value) {
-        stopObserving = observeLinkVisible(elRef.value, doPrefetch);
-      }
-    });
-
-    onUnmounted(() => {
-      if (hoverTimer) {
-        clearTimeout(hoverTimer);
-      }
-      stopObserving?.();
+    watchPostEffect((onCleanup) => {
+      onCleanup(
+        setupLinkPrefetch({
+          element: elRef.value,
+          router,
+          href: prefetchHref.value,
+          cacheFor: props.cacheFor,
+          strategies: strategies.value,
+          intentPrefetch,
+        }),
+      );
     });
 
     return () => {

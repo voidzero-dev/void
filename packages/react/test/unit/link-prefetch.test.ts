@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
-import { act, createElement } from 'react';
+import { act, createElement, useLayoutEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -49,14 +50,18 @@ function createRouter(defaultStrategy?: LinkPrefetchValue) {
   return { router, prefetch };
 }
 
-async function mountLink(router: VoidRouter, props: LinkProps) {
+async function mountLink(router: VoidRouter, props: LinkProps, children: ReactNode = 'Go') {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   mountedRoots.push({ root, container });
   await act(async () => {
     root.render(
-      createElement(RouterContext.Provider, { value: router }, createElement(Link, props, 'Go')),
+      createElement(
+        RouterContext.Provider,
+        { value: router },
+        createElement(Link, props, children),
+      ),
     );
   });
   return container.firstElementChild as HTMLElement;
@@ -79,6 +84,25 @@ describe('Link default prefetch strategy', () => {
       link.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
     });
     expect(prefetch).toHaveBeenCalledWith('/users', {});
+  });
+
+  it('prefetches when a child layout effect focuses the link on mount', async () => {
+    function FocusLinkOnMount() {
+      const ref = useRef<HTMLSpanElement>(null);
+      useLayoutEffect(() => {
+        ref.current?.closest('a')?.focus();
+      }, []);
+      return createElement('span', { ref }, 'Go');
+    }
+
+    const { router, prefetch } = createRouter();
+    const link = await mountLink(
+      router,
+      { href: '/users', prefetch: 'hover' },
+      createElement(FocusLinkOnMount),
+    );
+    expect(document.activeElement).toBe(link);
+    expect(prefetch).toHaveBeenCalledExactlyOnceWith('/users', {});
   });
 
   it('turns the default off with prefetch={false}', async () => {

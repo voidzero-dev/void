@@ -15,6 +15,11 @@ export type CacheForResult = {
 
 export type CacheForInput = number | string | [string, string];
 
+export type PrefetchOptions = {
+  method?: string;
+  cacheFor?: CacheForInput;
+};
+
 function isLinkPrefetchStrategy(value: unknown): value is LinkPrefetchStrategy {
   return (LINK_PREFETCH_STRATEGIES as ReadonlyArray<unknown>).includes(value);
 }
