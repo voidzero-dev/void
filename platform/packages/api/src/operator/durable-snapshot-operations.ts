@@ -1,4 +1,5 @@
 import { and, asc, eq, gt, gte } from 'drizzle-orm';
+import { R2CallBudget, R2CallBudgetExhausted, WORKER_SUBREQUEST_LIMIT } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { materializeDurableObjectSnapshot } from '../provisioning/durable-objects.ts';
@@ -6,12 +7,19 @@ import { deployments } from '../schema.ts';
 import { preview } from './common.ts';
 
 /**
- * Time one call spends starting work. The CLI gives an operator POST 300
- * seconds (`OPERATOR_MUTATION_TIMEOUT_MS` in `packages/void/src/cli/operator-client.ts`).
- * Measured on a test platform copying 2,611-module releases: calls with this
- * budget returned after 242 to 245 seconds, so the copies still in flight and
- * the response took under 6 seconds past it. The rest of the 60 seconds is for
- * slower R2 reads than that test saw.
+ * How long one call keeps starting work. It must answer before the CLI stops
+ * waiting: 300 seconds for an operator POST (`OPERATOR_MUTATION_TIMEOUT_MS` in
+ * `packages/void/src/cli/operator-client.ts`). Once the budget is spent, a call
+ * starts nothing new but finishes the copies already running, at most
+ * `DURABLE_SNAPSHOT_COPY_CONCURRENCY` modules, then responds.
+ *
+ * On a test platform copying 2,611-module releases, that tail took under 6
+ * seconds: four calls returned 242 to 245 seconds after they started. The 60
+ * seconds left over is ten times that, for R2 slower than the test saw. If a
+ * call overruns anyway, nothing is lost: the CLI reports a timeout, and running
+ * again from the same cursor skips every module already copied.
+ *
+ * The subrequest limit bounds a call too. See `R2CallBudget`.
  */
 export const MATERIALIZE_BUDGET_MS = 240_000;
 
@@ -26,11 +34,17 @@ export const MATERIALIZE_BUDGET_MS = 240_000;
 export async function materializeDurableSnapshots(
   db: Db,
   env: ApiEnv['Bindings'],
-  dryRun = false,
-  cursor?: string,
-  budgetMs = MATERIALIZE_BUDGET_MS,
+  {
+    dryRun = false,
+    cursor,
+    budgetMs = MATERIALIZE_BUDGET_MS,
+    subrequestLimit = WORKER_SUBREQUEST_LIMIT,
+  }: { dryRun?: boolean; cursor?: string; budgetMs?: number; subrequestLimit?: number } = {},
 ) {
   const deadline = Date.now() + budgetMs;
+  // Count R2 calls so a call stops before Cloudflare refuses a subrequest.
+  const budget = new R2CallBudget(subrequestLimit);
+  const counted = { ...env, STATIC_ASSETS_R2: budget.bucket(env.STATIC_ASSETS_R2) };
   // One release per query: each costs an R2 listing and snapshot read, far
   // more than the indexed lookup, and the budget alone decides when to stop.
   const nextRelease = async (from: string | undefined, inclusive: boolean) => {
@@ -72,10 +86,10 @@ export async function materializeDurableSnapshots(
     }
     try {
       const { complete, ...result } = await materializeDurableObjectSnapshot(
-        env,
+        counted,
         deployment.projectId,
         deployment.id,
-        { dryRun, deadline },
+        { dryRun, deadline, budget },
       );
       releases.push({ deployment: deployment.id, project: deployment.projectId, ...result });
       if (!complete) {
@@ -83,6 +97,11 @@ export async function materializeDurableSnapshots(
         break;
       }
     } catch (error) {
+      // A release that cannot even be read within a whole call is reported.
+      if (error instanceof R2CallBudgetExhausted && releases.length > 0) {
+        resumeAt = deployment.id;
+        break;
+      }
       releases.push({
         deployment: deployment.id,
         project: deployment.projectId,

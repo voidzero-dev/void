@@ -8,6 +8,7 @@ import {
   resolveAssetContentTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import type { R2CallBudget } from '../concurrency.ts';
 import { uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
@@ -42,6 +43,7 @@ import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
   untilAborted,
+  SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 
 type Env = ApiEnv['Bindings'];
@@ -446,6 +448,12 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
  */
 export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = 3;
 
+/**
+ * R2 calls one module copy can make: each of its attempts reads the source,
+ * writes the copy and, unless the write is acknowledged, reads it back.
+ */
+const DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS = SNAPSHOT_PUT_ATTEMPTS * 3;
+
 /** Store the exact code and encrypted bindings before any namespace code can change. */
 export async function storeDurableObjectSnapshot(
   env: Env,
@@ -662,9 +670,10 @@ async function loadSnapshot(
  * releases before the module store look for them (design doc 0097). Version 1
  * readers ignore the store `key` and `size`, so the snapshot itself stays as
  * it is. Returns how many modules the release names, how many it lacked under
- * its prefix and how many were copied. Copies run a few at a time and none
- * starts after `deadline`; a release left `complete: false` continues where it
- * stopped on the next call. At least one copy starts. A dry run copies nothing.
+ * its prefix and how many were copied. Copies run a few at a time. None starts
+ * after `deadline` or once `budget` cannot hold its most R2 calls; a release left
+ * `complete: false` continues where it stopped on the next call. At least one
+ * copy starts. A dry run copies nothing.
  */
 export async function materializeDurableObjectSnapshot(
   env: Pick<
@@ -673,8 +682,9 @@ export async function materializeDurableObjectSnapshot(
   >,
   projectId: string,
   deploymentId: string,
-  options: { dryRun?: boolean; deadline?: number } = {},
+  options: { dryRun?: boolean; deadline?: number; budget?: R2CallBudget } = {},
 ): Promise<{ modules: number; missing: number; copied: number; complete: boolean }> {
+  const budget = options.budget;
   const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
   const prefix = snapshotModulePrefix(projectId, deploymentId);
   const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
@@ -695,8 +705,15 @@ export async function materializeDurableObjectSnapshot(
     if (started > 0 && options.deadline !== undefined && Date.now() >= options.deadline) {
       return;
     }
+    if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
+      return;
+    }
     started++;
-    await putDurableSnapshotModule(env.STATIC_ASSETS_R2, copy.target, copy.module, copy.sha256);
+    try {
+      await putDurableSnapshotModule(env.STATIC_ASSETS_R2, copy.target, copy.module, copy.sha256);
+    } finally {
+      budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
+    }
     copied++;
   });
   return {

@@ -123,7 +123,10 @@ operationsRoutes.post('/system/materialize-durable-snapshots', async (context) =
   if (cursor !== undefined && typeof cursor !== 'string') {
     throw new OperatorError(400, 'cursor must be a string.', 'invalid_argument');
   }
-  const result = await materializeDurableSnapshots(context.get('db'), context.env, preview, cursor);
+  const result = await materializeDurableSnapshots(context.get('db'), context.env, {
+    dryRun: preview,
+    cursor,
+  });
   return context.json(result, !preview && (!result.complete || result.failed > 0) ? 207 : 200);
 });
 operationsRoutes.post('/system/sandbox-drain', async (context) => {

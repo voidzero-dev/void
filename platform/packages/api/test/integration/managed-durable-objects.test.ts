@@ -15,6 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
   deploymentInputModule,
@@ -33,6 +34,7 @@ import {
   reconcileManagedDurableObjects,
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
+import { SNAPSHOT_PUT_ATTEMPTS } from '../../src/provisioning/durable-snapshot.ts';
 import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
@@ -575,7 +577,7 @@ describe('managed native Durable Objects', () => {
     let cursor: string | undefined;
     do {
       // A spent budget still starts one copy, so each call makes progress.
-      const result = await materializeDurableSnapshots(env.db, bindings, false, cursor, 0);
+      const result = await materializeDurableSnapshots(env.db, bindings, { cursor, budgetMs: 0 });
       runs.push({
         copied: result.copied,
         complete: result.complete,
@@ -589,6 +591,39 @@ describe('managed native Durable Objects', () => {
       { copied: 1, complete: false, nextCursor: release.id },
       { copied: 1, complete: true, nextCursor: null },
     ]);
+    const body = deployBody('one', [binding], {}, {}, chunks(2));
+    for (const [name, source] of Object.entries(body.workerFiles)) {
+      const key = `worker-bundles/${project.id}/${release.id}/durable/modules/${name}`;
+      expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(atob(source));
+    }
+  });
+
+  it('stops a call before it passes the R2 subrequest limit', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    // The snapshot read, one listing and one copy's worst case, plus one
+    // finished copy: enough for some copies per call, never for all of them.
+    const subrequestLimit = 2 + SNAPSHOT_PUT_ATTEMPTS * 3 + 2;
+    const calls: Array<{ r2: number; copied: number }> = [];
+    let cursor: string | undefined;
+    do {
+      let r2 = 0;
+      const counted = countR2Calls(env.STATIC_ASSETS_R2, () => r2++);
+      const result = await materializeDurableSnapshots(
+        env.db,
+        { ...bindings, STATIC_ASSETS_R2: counted },
+        { cursor, subrequestLimit },
+      );
+      calls.push({ r2, copied: result.copied });
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && calls.length < 10);
+
+    expect(cursor).toBeUndefined();
+    expect(calls.length).toBeGreaterThan(1);
+    for (const call of calls) {
+      expect(call.r2).toBeLessThanOrEqual(subrequestLimit);
+      expect(call.copied).toBeGreaterThan(0);
+    }
     const body = deployBody('one', [binding], {}, {}, chunks(2));
     for (const [name, source] of Object.entries(body.workerFiles)) {
       const key = `worker-bundles/${project.id}/${release.id}/durable/modules/${name}`;
