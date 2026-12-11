@@ -166,7 +166,10 @@ notes on token generations. For a forced rollback, an operator command
 `void platform system materialize-durable-snapshots` copies each stored v2 snapshot's modules to
 `worker-bundles/{p}/{d}/durable/modules/{name}`. v1 readers ignore the extra `key` and
 `size` fields, so a materialized v2 `snapshot.json` restores under old code without
-rewriting it. Run it on the newer release before rolling back. Older executors confirm inputs
+rewriting it. Run it on the newer release before rolling back. Each call copies three
+modules at a time and starts no copy after four minutes, inside the CLI's 300-second
+operator request timeout. It returns the release it stopped in as `nextCursor`, so a
+release too large for one call continues on the next. Older executors confirm inputs
 under the upload prefix, so an operation admitted with store keys and still queued fails
 with "Durable deployment input is missing" and must be deployed again. Older code does not
 collect store objects, so they accumulate until the platform is upgraded again.
@@ -193,8 +196,7 @@ free on R2 and are not counted.
 The remaining 2,606 Class B reads are the two Cloudflare uploads. One is the application
 Worker and the other is the Durable Object host at cutover. Cloudflare needs the whole
 script both times, so the store cannot remove those reads. The latency saving is the
-snapshot step, which drops from about 215 seconds (estimated, not measured live) to two
-small PUTs, and the CLI upload, which drops from 1,303 PUTs to 20. A Worker deploy without
+snapshot step, which drops to two small PUTs, and the CLI upload, which drops from 1,303 PUTs to 20. A Worker deploy without
 a Durable Object has no snapshot or restore. With the new CLI it goes from 1,308 A +
 1,303 B to about 33 A + 1,308 B.
 
@@ -217,4 +219,22 @@ a Durable Object has no snapshot or restore. With the new CLI it goes from 1,308
   an old-protocol request against the new route.
 - Live (checked 2026-12-10 with the platform's presigner): R2 refuses a second presigned PUT
   to an existing store key with `412`, a body whose MD5 differs with `400`, and a body of
-  another length with `403`. Still to do: measure a 1,303-module redeploy before and after.
+  another length with `403`.
+- Live (2026-12-11, a test platform on its own account, Workers Paid, an app of 2,611
+  modules whose Durable Object class host also takes every module). R2 counts are from
+  sampled analytics.
+
+  | Deploy                      | Total | CLI uploads   | Snapshot | R2 Class A / B |
+  | --------------------------- | ----: | ------------- | -------: | -------------: |
+  | Before the store            | fails | 2,611         |  > 240 s |  5,050 / 2,134 |
+  | New CLI, empty store        | 288 s | 2,611 in 71 s |    1.2 s |  2,612 / 5,196 |
+  | New CLI, unchanged          | 111 s | 1             |    1.2 s |     18 / 5,087 |
+  | New CLI, one module changed | 166 s | 6             |    1.1 s |     53 / 5,382 |
+  | Old CLI, new platform       | 305 s | 2,611 in 99 s |    4.5 s |  2,684 / 2,083 |
+
+  Before the store, every deploy of that app failed at the snapshot deadline. The remaining
+  time is the two Cloudflare uploads and the steps after them. Restores of v1 and v2
+  releases kept Durable Object state across rollbacks in both directions, between the
+  reader and writer releases. A store object overwritten with other bytes of the same
+  size failed the next deploy and was deleted; the deploy after that uploaded it again.
+  A materialized v2 release restored on the release before the store.
