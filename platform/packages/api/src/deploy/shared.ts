@@ -234,8 +234,16 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 /** One Worker module the CLI uploads to R2 before it finalizes a deploy. */
 export type WorkerUploadModule = Readonly<{ name: string; size: number; sha256: string }>;
 
-/** A direct Worker upload the CLI finished before calling the deploy endpoint. */
-export type WorkerInput = Readonly<{ id: string; modules: ReadonlyArray<WorkerUploadModule> }>;
+/**
+ * A direct Worker upload the CLI finished before calling the deploy endpoint.
+ * With `store`, modules are in the project's content-addressed module store
+ * instead of under the upload's own prefix.
+ */
+export type WorkerInput = Readonly<{
+  id: string;
+  modules: ReadonlyArray<WorkerUploadModule>;
+  store?: true;
+}>;
 
 export type WorkerUploadProblem = Readonly<{
   status: 400 | 413;
@@ -312,12 +320,15 @@ export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
     return { status: 400, message: 'workerInput must be an object with id and modules' };
   }
-  const { id, modules } = value as Record<string, unknown>;
+  const { id, modules, store } = value as Record<string, unknown>;
   if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
     return {
       status: 400,
       message: 'workerInput.id must be the id returned by /deploy/worker-upload-urls',
     };
+  }
+  if (store !== undefined && store !== true) {
+    return { status: 400, message: 'workerInput.store must be true when present' };
   }
   return workerUploadModulesProblem(modules, 'workerInput.modules');
 }

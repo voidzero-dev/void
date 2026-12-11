@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { eq, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -18,6 +19,7 @@ import {
   cancelDeployment,
   countUserDeploymentsToday,
   failStaleDeployments,
+  getDeployment,
   getProject,
 } from '../../src/db.ts';
 import { DatabaseConnectionLostError } from '../../src/db/client.ts';
@@ -52,6 +54,11 @@ import {
   platformAuthSettings,
 } from '../../src/schema.ts';
 import type { DeployEvent } from '../../src/types.ts';
+import {
+  WORKER_MODULE_PROTECTION_MS,
+  collectWorkerModules,
+  writeWorkerModuleIndex,
+} from '../../src/worker-modules.ts';
 import { WORKER_UPLOAD_OUT_OF_TIME } from '../../src/worker-upload.ts';
 import { ZeroTrustUnavailableError } from '../../src/zero-trust/errors.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -1648,5 +1655,193 @@ describe('durable execution of directly uploaded Worker modules', () => {
     expect((await run(id)).ack).toHaveBeenCalledOnce();
     expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
     expect(uploadedModules).toEqual([worker]);
+  });
+});
+
+describe('durable execution of modules in the content-addressed store', () => {
+  beforeEach(() => {
+    queuedEnv.DISPATCH = {
+      get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+    } as unknown as DispatchNamespace;
+  });
+
+  function describeModules(files: Record<string, string>) {
+    return Object.entries(files).map(([name, text]) => {
+      const bytes = new TextEncoder().encode(text);
+      return {
+        name,
+        size: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        md5: createHash('md5').update(bytes).digest('hex'),
+      };
+    });
+  }
+
+  async function requestStoreUrls(modules: Array<Record<string, unknown>>) {
+    return app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ modules, store: true }),
+      }),
+      queuedEnv,
+    );
+  }
+
+  /** What a store-aware CLI does: request URLs, then PUT only what is missing. */
+  async function uploadToStore(files: Record<string, string>) {
+    const modules = describeModules(files);
+    const response = await requestStoreUrls(modules);
+    expect(response.status).toBe(200);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { url: string; headers: Record<string, string> }>;
+    }>();
+    for (const [index, text] of Object.values(files).entries()) {
+      if (uploads[modules[index].sha256]) {
+        await env.STATIC_ASSETS_R2.put(storeKey(modules[index].sha256), text);
+      }
+    }
+    return {
+      uploads,
+      workerInput: {
+        id,
+        modules: modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+        store: true as const,
+      },
+    };
+  }
+
+  function storeKey(sha256: string) {
+    return `worker-modules/${project.id}/${sha256}`;
+  }
+
+  function workerPayload(workerInput: unknown) {
+    return {
+      ...payload(),
+      manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'void' },
+      workerInput,
+    };
+  }
+
+  it('presigns only missing hashes, once each, with headers that keep stored modules immutable', async () => {
+    const files = { 'index.js': 'export default {};', 'a.js': 'same', 'b.js': 'same' };
+    const first = await uploadToStore(files);
+    const [index, shared] = describeModules(files);
+    expect(Object.keys(first.uploads).sort()).toEqual([index.sha256, shared.sha256].sort());
+    const url = first.uploads[index.sha256];
+    expect(url.url).toContain(`/worker-modules/${project.id}/${index.sha256}?`);
+    expect(url.headers).toEqual({
+      'Content-Type': 'application/octet-stream',
+      'Content-Md5': createHash('md5').update(files['index.js']).digest('base64'),
+      'If-None-Match': '*',
+      'Content-Length': String(index.size),
+    });
+
+    const next = await uploadToStore({ ...files, 'index.js': 'export default { changed: 1 };' });
+    expect(Object.keys(next.uploads)).toEqual([
+      describeModules({ 'index.js': 'export default { changed: 1 };' })[0].sha256,
+    ]);
+  });
+
+  it('rejects store requests without an md5 or with a different store value', async () => {
+    const [module] = describeModules({ 'index.js': 'export default {};' });
+    const { md5: _md5, ...withoutMd5 } = module;
+    expect((await requestStoreUrls([withoutMd5])).status).toBe(400);
+    const response = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ modules: [module], store: false }),
+      }),
+      queuedEnv,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('runs a deploy from the store and keeps the modules for the next one', async () => {
+    const worker = 'export default { fetch() { return new Response("stored"); } }';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const sha256 = workerInput.modules[0].sha256;
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(response.status).toBe(200);
+    const id = response.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation?.payload.modules).toEqual([
+      {
+        name: 'index.js',
+        key: storeKey(sha256),
+        digest: sha256,
+        type: 'application/javascript+module',
+        size: workerInput.modules[0].size,
+      },
+    ]);
+    // Admission recorded the reference before anything else could collect it.
+    expect(
+      await (
+        await env.STATIC_ASSETS_R2.get(`worker-bundles/${project.id}/${id}/modules.json`)
+      )?.json(),
+    ).toEqual({ version: 1, modules: [sha256] });
+    // An admitted operation protects its modules even without the index.
+    await env.STATIC_ASSETS_R2.delete(`worker-bundles/${project.id}/${id}/modules.json`);
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    await writeWorkerModuleIndex(env.STATIC_ASSETS_R2, project.id, id, [sha256]);
+
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
+    expect(uploadedModules).toEqual([worker]);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(sha256))).not.toBeNull();
+    // The live deployment's index keeps the module once the operation ends.
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    const again = await requestStoreUrls(describeModules({ 'index.js': worker }));
+    expect((await again.json<{ uploads: object }>()).uploads).toEqual({});
+  });
+
+  it('asks for missing modules again when they disappear before admission', async () => {
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    await env.STATIC_ASSETS_R2.delete(storeKey(workerInput.modules[0].sha256));
+    const response = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${user.jwt}`,
+          'content-type': 'application/json',
+          'x-void-deploy-idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(workerPayload(workerInput)),
+      }),
+      queuedEnv,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      event: 'error',
+      error: 'worker_modules_missing',
+      message: '1 Worker module is no longer stored. Upload it again.',
+      missing: [workerInput.modules[0].sha256],
+    });
+    expect(await env.db.select().from(deploymentOperations)).toEqual([]);
+  });
+
+  it('fails a deploy whose stored module changed and discards it for the next upload', async () => {
+    mockCfApi();
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    // Same size, different bytes: only the streamed digest check can tell.
+    await env.STATIC_ASSETS_R2.put(key, 'export default [];');
+    await run(id);
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
+    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
   });
 });

@@ -411,8 +411,11 @@ export type {
   DeployUploadPayload,
   DeployWorkerInput,
   DeployWorkerModule,
+  DeployWorkerStoreModule,
+  DeployWorkerStoreUploadResponse,
   DeployWorkerUploadRequest,
   DeployWorkerUploadResponse,
+  DeployWorkerUploadUrl,
 } from './artifact.ts';
 export {
   DEPLOY_ARTIFACT_VERSION,

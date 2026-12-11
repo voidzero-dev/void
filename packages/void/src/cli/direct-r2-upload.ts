@@ -138,6 +138,11 @@ export type DirectR2PutItem = {
   url: string;
   /** Headers the platform required us to send (e.g. Content-Md5, Content-Type). */
   headers: Record<string, string>;
+  /**
+   * The PUT is conditional (`If-None-Match: *`) on a content-addressed key, so
+   * R2's 412 means the same bytes are already stored and counts as uploaded.
+   */
+  existingIsUploaded?: boolean;
 };
 
 /**
@@ -267,12 +272,17 @@ async function uploadOne(
       );
     }
 
-    if (res.ok) {
+    if (res.ok || (res.status === 412 && item.existingIsUploaded)) {
+      if (!res.ok) {
+        // Drain the body so the connection is reusable.
+        await safeReadText(res);
+      }
       cliLog?.info('r2_put_end', {
         hash: item.hash,
         path: item.path,
         durationMs: Date.now() - startedAt,
         status: res.status,
+        ...(!res.ok && { alreadyStored: true }),
       });
       return;
     }

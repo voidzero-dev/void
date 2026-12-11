@@ -57,6 +57,9 @@ vi.mock('../../src/cli/client', () => ({
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }
+    async supportsWorkerModuleStore() {
+      return false;
+    }
     async requestWorkerUploadUrls() {
       throw new Error('stop-here: reached the managed Worker upload');
     }

@@ -9,6 +9,7 @@ import {
   listOperatorDeployments,
   requestDeploymentCancellation,
 } from './deployment-operations.ts';
+import { materializeDurableSnapshots } from './durable-snapshot-operations.ts';
 import { rotateProxyTokens } from './proxy-token-operations.ts';
 import { drainManagedSandboxes } from './sandbox-operations.ts';
 import {
@@ -114,6 +115,16 @@ operationsRoutes.post('/system/backfill-queue-tokens', async (context) => {
       : { ...result, ok: result.errored === 0, partial: result.errored > 0 && result.updated > 0 },
     (result.errored > 0 || !result.complete) && !dryRun(body) ? 207 : 200,
   );
+});
+operationsRoutes.post('/system/materialize-durable-snapshots', async (context) => {
+  const body = await readBody(context);
+  const preview = dryRun(body);
+  const cursor = body.cursor;
+  if (cursor !== undefined && typeof cursor !== 'string') {
+    throw new OperatorError(400, 'cursor must be a string.', 'invalid_argument');
+  }
+  const result = await materializeDurableSnapshots(context.get('db'), context.env, preview, cursor);
+  return context.json(result, !preview && (!result.complete || result.failed > 0) ? 207 : 200);
 });
 operationsRoutes.post('/system/sandbox-drain', async (context) => {
   const body = await readBody(context);

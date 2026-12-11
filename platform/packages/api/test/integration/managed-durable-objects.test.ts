@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +30,7 @@ import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
 } from '../../src/proxy-token-rotation.ts';
-import { projects } from '../../src/schema.ts';
+import { deployments, projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
   WORKER_MODULE_PROTECTION_MS,
@@ -46,6 +47,7 @@ import {
   cfSuccess,
   clearTables,
   createTestProject,
+  createOperatorToken,
   createTestUser,
   mockCfApi,
   readAllEvents,
@@ -209,6 +211,11 @@ async function deploy(...args: Parameters<typeof deployBody>) {
   return { response, events, id: done?.deployment };
 }
 
+/** The content-addressed store key of one module's source. */
+function storeKey(source: string): string {
+  return `worker-modules/${project.id}/${createHash('sha256').update(source).digest('hex')}`;
+}
+
 async function stored(id: string): Promise<DeployManifest> {
   return JSON.parse((await getDeployment(env.db, id))!.manifest!) as DeployManifest;
 }
@@ -236,7 +243,7 @@ describe('managed native Durable Objects', () => {
       const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
       let failed = false;
       vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
-        if (!failed && key.includes('/durable/modules/')) {
+        if (!failed && key.startsWith('worker-modules/')) {
           failed = true;
           if (phase === 'after') {
             await put(key, value, options);
@@ -289,17 +296,23 @@ describe('managed native Durable Objects', () => {
 
   it('copies a few release modules at a time and keeps their order', async () => {
     const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    const indexes = new Map(
+      Array.from({ length: 12 }, (_, index) => [
+        storeKey(`export const chunk${index} = ${index};`),
+        index,
+      ]),
+    );
     let inFlight = 0;
     let most = 0;
     vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
-      if (!key.includes('/durable/modules/')) {
+      if (!key.startsWith('worker-modules/')) {
         return put(key, value, options);
       }
       inFlight++;
       most = Math.max(most, inFlight);
       try {
         // Later modules finish first, so completion order differs from module order.
-        const index = Number(/chunk-(\d+)/.exec(key)?.[1] ?? 0);
+        const index = indexes.get(key) ?? 0;
         await new Promise<void>((resolve) => {
           setTimeout(resolve, 20 - index);
         });
@@ -319,9 +332,9 @@ describe('managed native Durable Objects', () => {
     const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
     const copied: Array<string> = [];
     vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
-      if (key.includes('/durable/modules/')) {
+      if (key.startsWith('worker-modules/')) {
         copied.push(key);
-        if (key.endsWith('/chunk-1.js')) {
+        if (key === storeKey('export const chunk1 = 1;')) {
           // A different object already holds the key, so the conditional
           // write is refused and the copy fails without a retry.
           await put(key, 'export const changed = true;');
@@ -350,7 +363,7 @@ describe('managed native Durable Objects', () => {
     let copies = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
     vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
-      if (key.includes('/durable/modules/')) {
+      if (key.startsWith('worker-modules/')) {
         copies++;
         // Each copy takes 20 seconds.
         offset += 20_000;
@@ -372,7 +385,7 @@ describe('managed native Durable Objects', () => {
     const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
     let hung = false;
     vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
-      if (key.includes('/durable/modules/chunk-1.js')) {
+      if (key === storeKey('export const chunk1 = 1;')) {
         hung = true;
         return new Promise<never>(() => {});
       }
@@ -399,6 +412,221 @@ describe('managed native Durable Objects', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('copies only changed modules into the shared store on a redeploy', async () => {
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    const copies: Array<string> = [];
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.startsWith('worker-modules/')) {
+        copies.push(key);
+      }
+      return put(key, value, options);
+    });
+    const first = await deploy('one', [binding], {}, {}, chunks(5));
+    expect(first.id).toBeDefined();
+    expect(copies).toHaveLength(6);
+    copies.length = 0;
+    const second = await deploy('two', [binding], {}, {}, chunks(5));
+    expect(second.id).toBeDefined();
+    expect(copies).toEqual([storeKey(atob(deployBody('two').workerFiles['index.js']))]);
+    expect(
+      (
+        await env.STATIC_ASSETS_R2.list({
+          prefix: `worker-bundles/${project.id}/${second.id}/durable/modules/`,
+        })
+      ).objects,
+    ).toEqual([]);
+    const index = await (await env.STATIC_ASSETS_R2.get(
+      `worker-bundles/${project.id}/${second.id}/modules.json`,
+    ))!.json<{ modules: Array<string> }>();
+    expect(index.modules).toHaveLength(6);
+    // A rollback replays the first release from the shared store.
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect((await rollback(first.id!)).status).toBe(200);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(writes.filter((write) => write.name === worker).at(-1)!.modules['chunk-4.js']).toBe(
+      'export const chunk4 = 4;',
+    );
+  });
+
+  it('stores a release from modules the CLI put in the store without copying them', async () => {
+    const body = deployBody('one', [binding], {}, {}, chunks(2));
+    const files = Object.entries(body.workerFiles).map(([name, base64]) => {
+      const text = atob(base64);
+      return {
+        name,
+        text,
+        size: new TextEncoder().encode(text).byteLength,
+        sha256: createHash('sha256').update(text).digest('hex'),
+        md5: createHash('md5').update(text).digest('hex'),
+      };
+    });
+    const urls = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          modules: files.map(({ name, size, sha256, md5 }) => ({ name, size, sha256, md5 })),
+          store: true,
+        }),
+      }),
+      env,
+    );
+    expect(urls.status).toBe(200);
+    const { id, uploads } = await urls.json<{ id: string; uploads: Record<string, unknown> }>();
+    expect(Object.keys(uploads)).toHaveLength(3);
+    for (const file of files) {
+      await env.STATIC_ASSETS_R2.put(storeKey(file.text), file.text);
+    }
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    const copies: Array<string> = [];
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (key.startsWith('worker-modules/')) {
+        copies.push(key);
+      }
+      return put(key, value, options);
+    });
+    const { workerFiles: _inline, ...rest } = body;
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...rest,
+          workerInput: {
+            id,
+            modules: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+            store: true,
+          },
+        }),
+      }),
+      env,
+      { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext,
+    );
+    const events = (await readAllEvents(response)) as Array<{ event: string; deployment?: string }>;
+    const done = events.find((event) => event.event === 'done');
+    expect(done?.deployment).toBeDefined();
+    expect(copies).toEqual([]);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect(currentRelease(worker)).toBe(done!.deployment);
+    expect(writes.filter((write) => write.name === worker).at(-1)!.modules['chunk-1.js']).toBe(
+      'export const chunk1 = 1;',
+    );
+  });
+
+  it('copies stored releases back to the layout older platforms read', async () => {
+    const first = await deploy('one', [binding], {}, {}, chunks(2));
+    const second = await deploy('two', [binding], {}, {}, chunks(2));
+    const admin = await createTestUser(
+      env.db,
+      'durable-operator',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const token = await createOperatorToken(env.db, admin);
+    const materialize = async (body: Record<string, unknown>) => {
+      const response = await app.fetch(
+        new Request('http://localhost/operator/v1/system/materialize-durable-snapshots', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+      return {
+        status: response.status,
+        result: await response.json<{ missing: number; complete: boolean; failed: number }>(),
+      };
+    };
+    const legacy = (id: string, name: string) =>
+      `worker-bundles/${project.id}/${id}/durable/modules/${name}`;
+
+    const plan = await materialize({ dryRun: true });
+    expect(plan).toMatchObject({ status: 200, result: { missing: 6, complete: true, failed: 0 } });
+    expect(await env.STATIC_ASSETS_R2.head(legacy(first.id!, 'index.js'))).toBeNull();
+
+    expect(await materialize({})).toMatchObject({
+      status: 200,
+      result: { missing: 6, complete: true, failed: 0 },
+    });
+    for (const id of [first.id!, second.id!]) {
+      const body = deployBody(id === first.id ? 'one' : 'two', [binding], {}, {}, chunks(2));
+      for (const [name, source] of Object.entries(body.workerFiles)) {
+        expect(await (await env.STATIC_ASSETS_R2.get(legacy(id, name)))?.text()).toBe(atob(source));
+      }
+    }
+    expect((await materialize({ dryRun: true })).result.missing).toBe(0);
+  });
+
+  it('restores a release snapshot stored before the module store', async () => {
+    const first = await deploy();
+    await deploy('two');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    const key = `worker-bundles/${project.id}/${first.id}/durable/snapshot.json`;
+    const snapshot = JSON.parse(
+      await decryptPlatformCredential(
+        bindings,
+        project.id,
+        `durable:${first.id}`,
+        JSON.parse(await (await env.STATIC_ASSETS_R2.get(key))!.text()),
+      ),
+    ) as {
+      metadata: unknown;
+      files: Array<{ name: string; contentType: string; sha256: string; key: string }>;
+    };
+    // Rewrite the release in the version 1 layout: modules by name under its own prefix.
+    for (const file of snapshot.files) {
+      const object = await env.STATIC_ASSETS_R2.get(file.key);
+      await env.STATIC_ASSETS_R2.put(
+        `worker-bundles/${project.id}/${first.id}/durable/modules/${file.name}`,
+        await object!.arrayBuffer(),
+      );
+      await env.STATIC_ASSETS_R2.delete(file.key);
+    }
+    const legacy = {
+      metadata: snapshot.metadata,
+      files: snapshot.files.map(({ name, contentType, sha256 }) => ({ name, contentType, sha256 })),
+    };
+    await env.STATIC_ASSETS_R2.put(
+      key,
+      JSON.stringify(
+        await encryptPlatformCredential(
+          bindings,
+          project.id,
+          `durable:${first.id}`,
+          JSON.stringify(legacy),
+        ),
+      ),
+    );
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect((await rollback(first.id!)).status).toBe(200);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(writes.filter((write) => write.name === worker).at(-1)!.modules['index.js']).toContain(
+      'code: "one"',
+    );
+  });
+
+  it('collects shared modules once no deployment references them', async () => {
+    const first = await deploy('one', [binding], {}, {}, chunks(2));
+    const second = await deploy('two');
+    expect(second.id).toBeDefined();
+    const r2 = env.STATIC_ASSETS_R2;
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, r2, project.id, later)).toBe(0);
+    // Evict the first release the way retention does.
+    await r2.delete(`worker-bundles/${project.id}/${first.id}/modules.json`);
+    await env.db
+      .update(deployments)
+      .set({ retained: false, bundle_stored: false })
+      .where(eq(deployments.id, first.id!));
+    // Recent uploads may still await admission.
+    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    expect(await collectWorkerModules(env.db, r2, project.id, later)).toBe(3);
+    expect(await r2.head(storeKey('export const chunk0 = 0;'))).toBeNull();
+    expect(await r2.head(storeKey(atob(deployBody('two').workerFiles['index.js'])))).not.toBeNull();
   });
 
   it('restores a release snapshot whose modules are in the shared store', async () => {
@@ -1000,7 +1228,7 @@ describe('managed native Durable Objects', () => {
     const first = await deploy();
     const second = await deploy('two');
     await env.STATIC_ASSETS_R2.put(
-      `worker-bundles/${project.id}/${first.id}/durable/modules/index.js`,
+      storeKey(atob(deployBody().workerFiles['index.js'])),
       'modified',
     );
     const response = await rollback(first.id!);

@@ -31,7 +31,11 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
-import { isWorkerModuleStoreKey, listStoredWorkerModules } from '../worker-modules.ts';
+import {
+  isWorkerModuleStoreKey,
+  listStoredWorkerModules,
+  workerModuleKey,
+} from '../worker-modules.ts';
 import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
@@ -251,6 +255,13 @@ app.post('/:id/deploy/upload-urls', async (context) => {
  * they send modules inline, where their approval digest covers them.
  *
  * Returns `{ id, urls: [{ url, headers }] }`, with `urls` in `modules` order.
+ *
+ * With `store: true` (CLIs that see `workerModuleStore` in discovery), each
+ * module also declares its `md5`, and modules go to the project's
+ * content-addressed store at `worker-modules/${projectId}/${sha256}` (design
+ * doc 0097). Only hashes the store lacks get a URL, once per hash. Each URL
+ * signs Content-MD5, Content-Length and `If-None-Match: *`, so a stored module
+ * can never be replaced. Returns `{ id, uploads: { [sha256]: { url, headers } } }`.
  */
 app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const request = await beginUploadUrlsRequest(context);
@@ -270,6 +281,12 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const modules = body.modules as ReadonlyArray<WorkerUploadModule>;
   const id = crypto.randomUUID();
   const prefix = deploymentInputPrefix(projectId, id);
+  if (body.store !== undefined) {
+    if (body.store !== true) {
+      return context.json({ error: 'store must be true when present' }, 400);
+    }
+    return await storeWorkerUploadUrls(context, request, modules, id);
+  }
 
   logger.info('worker_upload_urls', 'request', { moduleCount: modules.length });
 
@@ -309,6 +326,82 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
 
   return context.json({ id, urls });
 });
+
+/** Presign the Worker modules a project's module store lacks. */
+async function storeWorkerUploadUrls(
+  context: Context<ApiEnv>,
+  request: Readonly<{ projectId: string; logger: DeployLogger; startedAt: number }>,
+  modules: ReadonlyArray<WorkerUploadModule>,
+  id: string,
+): Promise<Response> {
+  const { projectId, logger, startedAt } = request;
+  const byHash = new Map<string, Readonly<{ size: number; md5: string }>>();
+  for (const [index, module] of modules.entries()) {
+    const md5 = (module as { md5?: unknown }).md5;
+    if (typeof md5 !== 'string' || !HEX_32_REGEX.test(md5)) {
+      return context.json(
+        { error: `modules[${index}].md5 must be 32 lowercase hex characters` },
+        400,
+      );
+    }
+    const seen = byHash.get(module.sha256);
+    if (seen && (seen.size !== module.size || seen.md5 !== md5)) {
+      return context.json(
+        { error: `modules[${index}] has the sha256 of another module but a different size or md5` },
+        400,
+      );
+    }
+    byHash.set(module.sha256, { size: module.size, md5 });
+  }
+  // Admission checks again under the project lock; this only skips uploads.
+  const stored = await listStoredWorkerModules(context.env.STATIC_ASSETS_R2, projectId);
+  const missing = [...byHash].filter(
+    ([sha256, module]) => stored.get(sha256)?.size !== module.size,
+  );
+
+  logger.info('worker_upload_urls', 'request', {
+    moduleCount: modules.length,
+    store: true,
+    missingCount: missing.length,
+  });
+
+  const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
+  const failed = await presignUnderProjectLock(
+    context,
+    projectId,
+    logger,
+    { step: 'worker_upload_urls', moduleCount: modules.length },
+    async (_tx, signingKeyCache) => {
+      await uploadPool(missing, PRESIGN_BATCH_CONCURRENCY, async ([sha256, module]) => {
+        uploads[sha256] = await presignAssetPut(
+          {
+            accountId: context.env.CF_ACCOUNT_ID,
+            accessKeyId: context.env.R2_ACCESS_KEY_ID,
+            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+            key: workerModuleKey(projectId, sha256),
+            md5: module.md5,
+            contentType: 'application/octet-stream',
+            contentLength: module.size,
+            ifNoneMatch: '*',
+            ttlSeconds: UPLOAD_URL_TTL_SECONDS,
+          },
+          signingKeyCache,
+        );
+      });
+    },
+  );
+  if (failed) {
+    return failed;
+  }
+
+  logger.info('worker_upload_urls', 'response', {
+    urlsIssued: missing.length,
+    durationMs: Date.now() - startedAt,
+  });
+
+  return context.json({ id, uploads });
+}
 
 /**
  * The shared start of the direct-upload URL routes: deploy capability, the

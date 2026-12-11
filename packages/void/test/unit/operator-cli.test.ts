@@ -441,6 +441,13 @@ describe('operator argument and help coverage', () => {
       body: { cursor: '{"phase":"resources"}' },
     });
     expect(
+      parsePlatformArgs(['system', 'materialize-durable-snapshots', '--yes', '--cursor', 'dpl_1']),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/system/materialize-durable-snapshots',
+      body: { cursor: 'dpl_1' },
+    });
+    expect(
       parsePlatformArgs(['project', 'owner', 'project / 1', 'user-2', '--plan']),
     ).toMatchObject({
       path: '/projects/project%20%2F%201/owner',

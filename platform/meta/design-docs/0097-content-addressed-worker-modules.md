@@ -161,10 +161,10 @@ the reader release looks for v2 modules under the per-deployment prefix and fail
 "Custom Durable Object release module is missing", so rolling back or cutting over to a
 v2 Durable Object deployment would fail. Operations notes will say so, like the existing
 notes on token generations. For a forced rollback, an operator command
-`materialize-durable-snapshots` copies each retained v2 snapshot's modules to
+`void platform system materialize-durable-snapshots` copies each stored v2 snapshot's modules to
 `worker-bundles/{p}/{d}/durable/modules/{name}`. v1 readers ignore the extra `key` and
 `size` fields, so a materialized v2 `snapshot.json` restores under old code without
-rewriting it. The operator command is not built yet. Older executors confirm inputs
+rewriting it. Run it on the newer release before rolling back. Older executors confirm inputs
 under the upload prefix, so an operation admitted with store keys and still queued fails
 with "Durable deployment input is missing" and must be deployed again. Older code does not
 collect store objects, so they accumulate until the platform is upgraded again.
@@ -213,5 +213,6 @@ a Durable Object has no snapshot or restore. With the new CLI it goes from 1,308
   security-scan input keeps its modules.
 - Compatibility: the fake platform in `packages/void/test` without the discovery flag, and
   an old-protocol request against the new route.
-- Live: R2 refuses a second presigned PUT to an existing store key with `412`, and refuses
-  a body whose MD5 differs. Measure a 1,303-module redeploy before and after.
+- Live (checked 2026-12-10 with the platform's presigner): R2 refuses a second presigned PUT
+  to an existing store key with `412`, a body whose MD5 differs with `400`, and a body of
+  another length with `403`. Still to do: measure a 1,303-module redeploy before and after.
