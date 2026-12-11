@@ -59,20 +59,20 @@ function writeProjectWranglerFile(configPath: string, text: string): void {
 }
 
 /**
- * Read the first existing project Wrangler config. A missing or unparseable one is
- * replaced by the generated config, starting from an empty object.
+ * Read the first existing project Wrangler config. A missing one is created from an
+ * empty object. An unparseable or empty one throws, so callers never overwrite it.
  */
 function readOrCreateProjectWranglerConfig(root: string) {
   const configPath = projectWranglerPaths(root).find((path) => existsSync(path));
   if (configPath) {
-    let parsed: Record<string, unknown> | undefined;
     try {
-      parsed = parseJsonc(readFileSync(configPath, 'utf8'));
-    } catch {
-      // Can't read, replace with the generated config below.
-    }
-    if (parsed) {
-      return { configPath, parsed, created: false };
+      return { configPath, parsed: parseJsonc(readFileSync(configPath, 'utf8')), created: false };
+    } catch (error) {
+      throw new Error(
+        `cannot update "${configPath}" — it is not valid JSON/JSONC. ` +
+          `Fix the file and retry. (${(error as Error).message})`,
+        { cause: error },
+      );
     }
   }
   return { configPath: materializeCloudflareConfig(root), parsed: {}, created: true };
