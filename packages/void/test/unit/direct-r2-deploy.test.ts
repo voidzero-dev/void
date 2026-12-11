@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -742,8 +743,13 @@ describe('Worker module uploads', () => {
     });
 
     // The Worker modules are about 147 KB; the page is under 1 KB.
-    expect(messages).toContain('Uploading 2 worker modules to R2 · 0 KB of 147 KB');
-    expect(messages).toContain('Uploading 1 asset to R2 · 0 KB of 1 KB');
+    const shown = messages.map((message) => stripVTControlCharacters(message));
+    expect(shown).toContainEqual(
+      expect.stringMatching(/^1\/2 Uploading 2 worker modules to R2 · 0 KB of 147 KB · /),
+    );
+    expect(shown).toContainEqual(
+      expect.stringMatching(/^1\/2 Uploading 1 asset to R2 · 0 KB of 1 KB · /),
+    );
     expect(Object.keys(progress.run().phases)).toEqual(['upload', 'platform']);
   });
 
