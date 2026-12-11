@@ -4556,6 +4556,45 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(calls);
   });
 
+  it('calls it again on router.refresh(), within cacheFor', async () => {
+    const { router, pagePrefetch, response } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada?tab=posts');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    // The test globals don't follow history, so point the location at the page.
+    Object.assign(window.location, { pathname: '/~ada', search: '?tab=posts' });
+    const data = controlledPromise<Response>();
+    response.current = data.promise;
+    const refresh = router.refresh();
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+    expect(pagePrefetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { username: 'ada' }, query: { tab: 'posts' } }),
+    );
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
+
+    data.resolve(
+      pageJson({ component: 'people/[username]', props: {}, url: '/~ada?tab=posts', query: {} }),
+    );
+    await refresh;
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
+  });
+
+  it("doesn't call it for an action, which clears every page prefetch", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada', { method: 'post', data: { name: 'Ada' } });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
   it("doesn't call it again when a Link with cacheFor 0 is clicked after hovering", async () => {
     const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
 
