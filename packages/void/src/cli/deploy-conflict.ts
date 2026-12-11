@@ -27,7 +27,7 @@ const STATUS_ACTIVITIES = new Map([
   ['canceling', 'canceling'],
 ]);
 
-export type ConflictChoice = 'wait' | 'cancel';
+export type ConflictChoice = 'wait' | { cancelDeploymentId: string };
 
 /** One line about the deployment in the way, e.g. `dpl_1 (abc1234), uploading, started 3 min ago`. */
 export function describeRunningDeployment(
@@ -89,7 +89,7 @@ export async function resolveDeployConflict({
   conflict: DeployConflictError;
   spinner: SpinnerResult;
   cliLog?: CliLogger;
-  /** The answer to an earlier conflict in this deploy, so the user is asked once. */
+  /** Waiting can continue across conflicts. Cancellation applies only to the selected deploy. */
   choice?: ConflictChoice;
   interactive?: boolean;
 }): Promise<ConflictChoice> {
@@ -104,7 +104,7 @@ export async function resolveDeployConflict({
     createdAt: deployment?.created_at,
   });
 
-  if (!choice) {
+  if (!choice || (choice !== 'wait' && choice.cancelDeploymentId !== deploymentId)) {
     if (!interactive) {
       s.error('Deploy refused: another deploy is running');
       throw new DeployEventError(
@@ -116,7 +116,7 @@ export async function resolveDeployConflict({
     }
     s.clear();
     log.warn(description);
-    const answer = await select<ConflictChoice | 'stop'>({
+    const answer = await select<'wait' | 'cancel' | 'stop'>({
       message: 'What should this deploy do?',
       options: [
         {
@@ -131,12 +131,12 @@ export async function resolveDeployConflict({
     if (isCancel(answer) || answer === 'stop') {
       throw new DeployEventError(`Deploy stopped. ${deploymentId} is still running.`);
     }
-    choice = answer;
-    cliLog?.info('deploy_conflict_choice', { deploymentId, choice });
+    choice = answer === 'cancel' ? { cancelDeploymentId: deploymentId } : 'wait';
+    cliLog?.info('deploy_conflict_choice', { deploymentId, choice: answer });
     s.start('Finalizing deploy...');
   }
 
-  if (choice === 'cancel' && deployment && !FINISHED_STATUSES.has(deployment.status)) {
+  if (choice !== 'wait' && deployment && !FINISHED_STATUSES.has(deployment.status)) {
     s.message(`Canceling ${deploymentId}...`);
     await client.cancelDeployment(projectId, deploymentId);
   }

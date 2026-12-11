@@ -155,6 +155,25 @@ describe('resolveDeployConflict', () => {
     ).rejects.toThrow('Deploy stopped. dpl_1 is still running.');
   });
 
+  it('asks again before canceling a different blocking deployment', async () => {
+    const { client, listDeployments, cancelDeployment } = fakeClient(['uploading', 'canceled']);
+    const options = { client, projectId: 'proj_1', spinner: fakeSpinner(), interactive: true };
+    vi.mocked(select).mockResolvedValueOnce('cancel').mockResolvedValueOnce('stop');
+    const choice = await resolveDeployConflict({ ...options, conflict });
+    listDeployments.mockResolvedValueOnce({
+      deployments: [{ ...deployment('uploading'), id: 'dpl_2' }],
+      activeDeploymentId: null,
+    });
+    await expect(
+      resolveDeployConflict({
+        ...options,
+        conflict: new DeployConflictError('dpl_2', 'deploy in progress'),
+        choice,
+      }),
+    ).rejects.toThrow('Deploy stopped. dpl_2 is still running.');
+    expect(cancelDeployment.mock.calls).toEqual([['proj_1', 'dpl_1']]);
+  });
+
   it('reuses an earlier answer instead of asking again', async () => {
     const { client } = fakeClient(['uploading', 'live']);
 
