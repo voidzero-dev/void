@@ -6,6 +6,9 @@ import type { CliLogger } from './log-file.ts';
  * together, not by bandwidth. Uploading a 1,331-module, 52 MB Worker bundle
  * took 36-39 s at 10, 11-14 s at 32 and 6-13 s at 64. Beyond 64 the time stopped
  * improving reliably while slow PUTs got slower, and 256 had connections reset.
+ * R2 documents no per-bucket limit on object writes
+ * (https://developers.cloudflare.com/r2/platform/limits/), and Node's fetch
+ * opens one connection per open PUT, so this measurement is the bound.
  */
 export const R2_PUT_CONCURRENCY = 64;
 
