@@ -315,7 +315,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           return resolved;
         }
         // One id per build for every environment: computePagesBuildId keeps the
-        // first one until buildApp ends, whichever plugin instance asks.
+        // first one until the build ends (the Worker bundle for ISR builds, buildApp
+        // otherwise), whichever plugin instance asks.
         const buildId = computePagesBuildId(
           root,
           buildIdExcludes(root, userConfig),
