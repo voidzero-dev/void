@@ -4285,20 +4285,37 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
   });
 
-  it('waits for a pending call instead of starting another', async () => {
+  it('waits for a pending call within cacheFor instead of starting another', async () => {
     const pending = controlledPromise<void>();
     const { router, pagePrefetch } = await createRouter(() => pending.promise);
 
-    await router.prefetch('/~ada', { cacheFor: 1 });
-    await router.prefetch('/~ada', { cacheFor: 1 });
+    await router.prefetch('/~ada');
+    await router.prefetch('/~ada');
     await settle();
     expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
 
-    pending.resolve();
+  it('lets a call that never settles expire after cacheFor', async () => {
+    const { router, pagePrefetch } = await createRouter(() => new Promise<void>(() => {}));
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
     await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
     await router.prefetch('/~ada', { cacheFor: 1 });
     await settle();
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores URLs on another origin', async () => {
+    const { router, fetch, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await expect(router.prefetch('https://example.com/people/ada')).resolves.toBeUndefined();
+    await settle();
+
+    expect(pagePrefetch).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('lets router.flush() call it again', async () => {
@@ -4373,7 +4390,7 @@ describe('page client prefetch', () => {
     );
   });
 
-  it('skips pages without a prefetch export', async () => {
+  it('skips pages without a prefetch export and leaves the context unloaded', async () => {
     stubClientGlobals();
     vi.stubGlobal(
       'fetch',
@@ -4392,8 +4409,7 @@ describe('page client prefetch', () => {
     await router.visit('/people/ada');
     await settle();
 
-    // The context loads alongside the page chunk, before Void knows the page has no prefetch.
-    expect(prefetchContext).toHaveBeenCalledOnce();
+    expect(prefetchContext).not.toHaveBeenCalled();
   });
 
   it('calls it once for every spelling of the same destination', async () => {
@@ -4462,19 +4478,16 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
   });
 
-  it("lets a visit use up a pending prefetch with cacheFor '0s' once it settles", async () => {
+  it("lets a visit use up a pending prefetch with cacheFor '0s'", async () => {
     const call = controlledPromise<void>();
     const { router, pagePrefetch } = await createRouter(() => call.promise);
 
     await router.prefetch('/~ada', { cacheFor: '0s' });
     await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
     await router.visit('/~ada');
     await settle();
     expect(pagePrefetch).toHaveBeenCalledOnce();
-    expect(router.isPrefetched('/~ada')).toBe(true);
-
-    call.resolve();
-    await settle();
     expect(router.isPrefetched('/~ada')).toBe(false);
   });
 });
