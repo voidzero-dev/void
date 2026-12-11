@@ -38,6 +38,12 @@ export type PlatformDiscoveryDocument = Readonly<{
   proxyUrl: string;
   schemaVersion: typeof PLATFORM_DISCOVERY_SCHEMA_VERSION | 2 | 3;
   usageProtocolVersion: 0 | 1 | 2;
+  /**
+   * The API keeps Worker modules in a per-project store keyed by SHA-256, so
+   * `worker-upload-urls` accepts `store: true` and presigns only the modules it
+   * does not hold. Older platforms omit it.
+   */
+  workerModuleStore?: boolean;
 }>;
 
 function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
@@ -60,19 +66,24 @@ function normalizeOrigin(value: string, name: 'apiUrl' | 'proxyUrl'): string {
 
 type PlatformDiscoveryInput = Omit<
   PlatformDiscoveryDocument,
-  'directWorkerUpload' | 'schemaVersion' | 'usageProtocolVersion'
+  'directWorkerUpload' | 'schemaVersion' | 'usageProtocolVersion' | 'workerModuleStore'
 > & {
   usageProtocolVersion?: 0 | 1 | 2;
 };
 
 /**
  * Builds the document a platform serves at `/.well-known/void-platform`.
- * Every platform built from this source accepts direct Worker uploads.
+ * Every platform built from this source accepts direct Worker uploads into
+ * its Worker module store.
  */
 export function createPlatformDiscoveryDocument(
   input: PlatformDiscoveryInput,
 ): PlatformDiscoveryDocument {
-  return { ...normalizeDiscoveryDocument(input), directWorkerUpload: true };
+  return {
+    ...normalizeDiscoveryDocument(input),
+    directWorkerUpload: true,
+    workerModuleStore: true,
+  };
 }
 
 function normalizeDiscoveryDocument(input: PlatformDiscoveryInput): PlatformDiscoveryDocument {
@@ -217,6 +228,10 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
   if (directWorkerUpload !== undefined && typeof directWorkerUpload !== 'boolean') {
     throw new Error('directWorkerUpload must be a boolean.');
   }
+  const workerModuleStore = document.workerModuleStore;
+  if (workerModuleStore !== undefined && typeof workerModuleStore !== 'boolean') {
+    throw new Error('workerModuleStore must be a boolean.');
+  }
   const parsed = normalizeDiscoveryDocument({
     apiUrl,
     applicationDomain: string('applicationDomain'),
@@ -235,8 +250,12 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
     proxyUrl,
     usageProtocolVersion: parseUsageProtocolVersion(document.usageProtocolVersion),
   });
-  // Report only what the platform said: an older platform omits the field.
-  return directWorkerUpload === undefined ? parsed : { ...parsed, directWorkerUpload };
+  // Report only what the platform said: an older platform omits the fields.
+  return {
+    ...parsed,
+    ...(directWorkerUpload !== undefined && { directWorkerUpload }),
+    ...(workerModuleStore !== undefined && { workerModuleStore }),
+  };
 }
 
 function parseAuthentication(value: unknown): PlatformAuthenticationDiscovery {

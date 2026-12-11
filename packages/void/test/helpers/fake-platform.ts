@@ -8,6 +8,7 @@
  *
  * The file uses only Node built-ins and erasable TypeScript so Node runs it directly.
  */
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -40,6 +41,28 @@ export type FakePlatformScenario = {
    * nothing and event polling gets 503, until `durationMs` later.
    */
   apiOutage?: { afterMs: number; durationMs: number };
+  /**
+   * The platform keeps Worker modules in a content-addressed store and advertises
+   * `workerModuleStore` in discovery. Without it, Worker modules use one URL per module.
+   */
+  workerModuleStore?: FakeWorkerModuleStore;
+};
+
+/** The Worker module store of a `workerModuleStore` scenario, keyed by SHA-256. */
+export type FakeWorkerModuleStore = {
+  /** Hashes the store holds before the deploy. The upload URL request skips them. */
+  stored?: Array<string>;
+  /**
+   * Hashes another deploy stores between the upload URL request and the PUT, so the URL is
+   * issued but R2 answers the conditional PUT with 412.
+   */
+  storedAfterListing?: Array<string>;
+  /**
+   * Hashes that disappear from the store just before admission, which then answers 409
+   * `worker_modules_missing`. `lostTimes` admissions lose them (default 1).
+   */
+  lostBeforeAdmission?: Array<string>;
+  lostTimes?: number;
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
@@ -71,6 +94,12 @@ export type FakePlatform = {
   projectSlug: string;
   /** Method and path of every request, in arrival order. */
   requests: Array<string>;
+  /** JSON bodies of `worker-upload-urls` requests, in arrival order. */
+  workerUploadRequests: Array<unknown>;
+  /** Worker module PUTs: the key, the response status and the request headers. */
+  workerPuts: Array<{ key: string; status: number; headers: Record<string, string> }>;
+  /** JSON bodies of deploy requests, in arrival order. */
+  deployRequests: Array<unknown>;
   close: () => Promise<void>;
 };
 
@@ -276,6 +305,13 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
   const projectSlug = 'react-pages';
   const deploymentId = 'dpl_fake0000001';
   const requests: Array<string> = [];
+  const workerUploadRequests: Array<unknown> = [];
+  const workerPuts: FakePlatform['workerPuts'] = [];
+  const deployRequests: Array<unknown> = [];
+  const moduleStore = scenario.workerModuleStore;
+  /** SHA-256 hashes the module store holds. */
+  const storedModules = new Set(moduleStore?.stored);
+  let lostAdmissions = 0;
   const openResponses = new Set<ServerResponse>();
   let origin = '';
 
@@ -440,6 +476,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         platformVersion: DEFAULT_PLATFORM_VERSION,
         proxyUrl: origin,
         schemaVersion: 1,
+        ...(moduleStore && { workerModuleStore: true }),
       });
     }
     if (path === '/capabilities') {
@@ -509,8 +546,31 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     }
     if (method === 'POST' && path === `${projectPath}/deploy/worker-upload-urls`) {
       const body = JSON.parse((await readBody(req)).toString()) as {
-        modules: Array<{ sha256: string }>;
+        modules: Array<{ sha256: string; size: number; md5?: string }>;
+        store?: boolean;
       };
+      workerUploadRequests.push(body);
+      if (moduleStore && body.store === true) {
+        // Like the platform: one conditional PUT per hash the store does not hold.
+        const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
+        for (const module of body.modules) {
+          if (storedModules.has(module.sha256) || uploads[module.sha256]) {
+            continue;
+          }
+          uploads[module.sha256] = {
+            url: `${origin}/__r2/worker-modules/${module.sha256}`,
+            headers: {
+              'Content-MD5': Buffer.from(module.md5 ?? '', 'hex').toString('base64'),
+              'Content-Length': String(module.size),
+              'If-None-Match': '*',
+            },
+          };
+        }
+        for (const sha256 of moduleStore.storedAfterListing ?? []) {
+          storedModules.add(sha256);
+        }
+        return sendJson(res, 200, { id: 'wup_fake', uploads });
+      }
       return sendJson(res, 200, {
         id: 'wup_fake',
         urls: body.modules.map((module) => ({
@@ -518,6 +578,32 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
           headers: {},
         })),
       });
+    }
+    if (method === 'PUT' && path.startsWith('/__r2/worker-modules/')) {
+      const key = path.slice('/__r2/worker-modules/'.length);
+      const body = await readBody(req);
+      await sleep(scaled(scenario.uploadDelayMs ?? 0));
+      const headers = Object.fromEntries(
+        Object.entries(req.headers).map(([name, value]) => [name, String(value)]),
+      );
+      // R2 checks the signed length and MD5, then refuses to replace an existing object.
+      const md5 = createHash('md5').update(body).digest('base64');
+      const status =
+        headers['content-md5'] !== md5 ||
+        headers['content-length'] !== String(body.length) ||
+        headers['if-none-match'] !== '*' ||
+        createHash('sha256').update(body).digest('hex') !== key
+          ? 400
+          : storedModules.has(key)
+            ? 412
+            : 200;
+      if (status === 200) {
+        storedModules.add(key);
+      }
+      workerPuts.push({ key, status, headers });
+      res.writeHead(status);
+      res.end();
+      return;
     }
     if (method === 'PUT' && path.startsWith('/__r2/')) {
       await readBody(req);
@@ -527,7 +613,33 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       return;
     }
     if (method === 'POST' && path === `${projectPath}/deploy`) {
-      await readBody(req);
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        workerInput?: { modules: Array<{ sha256: string }>; store?: boolean };
+      };
+      deployRequests.push(body);
+      if (moduleStore && body.workerInput?.store === true) {
+        if (lostAdmissions < (moduleStore.lostTimes ?? 1)) {
+          lostAdmissions += 1;
+          for (const sha256 of moduleStore.lostBeforeAdmission ?? []) {
+            storedModules.delete(sha256);
+          }
+        }
+        const missing = [
+          ...new Set(
+            body.workerInput.modules
+              .map((module) => module.sha256)
+              .filter((sha256) => !storedModules.has(sha256)),
+          ),
+        ];
+        if (missing.length > 0) {
+          return sendJson(res, 409, {
+            event: 'error',
+            error: 'worker_modules_missing',
+            message: `${missing.length} Worker modules are no longer stored. Upload them again.`,
+            missing,
+          });
+        }
+      }
       const running = runningDeployment();
       if (running && !['live', 'canceled'].includes(String(running.status))) {
         return sendJson(res, 409, { error: 'deploy in progress', deployment: running.id });
@@ -579,6 +691,9 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     projectId,
     projectSlug,
     requests,
+    workerUploadRequests,
+    workerPuts,
+    deployRequests,
     close: () =>
       new Promise<void>((resolve) => {
         for (const res of openResponses) {

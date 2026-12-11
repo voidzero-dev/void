@@ -156,6 +156,7 @@ import { ensureUsageSigningKey, USAGE_PROTOCOL_VERSION } from './usage-auth.ts';
 import { UsageCounter } from './usage-counter.ts';
 import { runUsageRolloverSlice } from './usage-rollover.ts';
 import { replayFailedWebhookDeliveries } from './webhook-replay.ts';
+import { sweepOrphanWorkerModuleStores } from './worker-modules.ts';
 import { resumePlatformZeroTrustOperation } from './zero-trust/installation.ts';
 import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
 import { reconcilePendingProjectZeroTrust } from './zero-trust/maintenance.ts';
@@ -747,6 +748,10 @@ async function runScheduledMaintenance(
 
   await reconcileProjectCleanupJobs(db, env).catch((error: unknown) =>
     console.error('[scheduled] project cleanup retry failed:', error),
+  );
+  // A presigned module PUT can land after teardown removed its project's store.
+  await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, db).catch(
+    (error: unknown) => console.error('[scheduled] worker module store sweep failed', error),
   );
 
   // Fast tier: a resumable Zero Trust batch owns the rest of this invocation so

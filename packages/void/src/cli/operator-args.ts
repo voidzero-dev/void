@@ -405,6 +405,14 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'system',
+    action: 'materialize-durable-snapshots',
+    description: 'Copy Durable Object releases back to the layout older platforms read',
+    path: '/system/materialize-durable-snapshots',
+    values: { cursor: 'Opaque cursor returned by the previous run' },
+    method: 'POST',
+  },
+  {
+    group: 'system',
     action: 'sandbox-drain',
     description: 'Drain and verify managed Sandbox container applications',
     path: '/system/sandbox-drain',

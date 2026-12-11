@@ -532,20 +532,32 @@ class MemoryR2Bucket {
     };
   }
 
-  async list(options?: { prefix?: string }): Promise<{
+  async list(options?: { prefix?: string; delimiter?: string }): Promise<{
     objects: Array<{ key: string; size: number; uploaded: Date }>;
+    delimitedPrefixes: Array<string>;
     truncated: boolean;
   }> {
     const prefix = options?.prefix ?? '';
+    const delimiter = options?.delimiter;
+    const delimitedPrefixes = new Set<string>();
     const objects = Array.from(this.store.entries())
       .filter(([key]) => key.startsWith(prefix))
+      .filter(([key]) => {
+        // As R2 does, roll keys up to the first delimiter after the prefix.
+        const end = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
+        if (!delimiter || end === -1) {
+          return true;
+        }
+        delimitedPrefixes.add(key.slice(0, end + delimiter.length));
+        return false;
+      })
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, entry]) => ({
         key,
         size: entry.body.byteLength,
         uploaded: entry.uploaded,
       }));
-    return { objects, truncated: false };
+    return { objects, delimitedPrefixes: [...delimitedPrefixes].sort(), truncated: false };
   }
 
   /**

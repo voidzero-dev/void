@@ -772,6 +772,8 @@ export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Prom
   await paginatedR2Delete(r2, `deployment-inputs/${projectId}/`);
   // Every deployment's stored Worker bundle, in one prefix walk.
   await paginatedR2Delete(r2, `worker-bundles/${projectId}/`);
+  // The project's content-addressed Worker module store (design doc 0097).
+  await paginatedR2Delete(r2, `worker-modules/${projectId}/`);
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
   await paginatedR2Delete(r2, `security-scans/${projectId}/`);

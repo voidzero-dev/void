@@ -19,6 +19,12 @@ import { encryptPlatformCredential, decryptPlatformCredential } from '../project
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import {
+  listStoredWorkerModules,
+  workerModuleKey,
+  workerModuleKeyHash,
+  writeWorkerModuleIndex,
+} from '../worker-modules.ts';
+import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   blobWorkerModule,
@@ -41,9 +47,15 @@ import {
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
 type Binding = Record<string, unknown> & { type: string; name: string };
+/**
+ * Version 1 files live under the deployment's snapshot prefix by name.
+ * Version 2 files name their content-addressed store `key` and `size`
+ * (design doc 0097); version 1 readers ignore both fields.
+ */
 type Snapshot = {
+  version?: 2;
   metadata: Record<string, unknown> & { bindings: Array<Binding> };
-  files: Array<{ name: string; contentType: string; sha256: string }>;
+  files: Array<{ name: string; contentType: string; sha256: string; key?: string; size?: number }>;
 };
 type Credential = Awaited<ReturnType<typeof encryptPlatformCredential>>;
 const OWNER = '__VOID_DURABLE_OWNER';
@@ -482,47 +494,81 @@ export async function storeDurableObjectSnapshot(
         signal,
       );
     }
-    // Copies run a few at a time; `files` keeps the module order. The first
-    // failure aborts the others rather than letting them copy the rest.
-    const digests: Array<string> = [];
-    await uploadPool(
-      modules.map((module, index) => ({ module, index })),
-      DURABLE_SNAPSHOT_COPY_CONCURRENCY,
-      async ({ module, index }) => {
-        try {
+    // Stored input modules carry their verified digest; inline modules are
+    // hashed from memory.
+    const hashes: Array<string> = [];
+    for (const module of modules) {
+      checkDeadline();
+      hashes.push(
+        module.sha256 ??
+          (await untilAborted<string>(
+            module.open().then((stream) => streamSha256(stream, signal)),
+            signal,
+          )),
+      );
+    }
+    // Admission already indexed store uploads under the project lock.
+    const toPromote = new Map<string, WorkerModule>();
+    modules.forEach((module, index) => {
+      const key = workerModuleKey(projectId, hashes[index]);
+      if (module.key !== key) {
+        toPromote.set(hashes[index], module);
+      }
+    });
+    if (toPromote.size > 0) {
+      // A collector that read the old index must finish deleting before we
+      // decide which modules to reuse. Later collectors will see this index.
+      checkDeadline();
+      await untilAborted(
+        db.transaction(async (tx) => {
+          await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
           checkDeadline();
-          // Stored input modules carry their verified digest; inline modules are
-          // hashed from memory. The bytes then stream into the release copy.
-          const sha256 =
-            module.sha256 ??
-            (await untilAborted<string>(
-              module.open().then((stream) => streamSha256(stream, signal)),
-              signal,
-            ));
-          digests[index] = sha256;
-          await putDurableSnapshotModule(
-            env.STATIC_ASSETS_R2,
-            `${snapshotModulePrefix(projectId, deploymentId)}${module.name}`,
-            module,
-            sha256,
+          await untilAborted(
+            writeWorkerModuleIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, hashes),
             signal,
           );
-        } catch (error) {
-          controller.abort(error);
-          throw error;
-        }
-      },
-    );
+        }),
+        signal,
+      );
+      checkDeadline();
+      const stored = await untilAborted(
+        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
+        signal,
+      );
+      // Copies run a few at a time. The first failure aborts the others
+      // rather than letting them copy the rest.
+      await uploadPool(
+        [...toPromote].filter(([sha256, module]) => stored.get(sha256)?.size !== module.size),
+        DURABLE_SNAPSHOT_COPY_CONCURRENCY,
+        async ([sha256, module]) => {
+          try {
+            checkDeadline();
+            await putDurableSnapshotModule(
+              env.STATIC_ASSETS_R2,
+              workerModuleKey(projectId, sha256),
+              module,
+              sha256,
+              signal,
+            );
+          } catch (error) {
+            controller.abort(error);
+            throw error;
+          }
+        },
+      );
+    }
     const files: Snapshot['files'] = modules.map((module, index) => ({
       name: module.name,
       contentType: module.type,
-      sha256: digests[index],
+      sha256: hashes[index],
+      key: workerModuleKey(projectId, hashes[index]),
+      size: module.size,
     }));
     const credential = await encryptPlatformCredential(
       env,
       projectId,
       `durable:${deploymentId}`,
-      JSON.stringify({ metadata, files } satisfies Snapshot),
+      JSON.stringify({ version: 2, metadata, files } satisfies Snapshot),
     );
     checkDeadline();
     await putDurableSnapshotObject(
@@ -576,33 +622,73 @@ async function loadSnapshot(
   const snapshot = JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
-  // One listing gives every module's size, which the streamed upload
-  // declares before it starts. Bytes are checked against the recorded
-  // digest as they stream.
-  const prefix = snapshotModulePrefix(projectId, deploymentId);
-  const stored = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
     changed: 'Custom Durable Object release module changed.',
   };
-  const modules = snapshot.files.map((file) => {
-    const module = stored.get(`${prefix}${file.name}`);
-    if (!module) {
-      throw new Error(errors.missing);
+  // A version 1 release keeps its modules under its own prefix, and one
+  // listing gives every module's size, which the streamed upload declares
+  // before it starts. Version 2 records the store key and size. Bytes are
+  // checked against the recorded digest as they stream.
+  const prefix = snapshotModulePrefix(projectId, deploymentId);
+  let legacy: Awaited<ReturnType<typeof listR2Objects>> | undefined;
+  const modules: Array<WorkerModule> = [];
+  for (const file of snapshot.files) {
+    let key = file.key;
+    let size = file.size;
+    if (key === undefined || size === undefined) {
+      legacy ??= await listR2Objects(env.STATIC_ASSETS_R2, prefix);
+      key = `${prefix}${file.name}`;
+      size = legacy.get(key)?.size;
+      if (size === undefined) {
+        throw new Error(errors.missing);
+      }
+    } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
+      throw new Error(errors.changed);
     }
-    return r2WorkerModule(
-      env.STATIC_ASSETS_R2,
-      {
-        name: file.name,
-        key: `${prefix}${file.name}`,
-        type: file.contentType,
-        size: module.size,
-        sha256: file.sha256,
-      },
-      errors,
+    modules.push(
+      r2WorkerModule(
+        env.STATIC_ASSETS_R2,
+        { name: file.name, key, type: file.contentType, size, sha256: file.sha256 },
+        errors,
+      ),
     );
-  });
+  }
   return { snapshot, modules };
+}
+
+/**
+ * Copy a version 2 release's modules back under its own prefix, where
+ * releases before the module store look for them (design doc 0097). Version 1
+ * readers ignore the store `key` and `size`, so the snapshot itself stays as
+ * it is. Returns how many modules the release names and how many it lacked
+ * under its prefix; a dry run copies nothing.
+ */
+export async function materializeDurableObjectSnapshot(
+  env: Pick<
+    Env,
+    'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+  >,
+  projectId: string,
+  deploymentId: string,
+  dryRun = false,
+): Promise<{ modules: number; missing: number }> {
+  const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
+  const prefix = snapshotModulePrefix(projectId, deploymentId);
+  const legacy = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
+  let missing = 0;
+  for (const [index, file] of snapshot.files.entries()) {
+    const target = `${prefix}${file.name}`;
+    const module = modules[index];
+    if (file.key === undefined || legacy.get(target)?.size === module.size) {
+      continue;
+    }
+    missing++;
+    if (!dryRun) {
+      await putDurableSnapshotModule(env.STATIC_ASSETS_R2, target, module, file.sha256);
+    }
+  }
+  return { modules: snapshot.files.length, missing };
 }
 
 async function restoreObject(

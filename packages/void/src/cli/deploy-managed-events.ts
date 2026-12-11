@@ -10,7 +10,7 @@ import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { getTokenSource } from './auth.ts';
-import { DeployConflictError } from './client.ts';
+import { DeployConflictError, WorkerModulesMissingError } from './client.ts';
 import type { PlatformClient } from './client.ts';
 import type { ManifestOnlyDeployPayload } from './client.ts';
 import { resolveDeployConflict } from './deploy-conflict.ts';
@@ -33,7 +33,12 @@ import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
-import type { DeployEvent, DeployManifest, DeployWorkerInput } from './types.ts';
+import type {
+  DeployEvent,
+  DeployManifest,
+  DeployWorkerInput,
+  DeployWorkerModule,
+} from './types.ts';
 
 /**
  * Apply the visible side effects of a streamed deploy event (spinner
@@ -345,7 +350,12 @@ export async function streamDeployEvents(
     }
   } catch (err) {
     // The caller decides what to do about a deploy that is in the way.
-    if (err instanceof DeployEventError || err instanceof DeployConflictError || interrupted) {
+    if (
+      err instanceof DeployEventError ||
+      err instanceof DeployConflictError ||
+      err instanceof WorkerModulesMissingError ||
+      interrupted
+    ) {
       throw err;
     }
     cliLog?.error('stream_deploy_caught', err, { deploymentId });
@@ -395,32 +405,50 @@ function uploadBatch(
   });
 }
 
+type UploadContext = {
+  s: SpinnerResult;
+  cliLog: CliLogger | undefined;
+  progress: DeployProgress | undefined;
+};
+
 /**
  * Upload Worker modules straight to R2 and return the `workerInput` that
  * finalization names them by. The platform checks the Worker against
  * Cloudflare's size limit when it issues the URLs, so a Worker that is too
- * large fails before any bytes are sent. Each buffer leaves `workerFiles`
- * once R2 acknowledges its PUT.
+ * large fails before any bytes are sent.
+ *
+ * When the platform keeps a Worker module store, only the modules it does not
+ * hold are uploaded, and every buffer stays in `workerFiles` until the deploy
+ * is admitted: admission can report a stored module as missing. Otherwise
+ * each buffer leaves `workerFiles` once R2 acknowledges its PUT.
  */
 async function uploadWorkerModules(
   client: PlatformClient,
   projectId: string,
   workerFiles: Map<string, Buffer>,
-  s: SpinnerResult,
-  cliLog: CliLogger | undefined,
-  progress: DeployProgress | undefined,
+  { s, cliLog, progress }: UploadContext,
 ): Promise<DeployWorkerInput> {
   const modules = Array.from(workerFiles, ([name, body]) => ({
     name,
     size: body.length,
     sha256: createHash('sha256').update(body).digest('hex'),
   }));
+  const store = await client.supportsWorkerModuleStore();
 
   s.message(`Requesting upload URLs for ${formatCount(modules.length, 'worker module')}...`);
   cliLog?.info('worker_presign_request_start', {
     moduleCount: modules.length,
     totalBytes: modules.reduce((total, module) => total + module.size, 0),
+    store,
   });
+  if (store) {
+    const id = await uploadToWorkerModuleStore(client, projectId, workerFiles, modules, {
+      s,
+      cliLog,
+      progress,
+    });
+    return { id, modules, store: true };
+  }
   const presignStartedAt = Date.now();
   const { id, urls } = await client.requestWorkerUploadUrls(projectId, modules);
   cliLog?.info('worker_presign_request_end', {
@@ -440,6 +468,83 @@ async function uploadWorkerModules(
     workerFiles.delete(item.path);
   });
   return { id, modules };
+}
+
+/**
+ * Upload the `modules` the project's Worker module store does not hold and
+ * return the upload `id`. The platform presigns one PUT per missing SHA-256,
+ * so modules that share bytes are uploaded once. A PUT answered 412 found the
+ * module already stored. Buffers stay in `workerFiles`.
+ */
+async function uploadToWorkerModuleStore(
+  client: PlatformClient,
+  projectId: string,
+  workerFiles: Map<string, Buffer>,
+  modules: ReadonlyArray<DeployWorkerModule>,
+  { s, cliLog, progress }: UploadContext,
+): Promise<string> {
+  const storeModules = modules.map((module) => ({
+    ...module,
+    md5: createHash('md5').update(workerBuffer(workerFiles, module.name)).digest('hex'),
+  }));
+  const presignStartedAt = Date.now();
+  const { id, uploads } = await client.requestWorkerStoreUploadUrls(projectId, storeModules);
+  const hashes = Object.keys(uploads);
+  cliLog?.info('worker_presign_request_end', {
+    uploadId: id,
+    durationMs: Date.now() - presignStartedAt,
+    uploadCount: hashes.length,
+  });
+  if (hashes.length === 0) {
+    s.message(`${formatCount(modules.length, 'worker module')} already stored`);
+    cliLog?.info('worker_upload_skipped', { reason: 'all_stored', moduleCount: modules.length });
+    return id;
+  }
+
+  // The first module with each hash supplies its bytes.
+  const names = new Map<string, string>();
+  for (const module of modules) {
+    if (!names.has(module.sha256)) {
+      names.set(module.sha256, module.name);
+    }
+  }
+  const items: Array<DirectR2PutItem> = hashes.map((sha256) => {
+    const name = names.get(sha256) ?? '';
+    return {
+      path: name,
+      hash: sha256,
+      body: workerBuffer(workerFiles, name),
+      url: uploads[sha256].url,
+      headers: uploads[sha256].headers,
+      existingIsUploaded: true,
+    };
+  });
+  const message = `Uploading ${items.length} of ${formatCount(modules.length, 'worker module')} to R2...`;
+  await uploadBatch(items, { s, message, cliLog, progress }, () => {});
+  return id;
+}
+
+function workerBuffer(workerFiles: Map<string, Buffer>, name: string): Buffer {
+  const body = workerFiles.get(name);
+  if (!body) {
+    throw new Error(`internal: Worker module ${name} is missing from the buffer cache`);
+  }
+  return body;
+}
+
+/** Yield `events`, calling `admitted` once the platform has accepted the deploy. */
+async function* afterAdmission(
+  events: AsyncGenerator<DeployEvent>,
+  admitted: () => void,
+): AsyncGenerator<DeployEvent> {
+  let first = true;
+  for await (const event of events) {
+    if (first) {
+      first = false;
+      admitted();
+    }
+    yield event;
+  }
 }
 
 /**
@@ -503,7 +608,7 @@ export async function streamDirectR2Deploy({
   if (manifest.database?.readReplication !== undefined) {
     await client.requireD1ReadReplicationSupport();
   }
-  // Read before the upload, which empties `workerFiles`.
+  // Read before the upload, which can empty `workerFiles`.
   const securityPackages =
     root && workerFiles && workerFiles.size > 0
       ? readSecurityPackageClaims(root, workerFiles)
@@ -511,7 +616,7 @@ export async function streamDirectR2Deploy({
   progress?.start('upload');
   const workerInput =
     workerFiles && workerFiles.size > 0
-      ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog, progress)
+      ? await uploadWorkerModules(client, projectId, workerFiles, { s, cliLog, progress })
       : undefined;
 
   if (needed.length > 0) {
@@ -639,17 +744,50 @@ export async function streamDirectR2Deploy({
   });
   const finalizeStartedAt = Date.now();
 
+  // Store uploads keep their buffers until admission, which can report
+  // stored modules as missing. Nothing else needs them.
+  const releaseWorkerFiles = () => workerFiles?.clear();
   try {
     let choice: ConflictChoice | undefined;
+    let reuploaded = false;
     while (true) {
       try {
         return await streamDeployEvents(
           projectId,
-          client.finalizeDeploy(projectId, payload),
+          afterAdmission(client.finalizeDeploy(projectId, payload), releaseWorkerFiles),
           s,
           cliLog,
         );
       } catch (err) {
+        if (err instanceof WorkerModulesMissingError) {
+          // Modules left the store between the upload URLs and admission.
+          // Upload them again once and resubmit the same input.
+          const missing = new Set(err.missing);
+          const modules = workerInput?.store
+            ? workerInput.modules.filter((module) => missing.has(module.sha256))
+            : [];
+          if (reuploaded || !workerFiles || modules.length === 0) {
+            s.error('Deploy failed');
+            throw formatStreamDeployError(err, null, cliLog?.path ?? null);
+          }
+          reuploaded = true;
+          cliLog?.warn('worker_modules_reupload', {
+            missingCount: missing.size,
+            moduleCount: modules.length,
+          });
+          progress?.start('upload');
+          s.message(
+            `Requesting upload URLs for ${formatCount(modules.length, 'worker module')}...`,
+          );
+          await uploadToWorkerModuleStore(client, projectId, workerFiles, modules, {
+            s,
+            cliLog,
+            progress,
+          });
+          progress?.start('platform');
+          s.message('Finalizing deploy...');
+          continue;
+        }
         if (!(err instanceof DeployConflictError)) {
           throw err;
         }
@@ -668,6 +806,7 @@ export async function streamDirectR2Deploy({
       }
     }
   } finally {
+    releaseWorkerFiles();
     cliLog?.info('finalize_end', { durationMs: Date.now() - finalizeStartedAt });
   }
 }
