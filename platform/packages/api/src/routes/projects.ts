@@ -901,6 +901,70 @@ const app = new Hono<ApiEnv>()
       }
     }
 
+    // Returns the migrations the current active deployment has run that the
+    // target does not include, once the caller has confirmed exactly that set.
+    const confirmedMigrationDiff = async (
+      db: Db,
+      activeDeploymentId: string | null,
+      target: { readonly applied_migrations: string | null },
+    ): Promise<Array<string>> => {
+      const targetMigrations: Array<string> = target.applied_migrations
+        ? (JSON.parse(target.applied_migrations) as Array<string>)
+        : [];
+
+      const projectMigrationNames = await getProjectMigrationNames(db, projectId);
+      const currentActive = activeDeploymentId ? await getDeployment(db, activeDeploymentId) : null;
+      const currentMigrations: Array<string> =
+        projectMigrationNames.length > 0
+          ? [...projectMigrationNames]
+          : currentActive?.applied_migrations
+            ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
+            : [];
+      const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
+
+      // Reject destructive rollbacks server-side unless the caller
+      // explicitly opts in. `diff` holds migrations the CURRENT active
+      // has run that the TARGET does not know about — typically
+      // forward-only DDL (DROP TABLE, ALTER, etc.) applied after the
+      // target was built. Flipping traffic to the target in this state
+      // leaves the worker code expecting the OLD schema while D1 still
+      // carries the evolved schema, which silently corrupts queries.
+      //
+      // The override is snapshot-bound, NOT a blanket boolean: the
+      // caller must echo the exact set of migration names they were
+      // shown at confirmation time, and the server-computed diff must
+      // match that set exactly (same elements, same size). This closes
+      // a TOCTOU where a concurrent deploy flips `currentActive`
+      // between the caller's preflight `listDeployments` read and our
+      // locked `diff` re-read — set-equality means any drift forces a
+      // fresh confirmation against the new state.
+      //
+      // The check runs BEFORE the pg flip and any external write, the
+      // Durable Object hosts moved ahead of the lock included, so a
+      // rejected rollback mutates nothing.
+      if (diff.length > 0) {
+        const confirmed = allowDestructive ?? [];
+        const confirmedSet = new Set(confirmed);
+        const snapshotMatches =
+          confirmed.length === diff.length && diff.every((m) => confirmedSet.has(m));
+        if (!snapshotMatches) {
+          // Migration names are arbitrary non-empty strings (see
+          // /rename), so interpolating them raw into prose with hand-
+          // rolled quoting can produce invalid JSON hints when a name
+          // contains quotes / backslashes / newlines. JSON.stringify
+          // the diff for the example, and expose it structurally via
+          // `destructiveMigrations` so programmatic callers echo the
+          // authoritative array rather than re-parsing the message.
+          throw new RollbackError(
+            400,
+            `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
+            diff,
+          );
+        }
+      }
+      return diff;
+    };
+
     // Pre-lock sanity check: reject fast if the deployment plainly does
     // not belong to this project. The authoritative check runs inside
     // the lock below against a freshly-read row.
@@ -1088,13 +1152,21 @@ const app = new Hono<ApiEnv>()
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
         // then finds them on the target, and a failed rollback moves them back
-        // to the committed deployment below, outside the lock too.
+        // to the committed deployment below, outside the lock too. The lease
+        // keeps out deploys and other rollbacks; the lock re-checks all of it.
         const unlockedTarget = await getDeployment(context.get('db'), deploymentId);
         if (
           unlockedTarget?.project_id === projectId &&
           unlockedTarget.retained &&
           unlockedTarget.manifest
         ) {
+          // Reject an unconfirmed destructive rollback before any host write.
+          const unlockedProject = await getProject(context.get('db'), projectId);
+          await confirmedMigrationDiff(
+            context.get('db'),
+            unlockedProject?.active_deployment_id ?? null,
+            unlockedTarget,
+          );
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1199,61 +1271,7 @@ const app = new Hono<ApiEnv>()
             );
           }
 
-          const targetMigrations: Array<string> = target.applied_migrations
-            ? (JSON.parse(target.applied_migrations) as Array<string>)
-            : [];
-
-          const projectMigrationNames = await getProjectMigrationNames(tx, projectId);
-          const currentActive = lockedProject.active_deployment_id
-            ? await getDeployment(tx, lockedProject.active_deployment_id)
-            : null;
-          const currentMigrations: Array<string> =
-            projectMigrationNames.length > 0
-              ? [...projectMigrationNames]
-              : currentActive?.applied_migrations
-                ? (JSON.parse(currentActive.applied_migrations) as Array<string>)
-                : [];
-          const diff = currentMigrations.filter((m) => !targetMigrations.includes(m));
-
-          // Reject destructive rollbacks server-side unless the caller
-          // explicitly opts in. `diff` holds migrations the CURRENT active
-          // has run that the TARGET does not know about — typically
-          // forward-only DDL (DROP TABLE, ALTER, etc.) applied after the
-          // target was built. Flipping traffic to the target in this state
-          // leaves the worker code expecting the OLD schema while D1 still
-          // carries the evolved schema, which silently corrupts queries.
-          //
-          // The override is snapshot-bound, NOT a blanket boolean: the
-          // caller must echo the exact set of migration names they were
-          // shown at confirmation time, and the server-computed diff must
-          // match that set exactly (same elements, same size). This closes
-          // a TOCTOU where a concurrent deploy flips `currentActive`
-          // between the caller's preflight `listDeployments` read and our
-          // locked `diff` re-read — set-equality means any drift forces a
-          // fresh confirmation against the new state.
-          //
-          // The check runs BEFORE the pg flip and any external write so a
-          // rejected rollback mutates nothing.
-          if (diff.length > 0) {
-            const confirmed = allowDestructive ?? [];
-            const confirmedSet = new Set(confirmed);
-            const snapshotMatches =
-              confirmed.length === diff.length && diff.every((m) => confirmedSet.has(m));
-            if (!snapshotMatches) {
-              // Migration names are arbitrary non-empty strings (see
-              // /rename), so interpolating them raw into prose with hand-
-              // rolled quoting can produce invalid JSON hints when a name
-              // contains quotes / backslashes / newlines. JSON.stringify
-              // the diff for the example, and expose it structurally via
-              // `destructiveMigrations` so programmatic callers echo the
-              // authoritative array rather than re-parsing the message.
-              throw new RollbackError(
-                400,
-                `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
-                diff,
-              );
-            }
-          }
+          const diff = await confirmedMigrationDiff(tx, lockedProject.active_deployment_id, target);
 
           // Build routing JSON from the freshly-read target manifest.
           const manifest: DeployManifest | null = target.manifest

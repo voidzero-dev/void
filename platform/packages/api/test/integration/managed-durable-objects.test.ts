@@ -1265,6 +1265,26 @@ describe('managed native Durable Objects', () => {
     expect(uploads).toEqual([{ release: first.id, locks: 0 }]);
   });
 
+  it('rejects an unconfirmed destructive rollback before moving any class host', async () => {
+    const first = await deploy();
+    const second = await deploy('two');
+    await env.db
+      .update(deployments)
+      .set({ applied_migrations: JSON.stringify(['002_drop_column.sql']) })
+      .where(eq(deployments.id, second.id!));
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const sent = writes.filter((write) => write.name === worker).length;
+
+    const response = await rollback(first.id!);
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      destructiveMigrations: ['002_drop_column.sql'],
+    });
+    expect(writes.filter((write) => write.name === worker)).toHaveLength(sent);
+    expect(currentRelease(worker)).toBe(second.id);
+  });
+
   it('idles a first release after a lost publication acknowledgement without deleting storage', async () => {
     failPublication = true;
     const failed = await deploy();
