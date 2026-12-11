@@ -1,4 +1,4 @@
-import { parseRouteSegment } from '../shared/route-segment.ts';
+import { parseRouteSegment, publicRoutePattern } from '../shared/route-segment.ts';
 import { createBoundaryManifest } from './boundary-plans.ts';
 import { resolveLayoutIds, toLayoutId } from './layout-resolution.ts';
 import type { PageScanResult } from './types.ts';
@@ -11,7 +11,9 @@ import type { PageScanResult } from './types.ts';
  * is written once, identical layout chains are shared, and static routes are
  * matched by exact lookup instead of a RegExp per page. The emitted bindings
  * (`components`, `layoutTree`, `routeMeta`, `matchRoute`) keep their shape;
- * `matchRoute` takes a decoded pathname (see `decodePagePath`).
+ * `matchRoute` takes a decoded pathname (see `decodePagePath`). `__voidMatchRoute`
+ * returns the whole match (see `RouteMatch`), and `matchRoute` is its id, so
+ * the router and `matchPage()` cannot disagree.
  */
 export function generateComponentManifest(scan: PageScanResult, pagesDir: string): string {
   const load = (filePath: string) => `() => import(${JSON.stringify(`${pagesDir}/${filePath}`)})`;
@@ -52,7 +54,7 @@ export function generateComponentManifest(scan: PageScanResult, pagesDir: string
       staticRows.push(`  [${id}, ${load(page.componentPath)}, ${chainIndex}${pattern}],`);
     } else {
       dynamicRows.push(
-        `  [${patternToRegex(page.pattern)}, ${id}, ${load(page.componentPath)}, ${chainIndex}],`,
+        `  [${patternToRegex(page.pattern)}, ${id}, ${load(page.componentPath)}, ${chainIndex}, ${JSON.stringify(publicRoutePattern(page.pattern))}],`,
       );
     }
   }
@@ -65,7 +67,7 @@ export function generateComponentManifest(scan: PageScanResult, pagesDir: string
     'const __voidStaticRoutes = [',
     ...staticRows,
     '];',
-    // [pattern, componentId, load, layout chain index]
+    // [RegExp, componentId, load, layout chain index, public pattern]
     'const __voidDynamicRoutes = [',
     ...dynamicRows,
     '];',
@@ -77,10 +79,10 @@ for (const [id, load, chain, pattern = "/" + id] of __voidStaticRoutes) {
   if (!__voidStaticRouteIds.has(pattern)) __voidStaticRouteIds.set(pattern, id);
 }
 const routes = [];
-for (const [pattern, id, load, chain] of __voidDynamicRoutes) {
+for (const [regex, id, load, chain, pattern] of __voidDynamicRoutes) {
   components[id] = load;
   if (chain >= 0) layoutTree[id] = __voidLayoutChains[chain];
-  routes.push({ pattern, id });
+  routes.push({ regex, id, pattern });
 }`,
   );
   for (const layout of [...scan.layouts, ...scan.namedLayouts]) {
@@ -119,13 +121,18 @@ for (const [pattern, id, load, chain] of __voidDynamicRoutes) {
     lines.push(`routeMeta[${JSON.stringify(plan.id)}] = { boundary: true };`);
   }
 
-  lines.push(`function matchRoute(path) {
+  lines.push(`function __voidMatchRoute(path) {
   const id = __voidStaticRouteIds.get(path);
-  if (id !== undefined) return id;
+  if (id !== undefined) return { id, pattern: path, captures: [] };
   for (const r of routes) {
-    if (r.pattern.test(path)) return r.id;
+    const match = r.regex.exec(path);
+    if (match) return { id: r.id, pattern: r.pattern, captures: match.slice(1) };
   }
   return null;
+}
+function matchRoute(path) {
+  const match = __voidMatchRoute(path);
+  return match === null ? null : match.id;
 }`);
 
   return lines.join('\n');

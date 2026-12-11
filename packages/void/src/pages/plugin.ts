@@ -160,6 +160,19 @@ export function clientRoutingRules(routing: RoutingConfig | undefined): Array<Cl
   ];
 }
 
+/**
+ * Registers the manifest's matcher for `matchPage()` before the generated module
+ * runs, so it is ready when the first page renders. Every generated renderer and
+ * client entry includes `generateComponentManifest`, which declares the matcher.
+ */
+function withPageMatcher(code: string, routingRules: Array<ClientRoutingRule>): string {
+  return [
+    'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
+    `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(routingRules)});`,
+    code,
+  ].join('\n');
+}
+
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
 export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOptions): Plugin {
   let pageScan: PageScanResult | null = null;
@@ -209,7 +222,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           if (!pageScan) {
             return "export function renderPage() { throw new Error('No pages found'); }";
           }
-          return options.generateRenderer(pageScan, isDev);
+          return withPageMatcher(
+            options.generateRenderer(pageScan, isDev),
+            clientRoutingRules(readConfig(root).routing),
+          );
         }
         if (id === '\0' + CLIENT_ENTRY_ID) {
           if (!pageScan) {
@@ -219,10 +235,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(
-            pageScan,
-            staticPageData,
-            clientRoutingRules(readConfig(root).routing),
+          const routingRules = clientRoutingRules(readConfig(root).routing);
+          return withPageMatcher(
+            options.generateClient(pageScan, staticPageData, routingRules),
+            routingRules,
           );
         }
       },

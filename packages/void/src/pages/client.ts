@@ -90,6 +90,8 @@ export type {
   VisitOptions,
 } from './navigation-engine.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
+export { matchPage, registerPageMatcher } from './match.ts';
+export type { MatchPageOptions, PageMatch } from './match.ts';
 
 // --- Types ---
 
