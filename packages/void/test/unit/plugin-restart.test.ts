@@ -22,8 +22,16 @@ interface FakeResponse {
 function createFakeViteServer(plugin: Plugin = restartPlugin()) {
   const stack: Array<{ route: string; handle: NodeHandler }> = [];
   const restart = vi.fn();
+  const watchers = new Map<string, () => void>();
+  const send = vi.fn();
   const server = {
     restart,
+    hot: { send },
+    watcher: {
+      on(event: string, listener: () => void) {
+        watchers.set(event, listener);
+      },
+    },
     middlewares: {
       use(route: string, handle: NodeHandler) {
         stack.push({ route, handle });
@@ -68,7 +76,7 @@ function createFakeViteServer(plugin: Plugin = restartPlugin()) {
     return out;
   }
 
-  return { dispatch, restart, token, plugin };
+  return { dispatch, restart, token, plugin, watchers, send };
 }
 
 /** The toast module the browser loads from `virtual:void/binding-hint`. */
@@ -372,24 +380,34 @@ describe('dev client module', () => {
       location: unknown,
     ) => void;
     run(hot, { querySelector }, { reload });
-    const update = () => {
-      for (const listener of listeners.get('vite:beforeUpdate') ?? []) {
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) {
         listener();
       }
     };
-    return { reload, update };
+    return { reload, emit };
   }
 
-  it('reloads the Pages terminal error screen on the next update', () => {
-    const { reload, update } = runClientModule(true);
-    expect(reload).not.toHaveBeenCalled();
-    update();
-    expect(reload).toHaveBeenCalledTimes(1);
-  });
+  it.each(['vite:beforeUpdate', 'void:file-change'])(
+    'reloads the Pages terminal error screen on %s',
+    (event) => {
+      const { reload, emit } = runClientModule(true);
+      expect(reload).not.toHaveBeenCalled();
+      emit(event);
+      expect(reload).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('leaves updates to HMR while the app is rendered', () => {
-    const { reload, update } = runClientModule(false);
-    update();
+    const { reload, emit } = runClientModule(false);
+    emit('vite:beforeUpdate');
+    emit('void:file-change');
     expect(reload).not.toHaveBeenCalled();
+  });
+
+  it.each(['add', 'change'])('forwards a file %s, which Vite may not report', (event) => {
+    const { watchers, send } = createFakeViteServer();
+    watchers.get(event)?.();
+    expect(send).toHaveBeenCalledWith({ type: 'custom', event: 'void:file-change' });
   });
 });

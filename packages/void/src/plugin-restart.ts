@@ -8,6 +8,7 @@ import { safeJsonStringify } from './pages/protocol.ts';
 
 const BINDING_HINT_VIRTUAL = 'virtual:void/binding-hint';
 const BINDING_HINT_RESOLVED = '\0' + BINDING_HINT_VIRTUAL;
+const FILE_CHANGE_EVENT = 'void:file-change';
 
 const RESTARTING_HTML_HEAD = `<!DOCTYPE html>
 <html lang="en">
@@ -142,10 +143,13 @@ function isSameOriginNavigation(req: IncomingMessage): boolean {
 const clientModule = (token: string): string => `if (import.meta.hot) {
   const token = ${JSON.stringify(token)};
   // The Pages terminal error screen replaced the framework root, so updates have nothing to
-  // patch. Reload on the next one (a saved fix) to render the page again.
-  import.meta.hot.on("vite:beforeUpdate", () => {
+  // patch. Reload on the next saved file to render the page again. Vite sends nothing when a
+  // module that never loaded is fixed, so Void also forwards every file change.
+  const reloadTerminalError = () => {
     if (document.querySelector("[${TERMINAL_PAGE_ERROR_ATTRIBUTE}]")) location.reload();
-  });
+  };
+  import.meta.hot.on("vite:beforeUpdate", reloadTerminalError);
+  import.meta.hot.on("${FILE_CHANGE_EVENT}", reloadTerminalError);
   import.meta.hot.on("void:new-binding", (d) => {
     if (document.getElementById("void-binding-hint")) return;
     const e = document.createElement("div");
@@ -173,7 +177,7 @@ const clientModule = (token: string): string => `if (import.meta.hot) {
  *
  * Also injects a virtual module (`virtual:void/binding-hint`) that listens for
  * `void:new-binding` HMR events and shows a toast with a click-to-restart action,
- * and reloads a Pages terminal error screen on the next Vite update.
+ * and reloads a Pages terminal error screen when a file changes.
  */
 export function restartPlugin(): Plugin {
   // Browsers omit Fetch Metadata for plain-HTTP non-localhost origins
@@ -206,6 +210,9 @@ export function restartPlugin(): Plugin {
       // This instance checks its own token; `load` serves the latest one.
       const token = randomBytes(16).toString('base64url');
       restartToken = token;
+      const sendFileChange = () => server.hot.send({ type: 'custom', event: FILE_CHANGE_EVENT });
+      server.watcher.on('add', sendFileChange);
+      server.watcher.on('change', sendFileChange);
 
       server.middlewares.use('/__void/ping', (_req, res) => {
         res.writeHead(restartPending ? 503 : 200);
