@@ -41,7 +41,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--provision`                   | Run resource provisioning again even when every resource exists; requires `--platform cloudflare`                |
 | `--readiness-attempts <count>`  | Override the [maximum number of readiness checks][readiness-attempts] for one Cloudflare deploy.                 |
 | `--atomic`                      | Send traffic before checking readiness on an existing Worker with Durable Objects or Workflows                   |
-| `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
+| `--preview <name>`              | Deploy to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))                           |
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
 | `--debug`                       | Show the build's output and mirror the structured deploy log to stderr (both are saved in `~/.void/logs/`)       |
 
@@ -132,13 +132,13 @@ For Access credentials, Hyperdrive permissions, readiness, and rollback, see [Cl
 
 ## `void deploy --platform cloudflare --preview <name>` {#void-deploy-preview}
 
-Deploy a static site or SPA to a separate URL on its existing Worker. You can share the preview without changing production traffic, routes, or schedules:
+Deploy an app to a separate URL on its existing Worker. You can share the preview without changing production traffic, routes, or schedules:
 
 ```sh
 void deploy --platform cloudflare --preview pr-64
 ```
 
-Use the same `--dir` and `--spa` settings you use for production. To reuse build output, pass `--skip-build` or point `--dir` at the built site.
+Use the same `--dir` and `--spa` settings you use for production. To reuse the build output of a static site or SPA, pass `--skip-build` or point `--dir` at the built site.
 
 Before the first preview:
 
@@ -147,7 +147,7 @@ Before the first preview:
 - Pin the account with `cloudflare.account_id` (`account_id` in `wrangler.jsonc`) or `CLOUDFLARE_ACCOUNT_ID`.
 - Workers that serve only routes or custom domains need `preview_urls: true`.
 
-Static previews have no access to the Worker’s bindings, variables, or secrets.
+Static sites and SPAs get no access to the Worker’s bindings, variables, or secrets. Full-stack apps use shared Preview resources and their own secrets; see [Preview resources and secrets](../../integrations/cloudflare.md#preview-resources-and-secrets). Framework apps and apps using Queues, Workflows, Sandbox, PostgreSQL, or MySQL can't deploy previews yet.
 
 Use lowercase letters, digits and single hyphens, starting with a letter. `<name>-<worker>` must fit in 63 characters. Name previews after the pull request, such as `pr-64`.
 

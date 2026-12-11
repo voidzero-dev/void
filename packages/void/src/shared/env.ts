@@ -36,6 +36,18 @@ export function loadLocalEnv(
 export const CLOUDFLARE_DEPLOY_BUILD_ENV = 'VOID_CLOUDFLARE_DEPLOY_BUILD';
 
 /**
+ * Marks the Vite build run by `void deploy --preview`. Set together with
+ * {@link CLOUDFLARE_DEPLOY_BUILD_ENV}; the build then reads the generated
+ * Preview Wrangler config and emits no Cron Triggers.
+ */
+export const CLOUDFLARE_PREVIEW_BUILD_ENV = 'VOID_CLOUDFLARE_PREVIEW_BUILD';
+
+/** Whether this process is the Vite build `void deploy --preview` runs. */
+export function isCloudflarePreviewDeployBuild(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1' && env[CLOUDFLARE_PREVIEW_BUILD_ENV] === '1';
+}
+
+/**
  * JSON map from each `queues/` name to the Cloudflare queue name that
  * `void deploy --platform cloudflare` chose. Set only for its Vite build.
  */

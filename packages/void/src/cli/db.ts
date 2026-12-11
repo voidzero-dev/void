@@ -1713,13 +1713,14 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 async function runRestore(
   root: string,
   dialect: DatabaseDialect,
-  { target, platform: explicitPlatform, yes }: Extract<DbArgs, { action: 'restore' }>,
+  { target, platform: explicitPlatform, preview, yes }: Extract<DbArgs, { action: 'restore' }>,
 ): Promise<void> {
   // `.void` is not checked in, so a fresh checkout or CI shows a direct deploy only through its
   // Cloudflare config. A one-off `deploy --platform cloudflare` keeps the saved platform, so its
-  // restore command passes the platform explicitly.
+  // restore command passes the platform explicitly. Previews exist only for direct deploys.
   const platform = readDeploymentPlatform(root);
   const directCloudflare =
+    preview === true ||
     explicitPlatform === 'cloudflare' ||
     platform === 'cloudflare' ||
     (platform === null && !readProjectConfig(root) && (await hasDeployedCloudflareDatabase(root)));
@@ -1734,11 +1735,32 @@ async function runRestore(
     );
     process.exit(1);
   }
-  const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
-    await import('./cloudflare-operations.ts');
+  const {
+    readCloudflareD1Migrations,
+    resolveCloudflareD1Context,
+    resolveCloudflarePreviewD1Context,
+    restoreCloudflareD1Database,
+  } = await import('./cloudflare-operations.ts');
   const binding = configuredD1Binding(root);
-  const context = resolveCloudflareD1Context(root, binding);
-  const database = `D1 database ${context.migrateToken} (${binding})`;
+  let context;
+  if (preview) {
+    const { previewD1DatabaseName } = await import('./deploy-resources.ts');
+    try {
+      const previewContext = await resolveCloudflarePreviewD1Context(
+        root,
+        binding,
+        previewD1DatabaseName,
+      );
+      process.once('exit', previewContext.dispose);
+      context = previewContext;
+    } catch (error) {
+      log.error(`db: ${getErrorMessage(error)}`);
+      process.exit(1);
+    }
+  } else {
+    context = resolveCloudflareD1Context(root, binding);
+  }
+  const database = `${preview ? 'Preview ' : ''}D1 database ${context.migrateToken} (${binding})`;
   const point = 'bookmark' in target ? `bookmark ${target.bookmark}` : target.timestamp;
   if (!yes) {
     if (!process.stdin.isTTY) {
@@ -1768,7 +1790,14 @@ async function runRestore(
   }
   // `--platform cloudflare` always reaches this database; the bare commands follow the saved
   // platform.
-  const platformFlag = platform === 'cloudflare' ? '' : ' --platform cloudflare';
+  const platformFlag = preview
+    ? ' --preview'
+    : platform === 'cloudflare'
+      ? ''
+      : ' --platform cloudflare';
+  const deployCommand = preview
+    ? 'void deploy --platform cloudflare --preview <name>'
+    : `void deploy${platformFlag}`;
   if (previousBookmark) {
     log.info(
       `To undo this restore, run \`void db restore${platformFlag} --bookmark=${previousBookmark}\`.`,
@@ -1784,14 +1813,14 @@ async function runRestore(
     if (unapplied.length > 0) {
       log.warn(
         `The remote database does not have these migrations applied: ${unapplied.map((migration) => migration.name).join(', ')}. ` +
-          `The next \`void deploy${platformFlag}\` applies them. Fix or remove a migration that caused the problem before you deploy.`,
+          `The next \`${deployCommand}\` applies them. Fix or remove a migration that caused the problem before you deploy.`,
       );
     }
   } catch (error) {
     log.warn(
       `Could not read the applied migrations after the restore: ${getErrorMessage(error)}. ` +
         (platformFlag
-          ? `The next \`void deploy${platformFlag}\` applies any migration the restore rewound.`
+          ? `The next \`${deployCommand}\` applies any migration the restore rewound.`
           : 'Run `void db status` to check them.'),
     );
   }

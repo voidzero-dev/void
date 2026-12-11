@@ -254,14 +254,34 @@ const mockRestoreCloudflareD1Database =
   >();
 
 // The D1 context still comes from the real config reader; only the Cloudflare calls are fake.
-vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../src/cli/cloudflare-operations.ts')>()),
-  readCloudflareD1Migrations: (...args: Array<unknown>) => mockReadCloudflareD1Migrations(...args),
-  applyCloudflareD1Migrations: (...args: Array<unknown>) =>
-    mockApplyCloudflareD1Migrations(...args),
-  restoreCloudflareD1Database: (...args: Array<unknown>) =>
-    mockRestoreCloudflareD1Database(...args),
-}));
+vi.mock('../../src/cli/cloudflare-operations.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/cli/cloudflare-operations.ts')>();
+  return {
+    ...actual,
+    resolveCloudflarePreviewD1Context: (
+      root: string,
+      binding: string,
+      databaseName: (workerName: string) => string,
+    ) =>
+      actual.resolveCloudflarePreviewD1Context(root, binding, databaseName, (operation) => ({
+        status: 0,
+        data: {
+          uuid: '00000000-0000-4000-8000-000000000001',
+          name: operation.type === 'd1.info' ? operation.name : '',
+        },
+        stdout: '',
+        stderr: '',
+        signal: null,
+        error: null,
+      })),
+    readCloudflareD1Migrations: (...args: Array<unknown>) =>
+      mockReadCloudflareD1Migrations(...args),
+    applyCloudflareD1Migrations: (...args: Array<unknown>) =>
+      mockApplyCloudflareD1Migrations(...args),
+    restoreCloudflareD1Database: (...args: Array<unknown>) =>
+      mockRestoreCloudflareD1Database(...args),
+  };
+});
 
 describe('void db migrate', () => {
   let runDbCommand: typeof import('../../src/cli/db.ts').runDbCommand;
@@ -758,6 +778,46 @@ describe('void db restore', () => {
     expect(warning).toContain('network down');
     expect(warning).toContain('`void deploy --platform cloudflare`');
     expect(warning).not.toContain('void db status');
+  });
+
+  it('restores the shared Preview database with --preview', async () => {
+    const root = savedOnVoid();
+    mockRestoreCloudflareD1Database.mockResolvedValue(previous);
+    mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
+
+    await runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true });
+
+    expect(mockRestoreCloudflareD1Database).toHaveBeenCalledWith(
+      expect.objectContaining({ binding: 'DB', migrateToken: 'linked-worker-db-preview' }),
+      { bookmark },
+    );
+    expect(mockLog.info).toHaveBeenCalledWith(
+      `To undo this restore, run \`void db restore --preview --bookmark=${previous}\`.`,
+    );
+    expect(mockLog.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'The next `void deploy --platform cloudflare --preview <name>` applies them.',
+      ),
+    );
+    expect(output.printSuccess).toHaveBeenCalledWith(
+      `Restored Preview D1 database linked-worker-db-preview (DB) to bookmark ${bookmark}.`,
+    );
+  });
+
+  it('refuses to restore the Preview database when the config names no Worker', async () => {
+    const root = createProjectRoot({
+      '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
+    });
+    writeFileSync(
+      join(root, 'wrangler.jsonc'),
+      JSON.stringify({ account_id: 'acc1', d1_databases: [{ binding: 'DB' }] }),
+    );
+
+    await expect(
+      runDbCommand(root, { action: 'restore', target: { bookmark }, preview: true, yes: true }),
+    ).rejects.toThrow('process.exit:1');
+    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('has no worker name'));
+    expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 
   it.each([

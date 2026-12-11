@@ -10,6 +10,8 @@ import { ensureGitignoreLines } from './shared/gitignore.ts';
 import { WRANGLER_JSON_FILES } from './shared/wrangler-config-files.ts';
 
 export const MATERIALIZED_CLOUDFLARE_FILE = '.void-wrangler.jsonc';
+/** The Wrangler config `void deploy --preview` generates for Worker Previews. */
+export const PREVIEW_CLOUDFLARE_FILE = '.void-wrangler.preview.jsonc';
 export const VOID_LOCK_FILE = 'void.lock.json';
 const PREVIEW_POINTER_FILE = 'preview-deploy-config.json';
 

@@ -52,7 +52,7 @@ import {
   SelfHostSchemaError,
   SelfHostSecretListError,
 } from './env-validation.ts';
-import type { SelfHostSchemaFacts } from './env-validation.ts';
+import type { SelfHostEnvContext, SelfHostSchemaFacts } from './env-validation.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import { getErrorMessage } from './output.ts';
 import type { DesiredResourceSet } from './provision.ts';
@@ -639,6 +639,8 @@ export async function validateCloudflarePostBuildEnv(options: {
   flagshipAppId?: string;
   deps: CloudflareDeployDeps;
   assertUploaderStillPinned: () => boolean;
+  /** Replaces the production secret check, as a Preview reads its base config instead. */
+  dischargeEnv?: (context: SelfHostEnvContext) => Promise<void>;
 }): Promise<boolean> {
   const {
     root,
@@ -652,6 +654,7 @@ export async function validateCloudflarePostBuildEnv(options: {
     approvedHandoffKv,
     deps,
     assertUploaderStillPinned,
+    dischargeEnv,
   } = options;
   const emitted = (deps.readEmittedWorkerVars ?? readEmittedWorkerVars)(
     root,
@@ -741,13 +744,17 @@ export async function validateCloudflarePostBuildEnv(options: {
     return false;
   }
   try {
-    await (deps.dischargeSelfHostEnv ?? dischargeSelfHostEnvContext)(envContext, {
-      root,
-      configPath,
-      accountId,
-      // The probe could have rewritten the config's `name`; pin the expected Worker.
-      workerName,
-    });
+    if (dischargeEnv) {
+      await dischargeEnv(envContext);
+    } else {
+      await (deps.dischargeSelfHostEnv ?? dischargeSelfHostEnvContext)(envContext, {
+        root,
+        configPath,
+        accountId,
+        // The probe could have rewritten the config's `name`; pin the expected Worker.
+        workerName,
+      });
+    }
   } catch (err) {
     if (
       err instanceof SelfHostFirstDeployError ||

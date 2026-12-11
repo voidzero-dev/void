@@ -153,6 +153,21 @@ function stagePackageContext(directory: string, projectRoot: string): void {
   }
 }
 
+/** Mark a prepared Build Output tree as a Preview build, which `cf previews deploy` requires. */
+export async function markCfBuildOutputAsPreview(directory: string): Promise<void> {
+  const built = await readBuildOutput(directory);
+  await writeRootConfig({
+    root: directory,
+    settings: built.rootConfig.settings,
+    buildContext: {
+      ...built.rootConfig.buildContext,
+      mode: built.rootConfig.buildContext.mode ?? 'production',
+      isPreview: true,
+    },
+    producer: built.rootConfig.producer,
+  });
+}
+
 /** Create a disposable cf Build Output tree from an existing Cloudflare Worker build. */
 export async function prepareCfBuildOutput(
   workerDirectory: string,

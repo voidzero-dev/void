@@ -146,8 +146,8 @@ By default, targets the local database. Pass `--remote` to open Studio against t
 ## `void db restore` {#void-db-restore}
 
 ```
-void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]
-void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]
+void db restore --bookmark <bookmark> [--platform cloudflare | --preview] [--yes]
+void db restore --timestamp <iso-time> [--platform cloudflare | --preview] [--yes]
 ```
 
 Restore a directly deployed Cloudflare D1 database using [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/). Use the bookmark printed before deployment migrations, or an ISO 8601 timestamp with a timezone, such as `2026-10-16T09:30:00Z`.
@@ -163,6 +163,8 @@ To recover from a bad migration:
 3. Fix or remove the failed migration before deploying again. The restore also rewinds migration history, so the next deploy reapplies pending files.
 
 For a one-off Cloudflare deployment, add `--platform cloudflare` to restore, rollback, and deploy commands.
+
+Pass `--preview` to restore the database shared by [full-stack previews](../../integrations/cloudflare.md#preview-resources-and-secrets), using the bookmark `void deploy --preview` prints.
 
 ## `void db rename-migrations` {#void-db-rename-migrations}
 

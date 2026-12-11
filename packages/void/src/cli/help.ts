@@ -202,7 +202,7 @@ const HELP_TREE = {
       {
         command: '--preview <name>',
         description:
-          'Deploy a static site or SPA to a Cloudflare Preview with its own URL; production is unchanged (needs --platform cloudflare)',
+          'Deploy to a Cloudflare Preview with its own URL; production is unchanged (needs --platform cloudflare)',
       },
       {
         command: '--json',
@@ -1052,14 +1052,14 @@ const HELP_TREE = {
       { command: 'sync <file>', description: 'Sync secrets from a dotenv file' },
     ],
     children: {
-      list: withProjectOption('List project secrets.', 'void secret list [options]'),
-      put: withProjectOption('Set a project secret.', 'void secret put <name> [options]'),
-      delete: withProjectOption('Delete a project secret.', 'void secret delete <name> [options]'),
+      list: withSecretOptions('List project secrets.', 'void secret list [options]'),
+      put: withSecretOptions('Set a project secret.', 'void secret put <name> [options]'),
+      delete: withSecretOptions('Delete a project secret.', 'void secret delete <name> [options]'),
       sync: {
         summary: 'Sync secrets from a dotenv file.',
         usage: ['void secret sync <file> [options]'],
         options: [
-          { command: '--project <name>', description: 'Project name override' },
+          ...secretOptions(),
           {
             command: '--yes',
             description: 'Skip confirmation (required in CI and non-interactive shells)',
@@ -1580,8 +1580,8 @@ const HELP_TREE = {
         summary:
           'Restore the deployed D1 database of a direct Cloudflare deploy to an earlier point. Discards every later write.',
         usage: [
-          'void db restore --bookmark <bookmark> [--platform cloudflare] [--yes]',
-          'void db restore --timestamp <iso-time> [--platform cloudflare] [--yes]',
+          'void db restore --bookmark <bookmark> [--platform cloudflare | --preview] [--yes]',
+          'void db restore --timestamp <iso-time> [--platform cloudflare | --preview] [--yes]',
         ],
         options: [
           { command: '--bookmark <bookmark>', description: 'Restore point printed by deploy' },
@@ -1592,6 +1592,10 @@ const HELP_TREE = {
           {
             command: '--platform cloudflare',
             description: 'Restore after a one-off deploy with --platform cloudflare',
+          },
+          {
+            command: '--preview',
+            description: 'Restore the database shared by Cloudflare Previews',
           },
           {
             command: '--yes',
@@ -1713,6 +1717,24 @@ function basicSubcommand(summary: string, usage: string, example?: string): Help
 
 function helpRows(rows: Array<[command: string, description: string]>): Array<HelpCommand> {
   return rows.map(([command, description]) => ({ command, description }));
+}
+
+function secretOptions(): Array<HelpCommand> {
+  return [
+    { command: '--project <name>', description: 'Project name override' },
+    {
+      command: '--preview',
+      description: 'Use the secrets of direct Cloudflare Previews instead of production',
+    },
+    {
+      command: '--name <preview>',
+      description: 'With --preview, also target this existing Preview',
+    },
+  ];
+}
+
+function withSecretOptions(summary: string, usage: string): HelpPage {
+  return { summary, usage: [usage], options: secretOptions() };
 }
 
 function withProjectOption(summary: string, usage: string, json = false): HelpPage {

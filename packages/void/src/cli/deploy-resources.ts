@@ -123,6 +123,52 @@ export function deriveWorkerName(root: string): string {
   return toValidWorkerName(pkgName ?? basename(root) ?? '');
 }
 
+/** The Worker a native deploy targets: the config's `name`, then the derived name. */
+export function resolveCloudflareWorkerName(root: string, config: Record<string, unknown>): string {
+  return readWranglerTopLevelString(config, 'name') ?? deriveWorkerName(root);
+}
+
+/** The D1 database every Preview of `workerName` shares. */
+export function previewD1DatabaseName(workerName: string): string {
+  return suffixedResourceName(workerName, 'db-preview');
+}
+
+/**
+ * The shared resources every Preview of `workerName` uses: the inferred D1 database, KV
+ * namespaces and R2 bucket under `<worker>-*-preview` names. Production names never end in
+ * `-preview`, so a Worker named `<worker>-preview` keeps its own resources. Previews provision no queues and
+ * keep D1 read replication off.
+ */
+export function toPreviewDesiredResources(
+  desired: DesiredResourceSet,
+  workerName: string,
+): DesiredResourceSet {
+  return {
+    ...(desired.d1
+      ? {
+          d1: {
+            binding: desired.d1.binding,
+            name: previewD1DatabaseName(workerName),
+            ...(desired.d1.migrationsDir === undefined
+              ? {}
+              : { migrationsDir: desired.d1.migrationsDir }),
+          },
+        }
+      : {}),
+    kvNamespaces: desired.kvNamespaces.map((namespace) => ({
+      binding: namespace.binding,
+      title: suffixedResourceName(
+        workerName,
+        namespace.binding === 'ISR_CACHE' ? 'isr-cache-preview' : 'kv-preview',
+      ),
+    })),
+    ...(desired.r2
+      ? { r2: { ...desired.r2, bucketName: suffixedResourceName(workerName, 'storage-preview') } }
+      : {}),
+    queues: [],
+  };
+}
+
 /**
  * Fail when two KV bindings would share one namespace. KV titles are not account-unique and
  * the provisioner adopts a namespace by title, so check desired titles and recorded ids.

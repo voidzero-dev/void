@@ -34,7 +34,7 @@ import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
-import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
+import { checkCloudflarePreviewRequest, runCloudflarePreview } from './cloudflare-preview.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
@@ -657,16 +657,16 @@ export async function runCloudflareStaticDeploy(
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   // A Preview uploads without activating, so it is neither estimated nor saved.
   if (options.preview !== undefined) {
-    return runCloudflareStaticPreview({
+    return runCloudflarePreview({
       runWrangler: activationRunner,
       cfOutput,
       workerName,
       previewName: options.preview,
       accountId,
       configPath,
-      staticConfigPath,
+      uploadConfigPath: staticConfigPath,
       verifyUploader: cfOutput ? cfUploaderIsPinned : assertUploaderStillPinned,
-      typeLabel,
+      summary: { typeLabel },
       writeResult: options.writeResult,
       reporter,
       cliLog,

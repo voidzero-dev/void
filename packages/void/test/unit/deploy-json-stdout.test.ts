@@ -38,7 +38,7 @@ export default {};
   mkdirSync(join(root, 'routes'));
   writeFileSync(join(root, 'routes/index.ts'), 'export const GET = () => "hi";\n');
 
-  // A Worker app is refused before any Cloudflare call, after void.config.ts ran.
+  // A Worker app without a name is refused before any Cloudflare call, after void.config.ts ran.
   const refused = runVoid(root, [
     'deploy',
     '--platform',
@@ -51,7 +51,7 @@ export default {};
   expect(refused.stdout).toBe('');
   expect(refused.stderr).toContain('config log');
   expect(refused.stderr).toContain('config fd');
-  expect(refused.stderr).toContain('--preview currently supports static sites');
+  expect(refused.stderr).toContain('--preview needs the Worker name');
 
   const parseError = runVoid(root, ['deploy', '--json']);
   expect(parseError.status).toBe(1);

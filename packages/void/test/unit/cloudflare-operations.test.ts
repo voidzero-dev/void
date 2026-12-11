@@ -24,6 +24,7 @@ import {
   readCloudflareWorkerStatus,
   readCloudflareD1Migrations,
   resolveCloudflareD1Context,
+  resolveCloudflarePreviewD1Context,
   resolveCloudflareWorkerVersion,
   restoreCloudflareD1Database,
   syncCloudflareSecrets,
@@ -654,6 +655,63 @@ describe('Cloudflare D1 operations', () => {
       sql: 'select * from users',
       configPath: join(root, 'wrangler.jsonc').replaceAll('\\', '/'),
     });
+  });
+
+  it('restores the Preview database, found by name, through a config that binds it', async () => {
+    const root = project(`{
+  "name": "my-worker",
+  "account_id": "account-1",
+  "d1_databases": [{ "binding": "DB", "database_name": "my-data", "database_id": "11111111-2222-3333-4444-555555555555", "migrations_table": "custom_migrations" }]
+}\n`);
+    const previewId = '22222222-3333-4444-5555-666666666666';
+    const bound: Array<unknown> = [];
+    const runner = vi.fn<CloudflareOperationRunner>((operation) => {
+      if (operation.type === 'd1.info') {
+        return ok({ uuid: previewId, name: operation.name });
+      }
+      if (operation.type === 'd1.time-travel.restore') {
+        const config = JSON.parse(readFileSync(operation.configPath, 'utf8')) as {
+          d1_databases: Array<{ database_name: string; database_id: string }>;
+        };
+        bound.push(
+          config.d1_databases.find((entry) => entry.database_name === operation.database)
+            ?.database_id,
+        );
+        return ok({ previousBookmark: 'previous' });
+      }
+      throw new Error(`unexpected ${operation.type}`);
+    });
+    const ctx = await resolveCloudflarePreviewD1Context(
+      root,
+      'DB',
+      (worker) => `${worker}-db-preview`,
+      runner,
+    );
+    expect(ctx).toMatchObject({
+      migrateToken: 'my-worker-db-preview',
+      migrationsTable: 'custom_migrations',
+    });
+    expect(runner.mock.calls[0][0]).toMatchObject({
+      type: 'd1.info',
+      name: 'my-worker-db-preview',
+    });
+    await expect(restoreCloudflareD1Database(ctx, { bookmark: 'b' })).resolves.toBe('previous');
+    expect(bound).toEqual([previewId]);
+    ctx.dispose();
+    expect(existsSync(ctx.operation.configPath)).toBe(false);
+  });
+
+  it('explains a missing Preview database', async () => {
+    const root = project(`{ "name": "my-worker", "account_id": "account-1" }\n`);
+    const runner = vi.fn<CloudflareOperationRunner>(() => ({
+      status: 1,
+      stdout: '',
+      stderr: 'D1 database does not exist.',
+      failure: 'not-found' as const,
+    }));
+    await expect(
+      resolveCloudflarePreviewD1Context(root, 'DB', (worker) => `${worker}-db-preview`, runner),
+    ).rejects.toThrow('The Preview D1 database my-worker-db-preview does not exist.');
   });
 
   it("keeps each D1 statement's result apart", async () => {

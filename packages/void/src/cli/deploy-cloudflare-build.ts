@@ -13,6 +13,7 @@ import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
+  CLOUDFLARE_PREVIEW_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
   CLOUDFLARE_WORKER_NAME_BUILD_ENV,
 } from '../shared/env.ts';
@@ -50,6 +51,7 @@ import {
   deployChildEnv,
 } from './deploy-transport.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
+import type { SelfHostEnvContext } from './env-validation.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
@@ -75,6 +77,8 @@ export async function buildCloudflareWorker(input: {
   readonly cliLog?: CliLogger;
   /** Times the build and the checks after it for the deploy's estimate. */
   readonly progress?: DeployProgress;
+  /** A Preview build checks its secrets against the Preview base config. */
+  readonly preview?: { readonly dischargeEnv: (context: SelfHostEnvContext) => Promise<void> };
 }): Promise<{
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
@@ -118,6 +122,10 @@ export async function buildCloudflareWorker(input: {
   buildChildEnv[CLOUDFLARE_DEPLOY_BUILD_ENV] = '1';
   deleteEnvVarCaseAware(buildChildEnv, CLOUDFLARE_WORKER_NAME_BUILD_ENV);
   buildChildEnv[CLOUDFLARE_WORKER_NAME_BUILD_ENV] = workerName;
+  deleteEnvVarCaseAware(buildChildEnv, CLOUDFLARE_PREVIEW_BUILD_ENV);
+  if (input.preview) {
+    buildChildEnv[CLOUDFLARE_PREVIEW_BUILD_ENV] = '1';
+  }
   deleteEnvVarCaseAware(buildChildEnv, CLOUDFLARE_QUEUE_NAMES_BUILD_ENV);
   if (desired.queueNames) {
     buildChildEnv[CLOUDFLARE_QUEUE_NAMES_BUILD_ENV] = JSON.stringify(desired.queueNames);
@@ -271,14 +279,18 @@ export async function buildCloudflareWorker(input: {
       );
     }
     deduplicateGeneratedCompatibilityFlags(lifecycleConfigPath, configPath);
-    await (deps.assertDurableObjectLifecycle ?? assertCloudflareDurableObjectLifecycleSupported)({
-      runWrangler,
-      configPath: lifecycleConfigPath,
-      workerName,
-      accountId,
-      apiBaseUrl,
-      allowPendingAtomicMigration: atomic,
-    });
+    // A Preview gets its own Durable Object namespaces, so production's migration tag does not
+    // apply to it.
+    if (!input.preview) {
+      await (deps.assertDurableObjectLifecycle ?? assertCloudflareDurableObjectLifecycleSupported)({
+        runWrangler,
+        configPath: lifecycleConfigPath,
+        workerName,
+        accountId,
+        apiBaseUrl,
+        allowPendingAtomicMigration: atomic,
+      });
+    }
   } catch (error) {
     log.error(getErrorMessage(error));
     return exit(1);
@@ -299,6 +311,7 @@ export async function buildCloudflareWorker(input: {
       flagshipAppId,
       deps,
       assertUploaderStillPinned,
+      ...(input.preview ? { dischargeEnv: input.preview.dischargeEnv } : {}),
     }))
   ) {
     return exit(1);

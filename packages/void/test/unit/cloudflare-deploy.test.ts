@@ -5409,6 +5409,221 @@ describe('runCloudflareDeploy — resource provisioning', () => {
   });
 });
 
+describe('runCloudflareDeploy — full-stack previews', () => {
+  const previewRecord = {
+    previewId: 'prv_1',
+    previewName: 'pr-64',
+    deploymentId: 'dep_1',
+    previewUrl: 'https://pr-64-myapp.team.workers.dev',
+    deploymentUrl: 'https://dep1-myapp.team.workers.dev',
+  };
+
+  function previewHarness(overrides: Partial<CloudflareDeployDeps> = {}) {
+    const desired: Array<Parameters<NonNullable<CloudflareDeployDeps['provision']>>[2]> = [];
+    const buildFlags: Array<string | undefined> = [];
+    const putBaseConfigSecrets = vi.fn(async () => {});
+    const base = harness({
+      provision: async (_root, configPath, wanted): Promise<ProvisionResult> => {
+        desired.push(wanted);
+        const config = JSON.parse(readFileSync(configPath, 'utf8'));
+        config.d1_databases[0].database_id = OTHER_D1_ID;
+        writeFileSync(configPath, JSON.stringify(config, null, 2));
+        return { resources: [], configPath, accountIdWritten: false };
+      },
+      runBuild: (env) => {
+        buildFlags.push(env?.VOID_CLOUDFLARE_PREVIEW_BUILD);
+      },
+      previewWorkerApi: {
+        readWorker: async () => ({ baseConfigNames: new Set<string>() }),
+        putBaseConfigSecrets,
+        readPreviewSecrets: async () => null,
+        patchPreviewSecrets: async () => false,
+      },
+      ...overrides,
+    });
+    const wranglerArgs: Array<Array<string>> = [];
+    const runWrangler: DeployWranglerRun = operationFixture((args) => {
+      wranglerArgs.push(args);
+      if (args[0] === 'whoami') {
+        return { ...cleanExit, stdout: '{"loggedIn":true,"accounts":[]}' };
+      }
+      if (args[0] === 'd1' && args[1] === 'migrations' && args[2] === 'list') {
+        return { ...cleanExit, stdout: '✅ No migrations to apply!\n' };
+      }
+      if (args[0] === 'previews') {
+        return { ...cleanExit, stdout: JSON.stringify(previewRecord) };
+      }
+      return cleanExit;
+    });
+    const activateVersion = vi.fn(base.deps.activateVersion);
+    return {
+      deps: { ...base.deps, runWrangler, activateVersion } satisfies CloudflareDeployDeps,
+      exitCalls: base.exitCalls,
+      trace: base.trace,
+      wranglerArgs,
+      activateVersion,
+      desired,
+      buildFlags,
+      putBaseConfigSecrets,
+    };
+  }
+
+  it('builds against the shared Preview resources and deploys a Preview', async () => {
+    const root = d1Project(
+      { ...PROVISIONED_D1, routes: [{ pattern: 'myapp.example.com', custom_domain: true }] },
+      INIT_MIGRATION,
+    );
+    const productionConfig = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const { deps, exitCalls, trace, wranglerArgs, activateVersion, desired, buildFlags } =
+      previewHarness();
+    const results: Array<string> = [];
+
+    const output = await captureDeployOutput(() =>
+      runCloudflareDeploy(
+        root,
+        { platform: 'cloudflare', preview: 'pr-64', writeResult: (text) => results.push(text) },
+        silentCliLog,
+        deps,
+      ),
+    );
+
+    const previewConfig = toSlash(join(root, '.void-wrangler.preview.jsonc'));
+    expect(exitCalls).toEqual([]);
+    expect(desired[0]?.d1).toMatchObject({ name: 'myapp-db-preview' });
+    expect(buildFlags).toEqual(['1']);
+    expect(trace).not.toContain('auth-secret');
+    expect(activateVersion).not.toHaveBeenCalled();
+    const migrations = wranglerArgs.filter((args) => args[0] === 'd1');
+    expect(migrations.length).toBeGreaterThan(0);
+    for (const args of migrations) {
+      expect(args).toContain('myapp-db-preview');
+      expect(args[args.indexOf('-c') + 1]).toBe(previewConfig);
+    }
+    expect(wranglerArgs.filter((args) => args[0] === 'previews')).toEqual([
+      ['previews', 'deploy', '--prebuilt', '--preview-name=pr-64'],
+    ]);
+    expect(JSON.parse(results[0] ?? '')).toMatchObject({
+      type: 'preview',
+      workerName: 'myapp',
+      previewName: 'pr-64',
+      previewUrl: previewRecord.previewUrl,
+    });
+    expect(output).toContain('myapp → Cloudflare Preview pr-64');
+    expect(output).toContain('Preview pr-64 deployed. Production is unchanged.');
+    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(productionConfig);
+    expect(JSON.parse(readFileSync(previewConfig, 'utf8'))).not.toHaveProperty('routes');
+  });
+
+  it('deploys a Preview of an app configured for atomic deploys', async () => {
+    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    writeFileSync(
+      join(root, 'void.json'),
+      JSON.stringify({ deploy: { cloudflare: { mode: 'atomic' } } }),
+    );
+    const { deps, exitCalls, wranglerArgs, activateVersion } = previewHarness();
+
+    await runCloudflareDeploy(
+      root,
+      { platform: 'cloudflare', preview: 'pr-64' },
+      silentCliLog,
+      deps,
+    );
+
+    expect(exitCalls).toEqual([]);
+    expect(activateVersion).not.toHaveBeenCalled();
+    expect(wranglerArgs.some((args) => args[0] === 'previews')).toBe(true);
+  });
+
+  it('stops before migrations when the Worker has no production deployment', async () => {
+    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const { deps, exitCalls, wranglerArgs } = previewHarness({
+      previewWorkerApi: {
+        readWorker: async () => null,
+        putBaseConfigSecrets: async () => {},
+        readPreviewSecrets: async () => null,
+        patchPreviewSecrets: async () => false,
+      },
+    });
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(exitCalls).toEqual([1]);
+      expect(error.mock.calls.flat().join('\n')).toContain(
+        'Deploy production first: void deploy --platform cloudflare',
+      );
+      expect(wranglerArgs.some((args) => args[0] === 'd1' || args[0] === 'previews')).toBe(false);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('reports a Workers API failure while preparing the Preview Worker', async () => {
+    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const { deps, exitCalls, wranglerArgs } = previewHarness({
+      previewWorkerApi: {
+        readWorker: async () => {
+          throw new Error('Cloudflare denied access (HTTP 403).');
+        },
+        putBaseConfigSecrets: async () => {},
+        readPreviewSecrets: async () => null,
+        patchPreviewSecrets: async () => false,
+      },
+    });
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(exitCalls).toEqual([1]);
+      expect(error.mock.calls.flat().join('\n')).toContain(
+        'deploy: could not prepare the Worker for Previews — Cloudflare denied access (HTTP 403).',
+      );
+      expect(wranglerArgs.some((args) => args[0] === 'previews')).toBe(false);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('rejects inferred Workflows, which would run in production, before provisioning', async () => {
+    const root = d1Project(PROVISIONED_D1, {
+      'workflows/notify.ts':
+        "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
+    });
+    const { deps, desired, wranglerArgs } = previewHarness();
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(error.mock.calls.flat().join('\n')).toContain(
+        'Previews do not support Workflows yet.',
+      );
+    } finally {
+      error.mockRestore();
+    }
+    expect(desired).toEqual([]);
+    expect(wranglerArgs.some((args) => args[0] === 'previews')).toBe(false);
+  });
+
+  it('rejects Sandbox before provisioning Preview resources', async () => {
+    const root = sandboxProject();
+    const { deps, desired, wranglerArgs } = previewHarness();
+    const error = vi.spyOn(log, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+      expect(error.mock.calls.flat().join('\n')).toMatch(/Sandbox/);
+    } finally {
+      error.mockRestore();
+    }
+    expect(desired).toEqual([]);
+    expect(wranglerArgs.some((args) => args[0] === 'previews')).toBe(false);
+  });
+});
+
 describe('runCloudflareDeploy — provision path', () => {
   it('calls the provisioner with the correctly-built desired set', async () => {
     let captured: unknown;
@@ -14205,7 +14420,7 @@ describe('runCloudflareDeploy — previews', () => {
     expect(wranglerArgs).toEqual([]);
   });
 
-  it('refuses an app that needs a Worker before any Cloudflare operation', async () => {
+  it('refuses a full-stack app without a Worker name before any Cloudflare operation', async () => {
     const root = makeProject({
       'package.json': JSON.stringify({ name: 'workerapp' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -14218,8 +14433,7 @@ describe('runCloudflareDeploy — previews', () => {
       ).rejects.toThrow(ExitError),
     );
     expect(exitCalls).toEqual([1]);
-    expect(output).toContain('--preview currently supports static sites and single-page apps');
-    expect(output).not.toContain('no earlier build was found');
+    expect(unwrap(output)).toContain('--preview needs the Worker name (name in wrangler.jsonc)');
     expect(wranglerArgs).toEqual([]);
   });
 
@@ -14241,9 +14455,7 @@ describe('runCloudflareDeploy — previews', () => {
       ).rejects.toThrow(ExitError),
     );
     expect(exitCalls).toEqual([1]);
-    expect(unwrap(output)).toContain(
-      'If this is a static site, no earlier build was found: build it first, or pass --dir <folder>.',
-    );
+    expect(unwrap(output)).toContain('Full-stack previews always build, so remove --skip-build.');
     expect(wranglerArgs).toEqual([]);
   });
 });

@@ -2238,7 +2238,10 @@ function reconcileD1IdAliases(entry: Record<string, unknown>): D1ReconciledId {
  * (`name`, `database_name`) equals `requestedName`; `claimed-but-invalid` when one does but the
  * name or id aliases conflict; otherwise `match`.
  */
-function normalizeD1(entry: Record<string, unknown> | undefined, requestedName: string): D1Match {
+export function normalizeD1(
+  entry: Record<string, unknown> | undefined,
+  requestedName: string,
+): D1Match {
   if (entry === undefined) {
     return { kind: 'other' };
   }
