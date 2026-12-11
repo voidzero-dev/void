@@ -420,11 +420,9 @@ function getStaticPageDataUrl(pathname: string): string {
  * the query. A rewritten URL and the page path it rewrites to share a key.
  */
 type PagePrefetchEntry = {
-  pending: boolean;
   staleAt: number;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
-  consumed: boolean;
 };
 
 function pagePrefetchKey(match: PageRouteMatch, url: string): string {
@@ -474,9 +472,9 @@ export async function createPageNavigationEngine<Component>(
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
-  // Destinations whose page `prefetch` ran recently, keyed by `pagePrefetchKey()`. An entry holds while the call is pending and
-  // until `staleAt`; a rejected call removes it so the next intent retries. Like the loader cache, a `cacheFor` of zero
-  // keeps the entry for the next visit only.
+  // Destinations whose page `prefetch` was called recently, keyed by `pagePrefetchKey()`. An entry holds until `staleAt`,
+  // even if the call never settles; a rejected call removes it so the next intent retries. Like the loader cache, a
+  // `cacheFor` of zero keeps the entry for the next visit only.
   const _pagePrefetches = new Map<string, PagePrefetchEntry>();
   let _pagePrefetchContext: Promise<PagePrefetchContext> | null = null;
   // Page data belongs to the session that loaded it. Signing in or out in this tab
@@ -544,13 +542,10 @@ export async function createPageNavigationEngine<Component>(
     return _pagePrefetchContext;
   }
 
-  /** Whether the page `prefetch` for `key` is running or counts as recent. `router.isPrefetched()` reads the same answer. */
+  /** Whether the page `prefetch` for `key` was called within its `cacheFor`. `router.isPrefetched()` reads the same answer. */
   function isPagePrefetchCurrent(key: string): boolean {
     const entry = _pagePrefetches.get(key);
-    return (
-      entry !== undefined &&
-      (entry.pending || Date.now() < entry.staleAt || (entry.singleUse && !entry.consumed))
-    );
+    return entry !== undefined && (entry.singleUse || Date.now() < entry.staleAt);
   }
 
   function removePagePrefetch(key: string, entry: PagePrefetchEntry): void {
@@ -560,10 +555,9 @@ export async function createPageNavigationEngine<Component>(
   }
 
   /**
-   * Calls the page's `prefetch` export for `url` (without its hash), unless it ran for
-   * that destination within `ttl.stale` or is still running. A visit uses up a prefetch
-   * made with a `cacheFor` of zero. Errors are ignored: the page fetches for itself when
-   * it renders.
+   * Calls the page's `prefetch` export for `url` (without its hash), unless it was called
+   * for that destination within `ttl.stale`. A visit uses up a prefetch made with a
+   * `cacheFor` of zero. Errors are ignored: the page fetches for itself when it renders.
    */
   function runPagePrefetch(
     match: PageRouteMatch,
@@ -574,20 +568,14 @@ export async function createPageNavigationEngine<Component>(
   ): void {
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
-    if (visit && current?.singleUse && !current.consumed) {
-      current.consumed = true;
-      if (!current.pending) {
-        removePagePrefetch(key, current);
-      }
+    if (visit && current?.singleUse) {
+      _pagePrefetches.delete(key);
       return;
     }
     if (isPagePrefetchCurrent(key)) {
       return;
     }
     const call = async () => {
-      // `prefetch` lives in the page's chunk. Load the context alongside it, not after.
-      const context = loadPagePrefetchContext();
-      context.catch(() => {});
       const { prefetch } = await pageModule;
       // Only a call to `prefetch` counts: a page without one warmed nothing. Another
       // intent may have started the call while the chunk loaded.
@@ -596,15 +584,13 @@ export async function createPageNavigationEngine<Component>(
       }
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
-        if (!staleEntry.pending && !staleEntry.singleUse && now >= staleEntry.staleAt) {
+        if (!staleEntry.singleUse && now >= staleEntry.staleAt) {
           _pagePrefetches.delete(staleKey);
         }
       }
       const entry: PagePrefetchEntry = {
-        pending: true,
         staleAt: now + ttl.stale,
         singleUse: ttl.stale === 0 && ttl.expires === 0,
-        consumed: false,
       };
       _pagePrefetches.set(key, entry);
       try {
@@ -612,15 +598,11 @@ export async function createPageNavigationEngine<Component>(
           params: match.params,
           query: pageUrlQuery(url),
           url: new URL(url, window.location.origin),
-          context: await context,
+          // Loaded only for a page that has a `prefetch`, so a costly factory waits until one runs.
+          context: await loadPagePrefetchContext(),
         };
         await (prefetch as (args: PagePrefetchArgs) => unknown)(args);
       } catch {
-        removePagePrefetch(key, entry);
-        return;
-      }
-      entry.pending = false;
-      if (entry.consumed) {
         removePagePrefetch(key, entry);
       }
     };
@@ -1688,6 +1670,10 @@ export async function createPageNavigationEngine<Component>(
         throw new Error('Void Router: prefetch() only supports GET requests.');
       }
 
+      // Void matches only the path, which on another site names a different page.
+      if (new URL(url, window.location.origin).origin !== window.location.origin) {
+        return Promise.resolve(undefined);
+      }
       const match = matchRouteParams(url);
       if (!match) {
         return Promise.resolve(undefined);
