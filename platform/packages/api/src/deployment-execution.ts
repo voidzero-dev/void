@@ -85,7 +85,7 @@ export async function getDeploymentOperation(db: DbOrTx, id: string) {
       // Both sides use the database clock, so a Worker's clock cannot skew it.
       progress_quiet_ms: sql<
         number | null
-      >`(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - ${deploymentOperations.progress_at})) * 1000)::int`,
+      >`round(EXTRACT(EPOCH FROM (LOCALTIMESTAMP - ${deploymentOperations.progress_at})) * 1000)::double precision`,
     })
     .from(deploymentOperations)
     .where(eq(deploymentOperations.id, id));

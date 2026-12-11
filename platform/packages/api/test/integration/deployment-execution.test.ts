@@ -607,6 +607,21 @@ describe('durable deployment admission and observation', () => {
     }
   });
 
+  it.each(['running', 'terminal'] as const)('reads a month-old %s receipt', async (status) => {
+    const id = await admit();
+    await env.db
+      .update(deploymentOperations)
+      .set({ status, progress_at: sql`LOCALTIMESTAMP - interval '30 days'` })
+      .where(eq(deploymentOperations.id, id));
+    const response = await getEvents(id, 0);
+    expect(response.status).toBe(200);
+    const page = await response.json<{ terminal: boolean; heartbeat?: { quietMs: number } }>();
+    expect(page.terminal).toBe(status === 'terminal');
+    if (status === 'running') {
+      expect(page.heartbeat?.quietMs).toBeGreaterThanOrEqual(30 * 86_400_000);
+    }
+  });
+
   it('reports the executor step and how long it has been quiet without storing heartbeats', async () => {
     const id = await admit();
     const ownerId = crypto.randomUUID();
