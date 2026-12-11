@@ -21,7 +21,10 @@ import {
   getProject,
 } from '../../src/db.ts';
 import { DatabaseConnectionLostError } from '../../src/db/client.ts';
+import { MIGRATION_OUT_OF_TIME } from '../../src/deploy/migrations.ts';
 import {
+  DEPLOYMENT_COMPENSATION_RESERVE_MS,
+  DEPLOYMENT_INVOCATION_MS,
   dispatchPendingDeployments,
   getDeploymentOperation,
   processDeploymentBatch,
@@ -996,6 +999,83 @@ describe('durable execution claim and revocation', () => {
       expect(await countUserDeploymentsToday(env.db, user.id)).toBe(1);
     },
   );
+
+  it.each([
+    { leftMs: 120_000, outcome: 'live' },
+    { leftMs: 20_000, outcome: 'failed' },
+  ])('limits a migration to the $leftMs ms left in the run', async ({ leftMs, outcome }) => {
+    const migrations = {
+      dialect: 'sqlite',
+      pending: 1,
+      protocolVersion: 2,
+      classifierVersion: 1,
+      migrationListHash: `sha256:${'1'.repeat(64)}`,
+      stability: 'stable',
+    };
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    let appTimeoutMs: number | undefined;
+    queuedEnv.DISPATCH = {
+      get: () => ({
+        fetch: async (request: Request) => {
+          const pathname = new URL(request.url).pathname;
+          if (pathname === '/__void/ready') {
+            // A long Worker upload left this much of the run.
+            offset = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS - leftMs;
+            return Response.json({ ready: true });
+          }
+          if (pathname === '/__void/migrate/capabilities') {
+            return Response.json({
+              ...migrations,
+              destructiveValidation: 'passed',
+              endpoints: {
+                app: '/__void/migrate/app',
+                reconcile: '/__void/migrate/app/attempt/:attemptId',
+              },
+            });
+          }
+          if (pathname === '/__void/migrate/app') {
+            // The app request's signal was the last one created.
+            appTimeoutMs = timeouts.mock.calls.at(-1)?.[0];
+            return Response.json({
+              ok: true,
+              migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
+            });
+          }
+          return new Response('<h1>durable</h1>', { headers: { 'content-type': 'text/html' } });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+    const response = await post(crypto.randomUUID(), {
+      ...payload(),
+      manifest: {
+        version: 3,
+        assetManifestVersion: 2,
+        bindings: { d1: ['DB'] },
+        type: 'void',
+        migrations,
+      },
+      workerFiles: { 'index.js': btoa('export default {};') },
+    });
+    const id = response.headers.get('x-void-deployment-id')!;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+
+    await run(id);
+
+    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: outcome }]);
+    if (outcome === 'live') {
+      expect(appTimeoutMs).toBeLessThanOrEqual(leftMs);
+      expect(appTimeoutMs).toBeGreaterThan(leftMs - 10_000);
+    } else {
+      expect(appTimeoutMs).toBeUndefined();
+      expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+        event: 'error',
+        message: MIGRATION_OUT_OF_TIME,
+        step: 'migration',
+      });
+    }
+  });
 
   it.each(['snapshot', 'update'])(
     'bounds a stalled queue consumer %s and preserves the live deployment',
