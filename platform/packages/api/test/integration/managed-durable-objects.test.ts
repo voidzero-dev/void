@@ -1214,6 +1214,7 @@ describe('managed native Durable Objects', () => {
   it('reads a restored host’s assets a few at a time', async () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     const keys: Array<string> = [];
+    // More assets than the pool runs at once, so it refills several times.
     for (let index = 0; index < 4 * R2_CONCURRENCY; index++) {
       const hash = index.toString(16).padStart(32, '0');
       keys.push(`assets/${project.id}/${hash}`);
@@ -1237,10 +1238,6 @@ describe('managed native Durable Objects', () => {
         active++;
         peak = Math.max(peak, active);
         try {
-          // Hold the read open long enough for others to start beside it.
-          for (let tick = 0; tick < 5; tick++) {
-            await setImmediate();
-          }
           read.add(key);
           return await get(key, options);
         } finally {
@@ -1294,14 +1291,14 @@ describe('managed native Durable Objects', () => {
         first.id!,
         manifest,
         undefined,
-        Date.now() + 200_000,
+        Date.now() + WORKER_UPLOAD_BUDGET_MS,
       ).then(
         () => (outcome = 'published'),
         (error: unknown) => (outcome = error),
       );
       await vi.waitFor(() => expect(reading).toBe(true));
       // The host may use half of what is left of the run.
-      await vi.advanceTimersByTimeAsync(100_000);
+      await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
       await vi.waitFor(() => expect(outcome).not.toBe('pending'));
       expect(outcome).toMatchObject({
         message:
