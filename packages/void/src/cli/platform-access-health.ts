@@ -121,6 +121,7 @@ async function verifyBypassApplication(
   app: Record<string, unknown>,
   destination: string,
   label: string,
+  policyLabel: string,
 ): Promise<void> {
   const destinations = platformAccessPublicDestinations(app);
   if (
@@ -153,7 +154,7 @@ async function verifyBypassApplication(
     (policy.exclude !== undefined && (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
   ) {
     throw new Error(
-      `platform: The Access policy for ${destination} does not match the reserved ${label}.`,
+      `platform: The Access policy for ${destination} does not match the ${policyLabel}.`,
     );
   }
 }
@@ -342,6 +343,7 @@ async function reconcilePlatformAccessHealthChecks(
     destination: string;
     policyName: string;
     label: string;
+    policyLabel: string;
     /** An unrecorded application elsewhere already decides this traffic. */
     covered: (app: Record<string, unknown>) => boolean;
     /** Verify an unrecorded application instead of skipping it. */
@@ -389,7 +391,7 @@ async function reconcilePlatformAccessHealthChecks(
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
     if (!recorded && target.verifyExisting && matching.length === 1) {
-      await verifyBypassApplication(access, matching[0], destination, label);
+      await verifyBypassApplication(access, matching[0], destination, label, target.policyLabel);
       return;
     }
     if (!recorded?.id && recorded?.pending) {
@@ -443,7 +445,7 @@ async function reconcilePlatformAccessHealthChecks(
     if (!app || app.id !== recorded.id || app.name !== recorded.name) {
       throw new Error(`platform: The Access ${label} changed ownership identity.`);
     }
-    await verifyBypassApplication(access, app, destination, label);
+    await verifyBypassApplication(access, app, destination, label, target.policyLabel);
     recorded.pending = false;
     save();
   };
@@ -454,6 +456,7 @@ async function reconcilePlatformAccessHealthChecks(
         destination,
         policyName: 'Void platform health check',
         label: 'health exception',
+        policyLabel: 'reserved health-check exception',
         covered: () => false,
         verifyExisting: true,
         missing: () =>
@@ -486,6 +489,7 @@ async function reconcilePlatformAccessHealthChecks(
       destination: target.hostname,
       policyName: 'Void platform public access',
       label: `public access application for the platform ${target.label}`,
+      policyLabel: 'single Bypass policy for Everyone that Void created',
       covered: (app) => coversHostname(app, target.hostname),
       verifyExisting: false,
     });
