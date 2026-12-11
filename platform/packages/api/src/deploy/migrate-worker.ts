@@ -22,7 +22,6 @@ import {
 } from './migrations.ts';
 import type { UserWorkerMigrationResult } from './migrations.ts';
 import { requireActiveDeployAccess } from './recovery.ts';
-import { CF_READINESS_RETRY } from './shared.ts';
 
 export async function migrateDeploymentWorker(input: {
   readonly manifest: DeployManifest;
@@ -69,79 +68,14 @@ export async function migrateDeploymentWorker(input: {
       input.currentStatus = 'migrating';
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
-    emit({ event: 'worker_readiness' });
 
     const proxyToken = workerBindings.find((b) => b.name === '__VOID_PROXY_TOKEN')?.text ?? '';
     const lockProjectForDeploy = async (tx: Db): Promise<void> => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
       await requireActiveDeployAccess(tx, projectId, actor.id);
     };
-    const readinessError = 'worker readiness probe failed: new worker not reachable after retries';
-    let readinessFailure = 'no readiness attempts completed';
-    try {
-      await retryWithBackoff<true>(
-        async (attempt) => {
-          const attemptStart = Date.now();
-          const maxAttempts = CF_READINESS_RETRY.maxRetries + 1;
-          try {
-            const userWorker = context.env.DISPATCH.get(workerName);
-            const readyResponse = await userWorker.fetch(
-              new Request('https://internal/__void/ready', {
-                signal: AbortSignal.timeout(10_000),
-              }),
-            );
-            const text = await readyResponse.text();
-            if (isCfAssetPlainText(text)) {
-              readinessFailure = 'last readiness response was a Cloudflare asset propagation stub';
-              logger.warn('migrate', 'readiness_probe_attempt_failed', {
-                attempt,
-                maxAttempts,
-                latencyMs: Date.now() - attemptStart,
-                code: 'cf_plain_text',
-                bodyPreview: text.slice(0, 200),
-              });
-              return undefined;
-            }
-            try {
-              const data = JSON.parse(text) as Record<string, unknown>;
-              if (data.ready === true) {
-                return true;
-              }
-            } catch {
-              // fall through
-            }
-            readinessFailure = `last readiness response was HTTP ${readyResponse.status}: ${text.slice(0, 200)}`;
-            logger.warn('migrate', 'readiness_probe_attempt_failed', {
-              attempt,
-              maxAttempts,
-              latencyMs: Date.now() - attemptStart,
-              status: readyResponse.status,
-              bodyPreview: text.slice(0, 200),
-            });
-            return undefined;
-          } catch (err) {
-            readinessFailure = `last readiness request threw: ${err instanceof Error ? err.message : String(err)}`;
-            logger.warn('migrate', 'readiness_probe_attempt_failed', {
-              attempt,
-              maxAttempts,
-              latencyMs: Date.now() - attemptStart,
-              code: 'threw',
-              err: err instanceof Error ? err.message : String(err),
-            });
-            return undefined;
-          }
-        },
-        {
-          ...CF_READINESS_RETRY,
-          errorMessage: readinessError,
-        },
-      );
-    } catch {
-      throw new Error(`${readinessError} (${readinessFailure})`);
-    }
 
     if (manifest.migrationMode === 'skip') {
-      await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
       logger.info('migrate', 'skipped', { pending: manifest.migrations.pending });
       return { migrationsApplied };
     }

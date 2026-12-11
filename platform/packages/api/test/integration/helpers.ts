@@ -685,6 +685,41 @@ export type SetupEnvOptions = Readonly<{
   authDatabaseUncached?: boolean;
 }>;
 
+/**
+ * A dispatch namespace whose candidate Workers start: each answers the deploy
+ * readiness probe and nothing else, so a test that relies on another Worker
+ * path must replace `env.DISPATCH`.
+ */
+export function readyDispatchNamespace(): DispatchNamespace {
+  return answersReadiness({
+    get: () => ({
+      fetch: async (request: Request) => {
+        throw new Error(`env.DISPATCH is not mocked for ${request.method} ${request.url}`);
+      },
+    }),
+  });
+}
+
+/**
+ * Wrap a mocked dispatch namespace so every candidate Worker passes the deploy
+ * readiness probe. Other requests reach `namespace`, so its call counts only
+ * include them.
+ */
+export function answersReadiness(namespace: {
+  get: (name: string) => { fetch: (request: Request) => Promise<Response> | Response };
+}): DispatchNamespace {
+  return {
+    get: (name: string) => ({
+      fetch: async (request: Request) => {
+        if (request.method === 'GET' && new URL(request.url).pathname === '/__void/ready') {
+          return Response.json({ ready: true });
+        }
+        return namespace.get(name).fetch(request);
+      },
+    }),
+  } as unknown as DispatchNamespace;
+}
+
 export async function setupEnv(options: SetupEnvOptions = {}): Promise<TestEnv> {
   const kv = new MemoryKVNamespace();
   const isrCache = new MemoryKVNamespace();
@@ -724,7 +759,7 @@ export async function setupEnv(options: SetupEnvOptions = {}): Promise<TestEnv> 
     ROUTING: kv as unknown as KVNamespace,
     STATIC_ASSETS: staticAssets as unknown as KVNamespace,
     STATIC_ASSETS_R2: staticAssetsR2 as unknown as R2Bucket,
-    DISPATCH: {} as DispatchNamespace,
+    DISPATCH: readyDispatchNamespace(),
     CF_API_TOKEN,
     CF_ACCOUNT_ID,
     CF_ZONE_ID,
