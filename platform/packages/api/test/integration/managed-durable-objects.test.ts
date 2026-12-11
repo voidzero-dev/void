@@ -15,6 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
   deploymentInputModule,
@@ -1208,6 +1209,58 @@ describe('managed native Durable Objects', () => {
       String(url).includes(`/scripts/${worker}/assets-upload-session`),
     );
     expect(sessions).toHaveLength(3);
+  });
+
+  it('reads a restored host’s assets a few at a time', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const keys: Array<string> = [];
+    for (let index = 0; index < 4 * R2_CONCURRENCY; index++) {
+      const hash = index.toString(16).padStart(32, '0');
+      keys.push(`assets/${project.id}/${hash}`);
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
+    }
+    const first = await deploy('one', [binding], {}, assetManifest);
+    expect(first.id).toBeDefined();
+    const second = await deploy('two', [binding], {}, assetManifest);
+    expect(second.id).toBeDefined();
+
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    const read = new Set<string>();
+    let active = 0;
+    let peak = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        if (!key.startsWith(`assets/${project.id}/`)) {
+          return get(key, options);
+        }
+        active++;
+        peak = Math.max(peak, active);
+        try {
+          // Hold the read open long enough for others to start beside it.
+          for (let tick = 0; tick < 5; tick++) {
+            await setImmediate();
+          }
+          read.add(key);
+          return await get(key, options);
+        } finally {
+          active--;
+        }
+      },
+    );
+
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      await stored(first.id!),
+    );
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect(currentRelease(worker)).toBe(first.id);
+    // The deploy cache buster is read too.
+    expect([...read]).toEqual(expect.arrayContaining(keys));
+    expect(peak).toBe(R2_CONCURRENCY);
   });
 
   it('restores the rotated application token when rolling back encrypted class snapshots', async () => {
