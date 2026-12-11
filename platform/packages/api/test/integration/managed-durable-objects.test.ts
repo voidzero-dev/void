@@ -17,7 +17,7 @@ import {
 } from 'vite-plus/test';
 import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
-import { CUTOVER_RECOVERY_STALE_MS } from '../../src/deploy/recovery.ts';
+import { CUTOVER_RECOVERY_STALE_MS, cutoverIntentKey } from '../../src/deploy/recovery.ts';
 import {
   deploymentInputModule,
   getDeploymentOperation,
@@ -1901,6 +1901,52 @@ describe('managed native Durable Objects', () => {
         .active_deployment_id,
     ).toBe(winner.id);
     expect(currentRelease(worker)).toBe(winner.id);
+  });
+
+  it('stops moving class hosts once another deployment takes over the cutover', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    const workers = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    // Once the next release lands on its first host, a later deployment takes
+    // over the cutover: it writes its own owner into the cutover intent.
+    let superseded: string | undefined;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await stubbed(input, init);
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const release = workers
+        .filter((worker) => url.endsWith(`/scripts/${worker}`))
+        .map(currentRelease)[0];
+      if (
+        init?.method === 'PUT' &&
+        !superseded &&
+        typeof release === 'string' &&
+        release &&
+        release !== first.id
+      ) {
+        superseded = release;
+        await env.ROUTING.put(
+          cutoverIntentKey(release),
+          JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
+        );
+      }
+      return response;
+    });
+
+    const result = await deploy('two', [binding, counter]);
+
+    expect(superseded).toBeDefined();
+    expect(result.id).toBeUndefined();
+    const releasesWritten = writes.map(
+      (write) =>
+        ((write.metadata.bindings ?? []) as Array<{ name: string; text?: string }>).find(
+          (value) => value.name === '__VOID_DURABLE_DEPLOYMENT',
+        )?.text,
+    );
+    expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
+    expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
   });
 
   it('ends each release upload at the deployment run deadline', async () => {

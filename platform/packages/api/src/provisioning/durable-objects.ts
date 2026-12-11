@@ -1006,6 +1006,8 @@ async function restoreObject(
  * `deadline` (epoch ms) is when a queued deployment run's uploads must end,
  * the uploads that undo this pass included. The recorded undo gets no
  * deadline: compensation runs it in the time this pass leaves.
+ * `beforeHost` runs before each host move; a caller moving hosts outside the
+ * lock throws from it to stop once it no longer owns the operation.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1016,6 +1018,7 @@ export async function reconcileManagedDurableObjects(
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
   projectResources?: ReadonlyArray<Resource>,
+  beforeHost?: () => Promise<void>,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -1048,6 +1051,7 @@ export async function reconcileManagedDurableObjects(
     if (previous === next) {
       continue;
     }
+    await beforeHost?.();
     recordUndo?.(() => restoreObject(env, projectId, resource, previous));
     const started = Date.now();
     await restoreObject(
