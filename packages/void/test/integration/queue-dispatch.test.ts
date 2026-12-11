@@ -64,6 +64,10 @@ describe('generated queue dispatch', () => {
     writeFileSync(join(queuesDir, 'emails.ts'), queueHandlerSource('emails'));
     writeFileSync(join(queuesDir, 'order-emails.ts'), queueHandlerSource('order-emails'));
     writeFileSync(join(queuesDir, 'nested/daily.ts'), queueHandlerSource('nested/daily'));
+    writeFileSync(
+      join(queuesDir, 'nodefault.ts'),
+      'export const handler = async () => {};\nexport const config = {};\n',
+    );
     writeFileSync(runtimeEnvPath, 'export function withRuntimeEnv(_env, fn) { return fn(); }\n');
 
     const scan: ScanResult = {
@@ -82,6 +86,7 @@ describe('generated queue dispatch', () => {
           name: 'nested/daily',
           bindingName: 'CUSTOM_NESTED_QUEUE',
         },
+        { filePath: 'nodefault.ts', name: 'nodefault', bindingName: 'QUEUE_NODEFAULT' },
       ],
       pages: { pages: [], layouts: [], namedLayouts: [] },
     };
@@ -214,6 +219,38 @@ export { __processQueue } from "virtual:void-routes";\n`,
       '[void] Queue handler queues/order-emails.ts failed for queue "project-order-emails":',
     );
     expect(errorLog.mock.calls[0][1]).toBe(failure);
+  });
+
+  it('fails a queue file without a default export instead of acking the batch', async () => {
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const result = await generated.__processQueue(payload('nodefault'), { calls: [] });
+
+    expect(result).toEqual({ ok: false });
+    expect(errorLog.mock.calls).toHaveLength(1);
+    expect(errorLog.mock.calls[0][0]).toBe(
+      '[void] Queue handler queues/nodefault.ts failed for queue "nodefault":',
+    );
+    expect(String(errorLog.mock.calls[0][1])).toMatch(
+      /queue handler at .*queues\/nodefault\.ts has no default export/,
+    );
+
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const batch = {
+      queue: 'project-nodefault',
+      messages: [
+        { id: 'one', timestamp: new Date(), body: {}, attempts: 1, ack, retry },
+        { id: 'two', timestamp: new Date(), body: {}, attempts: 1, ack, retry },
+      ],
+      ackAll: vi.fn(),
+      retryAll: vi.fn(),
+    } as unknown as MessageBatch;
+    await expect(
+      generated.default.queue(batch, { calls: [] }, {} as ExecutionContext),
+    ).rejects.toThrow('queue: Handler failed');
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).not.toHaveBeenCalled();
+    expect(batch.ackAll).not.toHaveBeenCalled();
   });
 
   it.each(['emails', 'order-emails'])(
