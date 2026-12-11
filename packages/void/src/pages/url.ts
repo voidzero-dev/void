@@ -1,3 +1,5 @@
+import type { VoidRouter } from './client.ts';
+
 export function isSameOrigin(url: URL, origin: string): boolean {
   // Custom schemes have an opaque URL.origin, even for different hosts.
   if (url.protocol === 'capacitor:') {
@@ -84,4 +86,39 @@ export function decodePagePath(path: string): string {
     }
   }
   return decoded;
+}
+
+/** Every Link reads the router's current href, which changes only on navigation. */
+export function createHrefCache(): (href: string, base: string) => string {
+  let lastHref: string | undefined;
+  let lastBase: string | undefined;
+  let lastResolved = '';
+  return (href, base) => {
+    if (href !== lastHref || base !== lastBase) {
+      lastResolved = new URL(href, base).href;
+      lastHref = href;
+      lastBase = base;
+    }
+    return lastResolved;
+  };
+}
+
+export function currentRouterHref(router: VoidRouter): string {
+  return router._currentHref ? router._currentHref() : router.url.href;
+}
+
+const currentUrls = new WeakMap<VoidRouter, URL>();
+
+/** Shared between Links, so adapters must not modify it. */
+export function currentRouterUrl(router: VoidRouter): URL {
+  if (!router._currentHref) {
+    return router.url;
+  }
+  const href = router._currentHref();
+  let url = currentUrls.get(router);
+  if (url?.href !== href) {
+    url = new URL(href);
+    currentUrls.set(router, url);
+  }
+  return url;
 }
