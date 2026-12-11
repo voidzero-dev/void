@@ -423,7 +423,13 @@ describe('routingPlugin', () => {
   });
 
   it('refuses to load the route table in the client environment', async () => {
-    const plugin = createRoutingPlugin(createBareTempRoot(), {
+    const root = createBareTempRoot();
+    mkdirSync(join(root, 'crons'));
+    writeFileSync(
+      join(root, 'crons', 'heartbeat.ts'),
+      "export const cron = '* * * * *'; export default () => {};",
+    );
+    const plugin = createRoutingPlugin(root, {
       isAuthEnabled: () => false,
       devTriggerToken: 'secret-dev-token',
     });
