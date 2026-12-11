@@ -307,7 +307,7 @@ async function sweepBundles(now?: number) {
       env.db,
       now,
     );
-    if ((await env.ROUTING.get('worker-bundle-sweep:v1')) === null) {
+    if ((await env.ROUTING.get('worker-bundle-sweep:v2')) === null) {
       if (removedThisWalk === 0) {
         return;
       }
@@ -1846,7 +1846,7 @@ describe('managed native Durable Objects', () => {
     expect(await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db)).toBe(2);
     expect(await r2.head(young)).not.toBeNull();
     // The young prefix neither stops the walk nor makes it start over.
-    expect(await env.ROUTING.get('worker-bundle-sweep:v1')).toBeNull();
+    expect(await env.ROUTING.get('worker-bundle-sweep:v2')).toBeNull();
     await sweepBundles();
     expect(await r2.head(young)).not.toBeNull();
     await sweepBundles(Date.now() + WORKER_MODULE_PROTECTION_MS + 1000);
@@ -1882,7 +1882,7 @@ describe('managed native Durable Objects', () => {
     });
     await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
     expect(await r2.head(`${young}a`)).not.toBeNull();
-    const resume = (await env.ROUTING.get('worker-bundle-sweep:v1')) ?? '';
+    const resume = (await env.ROUTING.get('worker-bundle-sweep:v2')) ?? '';
     expect(resume.startsWith(`${project.id}\n`)).toBe(true);
     // The young prefix stays, so the run resumes past it.
     expect(resume.slice(project.id.length + 1)).not.toBe('');
@@ -1917,7 +1917,7 @@ describe('managed native Durable Objects', () => {
     );
     await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
     expect(await r2.head(`${old}modules.json`)).not.toBeNull();
-    expect(await env.ROUTING.get('worker-bundle-sweep:v1')).not.toBeNull();
+    expect(await env.ROUTING.get('worker-bundle-sweep:v2')).not.toBeNull();
 
     const list = r2.list.bind(r2);
     let youngLists = 0;

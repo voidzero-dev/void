@@ -16,7 +16,9 @@ import { USAGE_ROLLOVER_SUBREQUEST_BUDGET } from './usage-rollover.ts';
 import { WORKER_MODULE_PROTECTION_MS } from './worker-modules.ts';
 
 const ROOT = 'worker-bundles/';
-const SWEEP_KEY = 'worker-bundle-sweep:v1';
+// v2 checkpoints can name a bundle to resume after; older releases read v1 and
+// would pass that to R2 as a cursor, so a platform rollback must not see them.
+const SWEEP_KEY = 'worker-bundle-sweep:v2';
 
 /**
  * Subrequests to Cloudflare services, R2 and KV included, that one Workers
