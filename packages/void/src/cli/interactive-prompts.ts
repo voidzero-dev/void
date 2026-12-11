@@ -14,7 +14,8 @@ import type {
   TextOptions,
 } from '@voidzero-dev/vite-plus-prompts';
 
-export { cancel, isCancel, log, outro } from '@voidzero-dev/vite-plus-prompts';
+export { cancel, isCancel, outro } from '@voidzero-dev/vite-plus-prompts';
+export { log } from './output.ts';
 
 export class PromptInputClosedError extends Error {
   constructor() {

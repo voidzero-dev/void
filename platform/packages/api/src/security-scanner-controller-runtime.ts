@@ -75,7 +75,12 @@ export type ScanResultReport = Readonly<{
 /** `SecurityScanControl` in the API Worker, reached through the service binding. */
 type SecurityScanControlRpc = {
   heartbeat(scanId: string, attempt: number): Promise<ScanFence>;
-  input(scanId: string, attempt: number): Promise<ReadableStream<Uint8Array> | null>;
+  /** `timeoutMs`: how long this controller waits; an older API ignores it. */
+  input(
+    scanId: string,
+    attempt: number,
+    timeoutMs?: number,
+  ): Promise<ReadableStream<Uint8Array> | null>;
   model(scanId: string, attempt: number, request: Request): Promise<Response>;
   result(scanId: string, attempt: number, report: ScanResultReport): Promise<{ ok: boolean }>;
   /** M30: makes this attempt's runtime copy. An older API has no such method. */
@@ -144,6 +149,48 @@ export type SelfTestResult = Readonly<{
   error?: string;
 }>;
 
+/** The ms from the first `start()` until the container ran a command, and the starts it took. */
+export type ContainerStart = Readonly<{ ms: number; starts: number }>;
+
+/** A container that stopped while starting (twice), or did not answer in time (#966). */
+export class ContainerStartError extends Error {
+  constructor(
+    readonly errorClass: 'container_start_failed' | 'container_start_timeout',
+    readonly start: ContainerStart,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Settles with why the container stopped; never rejects. It settles for a container that
+ * stopped before the call too, and resolves on `destroy()` with no reason (Cloudflare docs).
+ * Assumed, not yet checked live: called right after a second `start()`, it watches the new
+ * container, not the stop of the first one.
+ */
+function stopped(container: Container): Promise<string> {
+  try {
+    return container.monitor().then(() => 'the container exited', errorText);
+  } catch (error) {
+    return Promise.resolve(errorText(error));
+  }
+}
+
+type ReadyWait = { ready: true } | { ready: false; timedOut: boolean; detail: string };
+
+/** The controller adds the start record to every status object it reports. */
+function withStart(report: ScanResultReport, start: ContainerStart | undefined): ScanResultReport {
+  const { status } = report;
+  return start && typeof status === 'object' && status !== null && !Array.isArray(status)
+    ? { ...report, status: { ...status, container_start: start } }
+    : report;
+}
+
 type ScanState = {
   kind: 'scan';
   scanId: string;
@@ -155,6 +202,8 @@ type ScanState = {
   hardDeadline: number;
   stopDeadline?: number;
   pid?: number;
+  /** Missing on a state saved before the container started, or by an older controller. */
+  containerStart?: ContainerStart;
 };
 type State = ScanState | { kind: 'probe'; probeId: string; createdAt: number };
 
@@ -417,6 +466,8 @@ const AS_SCANNER = { user: SCANNER_USER, cwd: '/scan' } as const;
 export class ScannerController extends DurableObject<ControllerEnv> {
   /** The engine this class runs. Engine B: the managed image, runner streamed in. */
   protected readonly engine: ScannerEngine = 'void_loop';
+  /** The start record so far, for a failure before `begin()` saves it. */
+  private started?: ContainerStart;
 
   private get container(): Container {
     const container = this.ctx.container;
@@ -467,38 +518,138 @@ export class ScannerController extends DurableObject<ControllerEnv> {
     await container.interceptOutboundHttps('*', loopback.DenyAll({ props: {} }));
   }
 
-  /** Starts the container and waits until it runs a command; the wait in ms. */
-  private async startContainer(instance: 'standard-1' | 'lite', timeoutMs: number) {
+  /**
+   * Locks egress, starts the container and waits until it runs a command. A container
+   * that stops while starting (`monitor()` settles, or `start()` throws) is started once
+   * more when `maxStarts` allows, and the whole wait stays within `timeoutMs` from the
+   * first start. An intercept ends with its container, so each start locks egress again.
+   * `null`: the scan attempt ended (canceled) while its container was starting.
+   */
+  private async startContainer(
+    instance: 'standard-1' | 'lite',
+    timeoutMs: number,
+    props: ModelOutboundProps,
+    maxStarts: number,
+  ): Promise<ContainerStart | null> {
+    const container = this.container;
     // Engines A/C: the copied image their container app was uploaded with.
-    const image = this.engine === 'void_loop' ? MANAGED_IMAGE : this.container.images.default;
+    const image = this.engine === 'void_loop' ? MANAGED_IMAGE : container.images.default;
     if (!image) {
       throw new Error('The scanner engine has no image.');
     }
-    this.container.start({
-      image,
-      entrypoint: ['sleep', 'infinity'],
-      enableInternet: false,
-      // Explicit and empty: the container gets no token, no URL, no project data.
-      env: {},
-      instance,
-    });
-    const started = Date.now();
-    let lastError = 'not ready';
-    while (Date.now() - started < timeoutMs) {
-      try {
-        const output = await (await this.container.exec(['true'])).output();
-        if (output.exitCode === 0) {
-          return Date.now() - started;
-        }
-        lastError = `exit ${output.exitCode}`;
-      } catch (error) {
-        lastError = error instanceof Error ? error.message : String(error);
+    let first: number | undefined;
+    let starts = 0;
+    let lastDetail = '';
+    for (;;) {
+      if (starts > 0 && container.running) {
+        // `start()` throws on a running container.
+        await container.destroy().catch(() => {});
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, 250);
+      await this.lockEgress(props);
+      // Checked right before `start()`: a cancel or the deadline can pass while the
+      // destroy and the egress lock above are awaited.
+      if (await this.ended()) {
+        return null;
+      }
+      if (first !== undefined && Date.now() >= first + timeoutMs) {
+        throw new ContainerStartError(
+          'container_start_failed',
+          { ms: Date.now() - first, starts },
+          `The scanner container did not start: it stopped while starting (${lastDetail}), and no time was left to start it again`,
+        );
+      }
+      first ??= Date.now();
+      starts++;
+      let stop: Promise<string>;
+      try {
+        container.start({
+          image,
+          entrypoint: ['sleep', 'infinity'],
+          enableInternet: false,
+          // Explicit and empty: the container gets no token, no URL, no project data.
+          env: {},
+          instance,
+        });
+        stop = stopped(container);
+      } catch (error) {
+        stop = Promise.resolve(errorText(error));
+      }
+      const wait = await this.waitReady(stop, first + timeoutMs);
+      const start = { ms: Date.now() - first, starts };
+      this.started = start;
+      if (wait.ready) {
+        return start;
+      }
+      if (await this.ended()) {
+        // `finish()` saves `done` before it destroys the container: never start it again.
+        return null;
+      }
+      if (wait.timedOut) {
+        throw new ContainerStartError(
+          'container_start_timeout',
+          start,
+          `The scanner container did not start within ${timeoutMs / 1000} s: ${wait.detail}`,
+        );
+      }
+      if (starts >= maxStarts || Date.now() >= first + timeoutMs) {
+        throw new ContainerStartError(
+          'container_start_failed',
+          start,
+          `The scanner container did not start: it stopped while starting (${wait.detail})`,
+        );
+      }
+      lastDetail = wait.detail;
+      console.warn('[security-scanner] container stopped while starting; starting again', {
+        detail: wait.detail,
       });
     }
-    throw new Error(`The scanner container did not start: ${lastError}`);
+  }
+
+  /**
+   * Waits for `exec(['true'])` to pass, the container to stop (`monitor()` settles or
+   * `running` goes false), or the deadline. A real exec waits for a container that is still
+   * starting, so the deadline is a timer, not a check between calls.
+   */
+  private async waitReady(stop: Promise<string>, deadline: number): Promise<ReadyWait> {
+    const container = this.container;
+    let over = false;
+    let lastError = 'not ready';
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ready = (async (): Promise<ReadyWait | null> => {
+      while (!over) {
+        try {
+          const output = await (await container.exec(['true'])).output();
+          if (output.exitCode === 0) {
+            return { ready: true };
+          }
+          lastError = `exit ${output.exitCode}`;
+        } catch (error) {
+          lastError = errorText(error);
+          if (!container.running) {
+            return { ready: false, timedOut: false, detail: lastError };
+          }
+        }
+        await new Promise((resolve) => {
+          setTimeout(resolve, 250);
+        });
+      }
+      return null;
+    })();
+    try {
+      return await Promise.race([
+        ready.then((value) => value ?? new Promise<never>(() => {})),
+        stop.then((detail): ReadyWait => ({ ready: false, timedOut: false, detail })),
+        new Promise<ReadyWait>((resolve) => {
+          timer = setTimeout(
+            () => resolve({ ready: false, timedOut: true, detail: lastError }),
+            Math.max(0, deadline - Date.now()),
+          );
+        }),
+      ]);
+    } finally {
+      over = true;
+      clearTimeout(timer);
+    }
   }
 
   private async installRunner(): Promise<void> {
@@ -531,14 +682,21 @@ export class ScannerController extends DurableObject<ControllerEnv> {
     }
   }
 
+  /** A scan attempt that `finish()` already ended (canceled, or fenced off). */
+  private async ended(): Promise<boolean> {
+    const state = await this.state();
+    return state?.kind === 'scan' && state.phase === 'done';
+  }
+
   private async finish(): Promise<void> {
-    await this.destroyContainer().catch((error: unknown) => {
-      console.error('[security-scanner] container destroy failed', error);
-    });
+    // `done` first: a start wait that sees this destroy then sees the attempt ended.
     const state = await this.state();
     if (state?.kind === 'scan') {
       await this.save({ ...state, phase: 'done' });
     }
+    await this.destroyContainer().catch((error: unknown) => {
+      console.error('[security-scanner] container destroy failed', error);
+    });
     await this.ctx.storage.deleteAlarm();
   }
 
@@ -584,8 +742,12 @@ export class ScannerController extends DurableObject<ControllerEnv> {
     await this.ctx.storage.setAlarm(Date.now() + PROBE_CLEANUP_MS);
     let coldStartMs: number | null = null;
     try {
-      await this.lockEgress({ probeId });
-      coldStartMs = await this.startContainer('lite', PROBE_READY_TIMEOUT_MS);
+      // One start, as before: a failed start reads as the probe failing.
+      const start = await this.startContainer('lite', PROBE_READY_TIMEOUT_MS, { probeId }, 1);
+      if (!start) {
+        throw new Error('The probe ended while its container was starting.');
+      }
+      coldStartMs = start.ms;
       await this.installRunner();
       const output = await this.exec(['node', RUNNER_PATH, '--self-test'], {
         ...AS_SCANNER,
@@ -629,7 +791,8 @@ export class ScannerController extends DurableObject<ControllerEnv> {
 
   private async report(state: ScanState, report: ScanResultReport): Promise<boolean> {
     try {
-      return (await bounded(this.control.result(state.scanId, state.attempt, report))).ok;
+      const sent = withStart(report, state.containerStart);
+      return (await bounded(this.control.result(state.scanId, state.attempt, sent))).ok;
     } catch (error) {
       console.error('[security-scanner] result report failed', error);
       return false;
@@ -637,7 +800,7 @@ export class ScannerController extends DurableObject<ControllerEnv> {
   }
 
   /** Reports a status the controller set, then ends the attempt. */
-  private async end(state: ScanState, status: Record<string, string>): Promise<void> {
+  private async end(state: ScanState, status: Readonly<Record<string, string>>): Promise<void> {
     await this.report(state, { status, findings: null });
     await this.finish();
   }
@@ -658,16 +821,31 @@ export class ScannerController extends DurableObject<ControllerEnv> {
     return output.exitCode === 1 ? null : false;
   }
 
-  private async begin(state: ScanState): Promise<void> {
-    if (!(await this.fence(state))) {
+  private async begin(before: ScanState): Promise<void> {
+    if (!(await this.fence(before))) {
       // A newer attempt exists or the scan was canceled: never start a container.
       await this.finish();
       return;
     }
-    await this.lockEgress({ scanId: state.scanId, attempt: state.attempt });
-    await this.startContainer('standard-1', READY_TIMEOUT_MS);
+    const containerStart = await this.startContainer(
+      'standard-1',
+      READY_TIMEOUT_MS,
+      { scanId: before.scanId, attempt: before.attempt },
+      2,
+    );
+    if (!containerStart || (await this.ended())) {
+      // Canceled while starting: `finish()` saved `done`; nothing is reported.
+      await this.destroyContainer().catch(() => {});
+      return;
+    }
+    // Saved now: every later report of this attempt carries it.
+    const state: ScanState = { ...before, containerStart };
+    await this.save(state);
     await this.installRunner();
-    const input = await bounded(this.control.input(state.scanId, state.attempt), INPUT_TIMEOUT_MS);
+    const input = await bounded(
+      this.control.input(state.scanId, state.attempt, INPUT_TIMEOUT_MS),
+      INPUT_TIMEOUT_MS,
+    );
     if (!input) {
       await this.end(state, {
         status: 'failed',
@@ -790,11 +968,20 @@ export class ScannerController extends DurableObject<ControllerEnv> {
       await (state.phase === 'starting' ? this.begin(state) : this.poll(state));
     } catch (error) {
       console.error('[security-scanner] scan attempt failed', error);
-      await this.end(state, {
-        status: 'failed',
-        reason: 'infrastructure',
-        error_class: 'controller_error',
-      });
+      const failed = error instanceof ContainerStartError ? error : null;
+      const saved = failed ? undefined : await this.state().catch(() => undefined);
+      const containerStart =
+        failed?.start ??
+        (saved?.kind === 'scan' ? saved.containerStart : state.containerStart) ??
+        this.started;
+      await this.end(
+        { ...state, containerStart },
+        {
+          status: 'failed',
+          reason: 'infrastructure',
+          error_class: failed?.errorClass ?? 'controller_error',
+        },
+      );
     }
   }
 }

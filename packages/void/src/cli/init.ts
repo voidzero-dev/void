@@ -57,7 +57,6 @@ import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
 import { initialCommitCommand, setupGit } from './init-git.ts';
 import { InitReport } from './init-report.ts';
 import { commandInProject, quoteShellArgument } from './init-shell.ts';
-import { runBehindSpinner } from './init-subprocess.ts';
 import { configureVitePlusScaffold, resolveVitePlusBootstrapSpec } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -66,6 +65,7 @@ import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig, writeDeploymentPlatform } from './project.ts';
 import type { DeploymentPlatform } from './project.ts';
+import { runBehindSpinner } from './subprocess.ts';
 import {
   createPagesStarterTemplate,
   detectScaffoldFrameworkFromDependencies,

@@ -75,10 +75,11 @@ container/
   Dockerfile                  # node:26.12.1-slim + pinned corepack + bun build image
   build-agent.mjs             # Downloads source tarball, installs deps, runs `npx void deploy`
 drizzle/
-  0000_*.sql
+  0000_*.sql                  # Append-only migrations, generated with `db:generate`
   ...
-  0027_github_deploy.sql      # builds, github_connections, github_installations tables
-  0028_check_runs.sql         # builds.check_run_id
+  compatibility.json          # Runtimes verified against the current schema
+  meta/_journal.json          # Migration order
+  meta/snapshot.json          # Newest schema snapshot; `db:generate` replaces it
 ```
 
 ## Main Route Groups
@@ -266,9 +267,10 @@ older `receipt` markers. No additional R2 write or analytics binding is needed.
 3. upload the Worker’s static assets through the Cloudflare asset upload session
 4. verify the project-scoped R2 mirror and write the serving manifest to `ROUTING` for the [dispatch fallback](../../meta/design-docs/0066-wfp-asset-r2-fallback.md)
 5. upload a versioned worker: `user-{slug}-{deploymentId}`
-6. call `POST /__void/migrate` on that new worker
-7. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
-8. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window)
+6. call `POST /__void/migrate` on that new worker, with each request bounded by the time left in a queued run
+7. prewarm up to 1,000 ISR pages, skipping any page that takes over 30 seconds or is still waiting at the run deadline
+8. update routing KV (with `assetManifestId`) and active domains only after migrations succeed
+9. mark the deployment live and run retention cleanup (evicts mirrored assets + serving manifests for deployments dropped from the retention window). Evicted ISR entries are bulk-deleted after `done`
 
 ### Static/SPA deploys
 
@@ -362,7 +364,13 @@ Every admin write is additionally same-origin checked in `admin/middleware/auth.
   bindings. Workers deployed by older platform versions may still have the
   dormant producer binding; their unsigned SDK frames are ignored. Redeploying
   removes those legacy bindings but is not required for trusted gate metering.
-- **Scheduled enforcement** runs hourly from the worker cron and reconciles request/AI usage against plan limits.
+- **Scheduled rollover** advances each usage counter's billing period, lifts expired
+  request suspensions and refreshes the counter's project set
+  (`src/usage-rollover.ts`). Each slice spends at most 200 KV operations and 300
+  subrequests and saves its cursor in platform settings. The hourly pass visits users
+  suspended for request or sandbox usage. A counter with an AI or Browser Run block
+  checks its billing period on its own alarm. Every user is visited once a day. A pass
+  that does not fit the hourly slice keeps the two-minute tier armed until it finishes.
 - **Per-request runtime limits** are carried in routing data and enforced by `dispatch`.
 - **The two-minute cron is idle unless armed.** It returns before opening a
   database connection when the `fast-maintenance` marker is absent from routing

@@ -1,11 +1,24 @@
 import type { CliLogger } from './log-file.ts';
 
 /**
- * Concurrency for direct-to-R2 PUTs from the CLI. Bounded to 10 so we don't
- * fan out unboundedly into the user's outbound bandwidth — empirically the
- * sweet spot for typical asset bundles on residential connections.
+ * Most PUTs from the CLI are open at once. A PUT waits 250-700 ms on R2
+ * whatever its size, so a bundle of many small files is bound by how many run
+ * together, not by bandwidth. Uploading a 1,331-module, 52 MB Worker bundle
+ * took 36-39 s at 10, 11-14 s at 32 and 6-13 s at 64. Beyond 64 the time stopped
+ * improving reliably while slow PUTs got slower, and 256 had connections reset.
+ * R2 documents no per-bucket limit on object writes
+ * (https://developers.cloudflare.com/r2/platform/limits/), and Node's fetch
+ * opens one connection per open PUT, so this measurement is the bound.
  */
-export const R2_PUT_CONCURRENCY = 10;
+export const R2_PUT_CONCURRENCY = 64;
+
+/**
+ * Most body bytes the open PUTs may hold, so large files share the user's
+ * outbound bandwidth and each open PUT keeps a copy of its body. A file larger
+ * than this still uploads, on its own. With 64 PUTs on that bundle, 16 MiB took
+ * 7-9 s against 8-13 s with no limit, while 8 MiB took 8-12 s.
+ */
+export const R2_PUT_MAX_BYTES_IN_FLIGHT: number = 16 * 1024 * 1024;
 
 /**
  * Maximum retry attempts for a single R2 PUT before giving up. Matched to
@@ -138,11 +151,18 @@ export type DirectR2PutItem = {
   url: string;
   /** Headers the platform required us to send (e.g. Content-Md5, Content-Type). */
   headers: Record<string, string>;
+  /**
+   * The PUT is conditional on a content-addressed key (`If-None-Match: *`, or
+   * `If-Match` to replace wrong bytes). R2's 412 means another upload got
+   * there first and counts as uploaded: admission checks the store again.
+   */
+  existingIsUploaded?: boolean;
 };
 
 /**
  * Issue direct-to-R2 PUTs for every item in `items` (assets or Worker
- * modules), bounded to `R2_PUT_CONCURRENCY`. Surfaces the first failure
+ * modules), bounded to `R2_PUT_CONCURRENCY` requests and
+ * `R2_PUT_MAX_BYTES_IN_FLIGHT` bytes. Surfaces the first failure
  * (429/5xx after retry exhaustion, other 4xx immediately) as a `DirectR2PutError`
  * carrying the item path and hash so the user can correlate against the
  * JSONL log.
@@ -168,6 +188,23 @@ export async function uploadAssetsToR2(
   // oxlint-disable-next-line quality/no-known-value-widening -- Retain any rejected value from the first failed upload.
   let firstError: unknown = null;
   let nextIndex = 0;
+  let bytesInFlight = 0;
+  const waiting: Array<() => void> = [];
+  // Wait until `size` fits in the byte budget, or nothing else is in flight.
+  const reserve = async (size: number): Promise<void> => {
+    while (bytesInFlight > 0 && bytesInFlight + size > R2_PUT_MAX_BYTES_IN_FLIGHT) {
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+      });
+    }
+    bytesInFlight += size;
+  };
+  const release = (size: number): void => {
+    bytesInFlight -= size;
+    for (const wake of waiting.splice(0)) {
+      wake();
+    }
+  };
 
   // Bounded-pool worker pattern: each worker pulls the next index until
   // exhausted or a sibling worker captured an error. We surface the
@@ -182,6 +219,12 @@ export async function uploadAssetsToR2(
           if (i >= items.length) {
             return;
           }
+          const size = items[i].body?.length ?? 0;
+          await reserve(size);
+          if (firstError !== null) {
+            release(size);
+            return;
+          }
           try {
             await uploadOne(items[i], cliLog, fetchImpl);
           } catch (err) {
@@ -189,6 +232,8 @@ export async function uploadAssetsToR2(
               firstError = err;
             }
             return;
+          } finally {
+            release(size);
           }
           // Drop refs to the asset bytes now that R2 has them. Both the
           // local `body` ref on the item and any caller-side ref (via
@@ -267,12 +312,17 @@ async function uploadOne(
       );
     }
 
-    if (res.ok) {
+    if (res.ok || (res.status === 412 && item.existingIsUploaded)) {
+      if (!res.ok) {
+        // Drain the body so the connection is reusable.
+        await safeReadText(res);
+      }
       cliLog?.info('r2_put_end', {
         hash: item.hash,
         path: item.path,
         durationMs: Date.now() - startedAt,
         status: res.status,
+        ...(!res.ok && { alreadyStored: true }),
       });
       return;
     }

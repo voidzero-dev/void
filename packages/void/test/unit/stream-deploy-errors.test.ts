@@ -1,6 +1,40 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { PlatformApiError } from '../../src/cli/client.ts';
-import { formatStreamDeployError } from '../../src/cli/deploy-errors.ts';
+import {
+  deployFailureHeadline,
+  formatDeployFailureMessage,
+  formatStreamDeployError,
+} from '../../src/cli/deploy-errors.ts';
+
+describe('formatDeployFailureMessage', () => {
+  it('lists the causes, the deployment, the log and what to do next', () => {
+    expect(
+      formatDeployFailureMessage('Failed query: rollback', 'dpl_1', '/tmp/deploy.jsonl', [
+        'lock timeout',
+      ]),
+    ).toBe(
+      [
+        'Failed query: rollback',
+        'Caused by: lock timeout',
+        'Deployment: dpl_1',
+        'Detailed log: /tmp/deploy.jsonl',
+        'Next: run `void project status` to see what the platform recorded, then `void deploy` to try again.',
+      ].join('\n'),
+    );
+  });
+
+  it('names the step the platform failed at', () => {
+    expect(deployFailureHeadline('migration')).toBe('Deploy failed while running migrations');
+    expect(deployFailureHeadline('durable_objects')).toBe(
+      'Deploy failed while updating Durable Objects',
+    );
+    expect(deployFailureHeadline('routing_switch')).toBe(
+      'Deploy failed while switching traffic to the new deployment',
+    );
+    expect(deployFailureHeadline('canceled')).toBe('Deploy was canceled');
+    expect(deployFailureHeadline(undefined)).toBe('Deploy failed');
+  });
+});
 
 describe('formatStreamDeployError', () => {
   it('surfaces 409 deploy-in-progress with the server-supplied deployment id', () => {

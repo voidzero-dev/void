@@ -113,10 +113,10 @@ export interface CloudflareDeployDeps {
   assertDurableObjectLifecycle?: typeof assertCloudflareDurableObjectLifecycleSupported;
   /** wrangler runner for the orchestrator's own whoami/migrate/deploy calls. */
   runWrangler?: DeployWranglerRun;
-  /** Run the project's `vite build` (inherited stdio). Throws on a nonzero build. */
-  runBuild?: (env: NodeJS.ProcessEnv) => void;
-  /** Run a static/SPA/SSG preset build command. */
-  runStaticBuild?: (command: string, env: NodeJS.ProcessEnv) => void;
+  /** Run the project's `vite build`. Throws or rejects on a nonzero build. */
+  runBuild?: (env: NodeJS.ProcessEnv) => void | Promise<void>;
+  /** Run a static/SPA/SSG preset build command. Throws or rejects on a nonzero build. */
+  runStaticBuild?: (command: string, env: NodeJS.ProcessEnv) => void | Promise<void>;
   /** Prepare a standalone framework Worker/config after its native build. */
   prepareFrameworkArtifact?: typeof prepareCloudflareFrameworkArtifact;
   /** Upload, readiness-probe, and activate the verified Worker Version. */
@@ -312,4 +312,4 @@ export type ApplyDeployEventResult =
   | { kind: 'continue' }
   | { kind: 'start'; deploymentId: string }
   | { kind: 'done'; event: DeployDoneEvent }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string; step: string; causes?: Array<string> };

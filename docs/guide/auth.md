@@ -78,6 +78,8 @@ To allow unauthenticated access, use `getUser()` and return the nullable user. F
 await auth.signOut();
 ```
 
+Signing in or out, or any other call that changes the session, clears the page data that [Pages](./pages-routing/overview.md#prefetching) prefetched or cached in this tab. A client from `createAuthClient` does the same.
+
 ## Config
 
 Auth turns on automatically when you:

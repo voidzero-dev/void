@@ -107,6 +107,27 @@ Pair a page with a `.server.ts` file for server code, such as `about.server.ts` 
 
 File-based routing rules are the same as [server routing](../server-routing.md): `[param]` for dynamic segments, `[...param]` for catch-all, `(group)/` for route groups, and a `.dev` or `.prod` suffix for [environment-only pages](#environment-only-pages).
 
+### Text around a parameter
+
+A segment can combine fixed text with one parameter. `pages/~[username].tsx` renders `/~ada` with `username` set to `"ada"`:
+
+```
+pages/
+  ~me.tsx           →  /~me
+  ~[username].tsx   →  /~ada, /~grace
+  [slug].tsx        →  /ada, /~
+```
+
+A static page such as `~me.tsx` takes priority over `~[username].tsx`, which takes priority over `[slug].tsx`. The parameter needs at least one character, so `/~` falls through to `[slug].tsx`. See [overlapping routes](../server-routing.md#overlapping-routes) for the full rules.
+
+Build links with the same pattern:
+
+```ts
+import { routeUrl } from 'void/routes';
+
+routeUrl('/~[username]', { params: { username: 'ada' } }); // '/~ada'
+```
+
 ### Environment-only pages
 
 Add a `.dev` or `.prod` suffix before the extension to choose when a page is available:

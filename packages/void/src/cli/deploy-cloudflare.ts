@@ -25,6 +25,7 @@ import {
 } from './deploy-cloudflare-static.ts';
 import { log, WORKERD_DEPLOY_ERROR } from './deploy-helpers.ts';
 import { logD1RestoreAfterDeployFailure } from './deploy-migrations.ts';
+import { DeployProgress } from './deploy-progress.ts';
 import { printDeploySuccess } from './deploy-summary.ts';
 import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
 import { renderAddressMap } from './email-cloudflare.ts';
@@ -192,6 +193,8 @@ export async function runCloudflareDeploy(
     source,
   });
 
+  // Timing starts after preflight, which can wait on the user's answers.
+  const progress = DeployProgress.forCloudflare(root, { build: true });
   // Only a deploy pointer this build writes may pass the post-build checks.
   removeDeployPointer(root);
   let stagedOutput: CfBuildOutput | undefined;
@@ -217,6 +220,8 @@ export async function runCloudflareDeploy(
       detectedFramework,
       source,
       preflight,
+      cliLog,
+      progress,
     });
     const deployment = { root, deps, exit: stagedExit, cliLog, source, preflight, build };
     const migration = await prepareCloudflareWorkerMigrations({
@@ -226,8 +231,10 @@ export async function runCloudflareDeploy(
         d1RestoreCommand = command;
       },
     });
+    progress.start('publish');
     await publishCloudflareWorker({
       ...deployment,
+      progress,
       reporter,
       atomic,
       readinessAttempts,
@@ -246,6 +253,7 @@ export async function runCloudflareDeploy(
   if (exitCode !== undefined) {
     return exit(exitCode);
   }
+  progress.save();
   // A deploy without email setup already said so during preflight.
   if (preflight.emailMap) {
     log.message(renderAddressMap(preflight.emailMap));

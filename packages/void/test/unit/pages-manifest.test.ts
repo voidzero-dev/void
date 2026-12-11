@@ -204,6 +204,26 @@ describe('compact Pages route manifest', () => {
     expect(manifest.routeMeta).toEqual({ 'docs/[...slug]': { island: true } });
   });
 
+  it('matches fixed text around a param as a dynamic route after the static ones', () => {
+    const { matchRoute } = evaluateManifest({
+      pages: [
+        definePage('index', '/', 'index.tsx'),
+        definePage('~me', '/~me', '~me.tsx'),
+        definePage('~[username]', '/~[username]', '~[username].tsx', { params: ['username'] }),
+        definePage('[slug]', '/:slug', '[slug].tsx', { params: ['slug'] }),
+      ],
+      layouts: [],
+      namedLayouts: [],
+    });
+    expect(['/~ada', '/~me', '/~', '/ada', '/%7Eada'].map(matchRoute)).toEqual([
+      '~[username]',
+      '~me',
+      '[slug]',
+      '[slug]',
+      '~[username]',
+    ]);
+  });
+
   it('emits no RegExp for static routes', () => {
     const source = generateComponentManifest(
       {

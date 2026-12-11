@@ -1389,6 +1389,7 @@ vi.mock('../../src/cli/client', () => ({
 
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
   return {
     spawnSync: (...args: Parameters<typeof mockSpawnSync>) => mockSpawnSync(...args),
     // Init runs installs and drizzle-kit with `spawn`, behind a spinner. Answer
@@ -1399,16 +1400,31 @@ vi.mock('node:child_process', async () => {
         // No process has this id, so a signal to it reaches nothing.
         pid: result?.hang ? HANGING_COMMAND_PID : undefined,
       });
-      const { stdio } = args[2] as { stdio: ['ignore', number, number] };
-      if (result?.stdout) {
-        writeSync(stdio[1], result.stdout);
-      }
-      if (result?.stderr) {
-        writeSync(stdio[2], result.stderr);
+      const { stdio } = args[2] as { stdio?: ['ignore', number, number] | Array<'pipe'> };
+      // Cloudflare operations read their output from pipes; other commands write to a file.
+      const piped = stdio?.[1] === 'pipe';
+      const pipes = {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      };
+      if (piped) {
+        Object.assign(child, pipes);
+      } else {
+        if (result?.stdout) {
+          writeSync(stdio![1] as number, result.stdout);
+        }
+        if (result?.stderr) {
+          writeSync(stdio![2] as number, result.stderr);
+        }
       }
       const finish = (): void => {
         if (result?.error) {
           child.emit('error', result.error);
+        } else if (piped) {
+          pipes.stdout.end(result?.stdout);
+          pipes.stderr.end(result?.stderr);
+          setImmediate(() => child.emit('close', result?.status ?? null, null));
         } else {
           child.emit('exit', result?.status ?? null);
         }

@@ -1,22 +1,23 @@
-import { execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { collectPages } from '../isr-config.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { log } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
-import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
+import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCount, note } from './output.ts';
+import { createSpinner, formatCountBold, printDone } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
@@ -74,6 +75,7 @@ export async function runStaticDeploy(
   fallbackRules?: Array<DevRedirectRule>,
   routing?: RoutingConfig,
   cliLog?: CliLogger,
+  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
   /**
    * Explicit `routing.notFound`. Normally carried by `routing`, but the
    * "all pages prerendered -> static" redirect in `runFullDeploy` passes
@@ -82,25 +84,35 @@ export async function runStaticDeploy(
    */
   notFound?: NotFoundHandling,
   alwaysUseHttps?: boolean,
+  /** The deploy's estimate, when `runFullDeploy` has already started it. */
+  progress: DeployProgress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: Boolean(preset.buildCommand) && !skipBuild,
+  }),
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   log.info(`${typeLabel} deploy`);
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
 
   // Build (if needed)
-  if (preset.buildCommand && !skipBuild) {
-    log.step('Building...');
-    cliLog?.info('build_start', { command: preset.buildCommand });
-    const buildStartedAt = Date.now();
-    execSync(preset.buildCommand, {
-      cwd: root,
-      stdio: 'inherit',
-      env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
-    });
-    cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
+  const { buildCommand } = preset;
+  if (buildCommand && !skipBuild) {
+    progress.start('build');
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command: buildCommand,
+          label: buildCommand,
+          cwd: root,
+          env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else if (skipBuild) {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  progress.start('check');
 
   if (!existsSync(preset.outputDir)) {
     log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
@@ -116,7 +128,7 @@ export async function runStaticDeploy(
     fallbackRules = merged.fallbackRules;
   }
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   // Preflight: hash assets and check which ones changed.
@@ -126,7 +138,8 @@ export async function runStaticDeploy(
   cliLog?.info('preflight_start', { dir: preset.outputDir });
   const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
-  s.stop('Checked for changes');
+  s.clear();
+  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
@@ -134,9 +147,10 @@ export async function runStaticDeploy(
   });
 
   if (skipped > 0) {
-    log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
+    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', { mode: 'static' });
   const packageStartedAt = Date.now();
@@ -154,6 +168,7 @@ export async function runStaticDeploy(
     mode: 'static',
     durationMs: Date.now() - packageStartedAt,
   });
+  warnIgnoredCloudflare?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,
@@ -165,12 +180,11 @@ export async function runStaticDeploy(
     preflightUsed: skipped > 0,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
-  note(
-    formatDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }),
-    result.url,
-  );
+  printDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }, result.url);
 
   warnUnpublishedRouting(result);
   printDeploySuccess(result.published !== false);

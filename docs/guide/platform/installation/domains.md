@@ -38,6 +38,13 @@ Testing URLs support WebSockets, SSE, and shared ISR storage, but skip the extra
 
 Pass `--control-plane-domain platform.example.net` during installation. The hostname must belong to a zone the selected account and management token can manage. Omitting it keeps the API on `workers.dev`.
 
+To move an existing workers.dev API to its first custom hostname:
+
+1. In Cloudflare, attach the hostname as a **Custom Domain** on the installed API Worker. Open `https://platform.example.net/.well-known/void-platform` and check the installation ID.
+2. Register `https://platform.example.net/auth/callback` with each login provider. If your platform uses Cloudflare Access, its policies must cover the new API origin.
+3. Run `void platform upgrade <installation-id> --control-plane-domain platform.example.net --plan`, then run the same command without `--plan`.
+4. Open `https://platform.example.net/admin/` and sign in. Developers can switch with `void connect platform.example.net`. Login sessions and CLI credentials are scoped to the origin.
+
 :::
 
 ### Using a Nested Application Domain

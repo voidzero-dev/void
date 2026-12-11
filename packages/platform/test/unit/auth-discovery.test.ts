@@ -134,6 +134,31 @@ describe('direct Worker upload discovery', () => {
   });
 });
 
+describe('Worker module store discovery', () => {
+  it('advertises the Worker module store on every document this platform serves', () => {
+    for (const input of [base, modern]) {
+      const discovery = createPlatformDiscoveryDocument(input);
+      expect(discovery.workerModuleStore).toBe(true);
+      expect(parsePlatformDiscoveryDocument(discovery)).toEqual(discovery);
+    }
+  });
+
+  it('reports only what an older platform said', () => {
+    const { workerModuleStore: _, ...older } = createPlatformDiscoveryDocument(base);
+    const parsed = parsePlatformDiscoveryDocument(older);
+    expect(parsed).not.toHaveProperty('workerModuleStore');
+    expect(parsed.directWorkerUpload).toBe(true);
+    expect(
+      parsePlatformDiscoveryDocument({ ...older, workerModuleStore: false }).workerModuleStore,
+    ).toBe(false);
+    for (const workerModuleStore of ['yes', 1, null]) {
+      expect(() => parsePlatformDiscoveryDocument({ ...older, workerModuleStore })).toThrow(
+        'workerModuleStore must be a boolean.',
+      );
+    }
+  });
+});
+
 it('reads a discovery document from before security audits as off', () => {
   const discovery = createPlatformDiscoveryDocument(base);
   const { securityAudits: _, ...olderCapabilities } = discovery.capabilities;

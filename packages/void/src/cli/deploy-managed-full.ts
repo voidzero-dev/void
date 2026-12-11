@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
@@ -27,11 +26,11 @@ import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
-  getExitCode,
   resolveDeployLiveBindingConfig,
   hasNonPageBackend,
   hasPrerenderSources,
@@ -50,12 +49,13 @@ import {
   warnUnpublishedRouting,
 } from './deploy-managed-events.ts';
 import { runStaticDeploy, assembleVoidManifest } from './deploy-managed-static.ts';
+import { DeployProgress, withDeployEstimate } from './deploy-progress.ts';
 import { printDeploySecurityNotice } from './deploy-security-notice.ts';
-import { formatDeploySummary, printDeploySuccess } from './deploy-summary.ts';
+import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCount, note } from './output.ts';
+import { createSpinner, formatCountBold, printDone } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
@@ -65,7 +65,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { AssetConfig } from './types.ts';
+import type { AssetConfig, DeployManifest } from './types.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
 
@@ -85,6 +85,7 @@ export async function runFullDeploy(
   detected?: DetectedFramework,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
+  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -103,33 +104,38 @@ export async function runFullDeploy(
     await client.requireFlagsSupport();
   }
 
+  const progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
+    build: !skipBuild,
+  });
+
   // Build in a child process to avoid Vite API side effects on bundle output.
   if (!skipBuild) {
     const { label: buildCmd, command: buildExec } = resolveFullDeployBuildCommand(
       root,
       voidConfig.inference?.build,
     );
-    log.step(`Building (${buildCmd})...`);
-    cliLog?.info('build_start', { command: buildCmd });
-    const buildStartedAt = Date.now();
-    try {
-      // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
-      execSync(buildExec, {
-        cwd: root,
-        stdio: 'inherit',
-        env: buildEnv(
-          { VOID_DEPLOY_PROJECT_ID: config.projectId, ...MANAGED_DEPLOY_BUILD_ENV },
-          { localBinRoot: root },
-        ),
-      });
-      cliLog?.info('build_end', { durationMs: Date.now() - buildStartedAt });
-    } catch (err: unknown) {
-      cliLog?.error('build_failed', err, { durationMs: Date.now() - buildStartedAt });
-      process.exit(getExitCode(err));
-    }
+    progress.start('build');
+    await buildOrExit(
+      () =>
+        runDeployBuild({
+          command: buildExec,
+          label: buildCmd,
+          cwd: root,
+          // VOID_DEPLOY_PROJECT_ID marks a managed build: platform dispatch owns routing and ISR.
+          env: buildEnv(
+            { VOID_DEPLOY_PROJECT_ID: config.projectId, ...MANAGED_DEPLOY_BUILD_ENV },
+            { localBinRoot: root },
+          ),
+          cliLog,
+          usualMs: progress.usual('build'),
+        }),
+      (code) => process.exit(code),
+    );
   } else {
     cliLog?.info('build_skipped', { reason: 'skipBuild' });
   }
+  // Everything from here to the change check, including prerendering and analysis.
+  progress.start('check');
 
   // Resolve output paths from build artifacts instead of re-resolving the Vite
   // config here; plugins run only once, inside the build.
@@ -313,8 +319,10 @@ export async function runFullDeploy(
         // Rules were already merged above.
         undefined,
         cliLog,
+        warnIgnoredCloudflare,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
+        progress,
       );
     }
   }
@@ -374,7 +382,7 @@ export async function runFullDeploy(
 
   await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
-  const s = createSpinner();
+  const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
 
   const assetConfig: AssetConfig = resolveAssetConfig({
@@ -396,7 +404,8 @@ export async function runFullDeploy(
   cliLog?.info('preflight_start', { dir: clientDir });
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
-  s.stop('Checked for changes');
+  s.clear();
+  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
@@ -404,9 +413,10 @@ export async function runFullDeploy(
   });
 
   if (skipped > 0) {
-    log.info(`Skipping ${formatCount(skipped, 'unchanged asset')}`);
+    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
   }
 
+  progress.start('package');
   s.start('Packaging...');
   cliLog?.info('package_start', {
     mode: 'full',
@@ -433,8 +443,7 @@ export async function runFullDeploy(
   // I/O-free manifest builder.
   const fallbackWarning = detectNonSpaFallbackWarning(assetConfig, fallbackRules);
   if (fallbackWarning) {
-    onProgress(fallbackWarning);
-    console.warn(`[void] ${fallbackWarning}`);
+    log.warn(fallbackWarning);
   }
 
   const manifest = assembleVoidManifest(
@@ -503,6 +512,7 @@ export async function runFullDeploy(
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
   });
+  warnIgnoredCloudflare?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,
@@ -516,10 +526,12 @@ export async function runFullDeploy(
     root,
     spinner: s,
     cliLog,
+    progress,
   });
+  progress.save();
 
-  note(
-    formatDeploySummary({
+  printDeploySummary(
+    {
       workers: result.workers,
       assets: result.assets,
       unchangedAssets: skipped,
@@ -530,7 +542,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
-    }),
+    },
     result.url,
   );
 

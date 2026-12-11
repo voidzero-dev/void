@@ -1,7 +1,6 @@
 import { isrCacheKey } from '@void/isr';
 import {
   hasSharedCacheOptOut,
-  resolvePageTtl,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -11,9 +10,9 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
-import { uploadPool } from '../concurrency.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
+  getDeployment,
   getProject,
   updateDeploymentStatus,
   beginDeploymentCutover,
@@ -34,6 +33,7 @@ import {
   findContainerApplication,
   perDeployContainerApplicationName,
 } from '../provisioning/containers.ts';
+import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
@@ -50,13 +50,24 @@ import type {
   Project,
   DeploymentStatus,
 } from '../types.ts';
+import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
-import { assertDeploymentCanProceed } from './guards.ts';
+import {
+  SUPERSEDED_BUILD_ERROR_MESSAGE,
+  assertDeploymentCanProceed,
+  assertDeploymentNotCanceled,
+} from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
-import { commitCutoverLive, cutoverIntentKey, cutoverReadyKey } from './recovery.ts';
+import { prerenderTargets, prewarmPages } from './prerender.ts';
+import {
+  commitCutoverLive,
+  cutoverIntentKey,
+  cutoverReadyKey,
+  parseCutoverMarker,
+} from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
 import { projectPublicUrls } from './shared.ts';
 
@@ -281,6 +292,7 @@ export async function publishWorkerDeployment(input: {
   const { schedules } = manifest;
   const hasCrons = schedules && schedules.length > 0;
 
+  input.currentStep = 'cache_clear';
   await clearIsrCache(
     createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
     projectId,
@@ -288,14 +300,12 @@ export async function publishWorkerDeployment(input: {
   );
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
-  input.currentStep = 'prerender';
-  if (
-    manifest.prerender &&
-    manifest.prerender.length > 0 &&
-    (manifest.revalidate || (manifest.pages && manifest.pages.length > 0))
-  ) {
+  const prerenderPages = prerenderTargets(manifest);
+  if (prerenderPages.length > 0) {
+    // Only a deploy that prerenders reports this step, so a failure after a
+    // skipped prerender is not blamed on it.
+    input.currentStep = 'prerender';
     markPhase('prerender');
-    emit({ event: 'prerender', pages: manifest.prerender.length });
     input.logger.info('status_transition', 'status_change', {
       from: input.currentStatus,
       to: 'prerendering',
@@ -306,22 +316,24 @@ export async function publishWorkerDeployment(input: {
     }
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
     const application = readPlatformApplication(context.env);
+    const slugHost = platformProjectHostname(project, application);
+    const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2);
 
-    await uploadPool(manifest.prerender, 3, async (pathname) => {
-      const ttl = resolvePageTtl(
-        manifest.pages,
-        manifest.revalidate,
-        manifest.pathRevalidate,
-        pathname,
-      );
-      if (ttl <= 0) {
-        return;
-      }
-      try {
-        const userWorker = context.env.DISPATCH.get(workerName);
-        const slugHost = platformProjectHostname(project, application);
+    await prewarmPages({
+      targets: prerenderPages,
+      deadline: input.deadline,
+      emit,
+      onSkip: (pathname, reason, err) => {
+        input.logger.warn('prerender', 'page_skipped', {
+          pathname,
+          reason,
+          ...(err !== undefined && { err: err instanceof Error ? err.message : String(err) }),
+        });
+      },
+      prewarm: async ({ pathname, ttl }, signal) => {
         const url = `https://${slugHost}${pathname}`;
-        const response = await userWorker.fetch(new Request(url));
+        const userWorker = context.env.DISPATCH.get(workerName);
+        const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
@@ -348,7 +360,7 @@ export async function publishWorkerDeployment(input: {
           const headers = serializePrerenderHeaders(response);
           const body = await response.arrayBuffer();
           const packed = packIsrValue(headers, body);
-          await createIsrStore(context.env.STATIC_ASSETS_R2).put(key, packed, {
+          await isrStore.put(key, packed, {
             // `c` (createdAt) + `t` (ttl) are REQUIRED by dispatch's
             // `readIsrCache` — it returns null (permanent cold miss)
             // without them. `satisfies IsrCacheMetadata` makes any field
@@ -361,16 +373,95 @@ export async function publishWorkerDeployment(input: {
             } satisfies IsrCacheMetadata,
           });
         }
-      } catch {
-        // non-blocking
-      }
+      },
     });
-    emit({ event: 'prerender_done' });
   }
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   await snapshotCronState();
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  // Moving a custom Durable Object host replays every release module onto it,
+  // which takes minutes for a large app: longer than a transaction holding the
+  // project lock keeps its connection. Move the hosts first. The reconcile under
+  // the lock then finds them on this release, and moves only a host that another
+  // operation changed in between.
+  //
+  // Without the lock, another deployment can take over this cutover and go live
+  // while an upload is still in flight, so the upload lands after it. This
+  // deployment checks it still owns the cutover before each host. Once it
+  // finds it does not, it moves no more hosts and puts the moved ones back
+  // on the committed release under the lock: compensation stands down for a
+  // deployment that lost ownership, so nothing else would.
+  const restoreHostsIfSuperseded = async (error: unknown): Promise<never> => {
+    await context
+      .get('db')
+      .transaction(async (tx) => {
+        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+        const intent = parseCutoverMarker(
+          await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
+        );
+        const ownsCutover =
+          intent?.projectId === projectId &&
+          intent.ownerId === cutoverOwnerId &&
+          (await assertDeploymentNotCanceled(tx, deployment.id).then(
+            () => true,
+            () => false,
+          ));
+        if (ownsCutover) {
+          return;
+        }
+        const lockedProject = await getProject(tx, projectId);
+        const committed = lockedProject?.active_deployment_id
+          ? await getDeployment(tx, lockedProject.active_deployment_id)
+          : null;
+        await reconcileManagedDurableObjects(
+          context.env,
+          tx,
+          projectId,
+          committed?.id ?? null,
+          committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
+        );
+      })
+      .catch((restoreError: unknown) => {
+        input.logger.error('durable_objects', 'superseded_host_restore_failed', restoreError);
+      });
+    throw error;
+  };
+  // Workers KV can serve an old cutover intent for up to a minute, so the
+  // PostgreSQL status is the check that holds: a takeover commits this
+  // deployment as live, failed or compensating, all of which stop here.
+  // Known gap: a takeover writes its intent inside the admission transaction,
+  // before that status commits, and no committed row marks it earlier. Until
+  // it commits, a stale KV read lets one more host move start. Closing that
+  // needs a committed takeover record or the project lock before each move.
+  const assertOwnsCutover = async (): Promise<void> => {
+    const intent = parseCutoverMarker(
+      await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
+    );
+    if (intent?.projectId !== projectId || intent.ownerId !== cutoverOwnerId) {
+      throw new Error(SUPERSEDED_BUILD_ERROR_MESSAGE);
+    }
+    await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  };
+  input.currentStep = 'durable_objects';
+  markPhase('durable_objects');
+  try {
+    await reconcileManagedDurableObjects(
+      context.env,
+      context.get('db'),
+      projectId,
+      deployment.id,
+      manifest,
+      undefined,
+      input.deadline,
+      undefined,
+      assertOwnsCutover,
+    );
+    await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  } catch (error) {
+    await restoreHostsIfSuperseded(error);
+  }
+  input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
     const currentLimits = await resolvePlanLimits(txDb, currentOwner.plan);
@@ -436,7 +527,7 @@ export async function publishWorkerDeployment(input: {
     } else {
       await clearCronScheduler(context.env, projectId);
     }
-  });
+  }).catch(restoreHostsIfSuperseded);
 
   input.currentStep = 'db_finalize';
   markPhase('db_finalize');
@@ -549,6 +640,7 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
+    const isrEvictions: Array<string> = [];
     for (const old of evictable) {
       try {
         const oldWorkerName = `user-${project.slug}-${old.id}`;
@@ -635,24 +727,16 @@ export async function publishWorkerDeployment(input: {
             });
           }
         }
-        if (old.bundle_stored) {
-          try {
-            await evictStoredWorkerBundle(old.id);
-          } catch (e) {
-            input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
-              evictedDeploymentId: old.id,
-            });
-          }
-        }
-        await clearIsrCache(
-          createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
-          projectId,
-          old.id,
-        ).catch((e: unknown) =>
-          input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
+        // Every Worker deployment may hold a module index (design doc 0097), so
+        // remove the bundle prefix even when no release snapshot was stored.
+        try {
+          await evictStoredWorkerBundle(old.id);
+        } catch (e) {
+          input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
             evictedDeploymentId: old.id,
-          }),
-        );
+          });
+        }
+        isrEvictions.push(old.id);
       } catch (e) {
         input.logger.warn('retention_cleanup', 'eviction_partial_failure', {
           evictedDeploymentId: old.id,
@@ -662,11 +746,21 @@ export async function publishWorkerDeployment(input: {
       }
     }
 
-    // Presigned uploads without a finalized manifest become orphans.
-    // Sweep after the terminal event so R2 history does not delay a
-    // successful deploy. The project fence still protects live hashes.
-    if (assetCleanupSafe) {
-      input.orphanSweepAfterResponse = async () => {
+    // Routing no longer reaches an evicted deployment, and presigned uploads
+    // without a finalized manifest become orphans. Clean both after the
+    // terminal event so neither delays a successful deploy. The project fence
+    // still protects live hashes. Shared Worker modules that no deployment
+    // references any more go too.
+    input.orphanSweepAfterResponse = async () => {
+      const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
+      for (const evictedDeploymentId of isrEvictions) {
+        await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
+          input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
+            evictedDeploymentId,
+          }),
+        );
+      }
+      if (assetCleanupSafe) {
         try {
           const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
           if (orphans > 0) {
@@ -677,8 +771,22 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         }
-      };
-    }
+      }
+      try {
+        const collected = await collectWorkerModules(
+          context.get('db'),
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+        );
+        if (collected > 0) {
+          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+        }
+      } catch (e) {
+        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
+    };
   }
 
   const urls = projectPublicUrls(context.env, project, projectDomains);

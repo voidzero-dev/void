@@ -8,7 +8,9 @@ The schema lives in `platform/packages/api/src/schema.ts`. Generate a migration 
 vp run --filter @voidcloud/api db:generate
 ```
 
-Review the generated SQL and migration journal before committing them. Released migrations are append-only. An upgrade applies new migrations while the previous Workers may still serve requests, so schema changes must remain compatible with that code.
+The script runs `drizzle-kit generate` (arguments such as `--name add_flags` or `--custom` pass through) and keeps only the newest schema snapshot, as `drizzle/meta/snapshot.json`. drizzle-kit diffs against the last snapshot in `meta/`, so don't run a bare `drizzle-kit generate`: it leaves a numbered `NNNN_snapshot.json` that sorts before `snapshot.json`, and the next generate would repeat the same changes. A unit test fails while `meta/` holds any other snapshot and says how to fix it.
+
+Review the generated SQL and migration journal before committing them. GitHub collapses `snapshot.json` in diffs. Released migrations are append-only. An upgrade applies new migrations while the previous Workers may still serve requests, so schema changes must remain compatible with that code.
 
 `platform/packages/api/drizzle/compatibility.json` records which earlier runtimes have been verified against the new schema. Add an edge only after testing that compatibility. The runtime build checks that the migration files and recorded schema history agree.
 
@@ -16,7 +18,7 @@ Review the generated SQL and migration journal before committing them. Released 
 
 `@void/platform` contains installation manifests, resource naming, discovery contracts, Worker configuration, and deployable bundles under the `./installer` export. Platform source lives in `platform/packages/`.
 
-Runtime artifacts include migration SQL, its journal, and a rollback compatibility manifest. Drizzle authoring snapshots remain in the source tree.
+Runtime artifacts include migration SQL, its journal, and a rollback compatibility manifest. The drizzle authoring snapshot remains in the source tree.
 
 ## CI in a Fork
 

@@ -1,4 +1,3 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { basename } from 'pathslash';
 import type { CloudflareArgs } from './cloudflare-args.ts';
 import {
@@ -9,7 +8,7 @@ import {
 } from './cloudflare-auth.ts';
 import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
-import { printSuccess } from './output.ts';
+import { printSuccess, log } from './output.ts';
 import { readRootWranglerConfig } from './wrangler.ts';
 
 export async function runCloudflareCommand(root: string, args: CloudflareArgs): Promise<void> {

@@ -79,7 +79,7 @@ const deploy: TerminalDemo = {
   command: 'void deploy',
   duration: 7500,
   context:
-    'A React app with server routes and D1, already deployed directly to Cloudflare. Cloudflare is the saved deploy target; login and database setup are prepared. Build output is condensed.',
+    'A React app with server routes and D1, already deployed directly to Cloudflare. Cloudflare is the saved deploy target; login and database setup are prepared.',
   link: '/guide/deployment',
   linkLabel: 'Explore deployment',
   events: [
@@ -87,20 +87,9 @@ const deploy: TerminalDemo = {
     blank(530, 'gap'),
     write(530, 'intro', s('blog → ', 'muted'), s('Cloudflare', 'blue')),
     blank(680, 'intro-gap'),
-    write(
-      850,
-      'vite',
-      s('vite ', 'green'),
-      s('building client environment for production...', 'muted'),
-    ),
-    write(1090, 'modules', s('✓ ', 'green'), s('142 modules transformed.')),
-    write(
-      1230,
-      'client',
-      s('dist/client/assets/index-D9h2kL.js', 'blue'),
-      s('  38.42 kB', 'muted'),
-    ),
-    write(1350, 'built', s('✓ built in 428ms', 'green')),
+    spinner(850, 'build', 'Building (vp build)'),
+    remove(1350, 'build'),
+    write(1350, 'built', s('◇ ', 'muted'), s('Built in 428ms')),
     write(1520, 'prepare', s('◇ ', 'muted'), s('Preparing deployment...')),
     write(1720, 'migrations', s('◇ ', 'muted'), s('Applying D1 migrations...')),
     spinner(2130, 'deploy', 'Checking the current Worker deployment...'),

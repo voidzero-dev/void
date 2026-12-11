@@ -1,10 +1,12 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { InitReport } from '../../src/cli/init-report.ts';
-import { printDone, printNextStep } from '../../src/cli/output.ts';
+import { log, printDone, printNextStep } from '../../src/cli/output.ts';
 
-vi.mock('@voidzero-dev/vite-plus-prompts', () => ({ log: { warn: vi.fn() } }));
-vi.mock('../../src/cli/output.ts', () => ({ printDone: vi.fn(), printNextStep: vi.fn() }));
+vi.mock('../../src/cli/output.ts', () => ({
+  log: { warn: vi.fn() },
+  printDone: vi.fn(),
+  printNextStep: vi.fn(),
+}));
 
 afterEach(() => {
   vi.mocked(log.warn).mockReset();

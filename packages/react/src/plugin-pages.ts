@@ -9,6 +9,7 @@ import {
   resolvePrefetchConfig,
 } from 'void/pages';
 import type {
+  ClientRoutingRule,
   PageScanResult,
   PagesPluginOptions,
   PrefetchConfig,
@@ -49,7 +50,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     generateRenderer(scan, isDev) {
       return generateRendererModule(scan, pagesDir, isDev);
     },
-    generateClient(scan, staticPageData) {
+    generateClient(scan, staticPageData, routingRules) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -57,6 +58,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.prefetch,
         staticPageData,
         options?.scrollRestoration,
+        routingRules,
       );
     },
     async config({ isDev, scan }) {
@@ -223,6 +225,7 @@ function generateClientEntry(
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
+  routingRules: Array<ClientRoutingRule> = [],
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -238,6 +241,7 @@ function generateClientEntry(
   boundaryManifest,
   dev: import.meta.env.DEV,
 	  matchRoute,
+	  routingRules: ${JSON.stringify(routingRules)},
 	  staticPageData: ${!!staticPageData?.enabled},
 	  staticPageDataFastPath: ${!!staticPageData?.fastPath},
 	  viewTransitions: ${!!viewTransitions},

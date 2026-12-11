@@ -30,6 +30,8 @@ import type { SecurityCopyOutcome } from './runtime-copy.ts';
 export { checkScanFence, judgeScanFence } from './fence.ts';
 
 const UNAVAILABLE: ScanFence = { ok: false, reason: 'unavailable' };
+/** How long a controller waits for `input()` (its `INPUT_TIMEOUT_MS`), when it sends no time. */
+const INPUT_WAIT_MS = 120_000;
 
 function logFailure(what: string, scanId: string, attempt: number, error: unknown): void {
   console.error(`[security-scan] ${what}`, {
@@ -79,8 +81,15 @@ export class SecurityScanControl extends WorkerEntrypoint<
     return checkScanFence(createDb(this.env.HYPERDRIVE.connectionString), scanId, attempt);
   }
 
-  /** The scan input tar, or `null` (fenced off or missing: `input_unavailable`). */
-  async input(scanId: string, attempt: number): Promise<ReadableStream<Uint8Array> | null> {
+  /**
+   * The scan input tar, or `null` (fenced off or missing: `input_unavailable`). The
+   * controller stops waiting after `timeoutMs`; building the input stops then too.
+   */
+  async input(
+    scanId: string,
+    attempt: number,
+    timeoutMs?: number,
+  ): Promise<ReadableStream<Uint8Array> | null> {
     if (!this.trusted(scanId, attempt)) {
       return null;
     }
@@ -88,8 +97,16 @@ export class SecurityScanControl extends WorkerEntrypoint<
     if (!(await checkScanFence(db, scanId, attempt)).ok) {
       return null;
     }
+    const wait =
+      typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+        ? Math.min(Math.max(0, timeoutMs), INPUT_WAIT_MS)
+        : INPUT_WAIT_MS;
+    const deadline = new AbortController();
+    const timer = setTimeout(() => {
+      deadline.abort(new Error(`the scanner controller stopped waiting after ${wait / 1000} s`));
+    }, wait);
     try {
-      const input = await prepareSecurityScanInput(this.env, db, scanId, attempt);
+      const input = await prepareSecurityScanInput(this.env, db, scanId, attempt, deadline.signal);
       if (input === null) {
         // A scan with nothing to send is stored here (`no changes`, backlog only).
         await recheckPublicRequestForScan(this.env, db, scanId);
@@ -99,6 +116,8 @@ export class SecurityScanControl extends WorkerEntrypoint<
     } catch (error) {
       logFailure('scan input could not be built', scanId, attempt, error);
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

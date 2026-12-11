@@ -69,6 +69,7 @@ function createMockSpinner() {
     stop: [] as Array<unknown>,
     message: [] as Array<unknown>,
     clear: [] as Array<unknown>,
+    error: [] as Array<unknown>,
   };
   return {
     spinner: {
@@ -83,6 +84,9 @@ function createMockSpinner() {
       },
       clear: () => {
         calls.clear.push(true);
+      },
+      error: (m?: unknown) => {
+        calls.error.push(m);
       },
     } as unknown as SpinnerResult,
     calls,
@@ -148,6 +152,29 @@ describe('applyDeployEvent', () => {
     expect(calls.message).toHaveLength(0);
   });
 
+  it('logs prerender_warning above the spinner and counts prerender progress', async () => {
+    const { spinner, calls } = createMockSpinner();
+    const { log } = await import('@voidzero-dev/vite-plus-prompts');
+    const warnSpy = log.warn as ReturnType<typeof vi.fn>;
+    warnSpy.mockClear();
+
+    applyDeployEvent({ event: 'prerender', pages: 40 }, spinner);
+    applyDeployEvent({ event: 'prerender', pages: 40, completed: 12 }, spinner);
+    const result = applyDeployEvent(
+      {
+        event: 'prerender_warning',
+        message: 'Skipped prerendering: 1 page took longer than 30s (/slow).',
+      },
+      spinner,
+    );
+
+    expect(result).toEqual({ kind: 'continue' });
+    expect(calls.message).toEqual(['Prerendering 40 pages...', 'Prerendering pages (12/40)...']);
+    expect(warnSpy).toHaveBeenCalledExactlyOnceWith(
+      'Skipped prerendering: 1 page took longer than 30s (/slow).',
+    );
+  });
+
   it('describes migration_start as checking bundled migrations, not running them', () => {
     const { spinner, calls } = createMockSpinner();
     applyDeployEvent({ event: 'migration_start', pending: 1 }, spinner);
@@ -165,6 +192,32 @@ describe('applyDeployEvent', () => {
       spinner,
     );
     expect(result).toEqual({ kind: 'start', deploymentId: 'dpl_abc' });
+  });
+
+  it('shows the release snapshot, then the Worker upload once it is saved', () => {
+    const { spinner, calls } = createMockSpinner();
+    applyDeployEvent({ event: 'worker_upload', modules: 1303 } satisfies DeployEvent, spinner);
+    applyDeployEvent({ event: 'snapshot', modules: 1303 } satisfies DeployEvent, spinner);
+    applyDeployEvent({ event: 'snapshot', modules: 1 } satisfies DeployEvent, spinner);
+    expect(applyDeployEvent({ event: 'snapshot_done' } satisfies DeployEvent, spinner)).toEqual({
+      kind: 'continue',
+    });
+    expect(calls.message).toEqual([
+      'Uploading worker...',
+      'Saving release snapshot (1303 modules)...',
+      'Saving release snapshot (1 module)...',
+      'Uploading worker...',
+    ]);
+  });
+
+  it('ignores an event this CLI does not know, as a CLI released before it does', () => {
+    const { spinner, calls } = createMockSpinner();
+    const result = applyDeployEvent(
+      { event: 'added_later', modules: 3 } as unknown as DeployEvent,
+      spinner,
+    );
+    expect(result).toEqual({ kind: 'continue' });
+    expect(calls.message).toEqual([]);
   });
 
   it('shows worker readiness before migration execution starts', () => {
@@ -215,8 +268,28 @@ describe('applyDeployEvent', () => {
       { event: 'error', message: 'bad things', step: 'worker_upload' } satisfies DeployEvent,
       spinner,
     );
-    expect(result).toEqual({ kind: 'error', message: 'bad things' });
-    expect(calls.stop[0]).toBe('Deploy failed');
+    expect(result).toEqual({ kind: 'error', message: 'bad things', step: 'worker_upload' });
+    expect(calls.error[0]).toBe('Deploy failed while uploading the Worker');
+  });
+
+  it('passes on the causes the platform sent with an error', () => {
+    const { spinner, calls } = createMockSpinner();
+    const result = applyDeployEvent(
+      {
+        event: 'error',
+        message: 'Failed query: rollback',
+        step: 'a_step_from_a_newer_platform',
+        causes: ['lock timeout'],
+      } satisfies DeployEvent,
+      spinner,
+    );
+    expect(result).toEqual({
+      kind: 'error',
+      message: 'Failed query: rollback',
+      step: 'a_step_from_a_newer_platform',
+      causes: ['lock timeout'],
+    });
+    expect(calls.error[0]).toBe('Deploy failed (a_step_from_a_newer_platform)');
   });
 });
 
@@ -253,7 +326,7 @@ it('explains stalled deployment progress once and reports recovery without claim
     });
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0][0]).toContain('dpl_stalled');
-    expect(warn.mock.calls[0][0]).toContain(recoveryAt);
+    expect(warn.mock.calls[0][0]).toContain('automatic recovery starts at');
     expect(info).toHaveBeenCalledOnce();
     expect(info.mock.calls[0][0]).toContain('recovering');
     expect(calls.warn).toContainEqual({
@@ -268,6 +341,153 @@ it('explains stalled deployment progress once and reports recovery without claim
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('executor and API silence', () => {
+  const done: DeployEvent = {
+    event: 'done',
+    deployment: 'dpl_1',
+    url: 'https://app.test',
+    urls: [],
+    assets: 0,
+    workers: 1,
+  };
+
+  async function logMocks() {
+    const { log } = await import('@voidzero-dev/vite-plus-prompts');
+    const warn = log.warn as ReturnType<typeof vi.fn>;
+    const info = log.info as ReturnType<typeof vi.fn>;
+    warn.mockClear();
+    info.mockClear();
+    return { warn, info };
+  }
+
+  it('warns once when the executor goes quiet, and says when it reports again', async () => {
+    const { warn, info } = await logMocks();
+    const { spinner } = createMockSpinner();
+    const { logger, calls } = createMockCliLog();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 46_000 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 47_000 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 2000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner, logger);
+
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toContain(
+      "has not heard from the platform's executor for 46s (last step: uploading the Worker)",
+    );
+    expect(info).toHaveBeenCalledWith(
+      'Deployment dpl_1 is reporting again (uploading the Worker).',
+    );
+    expect(calls.warn).toContainEqual({
+      msg: 'deploy_executor_quiet',
+      fields: expect.objectContaining({ quietMs: 46_000 }),
+    });
+  });
+
+  it('does not call a long step a stall while the executor reports', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { warn } = await logMocks();
+    const { spinner } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'prerender', pages: 400 };
+      for (let minute = 1; minute <= 5; minute++) {
+        vi.setSystemTime(Date.now() + 60_000);
+        yield { event: 'heartbeat', step: 'prerender', status: 'running', quietMs: 10_000 };
+      }
+      yield done;
+    }
+    try {
+      await streamDeployEvents('proj_test', events(), spinner);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the release snapshot message while heartbeats report the Worker upload step', async () => {
+    const { spinner, calls } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'worker_upload', modules: 1303 };
+      yield { event: 'snapshot', modules: 1303 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toEqual([
+      'Deploying...',
+      'Uploading worker...',
+      'Saving release snapshot (1303 modules)...',
+    ]);
+  });
+
+  it('shows a step the executor reports without an event of its own', async () => {
+    const { spinner, calls } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'heartbeat', step: 'queue_setup', status: 'running', quietMs: 1000 };
+      yield { event: 'heartbeat', step: 'cache_clear', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toContain('Clearing the page cache...');
+  });
+
+  it('shows a new step that starts with an event the spinner does not show', async () => {
+    const { spinner, calls } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      yield { event: 'prerender', pages: 412 };
+      yield { event: 'heartbeat', step: 'prerender', status: 'running', quietMs: 1000 };
+      yield { event: 'prerender_done' };
+      yield { event: 'heartbeat', step: 'cache_clear', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+
+    await streamDeployEvents('proj_test', events(), spinner);
+
+    expect(calls.message).toEqual([
+      'Deploying...',
+      'Prerendering 412 pages...',
+      'Clearing the page cache...',
+    ]);
+  });
+
+  it('says when the platform API stops answering and when it answers again', async () => {
+    vi.useFakeTimers();
+    const { warn, info } = await logMocks();
+    const { spinner } = createMockSpinner();
+    async function* events(): AsyncGenerator<DeployEvent> {
+      yield { event: 'start', deploymentId: 'dpl_1' };
+      await new Promise((resolve) => {
+        setTimeout(resolve, 31_000);
+      });
+      yield { event: 'heartbeat', step: 'worker_upload', status: 'running', quietMs: 1000 };
+      yield done;
+    }
+    try {
+      const result = streamDeployEvents('proj_test', events(), spinner);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await result;
+
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn.mock.calls[0][0]).toMatch(/^No response from the platform API for 30s\./);
+      expect(info).toHaveBeenCalledWith('The platform API is responding again.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('streamDeployEvents', () => {

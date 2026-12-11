@@ -1,7 +1,5 @@
+import { parseRouteSegment } from '../../shared/route-segment.ts';
 import { interpolateRouteParams } from './route-url.ts';
-
-// Same complete-segment tokens as `interpolateRouteParams`: `:name`, `:name{.+}` and `*`.
-const ROUTE_TOKEN = /(?:^|\/)(?::([^/{}]+)(\{\.\+\})?|\*)(?=\/|$)/g;
 
 function describeValue(value: unknown): string {
   if (value === null) {
@@ -22,8 +20,12 @@ function routeParams(pattern: string, params: unknown): Record<string, string> {
     throw new TypeError(`Expected an object of route params, got ${describeValue(params)}.`);
   }
   const values = Object.create(null) as Record<string, string>;
-  for (const [, paramName, catchAll] of pattern.matchAll(ROUTE_TOKEN)) {
-    const name = paramName ?? '*';
+  for (const segment of pattern.split('/')) {
+    const parsed = parseRouteSegment(segment);
+    if (parsed.kind === 'static') {
+      continue;
+    }
+    const name = parsed.name ?? '*';
     if (!Object.hasOwn(params, name)) {
       // interpolateRouteParams reports the missing param.
       continue;
@@ -36,7 +38,7 @@ function routeParams(pattern: string, params: unknown): Record<string, string> {
     // A `/` in a one-segment param would build a URL this page does not match.
     // routeUrl() encodes it as %2F, but static hosts decode %2F before the
     // file lookup, so the prerendered file would never be served.
-    if (paramName !== undefined && !catchAll && text.includes('/')) {
+    if (parsed.kind !== 'rest' && text.includes('/')) {
       throw new TypeError(
         `Route param "${name}" cannot contain "/". Use a catch-all page ([...${name}]) for nested paths.`,
       );

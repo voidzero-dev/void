@@ -1,6 +1,5 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { prepareProject } from '../codegen/prepare.ts';
-import { printSuccess, note } from './output.ts';
+import { printSuccess, note, log } from './output.ts';
 
 export async function runPrepareCommand(root: string): Promise<void> {
   console.log();

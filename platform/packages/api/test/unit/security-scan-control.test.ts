@@ -109,7 +109,13 @@ describe('SecurityScanControl', () => {
     const stream = new Blob(['tar']).stream();
     mocks.prepare.mockResolvedValue(stream);
     expect(await control().input('ss_1', 2)).toBe(stream);
-    expect(mocks.prepare).toHaveBeenCalledWith(env, expect.anything(), 'ss_1', 2);
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      env,
+      expect.anything(),
+      'ss_1',
+      2,
+      expect.any(AbortSignal),
+    );
     mocks.prepare.mockClear();
     expect(await control().input('ss_1', 1)).toBeNull();
     expect(mocks.prepare).not.toHaveBeenCalled();
@@ -123,5 +129,43 @@ describe('SecurityScanControl', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     mocks.ingest.mockRejectedValue(new Error('database down'));
     expect(await control().result('ss_1', 2, report)).toEqual({ ok: false });
+  });
+
+  it('stops building the input when the controller stops waiting', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      mocks.prepare.mockImplementation(
+        async (
+          _env: unknown,
+          _db: unknown,
+          _scan: string,
+          _attempt: number,
+          given: AbortSignal,
+        ) => {
+          signal = given;
+          await new Promise((_, reject) => {
+            given.addEventListener('abort', () => reject(given.reason as Error));
+          });
+        },
+      );
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const input = control().input('ss_1', 2, 30_000);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await input).toBeNull();
+      expect(signal?.reason).toEqual(
+        new Error('the scanner controller stopped waiting after 30 s'),
+      );
+      // An older controller sends no time: the API waits as long as one does.
+      const older = control().input('ss_1', 2);
+      await vi.advanceTimersByTimeAsync(119_999);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await older).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

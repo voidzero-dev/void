@@ -2,6 +2,7 @@ import MagicString from 'magic-string';
 import { parseSync } from 'vite';
 import type { Plugin, ResolvedConfig } from 'vite';
 import {
+  VOID_ENV_TRANSFORM_FILTER,
   extractEnvBindings,
   isVoidEnvScriptCandidate,
   walkEnvReads,
@@ -88,57 +89,60 @@ export function envClientFoldPlugin(): Plugin {
       // values and insertion of defaults, rather than an early snapshot.
       loadedEnv = (config.env ?? {}) as Record<string, string>;
     },
-    async transform(code, id) {
-      if (this.environment?.name !== 'client') {
-        return;
-      }
-      if (!isVoidEnvScriptCandidate(id, code)) {
-        return;
-      }
-
-      let parsed: ReturnType<typeof parseSync>;
-      try {
-        parsed = parseSync(id, code);
-      } catch {
-        return;
-      }
-
-      const program = asAstProgram(parsed.program);
-      const bindings = extractEnvBindings(program);
-      if (!bindings) {
-        return;
-      }
-
-      const hits = findFoldHits(program, bindings);
-      if (hits.length === 0) {
-        return;
-      }
-
-      let ms: MagicString | null = null;
-      for (const hit of hits) {
-        if (!isClientEnvKey(hit.property)) {
-          // Server-only key — let the client-guard plugin handle it.
-          continue;
+    transform: {
+      filter: VOID_ENV_TRANSFORM_FILTER,
+      async handler(code, id) {
+        if (this.environment?.name !== 'client') {
+          return;
         }
-        const value = loadedEnv[hit.property];
-        if (value === undefined) {
-          // Client-exposed but no known build-time value — Proxy will
-          // read it from `import.meta.env` at runtime.
-          continue;
+        if (!isVoidEnvScriptCandidate(id, code)) {
+          return;
         }
+
+        let parsed: ReturnType<typeof parseSync>;
+        try {
+          parsed = parseSync(id, code);
+        } catch {
+          return;
+        }
+
+        const program = asAstProgram(parsed.program);
+        const bindings = extractEnvBindings(program);
+        if (!bindings) {
+          return;
+        }
+
+        const hits = findFoldHits(program, bindings);
+        if (hits.length === 0) {
+          return;
+        }
+
+        let ms: MagicString | null = null;
+        for (const hit of hits) {
+          if (!isClientEnvKey(hit.property)) {
+            // Server-only key — let the client-guard plugin handle it.
+            continue;
+          }
+          const value = loadedEnv[hit.property];
+          if (value === undefined) {
+            // Client-exposed but no known build-time value — Proxy will
+            // read it from `import.meta.env` at runtime.
+            continue;
+          }
+          if (!ms) {
+            ms = new MagicString(code);
+          }
+          ms.overwrite(hit.start, hit.end, JSON.stringify(value));
+        }
+
         if (!ms) {
-          ms = new MagicString(code);
+          return;
         }
-        ms.overwrite(hit.start, hit.end, JSON.stringify(value));
-      }
-
-      if (!ms) {
-        return;
-      }
-      return {
-        code: ms.toString(),
-        map: ms.generateMap({ hires: 'boundary' }),
-      };
+        return {
+          code: ms.toString(),
+          map: ms.generateMap({ hires: 'boundary' }),
+        };
+      },
     },
   };
 }

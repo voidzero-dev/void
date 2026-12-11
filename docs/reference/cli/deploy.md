@@ -43,7 +43,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--atomic`                      | Send traffic before checking readiness on an existing Worker with Durable Objects or Workflows                   |
 | `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
-| `--debug`                       | Mirror the structured deploy log to stderr (also written to `~/.void/logs/`)                                     |
+| `--debug`                       | Show the build's output and mirror the structured deploy log to stderr (both are saved in `~/.void/logs/`)       |
 
 Void stages Cloudflare deployments by default. Use `--atomic` for a single deployment when Cloudflare cannot stage a class change. If this Worker needs an atomic deploy every time, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts`.
 
@@ -51,7 +51,9 @@ Use `--skip-migrations` when you run migrations separately or share a database w
 
 Keep migration files and schema validation in place. This option skips application and authentication SQL; Durable Object class migrations still run when publishing code. If a Void platform doesn't support the flag, upgrade it first.
 
-Every deploy writes a JSONL log to `~/.void/logs/`. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to mirror it to stderr.
+Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
+
+Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From a project's second deploy, the progress line shows how much is done and about how long is left, and the build line shows how long the build usually takes. Deploys to the Void platform also show the bytes uploaded. A Preview is not estimated or recorded. Delete the file to reset the estimates.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 

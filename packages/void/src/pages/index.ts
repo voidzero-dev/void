@@ -23,3 +23,4 @@ export { resolvePagesDir } from '../project-paths.ts';
 
 export type { PageError, ErrorPageProps } from './types.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export type { ClientRoutingRule } from './routing-rules.ts';

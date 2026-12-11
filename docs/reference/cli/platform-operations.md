@@ -53,8 +53,9 @@ void platform system health
 void platform system cli-versions
 void platform system asset-migrations [--page <n>] [--limit <n>]
 void platform system events [--page <n>] [--limit <n>]
-void platform system backfill-queue-tokens
+void platform system backfill-queue-tokens [--cursor <opaque-cursor>]
 void platform system sandbox-drain [--cursor <opaque-cursor>]
+void platform system materialize-durable-snapshots [--cursor <opaque-cursor>]
 void platform system rotate-proxy-tokens [--project <id> | --all]
 ```
 
@@ -62,9 +63,11 @@ void platform system rotate-proxy-tokens [--project <id> | --all]
 
 `asset-migrations` inventories stored deployment assets and reports `needsMigration` and `invalid` counts. Use the response's pagination fields to read all entries.
 
-`events` shows the administrator, target, and outcome of changes. A pending event means the outcome has not been recorded. Previews and session login/logout do not create these events. `backfill-queue-tokens` repairs older queue entries that are missing authentication tokens and supports `--plan` before applying the repair.
+`events` shows the administrator, target, and outcome of changes. A pending event means the outcome has not been recorded. Previews and session login/logout do not create these events. `backfill-queue-tokens` repairs older queue entries that are missing authentication tokens and supports `--plan` before applying the repair. Each run examines up to 200 queue entries; when the result is not `complete`, pass its `nextCursor` as `--cursor` to continue.
 
 `sandbox-drain` removes legacy tenant-owned Sandbox resources. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` to continue. Application traffic stays paused during cleanup.
+
+`materialize-durable-snapshots` copies the code saved for each custom Durable Object release back to the layout that platform releases before the shared Worker module store read. Run it before rolling the platform back to such a release, or rollbacks and cutovers onto Durable Object releases saved since the upgrade fail. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` until `complete` is true. Each run copies for up to about four minutes, and a release it does not finish continues on the next run.
 
 `rotate-proxy-tokens` gives projects new platform credentials on their live Worker and the Workers kept for rollback, without a redeploy. Workers kept for rollback whose author can no longer deploy keep the old credentials. Use `--project <id>` for one project or `--all` for every project, with `--plan` to preview and `--yes` to apply. `--plan` alone shows every rotation that is still running. Each run does a bounded batch and the platform finishes the rest in the background; a rotation takes about 6 minutes per project, longer while a deploy is running. Use `--plan` to check progress until nothing is pending or failed. Running `--yes` again with `--project` or `--all` while a rotation is still running starts one more rotation for that project. When a rotation is finished, the previous credentials no longer work. Each rotation starts a new version of the project's live Worker, so WebSocket connections reconnect once.
 

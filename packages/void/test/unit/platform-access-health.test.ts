@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import {
   ensurePlatformAccessHealthChecks,
   platformAccessHealthTargets,
+  platformPublicAccessTargets,
+  verifyPlatformAccessHealthChecks,
 } from '../../src/cli/platform-access-health.ts';
 import {
   PlatformCloudflareApiError,
@@ -330,5 +332,298 @@ describe('protected platform health checks', () => {
       },
     });
     expect(env.calls).toEqual([]);
+  });
+});
+
+describe('platform hostnames under account Default-Deny', () => {
+  const managedPublicSetup = JSON.stringify({
+    version: 1,
+    accountId: 'account',
+    mode: 'public',
+    managed: true,
+    apiToken: 'app-management',
+    identityProviderIds: [],
+    policyIds: [],
+  });
+
+  function publicInstall(options: { email?: boolean } = {}) {
+    const { env, input } = fixture(true);
+    env.organization.deny_unmatched_requests = true;
+    const deployment = createPlatformDeploymentManifest({
+      ...input.plan.deployment,
+      appAccess: 'public',
+      authentication: { providers: ['github'] },
+      ...(options.email
+        ? { capabilities: { ...input.plan.deployment.capabilities, email: true } }
+        : {}),
+    });
+    const { apiWorker, proxyWorker, emailGatewayWorker } = deployment.resources;
+    const plan: PlatformInstallPlan = {
+      ...input.plan,
+      apiUrl: `https://${apiWorker}.account.workers.dev`,
+      proxyUrl: `https://${proxyWorker}.account.workers.dev`,
+      actions: options.email
+        ? [
+            {
+              action: 'create',
+              id: null,
+              key: 'email-gateway-worker',
+              kind: 'worker',
+              name: emailGatewayWorker,
+              reason: 'missing',
+            },
+          ]
+        : [],
+      deployment,
+    };
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      env.transport.request,
+    );
+    const checkpoint: Record<string, string> = { appAccessSetupJson: managedPublicSetup };
+    return {
+      env,
+      plan,
+      input: {
+        ...input,
+        plan,
+        manifest: { ...input.manifest, deployment },
+        checkpoint,
+        save: (encoded: string) => {
+          checkpoint.accessHealthProvisioningJson = encoded;
+        },
+      },
+    };
+  }
+
+  const domains = (env: ReturnType<typeof platformAccessFixture>) =>
+    [...env.apps.values()].map((app) => String(app.domain)).sort((a, b) => a.localeCompare(b));
+
+  it('creates one public application per platform hostname and reuses it on resume', async () => {
+    const { env, input, plan } = publicInstall({ email: true });
+    const notices: Array<string> = [];
+    await ensurePlatformAccessHealthChecks({ ...input, notify: (m) => notices.push(m) });
+    const { apiWorker, proxyWorker, emailGatewayWorker, dispatchWorker } =
+      plan.deployment.resources;
+    expect(domains(env)).toEqual(
+      [
+        `${apiWorker}.account.workers.dev`,
+        `${dispatchWorker}.account.workers.dev/health`,
+        `${emailGatewayWorker}.account.workers.dev`,
+        `${proxyWorker}.account.workers.dev`,
+      ].sort((a, b) => a.localeCompare(b)),
+    );
+    const api = [...env.apps.values()].find(
+      (app) => app.domain === `${apiWorker}.account.workers.dev`,
+    );
+    expect(api).toMatchObject({
+      type: 'self_hosted',
+      destinations: [{ type: 'public', uri: `${apiWorker}.account.workers.dev` }],
+      policies: [
+        {
+          name: 'Void platform public access',
+          decision: 'bypass',
+          precedence: 1,
+          include: [{ everyone: {} }],
+        },
+      ],
+    });
+    expect(String(api?.name)).toContain(input.manifest.id);
+    expect(notices.join('\n')).toContain(`${apiWorker}.account.workers.dev`);
+    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources;
+    for (const target of platformPublicAccessTargets(plan)) {
+      expect(recorded[target.key]).toMatchObject({ pending: false });
+    }
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(4);
+  });
+
+  it('creates the platform applications concurrently and records each one', async () => {
+    const { env, input } = publicInstall({ email: true });
+    let inFlight = 0;
+    let peak = 0;
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method !== 'POST') {
+          return env.transport.request(path, init);
+        }
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        await Promise.resolve();
+        try {
+          return await env.transport.request(path, init);
+        } finally {
+          inFlight--;
+        }
+      },
+    );
+    await ensurePlatformAccessHealthChecks(input);
+    expect(peak).toBe(4);
+    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources as Record<
+      string,
+      { pending?: boolean }
+    >;
+    expect(Object.values(recorded)).toHaveLength(4);
+    expect(Object.values(recorded).every((entry) => !entry.pending)).toBe(true);
+  });
+
+  it('keeps account-wide production Worker Access in charge of platform hostnames', async () => {
+    const { env, input, plan } = publicInstall();
+    env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()].flatMap((app) => (app.id === 'all' ? [] : [app.domain]))).toEqual(
+      [plan.deployment.resources.dispatchWorker + '.account.workers.dev/health'],
+    );
+  });
+
+  it('respects the current Worker policy when a recorded hostname application was removed', async () => {
+    const { env, input, plan } = publicInstall();
+    await ensurePlatformAccessHealthChecks(input);
+    const hostname = new URL(plan.apiUrl).hostname;
+    const app = [...env.apps.values()].find((entry) => entry.domain === hostname);
+    expect(app).toBeDefined();
+    env.apps.delete(String(app!.id));
+    env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()].some((entry) => entry.domain === hostname)).toBe(false);
+  });
+
+  it('resolves a production Worker Access destination by immutable ID and ignores preview-only rules', async () => {
+    const { env, input, plan } = publicInstall();
+    const { apiWorker, proxyWorker } = plan.deployment.resources;
+    env.apps.set('api', { id: 'api', destinations: [{ type: 'worker', worker_id: 'api-id' }] });
+    env.apps.set('preview', { id: 'preview', destinations: [{ type: 'all_preview_workers' }] });
+    const client = {
+      async request<T>(path: string): Promise<T> {
+        if (path === '/accounts/account/workers/workers/' + apiWorker) {
+          return { id: 'api-id' } as T;
+        }
+        if (path === '/accounts/account/workers/workers/' + proxyWorker) {
+          return { id: 'proxy-id' } as T;
+        }
+        throw new Error('Unexpected Worker lookup ' + path);
+      },
+    };
+    await ensurePlatformAccessHealthChecks({ ...input, client });
+    expect([...env.apps.values()].some((app) => app.domain === new URL(plan.apiUrl).hostname)).toBe(
+      false,
+    );
+    expect(
+      [...env.apps.values()].some((app) => app.domain === new URL(plan.proxyUrl).hostname),
+    ).toBe(true);
+  });
+
+  it('stops before creating applications if Worker-level coverage cannot be determined', async () => {
+    const { env, input } = publicInstall();
+    env.apps.set('worker', {
+      id: 'worker',
+      destinations: [{ type: 'worker', worker_id: 'opaque-id' }],
+    });
+    await expect(ensurePlatformAccessHealthChecks({ ...input, client: {} })).rejects.toThrow(
+      'Worker-level Access',
+    );
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('leaves hostnames in exempted zones and existing applications alone', async () => {
+    const { env, input, plan } = publicInstall();
+    env.organization.deny_unmatched_requests_exempted_zone_names = ['example.com'];
+    const manual = {
+      id: 'manual-proxy',
+      name: 'Proxy bypass',
+      type: 'self_hosted',
+      domain: new URL(plan.proxyUrl).hostname,
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    };
+    env.apps.set(manual.id, structuredClone(manual));
+    await ensurePlatformAccessHealthChecks({
+      ...input,
+      plan: { ...plan, apiUrl: 'https://platform.example.com' },
+    });
+    expect(env.apps.get(manual.id)).toEqual(manual);
+    expect(domains(env)).toEqual(
+      [
+        manual.domain,
+        `${plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
+      ].sort((a, b) => a.localeCompare(b)),
+    );
+  });
+
+  it('creates no platform applications without Default-Deny or with platform Access protection', async () => {
+    const off = publicInstall();
+    delete off.env.organization.deny_unmatched_requests;
+    await ensurePlatformAccessHealthChecks(off.input);
+    expect(domains(off.env)).toEqual([
+      `${off.plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
+    ]);
+
+    const { env, input } = fixture(true);
+    env.organization.deny_unmatched_requests = true;
+    await ensurePlatformAccessHealthChecks(input);
+    expect(domains(env)).toEqual([
+      `${input.plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
+    ]);
+  });
+
+  function upgrade(token?: string) {
+    const { env, input, plan } = publicInstall();
+    const completedAt = new Date().toISOString();
+    const ready = (key: string, name: string) => ({
+      configHash: 'hash',
+      id: name,
+      key,
+      kind: 'worker' as const,
+      name,
+      ownership: 'created' as const,
+      state: 'ready' as const,
+    });
+    const manifest = recordInstallationStep(
+      {
+        ...input.manifest,
+        resources: [ready('api-worker', plan.deployment.resources.apiWorker)],
+        endpoints: { apiUrl: plan.apiUrl, proxyUrl: plan.proxyUrl, dashboardUrl: null },
+      },
+      { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+      completedAt,
+    );
+    if (token) {
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', token);
+    }
+    return {
+      env,
+      input: { ...input, manifest, plan: { ...plan, apiUrl: 'https://platform.example.com' } },
+    };
+  }
+
+  it('stops an upgrade that adds a blocked hostname until an app-access token is supplied', async () => {
+    const { env, input } = upgrade();
+    const error = await verifyPlatformAccessHealthChecks(input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error)).toContain('platform.example.com (platform API)');
+    expect(String(error)).toContain('VOID_PLATFORM_APP_ACCESS_TOKEN');
+    expect(String(error)).toContain('Access: Apps and Policies Edit');
+    expect(String(error)).toContain('Bypass');
+    // Upgrades read only the environment variable and reject --auth-config.
+    expect(String(error)).not.toContain('--auth-config');
+    expect(String(error)).not.toContain('tokenEnv');
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('creates only the added hostname during an upgrade with an app-access token', async () => {
+    const { env, input } = upgrade('app-management');
+    await ensurePlatformAccessHealthChecks(input);
+    expect(domains(env)).toEqual(['platform.example.com']);
+  });
+
+  it('keeps an upgrade unchanged when the operator token cannot read Access', async () => {
+    const { env, input } = upgrade();
+    const original = env.transport.request;
+    vi.spyOn(env.transport, 'request').mockImplementation(async (path, init) => {
+      if (path.endsWith('/organizations')) {
+        throw new PlatformCloudflareApiError('denied', 403, path);
+      }
+      return original(path, init);
+    });
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.apps.size).toBe(0);
   });
 });

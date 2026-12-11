@@ -40,7 +40,7 @@ void platform security policy public
 | All projects           | Every project                                                   |
 | Selected projects only | Only projects whose rule is `always`                            |
 
-The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
+The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. A large app is reviewed in parts of up to 25 files, and each later scan, including scans before going public, continues with the files left. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -72,7 +72,7 @@ Open a scan to see which files it reviewed. For example, `Changes since dpl_7c20
 
 A `partial` scan keeps its confirmed findings. Check its label to see what remains:
 
-- `backlog N files`: the next scans start with these files.
+- `backlog N files`: files not reviewed yet. The next scans review them first, up to 25 a scan, along with new changes.
 - `dependencies not reviewed`: registry packages account for much of the code. The scanner skips them.
 - Files marked too large, non-text, or with an unsupported path need to change before the scanner can read them.
 
@@ -198,7 +198,7 @@ void platform config plans set pro --security-cap 200
 
 A Pro project can now use up to $200 of the shared $500 budget. A project-specific limit takes precedence over the owner’s plan, followed by the default project cap. An owner or project admin can choose a lower limit for their own project. Plan caps apply even when default project caps are off. Set a plan’s `--security-cap` to `none` to remove its cap or `inherit` to use the default. See [Security scan cap](./plans.md#security-scan-cap).
 
-All scans, including rescans and scans before going public, count toward these budgets, which reset each calendar month (UTC). A monthly cap can skip or stop a scan while deploys continue. When scanning resumes, the next scan reviews changes since the last successful scan, or the whole app if there isn’t one to compare with.
+All scans, including rescans and scans before going public, count toward these budgets, which reset each calendar month (UTC). A monthly cap can skip or stop a scan while deploys continue. When scanning resumes, the next scan reviews changes since the last successful scan, or the whole app (in parts if it is large) if there isn’t one to compare with.
 
 Both caps are off by default. The platform pays for scans separately from a plan’s AI usage. On the **Scans** page, you can compare the metered cost with the cost AI Gateway reports about an hour later. Project owners and admins receive email when a project reaches 80% and 100% of its cap. Platform admins receive the same alerts for the platform cap, once per threshold each month.
 
@@ -210,14 +210,14 @@ Use `--scan-usd` to set how much one scan can spend, even if you haven't set a m
 void platform security limits --scan-usd 2.50
 ```
 
-Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete and keeps its findings. The final cost can exceed the limit if a call costs more than estimated.
+Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
 
 Choose a limit from $0.01 to $12, or pass `--scan-usd auto` to price the configured input and output allowances. The automatic limit counts up to 1.2 million input tokens. For Anthropic models, both the automatic limit and each call estimate use the 5-minute cache-write rate (1.25 times the input list price). With the default token settings, the Opus scan limit is $8.40.
 
-Upgrades preserve your saved scan limits. If scans stop early, check which limit they reached before changing it. For example, to allow up to 500 calls and an hour per scan:
+Upgrades preserve your saved scan limits. An installation that saved its limits before 1.13 keeps the defaults of that time unless it changed them: 1,200,000 input tokens, 80 calls, and 20 minutes per scan. These can stop a full scan of a large app early. If scans stop early, check which limit they reached before changing it. For example, to use the current defaults:
 
 ```sh
-void platform security limits --scan-calls 500 --scan-timeout 60
+void platform security limits --scan-input-tokens 10000000 --scan-calls 500 --scan-timeout 60
 ```
 
 ## Emails
@@ -246,7 +246,7 @@ void platform security public-gate on
 
 The gate needs a scan mode of Public, All or Selected, a recent probe pass, and platform Zero Trust on and not public-only. While it is on, platform Zero Trust cannot be disabled or switched to public-only. Turning the gate off, or setting the mode to Off, cancels open requests; those projects stay protected.
 
-When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working.
+When someone runs `void project zero-trust public`, the project **stays protected** and the request waits for a scan. Deploys keep working. A large app goes public only after every part is reviewed; Void queues the next part each time one finishes.
 
 | State            | Meaning                                                                                    | What to do                                  |
 | ---------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------- |

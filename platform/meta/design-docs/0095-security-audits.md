@@ -210,6 +210,16 @@ Migration `0065_security_audits.sql`, 11 tables in `security/schema.ts`:
   checks the fence, sets the egress lock (model host intercept, then deny all HTTP and
   HTTPS), starts with `enableInternet: false, env: {}`, creates the `scanner` user and
   `/scan` (0700), then runs the runner as `scanner` with the input tar on stdin.
+- The container must run a command within 120 s of its first start. One that stops while
+  starting (`monitor()` settles, or `start()` throws) is started once more inside those
+  120 s, with the egress lock set again first (intercepts end with their container).
+  Otherwise the attempt ends `failed (infrastructure, container_start_failed)` (it stopped
+  while starting) or `failed (infrastructure, container_start_timeout)` (no answer in
+  120 s); both differ from the scheduler's `start_failed` (the controller refused the
+  start). Every status the controller reports carries `container_start: {ms, starts}`;
+  scan detail shows it for the last attempt, and the API log line of a retried attempt
+  keeps it for the first. A cancel while starting ends the attempt with no report and no
+  second start: `finish()` saves `done` before it destroys the container.
 - Engine B uses the managed `cloudflare/debian-trixie` image with the runner streamed in;
   Engines A/C use digest-pinned images copied into the operator registry by the probe (R1).
 - Every 10 s: fence, read `/scan/out/status.json` then `findings.json` (≤ 5 MiB) with
@@ -501,7 +511,7 @@ Identifiers in this table also appear in implementation comments.
 | R9  | Codex SDK cannot pass the lockdown flags.                                                                                       | Wrapper script via `codexPathOverride`, version checked by the drift test.                                                                                                                                                                       |
 | R10 | REST `/ai/v1/*` needs an AI permission and `cf-aig-gateway-id`; binding calls may ignore the payload-off header (0094 check A). | `@cf` on the binding, third party on REST; probe check 5 names a missing permission; `credentials.md` has the row.                                                                                                                               |
 | R11 | Uninstall keeps platform Workers unless `--purge-resources`; the PRD says uninstall removes the scanner.                        | Uninstall always deletes the scanner Worker, gate, apps and copied images, found by name and ownership marker. R2 data follows the bucket rule.                                                                                                  |
-| R12 | Input build runs in the API Worker; large T3 inputs may hit CPU limits.                                                         | Modules are read one at a time; S7/S8 stayed in limits.                                                                                                                                                                                          |
+| R12 | Input build runs in the API Worker; large T3 inputs may hit CPU limits.                                                         | Modules are read six at a time; S7/S8 stayed in limits.                                                                                                                                                                                          |
 | R13 | Local check findings would break reopen and gate rules.                                                                         | Separate short-lived result (I12).                                                                                                                                                                                                               |
 | R14 | Does BYOK spend count toward caps?                                                                                              | Yes, metered and counted.                                                                                                                                                                                                                        |
 | R15 | Per-plan caps in `PlanLimits` need the exact key set; the two-release rule cannot fit one PR.                                   | Separate settings key `plans:security-caps` (0094 precedent).                                                                                                                                                                                    |

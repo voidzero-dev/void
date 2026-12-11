@@ -82,11 +82,13 @@ type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 
 Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
 
-Only same-origin GET links prefetch. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
+Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
 Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page.
 
 Set `cacheFor` in milliseconds or as a duration such as `'5m'`. To show cached data while refreshing it in the background, use a pair such as `['30s', '5m']`: the page stays fresh for 30 seconds and can be reused for up to 5 minutes.
+
+Prefetched page data stays in the tab's memory until a reload. `cacheFor` alone decides how long it lasts, whatever `Cache-Control` the response sends, so pages for signed-in users are reused too. Error responses aren't kept. Any non-GET navigation clears the cache, and so does signing in or out with the Void [auth client](../../guide/auth.md#4-sign-out).
 
 Each adapter plugin's `prefetch` option sets app-wide values:
 

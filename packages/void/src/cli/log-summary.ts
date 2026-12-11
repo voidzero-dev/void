@@ -3,7 +3,11 @@ import pc from 'picocolors';
 import { formatErrorNodeInline } from './log-file.ts';
 import type { ErrChainNode } from './log-file.ts';
 
-/** How many trailing records the tail block shows. */
+/**
+ * How many trailing entries the tail block shows. A run of repeated records, such
+ * as a stalled deploy's heartbeats, is one entry on two lines. Arbitrary: about one
+ * terminal screen of context.
+ */
 export const LOG_TAIL_LIMIT = 20;
 /** How many error records the error block shows. */
 export const LOG_ERROR_LIMIT = 5;
@@ -22,6 +26,11 @@ const DETAIL_INDENT = ' '.repeat(2 + ELAPSED_WIDTH + 2);
  * the same text twice; it still shows up as one line in the tail.
  */
 const TERMINAL_ERROR_MSG = 'deploy_end';
+/**
+ * The platform's `error` event, which is the headline of the failure message
+ * above the summary. It stays in the tail with the step it failed at.
+ */
+const SERVER_ERROR_MSG = 'deploy_server_error';
 
 const RESERVED_KEYS = new Set(['ts', 'elapsedMs', 'lvl', 'msg', 'err']);
 
@@ -142,6 +151,60 @@ function parseRecords(lines: Array<string>): Array<LogRecord> {
   return records;
 }
 
+/**
+ * Consecutive records of one kind, e.g. a stalled deploy's heartbeats. A run
+ * shorter than this prints in full, so a `_start` and its `_end` both show.
+ * A collapsed run takes two lines, so three is the smallest run it shortens.
+ */
+const MIN_COLLAPSED_RUN = 3;
+
+/** Consecutive records of one kind: the first, the last, and how many. */
+type LogRun = { first: LogRecord; last: LogRecord; count: number };
+
+/**
+ * The operation a message belongs to: `r2_put_start` and `r2_put_end` are both
+ * `r2_put`, so a run of parallel uploads reads as one operation.
+ */
+function operation(msg: string | undefined): string | undefined {
+  return msg?.replace(/_(?:start|end)$/, '');
+}
+
+/** Records that read the same in the tail: same level, operation and streamed event. */
+function sameKind(a: LogRecord, b: LogRecord): boolean {
+  return a.lvl === b.lvl && operation(a.msg) === operation(b.msg) && a.event === b.event;
+}
+
+/** Group consecutive records of one kind; runs too short to collapse become single records. */
+function collapseRepeats(records: Array<LogRecord>): Array<LogRun> {
+  const grouped: Array<Array<LogRecord>> = [];
+  for (const record of records) {
+    const group = grouped.at(-1);
+    if (group?.[0] && sameKind(group[0], record)) {
+      group.push(record);
+    } else {
+      grouped.push([record]);
+    }
+  }
+  return grouped.flatMap((group) => {
+    const [first] = group;
+    const last = group.at(-1);
+    if (first && last && group.length >= MIN_COLLAPSED_RUN) {
+      return [{ first, last, count: group.length }];
+    }
+    return group.map((record) => ({ first: record, last: record, count: 1 }));
+  });
+}
+
+/** A record's line, and for a run of them, a second line with how many and since when. */
+function formatTailRun({ first, last, count }: LogRun, msgWidth: number): string {
+  // The last record stands for the run: an operation's `_end` carries its result.
+  const line = formatTailLine(last, msgWidth);
+  if (count === 1) {
+    return line;
+  }
+  return `${line}\n${DETAIL_INDENT}${pc.dim(`×${count} since ${formatElapsed(first.elapsedMs).trim()}`)}`;
+}
+
 /** One aligned line: `  8.9s  error  deploy_server_error  message=...`. */
 function formatTailLine(record: LogRecord, msgWidth: number): string {
   const level = typeof record.lvl === 'string' ? record.lvl : 'info';
@@ -173,8 +236,13 @@ function formatErrorEntry(record: LogRecord): Array<string> {
  * message. Returns `null` when there is nothing worth printing.
  *
  * The block has two parts: every `error` record with its flattened cause
- * chain, then the last `LOG_TAIL_LIMIT` records for timeline context.
+ * chain, then the last `LOG_TAIL_LIMIT` entries for timeline context, with each
+ * run of repeated records collapsed into one entry.
  */
+/** The first line of the summary's blocks, which a caller can use to tell the summary from the message before it. */
+export const DEPLOY_LOG_SUMMARY_HEADING: RegExp =
+  /^(?:Errors|Last \d+ of \d+ entries|Log \(\d+ entr(?:y|ies)\))$/;
+
 export function formatDeployLogSummary(lines: Array<string>): string | null {
   const records = parseRecords(lines);
   if (records.length === 0) {
@@ -183,7 +251,9 @@ export function formatDeployLogSummary(lines: Array<string>): string | null {
 
   const blocks: Array<string> = [];
 
-  const errors = records.filter((r) => r.lvl === 'error' && r.msg !== TERMINAL_ERROR_MSG);
+  const errors = records.filter(
+    (r) => r.lvl === 'error' && r.msg !== TERMINAL_ERROR_MSG && r.msg !== SERVER_ERROR_MSG,
+  );
   if (errors.length > 0) {
     const shown = errors.slice(0, LOG_ERROR_LIMIT);
     const errorLines = shown.flatMap((record) => formatErrorEntry(record));
@@ -193,18 +263,18 @@ export function formatDeployLogSummary(lines: Array<string>): string | null {
     blocks.push([pc.bold('Errors'), ...errorLines].join('\n'));
   }
 
-  const tail = records.slice(-LOG_TAIL_LIMIT);
+  const runs = collapseRepeats(records);
+  const tail = runs.slice(-LOG_TAIL_LIMIT);
+  const shownCount = tail.reduce((total, run) => total + run.count, 0);
   const msgWidth = Math.min(
     MSG_COLUMN_MAX,
-    tail.reduce((max, r) => Math.max(max, typeof r.msg === 'string' ? r.msg.length : 0), 0),
+    tail.reduce((max, { last }) => Math.max(max, last.msg?.length ?? 0), 0),
   );
   const heading =
-    records.length > tail.length
-      ? `Last ${LOG_TAIL_LIMIT} of ${records.length} entries`
+    records.length > shownCount
+      ? `Last ${shownCount} of ${records.length} entries`
       : `Log (${records.length} ${records.length === 1 ? 'entry' : 'entries'})`;
-  blocks.push(
-    [pc.bold(heading), ...tail.map((record) => formatTailLine(record, msgWidth))].join('\n'),
-  );
+  blocks.push([pc.bold(heading), ...tail.map((run) => formatTailRun(run, msgWidth))].join('\n'));
 
   return `\n${blocks.join('\n\n')}`;
 }

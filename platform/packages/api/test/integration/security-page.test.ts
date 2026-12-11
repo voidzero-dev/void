@@ -8,6 +8,7 @@ import type { TestEnv } from './helpers.ts';
 import {
   insertCompletedScan,
   insertSecurityFinding,
+  insertSecurityScan,
   projectWithRoles,
   saveSecurityPolicy,
   securityOn,
@@ -100,6 +101,46 @@ describe('read-only security page', () => {
     const landing = await (await get('/security/projects/acme-web')).text();
     expect(landing).toContain('void project security open --project acme-web');
     expect(landing).not.toContain('SECRET TITLE');
+  });
+
+  it('says a large app is reviewed in parts and names the files not scanned yet', async () => {
+    await saveSecurityPolicy(env);
+    const { project, people } = await projectWithRoles(env);
+    const cookie = await signIn(people.owner.id, project.id);
+    expect(await view(cookie)).toContain(
+      'No scan yet. The first scan runs after your next deploy and reviews the whole app, in parts if it is large.',
+    );
+
+    const first = await createTestDeployment(env.db, project.id);
+    await insertSecurityScan(env, project.id, first.id, {
+      status: 'failed',
+      status_reason: 'bad_output',
+      created_at: '2026-12-01T10:00:00.000Z',
+    });
+    expect(await view(cookie)).toContain(
+      'Last scan failed (bad_output). The next scan reviews the whole app, in parts if it is large.',
+    );
+
+    await insertCompletedScan(env, project.id, first.id, {
+      tier: 'full',
+      coverage: 'partial',
+      files_scanned: 25,
+      backlog_files: 35,
+      created_at: '2026-12-01T11:00:00.000Z',
+    });
+    const parts = await view(cookie);
+    expect(parts).toContain('✓ No open findings in the files scanned so far. Last scan: ');
+    expect(parts).toContain(' · 35 files not scanned yet.</p>');
+
+    const second = await createTestDeployment(env.db, project.id);
+    await insertSecurityScan(env, project.id, second.id, {
+      status: 'incomplete',
+      status_reason: 'turn_limit',
+      created_at: '2026-12-01T12:00:00.000Z',
+    });
+    expect(await view(cookie)).toContain(
+      `The next scan covers changes since ${first.id} and continues with the 35 files not scanned yet.`,
+    );
   });
 
   it('resolves a finding from its form, and refuses a cross-site post', async () => {

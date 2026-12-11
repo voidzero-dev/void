@@ -64,6 +64,8 @@ import {
   readWranglerAuthToken,
 } from './deploy-cloudflare-auth.ts';
 import { log } from './deploy-helpers.ts';
+import { withDeployEstimate } from './deploy-progress.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { deployChildEnv, resolveDeployTransport } from './deploy-transport.ts';
 import type { CloudflareDeployDeps, DeployWranglerRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
@@ -568,8 +570,9 @@ export async function reportCloudflareActivationFailure(
 export async function activateCloudflareVersionWithProgress(
   activate: typeof activateCloudflareVersion,
   options: Parameters<typeof activateCloudflareVersion>[0],
+  estimate?: DeployProgress,
 ): ReturnType<typeof activateCloudflareVersion> {
-  const progress = createSpinner();
+  const progress = estimate ? withDeployEstimate(createSpinner(), estimate) : createSpinner();
   progress.start('Checking the current Worker deployment...');
   try {
     const result = await activate({

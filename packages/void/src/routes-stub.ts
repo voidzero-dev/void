@@ -56,6 +56,9 @@ export type PageQuery<P> = P extends keyof PageQueryMap
 /** Percent-encoded spellings of patterns with encoded fixed segments, augmented by .void/routes.d.ts. */
 export interface EncodedRoutePathMap {}
 
+/** URLs each `routing.rewrites` source matches, augmented by .void/routes.d.ts. */
+export interface RewriteSourceUrlMap {}
+
 /** Route type options, augmented by .void/routes.d.ts when `routing.typedRoutes` is on. */
 export interface RouteTypesConfig {}
 

@@ -1,4 +1,8 @@
-import { normalizePlatformDashboardUrl, PLATFORM_LOGIN_KINDS } from '@void/platform';
+import {
+  normalizeApplicationDomain,
+  normalizePlatformDashboardUrl,
+  PLATFORM_LOGIN_KINDS,
+} from '@void/platform';
 import type { PlatformLoginKind, PlatformAppAccess } from '@void/platform';
 import { operatorGroups, parseOperatorArgs } from './operator-args.ts';
 import type { OperatorArgs } from './operator-args.ts';
@@ -106,6 +110,7 @@ export type PlatformArgs =
       subcommand: 'upgrade' | 'repair' | 'disable' | 'enable';
       /** repair only: replaces the login settings while first administrator setup is pending. */
       authConfig?: string;
+      controlPlaneDomain?: string;
       dashboardUrl?: string;
       customDomains?: true;
       securityAudits?: true;
@@ -189,6 +194,7 @@ function parseLifecycleSelector(
   let runtime = '';
   let fromRuntime = '';
   let authConfig: string | undefined;
+  let controlPlaneDomain: string | undefined;
   let dashboardUrl: string | undefined;
   let customDomains = false;
   let securityAudits = false;
@@ -219,6 +225,10 @@ function parseLifecycleSelector(
       const [value, next] = readValue(rest, index, arg);
       storageLocation = parsePlatformStorageLocation(value);
       index = next;
+    } else if (arg === '--control-plane-domain' && subcommand === 'upgrade') {
+      const [value, next] = readValue(rest, index, arg);
+      controlPlaneDomain = normalizeApplicationDomain(value);
+      index = next;
     } else if (arg === '--runtime-logs' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       runtimeLogs = parseRuntimeLogs(value);
@@ -244,6 +254,7 @@ function parseLifecycleSelector(
     runtime,
     fromRuntime,
     ...(authConfig !== undefined ? { authConfig } : {}),
+    ...(controlPlaneDomain ? { controlPlaneDomain } : {}),
     ...(dashboardUrl !== undefined ? { dashboardUrl } : {}),
     ...(customDomains ? { customDomains: true as const } : {}),
     ...(securityAudits ? { securityAudits: true as const } : {}),
@@ -366,6 +377,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       fromRuntime,
       yes,
       authConfig,
+      controlPlaneDomain,
       dashboardUrl,
       customDomains,
       securityAudits,
@@ -381,6 +393,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
           runtime,
           yes,
           ...(authConfig !== undefined ? { authConfig } : {}),
+          ...(controlPlaneDomain ? { controlPlaneDomain } : {}),
           ...(dashboardUrl !== undefined ? { dashboardUrl } : {}),
           ...(customDomains ? { customDomains } : {}),
           ...(securityAudits ? { securityAudits } : {}),

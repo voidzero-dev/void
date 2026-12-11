@@ -69,7 +69,7 @@ workerd keeps your app's data in `.void/workerd/.wrangler/`: Durable Objects, KV
 
 The data stays with your app when you rename the app or add [`cloudflare`](../reference/config.md#cloudflare) settings to `void.config.ts`, such as the ID of a KV namespace.
 
-The pages that [revalidation](../guide/edge/revalidation.md) caches are part of this data. Each build starts with an empty cache. The pages that earlier builds cached are no longer served, and stay in the directory.
+The pages that [revalidation](../guide/edge/revalidation.md) caches are part of this data. A build serves only the pages that were cached with the same Worker and config. A build that changes neither keeps the cache, for example when only a file in `public/` changed. A build that changes either does not serve the pages of the build before it. Those stay in the directory, and a later build with the earlier Worker and config serves them again.
 
 Nothing is rendered ahead of time, because nothing deploys the build. A page with [prerendering](../guide/edge/prerendering.md) renders on its first request and is cached after that.
 

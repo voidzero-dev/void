@@ -4,6 +4,7 @@
  *
  *   security_scans row ──────────────► scan    (status, notes, calls, cost)
  *   …/scans/{scan}/status.json ──────► runner  (one entry per session: outcome and why)
+ *                                 └──► containerStart (ms to the first command, starts)
  *   …/scans/{scan}/scope.json ───────► input   (the files the scan was sent)
  *
  * The raw output needs no column: ingest already keeps it until the project goes or the
@@ -17,7 +18,8 @@ import { relativePathProblem } from '../../../security-scanner/src/runner/valida
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { errorMessage } from '../zero-trust/errors.ts';
-import { parseVersionOne, securityLabel as label } from './ingest.ts';
+import { parseVersionOne, securityContainerStart, securityLabel as label } from './ingest.ts';
+import type { SecurityContainerStart } from './ingest.ts';
 import { securityRawOutputPrefix } from './maintenance.ts';
 import { operatorScanItem, operatorScanRows } from './operator.ts';
 import { securityScans } from './schema.ts';
@@ -141,6 +143,15 @@ export function parseRunnerView(text: string | null): SecurityRunnerView | null 
   };
 }
 
+/** The controller's container start in a stored `status.json`; `null` when it has none. */
+export function parseContainerStartView(text: string | null): SecurityContainerStart | null {
+  try {
+    return text === null ? null : securityContainerStart(JSON.parse(text));
+  } catch {
+    return null;
+  }
+}
+
 /** The files of a stored `scope.json` (`ingest.ts` `serializeSecurityScanScope`). */
 export function parseInputView(text: string | null): SecurityScanInputView | null {
   const scope = parseVersionOne(text);
@@ -195,13 +206,16 @@ export async function readOperatorSecurityScan(
     });
     return null;
   };
+  const statusText = text('runner', status);
   return {
     scan: {
       ...operatorScanItem(row),
       errorClass: row.errorClass,
       coverageNotes: [...row.coverageNotes],
     },
-    runner: parseRunnerView(text('runner', status)),
+    runner: parseRunnerView(statusText),
+    /** How long the scanner container took to start, from the last attempt (#966). */
+    containerStart: parseContainerStartView(statusText),
     input: parseInputView(text('input', scope)),
     /** Parts whose read failed: `null` above, but not known to be absent. */
     unreadable,

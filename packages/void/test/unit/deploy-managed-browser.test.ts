@@ -6,6 +6,7 @@ import type { PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
 import { runFullDeploy } from '../../src/cli/deploy-managed-full.ts';
 import type { VoidConfig } from '../../src/config.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const { upload } = vi.hoisted(() => ({
   upload: vi.fn(
@@ -22,6 +23,9 @@ const { upload } = vi.hoisted(() => ({
     }),
   ),
 }));
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
+
 vi.mock('../../src/cli/deploy-managed-events.ts', async (original) => ({
   ...(await original<typeof import('../../src/cli/deploy-managed-events.ts')>()),
   streamDirectR2Deploy: upload,

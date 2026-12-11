@@ -1,10 +1,9 @@
 import { isrCachePrefix } from '@void/isr';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { legacyIsrCachePrefix } from '../isr-legacy-keys.ts';
 import type { IsrStore } from '../isr-store.ts';
 
 export async function clearIsrCache(
-  cache: Pick<IsrStore, 'list' | 'delete'>,
+  cache: Pick<IsrStore, 'list' | 'deletePage'>,
   projectId: string,
   deploymentId: string,
 ): Promise<void> {
@@ -25,7 +24,7 @@ export async function clearIsrCache(
 }
 
 async function deleteIsrKeysByPrefix(
-  cache: Pick<IsrStore, 'list' | 'delete'>,
+  cache: Pick<IsrStore, 'list' | 'deletePage'>,
   prefix: string,
 ): Promise<void> {
   let cursor: string | undefined;
@@ -33,7 +32,7 @@ async function deleteIsrKeysByPrefix(
   do {
     const listed = await cache.list({ prefix, cursor });
     if (listed.keys.length > 0) {
-      await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+      await cache.deletePage(listed);
     }
     cursor = listed.list_complete ? undefined : listed.cursor;
   } while (cursor);

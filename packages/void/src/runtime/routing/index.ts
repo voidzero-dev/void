@@ -29,6 +29,8 @@ import { convertReturnValue } from '../handler/response.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
+import { stripSegmentParams } from './segment-params.ts';
+import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
@@ -99,6 +101,8 @@ export function createRoutingRuntime(
     managedDispatch?: boolean;
     blockedAssetExtensions?: Array<string>;
     middlewareDiagnostic?: string;
+    /** Fixed text around params in segments such as `~[username]`, by Hono path. */
+    segmentParams?: SegmentParams;
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
@@ -363,6 +367,9 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    if (options.segmentParams) {
+      stripSegmentParams(c, options.segmentParams);
+    }
     if (directoryDenials.delete(c.req.raw)) {
       intentionalNotFoundRequests.delete(c.req.raw);
     }

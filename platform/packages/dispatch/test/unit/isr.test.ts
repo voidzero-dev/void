@@ -2,6 +2,8 @@ import { MAX_ISR_VARIANTS_PER_PATH } from '@void/isr/runtime';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vite-plus/test';
 import type { Env } from '../../src/env.ts';
 import {
+  hasCurrentSharedCachePolicy,
+  SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   isrCacheKey,
   isStale,
@@ -423,6 +425,19 @@ describe('isDottedPathIsrEligible', () => {
 });
 
 describe('matchesLiteralPage', () => {
+  it('ignores cached responses written before bracketed parameters were excluded', () => {
+    const response = new Response('cached page', {
+      headers: { [SHARED_CACHE_POLICY_HEADER]: '3' },
+    });
+    expect(hasCurrentSharedCachePolicy(response)).toBe(false);
+  });
+  it.each([
+    ['/~[username]', '/~ada'],
+    ['/[report].json', '/sales.json'],
+    ['/[username]', '/ada'],
+  ])('treats %s as a parameterized page', (pattern, pathname) => {
+    expect(matchesLiteralPage([{ pattern, revalidate: 60 }], pathname, undefined)).toBe(false);
+  });
   it('a LITERAL page pattern that exactly matches the target vouches for it', () => {
     expect(matchesLiteralPage([{ pattern: '/catch', revalidate: 60 }], '/catch', undefined)).toBe(
       true,

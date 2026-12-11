@@ -3,16 +3,19 @@
  *
  *   fence ─► head modules: snapshot (`input_r2_key`), else copy the staged input or the
  *            stored bundle to it, else failed (input_missing, edge #12)
- *   base = last succeeded scan ─► tier ─► assets, backlog, secrets, findings
+ *   base = last succeeded scan ─► its backlog ─► tier ─► assets, secrets, findings
+ *   misses (scans in parts that ran out of turns) ─► batch caps
  *   diff on a hosted install with GitHub ─► T1 (`t1-github.ts`), else T2 ─► build ─► tar
  *
- * Modules are read one at a time and their bytes counted (over 50 MB is input_missing).
+ * Modules are read `R2_CONCURRENCY` at a time and their bytes counted (over 50 MB is
+ * input_missing). The caller's `signal` stops the work when it gives up waiting.
  * Snapshot `security-scans/{project}/{deployment}/`: modules/{i}, modules.json,
  * sources.json, assets.json, never-sent.json (the next scan's base). Per scan
  * (`…/scans/{scan}/`): backlog.json, server-leads.json, scope.json, for ingest.
  */
-import { and, desc, eq, isNotNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
+import { R2_CONCURRENCY, uploadPool } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
@@ -35,7 +38,12 @@ import { readSecurityManifest } from '../manifest.ts';
 import { endSecurityScanAttempt, securityScanAt } from '../queue.ts';
 import { securityRuntimeCopyWanted } from '../runtime-copy-plan.ts';
 import { securityScans } from '../schema.ts';
-import { parseSecurityBacklog, serializeSecurityBacklog } from './backlog.ts';
+import {
+  parseSecurityBacklog,
+  securityBacklogScanId,
+  securityBatchCaps,
+  serializeSecurityBacklog,
+} from './backlog.ts';
 import {
   buildSecurityScanInput,
   SECURITY_CLIENT_ASSETS_NOTE,
@@ -79,7 +87,7 @@ import type {
 import { assertTarEntries, tarStream } from './tar.ts';
 import { parseSecurityPackageClaims } from './third-party.ts';
 import type { SecurityLockfileIndex } from './third-party.ts';
-import { chooseSecurityTier, securityFallbackFullReason } from './tier.ts';
+import { chooseSecurityTier, SECURITY_IN_PARTS_NOTE, securityFallbackFullReason } from './tier.ts';
 
 export type SecurityInputEnv = Pick<
   ApiEnv['Bindings'],
@@ -340,34 +348,45 @@ function isBinaryModule(name: string, type: string): boolean {
   return name.endsWith('.wasm') || type.includes('wasm') || type === 'application/octet-stream';
 }
 
-/** Reads the modules one at a time (hashed, copied to `copyTo`, kept only as text). */
+/**
+ * Reads the modules `R2_CONCURRENCY` at a time (hashed, copied to `copyTo`, kept only as
+ * text). Each lands at its own index, so the snapshot keeps the module order.
+ */
 async function readModules(
   r2: R2Bucket,
   sources: ReadonlyArray<ModuleSource>,
   copyTo: string | null,
+  signal: AbortSignal | undefined,
 ): Promise<HeadInput> {
   if (sources.reduce((sum, source) => sum + (source.size ?? 0), 0) > SECURITY_SCAN_COPY_MAX_BYTES) {
     throw new SecurityInputMissing(TOO_LARGE);
   }
   const charge = moduleBudget();
-  const modules: Array<HeadModule> = [];
-  const files: Array<SecurityModuleFile> = [];
-  for (const [index, source] of sources.entries()) {
-    const bytes = await source.read(charge);
-    const sha256 = source.sha256 ?? sha256Hex(bytes);
-    const key = copyTo === null ? source.key : `${copyTo}modules/${index}`;
-    if (key === undefined) {
-      throw new Error(`The scan snapshot has no key for module ${source.name}.`);
-    }
-    if (copyTo !== null) {
-      await r2.put(key, bytes);
-    }
-    modules.push({ name: source.name, type: source.type, size: bytes.length, key, sha256 });
-    const text = isBinaryModule(source.name, source.type) ? '' : decoder.decode(bytes);
-    files.push(securityModuleFile(source.name, sha256, text));
-  }
+  const modules: Array<HeadModule> = Array.from({ length: sources.length });
+  const files: Array<SecurityModuleFile> = Array.from({ length: sources.length });
+  await uploadPool(
+    sources,
+    R2_CONCURRENCY,
+    async (source, index) => {
+      const bytes = await source.read(charge);
+      const sha256 = source.sha256 ?? sha256Hex(bytes);
+      const key = copyTo === null ? source.key : `${copyTo}modules/${index}`;
+      if (key === undefined) {
+        throw new Error(`The scan snapshot has no key for module ${source.name}.`);
+      }
+      if (copyTo !== null) {
+        signal?.throwIfAborted();
+        await r2.put(key, bytes);
+      }
+      modules[index] = { name: source.name, type: source.type, size: bytes.length, key, sha256 };
+      const text = isBinaryModule(source.name, source.type) ? '' : decoder.decode(bytes);
+      files[index] = securityModuleFile(source.name, sha256, text);
+    },
+    signal,
+  );
   if (copyTo !== null) {
     // `modules.json` last: a snapshot without it is incomplete.
+    signal?.throwIfAborted();
     await r2.put(modulesKey(copyTo), versionOneJson('modules', modules));
   }
   return { modules, files };
@@ -381,6 +400,7 @@ async function loadHeadModules(
   env: SecurityInputEnv,
   db: Db,
   scan: ScanContext,
+  signal: AbortSignal | undefined,
 ): Promise<HeadInput | null> {
   const r2 = env.STATIC_ASSETS_R2;
   if (scan.inputR2Key !== null) {
@@ -395,6 +415,7 @@ async function loadHeadModules(
         read: (charge) => readR2Module(r2, entry.key, entry.name, charge),
       })),
       null,
+      signal,
     );
   }
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
@@ -455,7 +476,7 @@ async function loadHeadModules(
   } else {
     throw new SecurityInputMissing('the deployment has no stored Worker input');
   }
-  const copied = await readModules(r2, sources, prefix);
+  const copied = await readModules(r2, sources, prefix, signal);
   const released = await db
     .update(securityScans)
     .set({ input_r2_key: prefix, input_prefix: null })
@@ -521,6 +542,7 @@ async function loadBase(db: Db, scan: ScanContext) {
       deploymentId: securityScans.deployment_id,
       finishedAt: securityScans.finished_at,
       ledgerSummary: securityScans.ledger_summary,
+      backlogFiles: securityScans.backlog_files,
     })
     .from(securityScans)
     .where(
@@ -538,24 +560,62 @@ async function loadBase(db: Db, scan: ScanContext) {
   return { ...row, deploymentId: row.deploymentId };
 }
 
+/** Recent scans looked at for misses. */
+const BATCH_MISS_WINDOW = 5;
+
+/**
+ * Scans in parts that ran out of turns, newest first, until one that did not (of the last
+ * five that ran; local checks left out). Older rows have no `in-parts` note and never count.
+ */
+async function countSecurityBatchMisses(db: Db, projectId: string, scanId: string) {
+  const rows = await db
+    .select({ status: securityScans.status, notes: securityScans.coverage_notes })
+    .from(securityScans)
+    .where(
+      and(
+        eq(securityScans.project_id, projectId),
+        ne(securityScans.id, scanId),
+        ne(securityScans.trigger, 'local'),
+        ne(securityScans.status, 'skipped'),
+        isNotNull(securityScans.finished_at),
+      ),
+    )
+    .orderBy(desc(securityScans.finished_at), desc(securityScans.created_at))
+    .limit(BATCH_MISS_WINDOW);
+  const missed = (row: (typeof rows)[number]) =>
+    (row.status === 'incomplete' || row.status === 'timed_out') &&
+    row.notes.includes(SECURITY_IN_PARTS_NOTE);
+  const run = rows.findIndex((row) => !missed(row));
+  return run === -1 ? rows.length : run;
+}
+
 /** The base snapshot's hashes, or `null` when it is gone. */
-async function loadBaseSnapshot(r2: R2Bucket, prefix: string) {
+async function loadBaseSnapshot(r2: R2Bucket, prefix: string, signal: AbortSignal | undefined) {
   const entries = parseSnapshotModules(await readText(r2, modulesKey(prefix)));
   if (entries === null) {
     return null;
   }
-  const modules = new Map<string, string>();
-  for (const entry of entries) {
-    if (entry.sha256 !== undefined) {
-      modules.set(entry.name, entry.sha256);
-      continue;
-    }
-    const object = await r2.get(entry.key);
-    if (!object) {
-      return null;
-    }
-    modules.set(entry.name, sha256Hex(await readBytes(object.body as ReadableStream<Uint8Array>)));
+  // An older snapshot lists no sha256: those modules are read and hashed.
+  const hashes = entries.map((entry) => entry.sha256 ?? '');
+  const unhashed = [...entries.keys()].filter((index) => entries[index].sha256 === undefined);
+  let missing = false;
+  await uploadPool(
+    unhashed,
+    R2_CONCURRENCY,
+    async (index) => {
+      const object = missing ? null : await r2.get(entries[index].key);
+      if (!object) {
+        missing = true;
+        return;
+      }
+      hashes[index] = sha256Hex(await readBytes(object.body as ReadableStream<Uint8Array>));
+    },
+    signal,
+  );
+  if (missing) {
+    return null;
   }
+  const modules = new Map(entries.map((entry, index) => [entry.name, hashes[index]]));
   return {
     modules,
     sources: parseHashMap(await readText(r2, `${prefix}sources.json`)),
@@ -603,6 +663,7 @@ async function loadAssets(
   head: ReadonlyArray<SecurityAssetEntry>,
   base: ReadonlyMap<string, string> | null,
   backlog: ReadonlyArray<string>,
+  signal: AbortSignal | undefined,
 ): Promise<{ assets: Array<SecurityInputAsset>; unread: Array<string> }> {
   const waiting = new Set(backlog);
   const wanted = new Map<string, SecurityAssetEntry>();
@@ -615,16 +676,32 @@ async function loadAssets(
   for (const asset of changedTextAssets(head, base)) {
     wanted.set(asset.path, asset);
   }
+  // Chosen by their recorded sizes, then read `R2_CONCURRENCY` at a time. One gone from
+  // storage, or larger than recorded past the limit, is `unread` and the next scan retries it.
+  const list = [...wanted.values()];
+  const chosen = new Set<SecurityAssetEntry>();
+  let declared = 0;
+  for (const asset of list) {
+    if (chosen.size < MAX_ASSETS_READ && declared + asset.size <= MAX_ASSET_BYTES_READ) {
+      chosen.add(asset);
+      declared += asset.size;
+    }
+  }
+  const texts = new Map<SecurityAssetEntry, string | null>();
+  await uploadPool(
+    [...chosen],
+    R2_CONCURRENCY,
+    async (asset) => {
+      texts.set(asset, await readAsset(env, projectId, asset.hash));
+    },
+    signal,
+  );
   const assets: Array<SecurityInputAsset> = [];
   const unread: Array<string> = [];
   let bytes = 0;
-  for (const asset of wanted.values()) {
-    if (assets.length >= MAX_ASSETS_READ || bytes + asset.size > MAX_ASSET_BYTES_READ) {
-      unread.push(asset.path);
-      continue;
-    }
-    const text = await readAsset(env, projectId, asset.hash);
-    if (text === null) {
+  for (const asset of list) {
+    const text = texts.get(asset) ?? null;
+    if (text === null || bytes + utf8Length(text) > MAX_ASSET_BYTES_READ) {
       unread.push(asset.path);
       continue;
     }
@@ -647,6 +724,7 @@ async function loadClientSources(
   assets: ReadonlyArray<SecurityInputAsset>,
   /** Bytes the read set has left after modules and assets: sources past it are never sent. */
   budget: number,
+  signal: AbortSignal | undefined,
 ): Promise<{ sources: Array<SecurityClientSource>; unread: number }> {
   const maps = new Map<string, SecurityAssetEntry>();
   for (const entry of head) {
@@ -695,6 +773,7 @@ async function loadClientSources(
         unread++;
         continue;
       }
+      signal?.throwIfAborted();
       const text = await readAsset(env, projectId, entry.hash);
       if (text === null) {
         unread++;
@@ -733,6 +812,7 @@ async function searchLargeAssets(
   head: ReadonlyArray<SecurityAssetEntry>,
   base: ReadonlyMap<string, string> | null,
   secrets: ReadonlyArray<SecuritySecret>,
+  signal: AbortSignal | undefined,
 ): Promise<{
   searched: Array<{ path: string; hits: Array<SecuritySecretHit> }>;
   unsearched: Set<string>;
@@ -754,6 +834,8 @@ async function searchLargeAssets(
       unsearched.add(asset.path);
       continue;
     }
+    // One at a time: each may be 8 MB, and the isolate holds every read in memory.
+    signal?.throwIfAborted();
     const text = await readAsset(env, projectId, asset.hash);
     if (text === null) {
       unsearched.add(asset.path);
@@ -777,13 +859,15 @@ export type SecurityPreparedInput = Readonly<{
 
 /**
  * Builds and records the input of one running attempt; `null` when it is not the running
- * one or the input is missing. Other errors throw (`input_unavailable`).
+ * one or the input is missing. Other errors throw (`input_unavailable`), as does `signal`
+ * once the caller stops waiting: the module, asset and map reads stop at the next one.
  */
 export async function prepareSecurityScanInputFiles(
   env: SecurityInputEnv,
   db: Db,
   scanId: string,
   attempt: number,
+  signal?: AbortSignal,
 ): Promise<SecurityPreparedInput | null> {
   const scan = await loadContext(db, scanId, attempt);
   if (scan === 'local') {
@@ -798,7 +882,7 @@ export async function prepareSecurityScanInputFiles(
   const packageClaims = await loadPackageClaims(db, r2, scan);
   let head: HeadInput | null;
   try {
-    head = await loadHeadModules(env, db, scan);
+    head = await loadHeadModules(env, db, scan, signal);
   } catch (error) {
     if (!(error instanceof SecurityInputMissing)) {
       throw error;
@@ -814,19 +898,46 @@ export async function prepareSecurityScanInputFiles(
   const baseSnapshot =
     base === null
       ? null
-      : await loadBaseSnapshot(r2, securityScanInputPrefix(scan.projectId, base.deploymentId));
+      : await loadBaseSnapshot(
+          r2,
+          securityScanInputPrefix(scan.projectId, base.deploymentId),
+          signal,
+        );
+  // The backlog the base scan left: its own copy first, as the project copy is written
+  // after the commit and can be lost (leaving an older one). The project copy counts only
+  // when the base scan wrote it; a copy from before scan ids, when it holds as many files as
+  // the base recorded. Without either, the base cannot be trusted.
+  const baseBacklog =
+    base === null
+      ? null
+      : await readText(r2, `${securityRawOutputPrefix(scan.projectId, base.id)}backlog.json`);
+  const projectText =
+    baseBacklog === null
+      ? await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`)
+      : null;
+  const projectBacklog = parseSecurityBacklog(projectText);
+  const projectScanId = securityBacklogScanId(projectText);
+  const backlogLost =
+    base !== null &&
+    base.backlogFiles > 0 &&
+    baseBacklog === null &&
+    (projectScanId === null
+      ? projectBacklog.length !== base.backlogFiles
+      : projectScanId !== base.id);
+  if (backlogLost) {
+    console.warn('[security-scan] base backlog lost', { scanId, baseScanId: base.id });
+  }
+  const backlog = baseBacklog !== null ? parseSecurityBacklog(baseBacklog) : projectBacklog;
   const fallbackOf =
     scan.trigger === 'fallback' ? securityFallbackFullReason(scan.coverageNotes) : null;
   let tier = chooseSecurityTier({
     trigger: scan.trigger,
     baseDeploymentId: base?.deploymentId ?? null,
-    baseSnapshot: baseSnapshot !== null,
+    baseSnapshot: baseSnapshot !== null && !backlogLost,
     fallbackOf,
   });
   const diffBase = tier.tier === 'full' ? null : baseSnapshot;
-
-  const projectPrefix = securityScanProjectPrefix(scan.projectId);
-  const backlog = parseSecurityBacklog(await readText(r2, `${projectPrefix}backlog.json`));
+  const batch = securityBatchCaps(await countSecurityBatchMisses(db, scan.projectId, scan.id));
   const headAssets = parseAssetHashes(scan.assetHashes);
   const { assets, unread: unreadAssets } = await loadAssets(
     env,
@@ -834,6 +945,7 @@ export async function prepareSecurityScanInputFiles(
     headAssets,
     diffBase?.assets ?? null,
     backlog,
+    signal,
   );
   const memory = await loadSecurityMemory(db, scan.projectId);
   const lastSucceededAt = base?.finishedAt ?? null;
@@ -847,6 +959,7 @@ export async function prepareSecurityScanInputFiles(
       : [],
   );
 
+  signal?.throwIfAborted();
   // T1 when GitHub can show the change (hosted only); otherwise T2 stays, with a note.
   const manifest = readSecurityManifest(scan.manifest);
   const main = manifest?.workerMain ?? null;
@@ -886,6 +999,7 @@ export async function prepareSecurityScanInputFiles(
     }
   }
 
+  signal?.throwIfAborted();
   const secrets = await loadSecuritySecrets(env, db, scan.projectId);
   // M31: text assets too big to read are still searched for the stored secret values.
   const large = await searchLargeAssets(
@@ -894,6 +1008,7 @@ export async function prepareSecurityScanInputFiles(
     headAssets,
     diffBase?.assets ?? null,
     secrets,
+    signal,
   );
   // M31: a rescan that asked for the client asset pass (a full scan: every text asset).
   const clientAssets =
@@ -909,6 +1024,7 @@ export async function prepareSecurityScanInputFiles(
       headAssets,
       assets,
       Math.max(0, SECURITY_INPUT_MAX_BYTES - used),
+      signal,
     );
   }
   const deployConfigText = securityDeployConfigText(manifest);
@@ -942,6 +1058,7 @@ export async function prepareSecurityScanInputFiles(
     searchedAssets: large.searched,
     unsearchedAssets: large.unsearched.size,
     backlog,
+    batch,
     recheckFiles,
     secrets,
     // T1: the repo lockfile, else the deploy's claims; with neither, third-party code ranks last.
@@ -957,6 +1074,7 @@ export async function prepareSecurityScanInputFiles(
   assertTarEntries(built.entries);
 
   // The head snapshot as a future base, and what ingest needs from this scan.
+  signal?.throwIfAborted();
   const headPrefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   // With every sha256 filled in (an inline copy made after the commit has none).
   await r2.put(modulesKey(headPrefix), versionOneJson('modules', head.modules));
@@ -975,7 +1093,7 @@ export async function prepareSecurityScanInputFiles(
   const assetIndex = Object.fromEntries(indexed.map((asset) => [asset.path, asset.hash]));
   await r2.put(`${headPrefix}assets.json`, versionOneJson('hashes', assetIndex));
   const scanPrefix = securityRawOutputPrefix(scan.projectId, scan.id);
-  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog));
+  await r2.put(`${scanPrefix}backlog.json`, serializeSecurityBacklog(built.backlog, scan.id));
   await r2.put(`${scanPrefix}server-leads.json`, versionOneJson('leads', built.serverLeads));
   await r2.put(`${scanPrefix}scope.json`, scanScope(built));
 
@@ -1000,10 +1118,13 @@ function scanScope(built: SecurityBuiltInput): string {
     const path = entry.path.slice(INPUT_ENTRY_PREFIX.length);
     hashes.set(path, built.sourceIndex.get(path) ?? sha256Hex(entry.data));
   }
-  const full = built.tier === 'full';
+  // A full scan in parts looked at its batch only; the hashes still cover the whole input.
+  // A sweep sends the backlog it keeps, but does not look at it.
+  const full = built.tier === 'full' && !built.batched;
+  const waiting = new Set(built.backlog);
   return serializeSecurityScanScope({
     full,
-    paths: full ? [...hashes.keys()] : [...built.focus],
+    paths: full ? [...hashes.keys()].filter((path) => !waiting.has(path)) : [...built.focus],
     hashes,
   });
 }
@@ -1017,8 +1138,9 @@ export async function prepareSecurityScanInput(
   db: Db,
   scanId: string,
   attempt: number,
+  signal?: AbortSignal,
 ): Promise<ReadableStream<Uint8Array> | null> {
-  const prepared = await prepareSecurityScanInputFiles(env, db, scanId, attempt);
+  const prepared = await prepareSecurityScanInputFiles(env, db, scanId, attempt, signal);
   if (prepared === null) {
     return null;
   }

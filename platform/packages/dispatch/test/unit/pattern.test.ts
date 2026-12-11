@@ -203,6 +203,20 @@ describe('matchSegmentPattern', () => {
     expect(matchSegmentPattern('/blog/:post-id', '/blog/a/b')).toBe(false);
   });
 
+  it('matches fixed text around a bracket param within one segment', () => {
+    // A page file `pages/~[username].tsx` has the pattern `/~[username]`.
+    expect(matchSegmentPattern('/~[username]', '/~ada')).toBe(true);
+    expect(matchSegmentPattern('/~[username]', '/ada')).toBe(false);
+    expect(matchSegmentPattern('/~[username]', '/~')).toBe(false);
+    expect(matchSegmentPattern('/~[username]', '/~ada/x')).toBe(false);
+    expect(matchSegmentPattern('/posts/[id].json', '/posts/7.json')).toBe(true);
+    expect(matchSegmentPattern('/posts/[id].json', '/posts/7')).toBe(false);
+    expect(matchSegmentPattern('/posts/[id].json', '/posts/.json')).toBe(false);
+    // A catch-all and a colon-led segment keep their own meaning.
+    expect(matchSegmentPattern('/~[...rest]', '/~a')).toBe(false);
+    expect(matchSegmentPattern('/:a[b]', '/x')).toBe(true);
+  });
+
   it('anchors multiple hyphenated whole-segment params, each a single segment', () => {
     expect(matchSegmentPattern('/shop/:cat-x/:id-y', '/shop/a/b')).toBe(true);
     expect(matchSegmentPattern('/shop/:cat-x/:id-y', '/shop/a/b/c')).toBe(false);

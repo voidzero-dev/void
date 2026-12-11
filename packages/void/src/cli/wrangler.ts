@@ -334,14 +334,18 @@ function escapeRegExp(value: string): string {
   return value.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
+/** Whether a Durable Object binding is the one Void generates for live updates. */
+function isGeneratedLiveBinding(binding: { name: string; class_name: string }): boolean {
+  return (
+    isGeneratedLiveName(binding.name, DEFAULT_LIVE_BINDING) &&
+    isGeneratedLiveName(binding.class_name, DEFAULT_LIVE_CLASS)
+  );
+}
+
 function findGeneratedLiveBinding(
   bindings: Array<{ name: string; class_name: string }>,
 ): { name: string; class_name: string } | undefined {
-  return bindings.find(
-    (binding) =>
-      isGeneratedLiveName(binding.name, DEFAULT_LIVE_BINDING) &&
-      isGeneratedLiveName(binding.class_name, DEFAULT_LIVE_CLASS),
-  );
+  return bindings.find(isGeneratedLiveBinding);
 }
 
 function resolveGeneratedName(base: string, used: Set<string>, kind: string): string {
