@@ -176,8 +176,12 @@ export default {
 console.log('module scope log');
 export default {
   fetch(request, env) {
-    console.log('fetch log', new URL(request.url).pathname);
-    if (env?.__VOID_PRERENDER === '1') return Response.json({ paths: ['/'] });
+    const { pathname } = new URL(request.url);
+    console.log('fetch log', pathname);
+    if (env?.__VOID_PRERENDER === '1') {
+      if (pathname === '/__void/static-not-found') return new Response(null, { status: 204 });
+      return Response.json({ paths: ['/'] });
+    }
     return new Response('<h1>Home</h1>', { headers: { 'content-type': 'text/html' } });
   },
 };

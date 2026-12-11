@@ -440,6 +440,7 @@ type NodeRunnerConfig =
 
 async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig): Promise<T> {
   const runnerPath = join(root, '.void', 'prerender-runner.mjs');
+  const resultPath = join(root, '.void', 'prerender-result.json');
   mkdirSync(dirname(runnerPath), { recursive: true });
   writeFileSync(
     runnerPath,
@@ -483,13 +484,21 @@ async function renderPaths(paths) {
   );
 }
 
+// App code may log to stdout or keep timers alive, so the result goes to a file
+// and the runner exits once pending stdout has flushed.
+const { writeFileSync } = await import("node:fs");
+function writeResult(result) {
+  writeFileSync(config.resultPath, JSON.stringify(result));
+  process.stdout.write("", () => process.exit(0));
+}
+
 if (mode === "collect") {
-  process.stdout.write(JSON.stringify({ paths: await collectPaths() }));
+  writeResult({ paths: await collectPaths() });
 } else {
   const paths = await collectPaths();
   const result = await renderPaths(paths);
   if (clientDir) await renderBoundary404(clientDir, () => fetch(new Request("http://localhost/__void/static-not-found"), { __VOID_PRERENDER: "1" }));
-  process.stdout.write(JSON.stringify({ paths, ...result }));
+  writeResult({ paths, ...result });
 }
 `,
   );
@@ -498,9 +507,12 @@ if (mode === "collect") {
     return await new Promise<T>((resolve, reject) => {
       execFile(
         process.execPath,
-        [runnerPath, JSON.stringify(config)],
+        [runnerPath, JSON.stringify({ ...config, resultPath })],
         { env: buildEnv(), cwd: root, maxBuffer: 10 * 1024 * 1024 },
         (error, stdout, stderr) => {
+          if (stdout) {
+            process.stdout.write(stdout);
+          }
           if (stderr) {
             process.stderr.write(stderr);
           }
@@ -510,18 +522,20 @@ if (mode === "collect") {
           }
           try {
             // The generated child writes the result for this runner operation.
-            resolve(JSON.parse(stdout) as T);
-          } catch {
-            reject(new Error(`Failed to parse prerender output: ${stdout}`));
+            resolve(JSON.parse(readFileSync(resultPath, 'utf8')) as T);
+          } catch (cause) {
+            reject(new Error('Failed to read prerender result', { cause }));
           }
         },
       );
     });
   } finally {
-    try {
-      unlinkSync(runnerPath);
-    } catch {
-      // Ignore cleanup failures for the temporary prerender runner.
+    for (const file of [runnerPath, resultPath]) {
+      try {
+        unlinkSync(file);
+      } catch {
+        // Ignore cleanup failures for the temporary prerender runner files.
+      }
     }
   }
 }
