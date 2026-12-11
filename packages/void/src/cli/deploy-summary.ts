@@ -1,9 +1,9 @@
-import { intro } from '@voidzero-dev/vite-plus-prompts';
 import { formatCountBold, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
 
+/** The first line of a deploy: what is deployed where, with the progress right below it. */
 export function printDeployContext(project: string, destination: string): void {
-  intro(
-    `${pc.dim(sanitizeTerminalText(project))} ${pc.dim('→')} ${pc.blue(sanitizeTerminalText(destination))}`,
+  process.stdout.write(
+    `${pc.dim(sanitizeTerminalText(project))} ${pc.dim('→')} ${pc.blue(sanitizeTerminalText(destination))}\n`,
   );
 }
 

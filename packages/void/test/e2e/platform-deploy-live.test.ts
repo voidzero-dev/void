@@ -143,7 +143,7 @@ describe('void deploy to a Void platform (live)', () => {
 
       const again = await deploy(staticApp.root, ['--project', slug('static')]);
       expect(again.status, again.output).toBe(0);
-      expect(again.output).toMatch(/Skipping \d+ unchanged asset/);
+      expect(again.output).toMatch(/\(\d+ unchanged, \d+ uploaded\)/);
       expect(again.output).toContain('Successfully deployed');
     },
     TWO_DEPLOYS_TEST_MS,

@@ -19,7 +19,7 @@ describe('deployment summaries', () => {
     } finally {
       write.mockRestore();
     }
-    expect(stripVTControlCharacters(chunks.join(''))).toBe('blog forged → Orange Cloud [2J\n\n');
+    expect(stripVTControlCharacters(chunks.join(''))).toBe('blog forged → Orange Cloud [2J\n');
   });
 
   it.each([1, 5])('uses correct nouns for %i deployed resources', (count) => {
