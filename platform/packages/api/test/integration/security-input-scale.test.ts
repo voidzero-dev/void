@@ -1,13 +1,16 @@
 /**
  * The scan input of a Worker with many modules: a real app deploys 1,303, about half of
  * them source maps. Reads and copies run `R2_CONCURRENCY` at a time, keep the snapshot in
- * module order, and stop when the caller's deadline passes.
+ * module order, and stop when the caller's deadline passes. A large app's first review
+ * runs in batches until nothing is left.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import { deployments, securityScans } from '../../src/schema.ts';
+import { securityScanInputPrefix } from '../../src/security/enqueue.ts';
+import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
 import { sha256Hex } from '../../src/security/input/t2.ts';
 import {
@@ -19,8 +22,8 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { insertRunningScan, securityBindings } from './security-fixtures.ts';
-import { stageDeploymentInput } from './security-input-fixtures.ts';
+import { insertRunningScan, scanResult, securityBindings } from './security-fixtures.ts';
+import { manyFileModules, stageDeploymentInput } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 
@@ -142,5 +145,33 @@ describe('scan input of a Worker with many modules', () => {
     // The snapshot was not released to the scan: a retry copies it again.
     const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, 'ss_many'));
     expect(row).toMatchObject({ input_r2_key: null });
+  });
+});
+
+describe('first review of a large app', () => {
+  it('reviews 194 files and the deploy config in 8 scans of at most 25 files', async () => {
+    const { projectId, deploymentId } = await stagedScan(manyFileModules(194));
+    const scanEnv = securityBindings(env, { scheduler: { forgetModelCalls: async () => 0 } });
+    const reviewed: Array<number> = [];
+    for (let index = 1; index <= 9; index++) {
+      const id = index === 1 ? 'ss_many' : `ss_next${index}`;
+      if (index > 1) {
+        await insertRunningScan(env, id, projectId, deploymentId, {
+          input_r2_key: securityScanInputPrefix(projectId, deploymentId),
+          model_calls: 3,
+        });
+      }
+      if ((await prepareSecurityScanInput(scanEnv, env.db, id, 1)) === null) {
+        break;
+      }
+      await ingestSecurityScanResult(scanEnv, env.db, id, 1, scanResult(id, []));
+      const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, id));
+      expect(row.status).toBe('succeeded');
+      reviewed.push(row.files_scanned);
+      if (row.backlog_files === 0) {
+        break;
+      }
+    }
+    expect(reviewed).toEqual([25, 25, 25, 25, 25, 25, 25, 20]);
   });
 });

@@ -63,3 +63,20 @@ export async function stageDeploymentInput(
   });
   return prefix;
 }
+
+/** A Worker whose map holds `count` small project files, `src/f000.ts` on. */
+export function manyFileModules(count: number): Record<string, string> {
+  const sources: Record<string, string> = {};
+  for (const path of manyFilePaths(count)) {
+    sources[`../${path}`] = `export const v = ${JSON.stringify(path)};`;
+  }
+  return {
+    'index.js': `export default {}\n${MAP_URL}index.js.map`,
+    'index.js.map': sourceMapJson(sources),
+  };
+}
+
+/** The input paths of `manyFileModules(count)`, in read order. */
+export function manyFilePaths(count: number): Array<string> {
+  return Array.from({ length: count }, (_, index) => `src/f${String(index).padStart(3, '0')}.ts`);
+}

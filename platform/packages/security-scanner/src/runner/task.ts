@@ -44,8 +44,13 @@ export type ScanTask = {
   model: string;
   tier: TaskTier;
   profile: TaskProfile;
-  /** Paths relative to `/scan/input` that changed since the base (empty for `full`). */
+  /**
+   * Paths relative to `/scan/input` this scan must review: a diff's changed and backlog files,
+   * or one batch of a full scan in parts. Empty means the whole input.
+   */
   changedFiles: Array<string>;
+  /** `changedFiles` is one batch of a whole-app review in parts (sent as a diff tier). */
+  batch: boolean;
   maxTurns: number;
   maxVerify: number;
   /**
@@ -101,6 +106,7 @@ export function parseTask(value: unknown): ScanTask {
     tier,
     profile,
     changedFiles,
+    batch: task.batch === true,
     maxTurns: readLimit(maxTurns, 'limits.max_turns', TASK_LIMITS.maxTurns, 1),
     maxVerify: readLimit(maxVerify, 'limits.max_verify', TASK_LIMITS.maxVerify, 0),
     runtimeCopy: task.runtime_copy === true,

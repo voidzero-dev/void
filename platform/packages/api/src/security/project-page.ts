@@ -428,9 +428,12 @@ export function scanStatusCopy(data: SecurityPageData): string | null {
     return null;
   }
   const since = lastSuccessfulScan?.deploymentId ?? null;
-  const next = since
-    ? `The next scan covers changes since ${since}.`
-    : 'The next scan reviews the whole app.';
+  const left = data.status.backlogFiles;
+  const next = !since
+    ? 'The next scan reviews the whole app, in parts if it is large.'
+    : left > 0
+      ? `The next scan covers changes since ${since} and continues with the ${left} files not scanned yet.`
+      : `The next scan covers changes since ${since}.`;
   const reason = lastScan.statusReason ?? 'unknown';
   switch (lastScan.status) {
     case 'queued':
@@ -487,7 +490,7 @@ function lastScanRow(data: SecurityPageData, full: boolean): string {
     // The first-scan promise holds only when the policy applies, as in the CLI.
     return esc(
       policy.applies && policy.mode !== 'disabled'
-        ? 'No scan yet. The first scan runs after your next deploy and reviews the whole app.'
+        ? 'No scan yet. The first scan runs after your next deploy and reviews the whole app, in parts if it is large.'
         : 'No scan yet.',
     );
   }
@@ -754,8 +757,10 @@ export function renderSecurityPage(
       urgent.oldestFirstSeenAt ? ` · oldest ${esc(stamp(urgent.oldestFirstSeenAt))}` : ''
     }</p><p>Fix the code, then a project admin or owner resolves them.</p></div>`;
   } else if (openTotal === 0 && status.lastSuccessfulScan) {
-    banner = `<div class="sec-ok"><p>✓ No open findings. Last scan: ${esc(
-      stamp(status.lastSuccessfulScan.finishedAt),
+    banner = `<div class="sec-ok"><p>✓ ${esc(
+      status.backlogFiles > 0
+        ? `No open findings in the files scanned so far. Last scan: ${stamp(status.lastSuccessfulScan.finishedAt)} · ${status.backlogFiles} files not scanned yet.`
+        : `No open findings. Last scan: ${stamp(status.lastSuccessfulScan.finishedAt)}`,
     )}</p></div>`;
   }
 

@@ -48,6 +48,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { SecurityApiError, SecurityPolicyUnreadableError } from './errors.ts';
+import { SECURITY_BATCH_MAX_FILES } from './input/backlog.ts';
 import { readSecurityPlanCaps } from './plan-caps.ts';
 import type { SecurityProbeReport } from './probe.ts';
 import { securityProjectHasOverrideSql, securityProjectInScopeSql } from './project-policy.ts';
@@ -626,11 +627,11 @@ function modeLines(
     lines.push(`  ${projectsText(counts.scannedProjects)} will be scanned at their next deploy.`);
     if (counts.scannedProjects > 0 && counts.firstFullScan === counts.scannedProjects) {
       lines.push(
-        '  The first scan of each project reviews the whole app (no earlier scan to compare to).',
+        `  The first scan of each project reviews the whole app, in parts of up to ${SECURITY_BATCH_MAX_FILES} files if it is large (no earlier scan to compare to).`,
       );
     } else if (counts.firstFullScan > 0) {
       lines.push(
-        `  ${counts.firstFullScan} of them ${counts.firstFullScan === 1 ? 'has' : 'have'} no earlier scan: their first scan reviews the whole app.`,
+        `  ${counts.firstFullScan} of them ${counts.firstFullScan === 1 ? 'has' : 'have'} no earlier scan: their first scan reviews the whole app, in parts of up to ${SECURITY_BATCH_MAX_FILES} files if it is large.`,
       );
     }
     if (counts.urgentProjects > 0) {
