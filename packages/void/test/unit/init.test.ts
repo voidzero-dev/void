@@ -3675,6 +3675,25 @@ Update Astro and run \`void init\` again to set up the Cloudflare adapter.`,
     });
   });
 
+  it('asks for a newer Void or adapter when Astro is ahead of the bundled adapter', async () => {
+    await withTempDirAsync(async (root) => {
+      writeAstroApp(root, { astro: '^999.0.0', installed: '999.0.0', config: NEW_ASTRO_CONFIG });
+
+      await runInitWithoutExtras(root);
+
+      expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(NEW_ASTRO_CONFIG);
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(pkg.devDependencies).toEqual({ void: expect.any(String) });
+      const { version, astroRange } = ASTRO_CLOUDFLARE_ADAPTER;
+      // An update to Astro would not help: the adapter in this Void is the part that is behind.
+      expect(astroNotes()).toEqual([
+        `\`@astrojs/cloudflare\` ${version} needs Astro ${astroRange}, and this project uses Astro 999.0.0.
+
+Update Void, or install an \`@astrojs/cloudflare\` release that supports Astro 999.0.0, and run \`void init\` again to set up the Cloudflare adapter.`,
+      ]);
+    });
+  });
+
   it.each(['^1.0.0', 'catalog:', 'latest', '*'])(
     'waits for an installed Astro when package.json asks for %s',
     async (astro) => {
@@ -3709,14 +3728,21 @@ Update \`wrangler\` and run \`void init\` again to set up the Cloudflare adapter
 
 Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`,
     ],
+    [
+      '999.0.0',
+      `, and this project uses \`wrangler\` 999.0.0.
+
+Update Void, or install an \`@astrojs/cloudflare\` release that supports \`wrangler\` 999.0.0, and run \`void init\` again to set up the Cloudflare adapter.`,
+    ],
   ])(
     'leaves an Astro app whose Wrangler the adapter cannot load (installed: %s)',
     async (installedWrangler, next) => {
       await withTempDirAsync(async (root) => {
+        const wrangler = `^${installedWrangler ?? '1.0.0'}`;
         writeAstroApp(root, {
           installed: SUPPORTED_ASTRO,
           config: NEW_ASTRO_CONFIG,
-          devDependencies: { wrangler: '^1.0.0' },
+          devDependencies: { wrangler },
         });
         if (installedWrangler !== undefined) {
           writeInstalledPackage(root, 'wrangler', installedWrangler);
@@ -3727,7 +3753,7 @@ Run \`void init\` again once your dependencies are installed to set up the Cloud
         // The adapter next to this Wrangler would fail the install on its peer range.
         expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(NEW_ASTRO_CONFIG);
         const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-        expect(pkg.devDependencies).toEqual({ wrangler: '^1.0.0', void: expect.any(String) });
+        expect(pkg.devDependencies).toEqual({ wrangler, void: expect.any(String) });
         const { version, wranglerRange } = ASTRO_CLOUDFLARE_ADAPTER;
         expect(astroNotes()).toEqual([
           `\`@astrojs/cloudflare\` ${version} needs \`wrangler\` ${wranglerRange}${next}`,
