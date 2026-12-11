@@ -171,26 +171,37 @@ export default {
     return { root, ssrDir, clientDir };
   }
 
-  it('keeps app stdout out of the prerender result', async () => {
-    const options = nodeAppFixture(`
-console.log('module scope log');
+  function captureOutput(stream: NodeJS.WriteStream) {
+    const chunks: Array<string> = [];
+    const spy = vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    return { text: () => chunks.join(''), restore: () => spy.mockRestore() };
+  }
+
+  function pagesApp(paths: Array<string>, render: string) {
+    return `
 export default {
   fetch(request, env) {
     const { pathname } = new URL(request.url);
-    console.log('fetch log', pathname);
     if (env?.__VOID_PRERENDER === '1') {
       if (pathname === '/__void/static-not-found') return new Response(null, { status: 204 });
-      return Response.json({ paths: ['/'] });
+      return Response.json({ paths: ${JSON.stringify(paths)} });
     }
-    return new Response('<h1>Home</h1>', { headers: { 'content-type': 'text/html' } });
+    ${render}
+    return new Response('<h1>' + pathname + '</h1>', { headers: { 'content-type': 'text/html' } });
   },
 };
-`);
-    const writes: Array<string> = [];
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-      writes.push(String(chunk));
-      return true;
-    });
+`;
+  }
+
+  it('keeps app stdout out of the prerender result', async () => {
+    const options = nodeAppFixture(
+      `console.log('module scope log');\n` +
+        pagesApp(['/'], `console.log('collect log'); console.log('render log', pathname);`),
+    );
+    const stdout = captureOutput(process.stdout);
     try {
       await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
       await expect(prerenderPagesNode(options)).resolves.toEqual({
@@ -199,11 +210,38 @@ export default {
         failed: [],
       });
     } finally {
-      write.mockRestore();
+      stdout.restore();
       rmSync(options.root, { recursive: true, force: true });
     }
-    expect(writes.join('')).toContain('module scope log');
-    expect(writes.join('')).toContain('fetch log /');
+    expect(stdout.text()).toContain('module scope log');
+    expect(stdout.text()).toContain('render log /');
+  });
+
+  it('forwards app stderr written just before the runner exits', async () => {
+    const options = nodeAppFixture(
+      pagesApp(['/'], `process.stderr.write('e'.repeat(4 * 1024 * 1024) + 'stderr end marker');`),
+    );
+    const stderr = captureOutput(process.stderr);
+    try {
+      await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: ['/'] });
+    } finally {
+      stderr.restore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(stderr.text()).toContain('stderr end marker');
+  });
+
+  it('forwards more than 10 MB of app logs', async () => {
+    const paths = Array.from({ length: 12 }, (_, index) => `/page-${index}`);
+    const options = nodeAppFixture(pagesApp(paths, `console.log('x'.repeat(1024 * 1024));`));
+    const stdout = captureOutput(process.stdout);
+    try {
+      await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: paths });
+    } finally {
+      stdout.restore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(stdout.text().length).toBeGreaterThan(12 * 1024 * 1024);
   });
 
   it('finishes when the app keeps a timer alive', { timeout: 10_000 }, async () => {
