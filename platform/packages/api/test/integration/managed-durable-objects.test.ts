@@ -16,6 +16,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
+import { CUTOVER_RECOVERY_STALE_MS } from '../../src/deploy/recovery.ts';
 import {
   deploymentInputModule,
   getDeploymentOperation,
@@ -971,6 +972,129 @@ describe('managed native Durable Objects', () => {
       (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
         .active_deployment_id,
     ).toBe(first.id);
+  });
+
+  it('uploads class hosts before locking the project for the cutover', async () => {
+    // A release replays every module onto each class host, which takes minutes
+    // for a large app. A transaction held open that long loses its connection.
+    const transaction = env.db.transaction.bind(env.db);
+    let projectLocks = 0;
+    vi.spyOn(env.db, 'transaction').mockImplementation(
+      async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
+        transaction(async (tx) => {
+          const execute = tx.execute.bind(tx);
+          let locked = false;
+          vi.spyOn(tx, 'execute').mockImplementation((async (
+            query: Parameters<typeof execute>[0],
+          ) => {
+            const text = JSON.stringify(query);
+            if (!locked && text.includes('FROM projects') && text.includes('FOR UPDATE')) {
+              locked = true;
+              projectLocks++;
+            }
+            return execute(query);
+          }) as typeof tx.execute);
+          try {
+            return await run(tx);
+          } finally {
+            if (locked) {
+              projectLocks--;
+            }
+          }
+        }, config),
+    );
+    const releaseUploads: Array<number> = [];
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method !== 'PUT' || !/\/scripts\/void-do-[^/]+$/.test(url)) {
+        return stubbed(input, init);
+      }
+      const locks = projectLocks;
+      const recorded = writes.length;
+      const response = await stubbed(input, init);
+      // Creating a missing host uploads a small idle script under the lock; a
+      // release replay names the deployment it publishes.
+      const write = writes.at(-1);
+      if (writes.length > recorded && /"dpl_/.test(JSON.stringify(write?.metadata.bindings))) {
+        releaseUploads.push(locks);
+      }
+      return response;
+    });
+
+    const first = await deploy();
+    const second = await deploy('two');
+
+    expect(first.id).toBeDefined();
+    expect(second.id).toBeDefined();
+    expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+      second.id,
+    );
+    expect(releaseUploads).toHaveLength(2);
+    expect(releaseUploads).toEqual([0, 0]);
+  });
+
+  it('reports a failed class host upload as its own step', async () => {
+    const first = await deploy();
+    failPublication = true;
+    const failed = await deploy('broken-ack');
+    expect(failed.events.at(-1)).toMatchObject({ event: 'error', step: 'durable_objects' });
+    expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+      first.id,
+    );
+  });
+
+  it('keeps the live release on class hosts when a superseded upload lands late', async () => {
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const baselineStarted = performance.now();
+    await deploy();
+    const deployMs = performance.now() - baselineStarted;
+    // Hold the next release replay until a later deployment has gone live.
+    let releaseHeld: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let holding = true;
+    let reachedHost = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (holding && init?.method === 'PUT' && /\/scripts\/void-do-[^/]+$/.test(url)) {
+        holding = false;
+        reachedHost = true;
+        await held;
+      }
+      return stubbed(input, init);
+    });
+
+    const superseded = deploy('two');
+    await vi.waitFor(() => expect(reachedHost).toBe(true));
+    // A later deploy takes over a cutover whose owner looks abandoned, as it
+    // does when a newer CI run supersedes the build that owns it. It either
+    // goes live or waits on the held deploy, depending on whether the held
+    // upload keeps the project locked; release the upload either way.
+    const pending = env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
+      .where(eq(deployments.status, 'cutover'))
+      .then(() => deploy('three'));
+    // An unblocked deploy goes live in about the time the baseline deploy took;
+    // allow ten times that for a loaded machine before treating it as blocked.
+    await Promise.race([
+      pending,
+      new Promise((resolve) => {
+        setTimeout(resolve, deployMs * 10);
+      }),
+    ]);
+    releaseHeld();
+    const [winner] = await Promise.all([pending, superseded]);
+
+    expect(winner.id).toBeDefined();
+    expect(
+      (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+        .active_deployment_id,
+    ).toBe(winner.id);
+    expect(currentRelease(worker)).toBe(winner.id);
   });
 
   it('ends each release upload at the deployment run deadline', async () => {
