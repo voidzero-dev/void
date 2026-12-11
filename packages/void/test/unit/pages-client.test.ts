@@ -1635,6 +1635,74 @@ describe('createVoidRouter', () => {
       });
     }
 
+    describe('when the Void auth client changes the session', () => {
+      async function setup() {
+        stubClientGlobals();
+        const events = new EventTarget();
+        Object.assign(window, {
+          addEventListener: events.addEventListener.bind(events),
+          removeEventListener: events.removeEventListener.bind(events),
+          dispatchEvent: events.dispatchEvent.bind(events),
+        });
+        const pageRequests: Array<string> = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn(async (input: RequestInfo | URL) => {
+            const url = new URL(input instanceof Request ? input.url : input, 'http://localhost');
+            if (url.pathname.startsWith('/api/auth/')) {
+              return Response.json(url.pathname === '/api/auth/get-session' ? null : {});
+            }
+            pageRequests.push(url.pathname);
+            return noStorePageJson({ component: 'account', props: {} });
+          }),
+        );
+        const { createAuthClient } = await import('../../src/runtime/auth/client.ts');
+        const auth = createAuthClient({ baseURL: 'http://localhost/api/auth' });
+        const { router } = await createTestRouter({
+          components: { home: loadComponent, account: loadComponent },
+          matchRoute: () => 'account',
+          cacheVisitedPageData: true,
+        });
+        return { auth, router, pageRequests };
+      }
+
+      it('refetches a prefetched page after sign-out', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.prefetch('/account');
+          await auth.signOut();
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account', '/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+
+      it('refetches a visited page after sign-in', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.visit('/account');
+          await auth.signIn.email({ email: 'b@example.com', password: 'password' });
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account', '/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+
+      it('keeps the cache when only reading the session', async () => {
+        const { auth, router, pageRequests } = await setup();
+        try {
+          await router.prefetch('/account');
+          await auth.getSession();
+          await router.visit('/account');
+          expect(pageRequests).toEqual(['/account']);
+        } finally {
+          router.flushAll();
+        }
+      });
+    });
+
     it('reuses a prefetched page on the next visit', async () => {
       stubClientGlobals();
       const fetchMock = vi.fn(async () => noStorePageJson({ component: 'users', props: {} }));

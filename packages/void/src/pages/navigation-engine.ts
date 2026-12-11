@@ -30,6 +30,7 @@ import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
+import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
 import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
 
 /**
@@ -415,6 +416,9 @@ export async function createPageNavigationEngine<Component>(
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
+  // Page data belongs to the session that loaded it. Signing in or out in this tab
+  // must not show the previous session's pages from memory.
+  window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => _prefetchCache.flushAll());
   const uncachedPayloads = new WeakSet<object>();
   // Prefetched URLs that another deployment answered, with that build. The visit
   // that consumes one spends the same single reload as an ordinary navigation.
