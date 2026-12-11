@@ -115,6 +115,26 @@ declare module 'hono' {
      * and `c.rewrite()` in middleware both set the flag.
      */
     isRewritten: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page for a client-side
+     * navigation or a prefetch, and `false` for a full page load.
+     *
+     * A prefetch counts as a client navigation: its result is what the
+     * navigation that follows renders. Call it before the loader returns, not in a
+     * deferred prop.
+     */
+    isClientNavigation: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page to prefetch it,
+     * such as on hover.
+     *
+     * Calling it makes the response vary between prefetches and navigations, so
+     * the navigation that follows a prefetch requests the page again. Call it
+     * before the loader returns, not in a deferred prop.
+     */
+    isPrefetch: () => boolean;
   }
 }
 

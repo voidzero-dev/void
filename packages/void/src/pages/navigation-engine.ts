@@ -385,6 +385,15 @@ type FetchPurpose = 'prefetch';
  */
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
+function variesOnPurpose(headers: Headers): boolean {
+  return (
+    headers
+      .get('Vary')
+      ?.split(',')
+      .some((name) => name.trim().toLowerCase() === 'purpose') ?? false
+  );
+}
+
 function getStaticPageDataUrl(pathname: string): string {
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
@@ -792,7 +801,9 @@ export async function createPageNavigationEngine<Component>(
         const data = decodePageData<PageData>(await r.json());
         // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
         // signed-in pages, which the server marks no-store, can still be reused.
-        if (!r.ok || data.deferredErrors) {
+        // A loader that told a prefetch from a navigation answered for the prefetch
+        // only, so the navigation requests the page again.
+        if (!r.ok || data.deferredErrors || variesOnPurpose(r.headers)) {
           uncachedPayloads.add(data);
         }
         return data;

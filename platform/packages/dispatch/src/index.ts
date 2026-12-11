@@ -1,4 +1,5 @@
 import {
+  dependsOnRequestKind,
   isClientManifest,
   isStaleBuildReload,
   matchLiteralPattern,
@@ -202,6 +203,12 @@ async function populateJsonEdgeCache(
   ttl: number,
   state: 'HIT' | 'MISS',
 ): Promise<void> {
+  // The loader asked how it was requested, so these are document props. Client
+  // navigations render live instead.
+  if (dependsOnRequestKind(response.headers)) {
+    await cache.delete(cacheKey);
+    return;
+  }
   const fromHeader = response.headers.get('x-void-page-data');
   const pageData = fromHeader
     ? normalizePageDataForJsonCache(fromHeader)

@@ -315,15 +315,22 @@ export function isFrameworkDocumentRequest(request: Request): boolean {
 
 /** Return whether a response explicitly forbids storage in a shared cache. */
 export function hasSharedCacheOptOut(response: Response): boolean {
-  // Only the Pages protocol has a separate cache representation. Every other
-  // header-dependent response must render live, including Vary: *.
+  // Only the Pages protocol has a separate cache representation. A Pages
+  // response varies on Purpose when its loader told a prefetch from a navigation;
+  // live Pages responses are never stored. Every other header-dependent response
+  // must render live, including Vary: *.
   if (
     response.headers
       .get('Vary')
       ?.split(',')
       .some((name) => {
         const header = name.trim().toLowerCase();
-        return header !== '' && header !== 'x-voidpages' && header !== 'x-voidpages-version';
+        return (
+          header !== '' &&
+          header !== 'x-voidpages' &&
+          header !== 'x-voidpages-version' &&
+          header !== 'purpose'
+        );
       })
   ) {
     return true;
