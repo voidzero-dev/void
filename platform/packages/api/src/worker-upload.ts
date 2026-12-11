@@ -207,15 +207,30 @@ function verifiedStream(
 }
 
 /** Lowercase hex SHA-256 of a stream, read in chunks. */
-export async function streamSha256(stream: ReadableStream<Uint8Array>): Promise<string> {
+export async function streamSha256(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<string> {
   const hash = createHash('sha256');
   const reader = stream.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      return hash.digest('hex');
+  const cancel = () => reader.cancel(signal?.reason).catch(noop);
+  if (signal?.aborted) {
+    void cancel();
+  } else {
+    signal?.addEventListener('abort', cancel, { once: true });
+  }
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) {
+        return hash.digest('hex');
+      }
+      hash.update(value);
     }
-    hash.update(value);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
 }
 
@@ -239,6 +254,7 @@ function sequence(
   let failure: unknown;
   let canceled = false;
   let releaseReason: unknown;
+  let streamController: ReadableStreamDefaultController<Uint8Array>;
   let index = 0;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   // Sources opened before their turn, in order.
@@ -284,11 +300,13 @@ function sequence(
   };
 
   const release = (reason?: unknown) => {
-    if (canceled) {
+    if (canceled || doneAt !== undefined) {
       return;
     }
     canceled = true;
     releaseReason = reason;
+    // End pending body reads even when the current source is still opening.
+    streamController.error(released());
     reader?.cancel(reason).catch(noop);
     reader = undefined;
     for (const entry of ahead) {
@@ -332,6 +350,9 @@ function sequence(
       doneAt,
     }),
     stream: new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
       async pull(controller) {
         try {
           for (;;) {

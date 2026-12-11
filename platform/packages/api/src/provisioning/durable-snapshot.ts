@@ -23,6 +23,7 @@ export async function snapshotDigest(value: string | ArrayBuffer | Uint8Array): 
 type SnapshotBody = Readonly<{
   value: string | ArrayBuffer | Uint8Array | ReadableStream<Uint8Array>;
   failure?: TrackedStream['failure'];
+  release?: TrackedStream['release'];
 }>;
 
 /**
@@ -77,14 +78,11 @@ export async function putDurableSnapshotModule(
     () => {
       // A stream is written once, so every attempt reopens the module.
       const source = trackedModuleStream(module);
-      let stream = source.stream;
-      if (signal) {
-        // An abort errors the body, which ends a write still sending it.
-        const passed = new TransformStream<Uint8Array, Uint8Array>();
-        stream.pipeTo(passed.writable, { signal }).catch(() => {});
-        stream = passed.readable;
-      }
-      return { value: withKnownLength(stream, module.size), failure: source.failure };
+      return {
+        value: withKnownLength(source.stream, module.size),
+        failure: source.failure,
+        release: source.release,
+      };
     },
     signal,
   );
@@ -100,7 +98,7 @@ async function putVerifiedSnapshotObject(
   let failure: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     signal?.throwIfAborted();
-    const { value, failure: sourceFailure } = body();
+    const { value, failure: sourceFailure, release } = body();
     try {
       const written = await untilAborted(
         bucket.put(key, value, { onlyIf: { etagDoesNotMatch: '*' } }),
@@ -117,15 +115,20 @@ async function putVerifiedSnapshotObject(
         throw integrity;
       }
       failure = error;
+    } finally {
+      release?.(signal?.reason);
     }
     // R2 reads are strongly consistent. Verify an acknowledged or ambiguous
     // write before accepting it; the condition also fences any late PUT.
-    const stored = await untilAborted(bucket.get(key), signal);
-    if (stored) {
-      const digest = await untilAborted(
-        streamSha256(stored.body as ReadableStream<Uint8Array>),
-        signal,
-      );
+    const digest = await untilAborted(
+      bucket
+        .get(key)
+        .then(
+          (stored) => stored && streamSha256(stored.body as ReadableStream<Uint8Array>, signal),
+        ),
+      signal,
+    );
+    if (digest !== null) {
       if (digest === expected) {
         return;
       }

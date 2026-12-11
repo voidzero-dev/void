@@ -187,3 +187,69 @@ it('does not start a write after the snapshot is aborted', async () => {
   ).rejects.toBe(timeout);
   expect(f.put).not.toHaveBeenCalled();
 });
+
+it.each(['during the read', 'before GET returns'])(
+  'cancels the verification body when the snapshot is aborted %s',
+  async (when) => {
+    const pull = vi.fn();
+    let respond!: () => void;
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ pull, cancel }, { highWaterMark: 0 });
+    const get = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          respond = () => resolve({ body });
+        }),
+    );
+    const bucket = {
+      put: async () => null,
+      get,
+    } as unknown as Pick<R2Bucket, 'put' | 'get'>;
+    const controller = new AbortController();
+    const timeout = new Error('snapshot deadline');
+    const result = putDurableSnapshotObject(bucket, 'existing', value, 'digest', controller.signal);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    if (when === 'during the read') {
+      respond();
+      await vi.waitFor(() => expect(pull).toHaveBeenCalledOnce());
+    }
+    controller.abort(timeout);
+    await expect(result).rejects.toBe(timeout);
+    respond();
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(timeout));
+    expect(body.locked).toBe(false);
+  },
+);
+
+it('ends the upload body even while the source is still opening', async () => {
+  let respond!: (stream: ReadableStream<Uint8Array>) => void;
+  const open = vi.fn(
+    () =>
+      new Promise<ReadableStream<Uint8Array>>((resolve) => {
+        respond = resolve;
+      }),
+  );
+  const module = { name: 'app.js', type: 'text/javascript', size: 1, open };
+  const put = vi.fn(async (_key: string, body: ReadableStream<Uint8Array>) => {
+    await new Response(body).arrayBuffer();
+    return {};
+  });
+  const controller = new AbortController();
+  const timeout = new Error('snapshot deadline');
+  const result = putDurableSnapshotModule(
+    { put, get: vi.fn() } as unknown as R2Bucket,
+    'release/app.js',
+    module,
+    'digest',
+    controller.signal,
+  );
+  await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+  controller.abort(timeout);
+  await expect(result).rejects.toBe(timeout);
+  await vi.waitFor(() =>
+    expect(put.mock.settledResults[0]).toMatchObject({ type: 'rejected', value: timeout }),
+  );
+  const cancel = vi.fn();
+  respond(new ReadableStream({ cancel }));
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(timeout));
+});

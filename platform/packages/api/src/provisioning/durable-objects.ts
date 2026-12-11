@@ -494,7 +494,11 @@ export async function storeDurableObjectSnapshot(
           // Stored input modules carry their verified digest; inline modules are
           // hashed from memory. The bytes then stream into the release copy.
           const sha256 =
-            module.sha256 ?? (await untilAborted<string>(module.open().then(streamSha256), signal));
+            module.sha256 ??
+            (await untilAborted<string>(
+              module.open().then((stream) => streamSha256(stream, signal)),
+              signal,
+            ));
           digests[index] = sha256;
           await putDurableSnapshotModule(
             env.STATIC_ASSETS_R2,
