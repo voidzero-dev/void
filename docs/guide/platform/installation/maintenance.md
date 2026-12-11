@@ -43,6 +43,37 @@ secret manager to an object keyed by each exact API/proxy origin, with
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
 
+### Accounts with Default-Deny {#default-deny}
+
+When the account's Zero Trust organization uses Default-Deny, Cloudflare blocks
+every hostname that has no Access application with error 1050, including
+`workers.dev` hostnames. Hostnames in zones exempted from Default-Deny are not
+affected.
+
+For a platform without Cloudflare Access protection, `void platform install`
+creates one public Access application for each blocked platform hostname: the
+API, the proxy, and the email gateway when email is enabled. Each application
+covers only that hostname and has a single Bypass policy for Everyone. Void's own
+sign-in and tokens still protect these hostnames. Void skips a hostname that
+already has an Access application, and `void platform uninstall` removes the
+applications it created.
+
+Void creates these applications with the app-access token. The token needs
+**Access: Apps and Policies Edit** and **Access: Organizations, Identity
+Providers, and Groups Read** in the hosting account. The installer asks for it
+interactively. In scripts, set `VOID_PLATFORM_APP_ACCESS_TOKEN`; without it,
+installation stops before it provisions resources and names the blocked
+hostnames.
+
+An upgrade that adds a platform hostname, such as moving the API to a domain,
+stops before making changes when Default-Deny would block that hostname. Set
+`VOID_PLATFORM_APP_ACCESS_TOKEN` and rerun the upgrade so Void creates the
+application. Or create a self-hosted Access application for the hostname with an
+**Action → Bypass**, **Include → Everyone** policy, then rerun.
+
+Platforms with Access protection use the company Access application instead, so
+Void adds no Bypass applications for them.
+
 ### Expired administrator setup code
 
 Resume an unfinished installation with `void platform install --resume --name <id>`.

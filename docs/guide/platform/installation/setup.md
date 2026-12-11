@@ -63,6 +63,14 @@ hostname for the API so it stays outside the app wildcard.
 
 If your account uses Default-Deny, Void adds public Access rules scoped to each public app and its verified custom domains.
 
+Default-Deny also blocks the platform's own Workers until each hostname has an
+Access application. Without platform Access protection, Void creates one public
+Access application for each platform hostname: the API, the proxy, and the email
+gateway when email is enabled. Each one has a single Bypass policy for Everyone.
+These hostnames still require Void's own sign-in or tokens. To keep them behind
+company sign-in instead, enable Cloudflare Access protection. See
+[Default-Deny accounts](./maintenance#default-deny).
+
 App rules need **Access: Apps and Policies Edit** and **Organizations, Identity
 Providers, and Groups Read**. Void stores this management token encrypted for future
 apps and domain changes. The installer asks before retaining a setup-only token for
