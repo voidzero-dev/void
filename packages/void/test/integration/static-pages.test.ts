@@ -258,6 +258,16 @@ describe('playground/static-pages build (output: static)', () => {
     expect(aboutData.props.content).toBe('About page content');
   });
 
+  it('keeps relative social preview URLs in prerendered head as written', () => {
+    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+    expect(html).toContain('<meta property="og:image" content="/og.jpg"');
+    expect(html).not.toContain('http://localhost/og.jpg');
+    const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
+      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+    );
+    expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
+  });
+
   it('prerenders client-only pages as shells with static page data', () => {
     const clientOnlyPath = join(DIST, 'client/client-only.html');
     expect(existsSync(clientOnlyPath)).toBe(true);
