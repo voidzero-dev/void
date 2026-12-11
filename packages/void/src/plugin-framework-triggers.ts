@@ -90,7 +90,16 @@ export function frameworkTriggersPlugin(root: string, options: FrameworkTriggers
         if (!isInteresting(file)) {
           return;
         }
-        writeDispatch();
+        try {
+          writeDispatch();
+        } catch (error) {
+          // Keep the previous dispatch file and the dev server running until the file is fixed.
+          server.config.logger.error(error instanceof Error ? error.message : String(error), {
+            error: error instanceof Error ? error : undefined,
+            timestamp: true,
+          });
+          return;
+        }
         // In the Class A composition, `envPlugin.config` ignores `.void/` in the
         // watcher, so Vite never invalidates the cached dispatch module itself.
         for (const env of Object.values(server.environments)) {
