@@ -72,7 +72,12 @@ application. Or create a self-hosted Access application for the hostname with an
 **Action → Bypass**, **Include → Everyone** policy, then rerun.
 
 Platforms with Access protection use the company Access application instead, so
-Void adds no Bypass applications for them.
+Void adds no Bypass applications for them. Cloudflare allows one Access
+application per hostname, so when `void platform config auth protection enable`
+creates the protection application, it first removes the Bypass applications
+Void created for the API and proxy. If Cloudflare rejects the new application,
+Void puts them back. Enabling protection with an existing application stops
+while those Bypass applications remain.
 
 ### Expired administrator setup code
 
