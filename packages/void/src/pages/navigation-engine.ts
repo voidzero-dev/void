@@ -541,7 +541,7 @@ export async function createPageNavigationEngine<Component>(
       const args: PagePrefetchArgs = {
         params: match.params,
         query: pageUrlQuery(url),
-        url: new URL(url, window.location.href),
+        url: new URL(url, window.location.origin),
         context,
       };
       await (prefetch as (args: PagePrefetchArgs) => unknown)(args);

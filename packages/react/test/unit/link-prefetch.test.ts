@@ -111,3 +111,15 @@ describe('Link default prefetch strategy', () => {
     expect(prefetch).not.toHaveBeenCalled();
   });
 });
+
+describe('Link hover prefetch', () => {
+  it('prefetches when the link is pressed, before the hover delay', async () => {
+    const { router, prefetch } = createRouter();
+    const link = await mountLink(router, { href: '/users', prefetch: 'hover' });
+
+    await act(async () => {
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(prefetch).toHaveBeenCalledWith('/users', {});
+  });
+});

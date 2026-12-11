@@ -186,6 +186,34 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     expect(await handler(plugin.load)('\0virtual:void-pages-client')).toContain(expected);
   });
 
+  it.each([
+    [undefined, 'prefetchContext: undefined'],
+    ['./src/prefetch-context.ts', 'prefetchContext: () => import("$root/src/prefetch-context.ts")'],
+    ['void-fate/prefetch-context', 'prefetchContext: () => import("void-fate/prefetch-context")'],
+  ])('loads prefetch.context %s lazily from the client entry', async (context, expected) => {
+    const { plugin, write } = setup({ prefetch: { context } });
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false });
+    await handler(plugin.buildStart)();
+
+    const client = await handler(plugin.load)('\0virtual:void-pages-client');
+    expect(client).toContain(expected.replace('$root', root!.replaceAll('\\', '/')));
+    expect(client).toContain('matchRouteParams');
+  });
+
+  it('rejects a prefetch.context that is not a module path', async () => {
+    const { plugin, write } = setup({ prefetch: { context: '' } });
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false });
+    await handler(plugin.buildStart)();
+
+    await expect(handler(plugin.load)('\0virtual:void-pages-client')).rejects.toThrow(
+      'prefetch.context: Expected the path of a module',
+    );
+  });
+
   it('rescans structural and Markdown changes, invalidating both modules in every environment', async () => {
     const { plugin, pagesDir, write } = setup();
     write(`index.${adapter.extension}`);
