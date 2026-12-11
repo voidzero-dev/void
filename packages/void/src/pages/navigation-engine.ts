@@ -749,7 +749,9 @@ export async function createPageNavigationEngine<Component>(
       if (!isUsablePageData(pageData, matchedId)) {
         return null;
       }
-      if (!pageData.deferredKeys) {
+      // Props the loader returned for the document belong to it alone; the
+      // page-data file holds the client navigation's.
+      if (!pageData.deferredKeys && !pageData.documentProps) {
         return { pageData, resolvedDeferred: false };
       }
       return loadStaticPageDataFile(fetchUrl, signal, purpose, true);
@@ -762,7 +764,7 @@ export async function createPageNavigationEngine<Component>(
 
     const pageData = parsePageDataFromHtml(await response.text());
     // oxlint-disable-next-line quality/no-known-value-widening -- Cached data needs the same validation as a new response.
-    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys) {
+    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys || pageData.documentProps) {
       return null;
     }
     return { pageData, resolvedDeferred: false };
@@ -1368,7 +1370,8 @@ export async function createPageNavigationEngine<Component>(
     initialPageData.url === _currentFetchUrl &&
     initialPageData.component === matchRoute(_currentFetchUrl) &&
     initialPageData.errors === null &&
-    !initialPageData.deferredKeys
+    !initialPageData.deferredKeys &&
+    !initialPageData.documentProps
   ) {
     _prefetchCache.set(
       _currentFetchUrl,

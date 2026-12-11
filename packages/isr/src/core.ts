@@ -316,14 +316,22 @@ export function isFrameworkDocumentRequest(request: Request): boolean {
 /** Return whether a response explicitly forbids storage in a shared cache. */
 export function hasSharedCacheOptOut(response: Response): boolean {
   // Only the Pages protocol has a separate cache representation. Every other
-  // header-dependent response must render live, including Vary: *.
+  // header-dependent response must render live, including Vary: *. A Pages
+  // answer varies on Purpose when its loader tells prefetches from navigations;
+  // Pages answers are never stored, so that keeps the page's cached HTML.
+  const pagesAnswer = response.headers.get('X-VoidPages') === 'true';
   if (
     response.headers
       .get('Vary')
       ?.split(',')
       .some((name) => {
         const header = name.trim().toLowerCase();
-        return header !== '' && header !== 'x-voidpages' && header !== 'x-voidpages-version';
+        return (
+          header !== '' &&
+          header !== 'x-voidpages' &&
+          header !== 'x-voidpages-version' &&
+          !(pagesAnswer && header === 'purpose')
+        );
       })
   ) {
     return true;
@@ -415,11 +423,14 @@ export function serializeHeaders(response: Response): SerializedHeaders {
 export function normalizePageDataForJsonCache(raw: string): string | null {
   try {
     const parsed: unknown = JSON.parse(raw);
+    // A page whose loader asked how it was requested embeds props for the
+    // document only, which must not answer a client navigation.
     if (
       parsed === null ||
       (typeof parsed === 'object' &&
         (('deferred' in parsed && parsed.deferred !== undefined) ||
-          ('deferredKeys' in parsed && parsed.deferredKeys !== undefined)))
+          ('deferredKeys' in parsed && parsed.deferredKeys !== undefined) ||
+          ('documentProps' in parsed && parsed.documentProps === true)))
     ) {
       return null;
     }

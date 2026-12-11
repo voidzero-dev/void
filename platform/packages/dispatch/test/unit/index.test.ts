@@ -3509,9 +3509,10 @@ describe('ISR JSON edge cache (pages protocol)', () => {
                 Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
               },
             })
-          : new Response(pageHtml(), {
-              headers: { 'Content-Type': 'text/html', 'X-Void-Request-Kind': 'read' },
-            }),
+          : new Response(
+              pageHtml(JSON.stringify({ __void: 'devalue', data: [], documentProps: true })),
+              { headers: { 'Content-Type': 'text/html' } },
+            ),
     });
     const documentCtx = createCtx();
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, documentCtx);
@@ -6262,7 +6263,8 @@ describe('static asset caching', () => {
     expect(edgeCacheStore.size).toBe(0);
   });
 
-  it.each(['Accept-Language', '*', 'X-VoidPages, Origin'])(
+  // Only a Pages answer may vary on Purpose; a document that does stays live.
+  it.each(['Accept-Language', '*', 'X-VoidPages, Origin', 'Purpose'])(
     'does not share ISR responses with unsupported Vary: %s',
     async (vary) => {
       let renderedLanguage = 'en';

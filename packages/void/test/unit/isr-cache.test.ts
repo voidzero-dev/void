@@ -631,7 +631,8 @@ describe('handleIsr', () => {
     expect([...store.keys()].filter((k) => k.startsWith(isrPrefix(DPL))).length).toBe(1);
   });
 
-  it.each(['Accept-Language', 'Origin', '*', 'X-VoidPages, ACCEPT-language'])(
+  // Only a Pages answer may vary on Purpose; a document that does renders live.
+  it.each(['Accept-Language', 'Origin', '*', 'X-VoidPages, ACCEPT-language', 'Purpose'])(
     'renders each request live when Vary is unsupported: %s',
     async (vary) => {
       const { store, kv } = createKvMock();
@@ -929,15 +930,13 @@ describe('handleIsr', () => {
   it('caches the HTML but renders navigations live when the loader read the request kind', async () => {
     const { kv } = createKvMock();
     const env = makeEnv(kv);
-    // A stale JSON variant from before the loader read the kind is cleared too.
-    edge.store.set(jsonEdgeKey(HOST, '/blog/post', DPL), new Response('{"old":true}'));
     const { render } = createRender(
       () =>
         new Response('<html>document</html>', {
           headers: {
             'content-type': 'text/html',
-            'x-void-page-data': '{"component":"Blog","props":{"kind":"document"}}',
-            'X-Void-Request-Kind': 'read',
+            'x-void-page-data':
+              '{"__void":"devalue","data":[{"component":1},"Blog"],"documentProps":true}',
             Vary: 'X-VoidPages, X-VoidPages-Version',
           },
         }),
