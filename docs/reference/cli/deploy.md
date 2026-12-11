@@ -53,7 +53,7 @@ Keep migration files and schema validation in place. This option skips applicati
 
 Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
 
-The progress line numbers each step of the deploy, such as `3/5`, and shows the time so far. Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From a project's second deploy, the progress line shows how much is done and about how long is left instead, and the build line shows how long the build usually takes. Deploys to the Void platform also show the bytes uploaded. A Preview is not estimated or recorded. Delete the file to reset the estimates.
+The progress line numbers each step of the deploy, such as `3/5`, and shows the time so far. The summary at the end shows how long the deploy took and how long each step took. Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From a project's second deploy, the progress line shows how much is done and about how long is left instead, and the build line shows how long the build usually takes. Deploys to the Void platform also show the bytes uploaded. A Preview is not estimated or recorded. Delete the file to reset the estimates.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 
