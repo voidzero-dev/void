@@ -953,6 +953,27 @@ describe('configured platform login routes', () => {
     expect(session.revoked_at).not.toBeNull();
   });
 
+  it('still clears the admin cookie on logout when revoking the session fails', async () => {
+    const update = vi.spyOn(env.db, 'update').mockImplementation(() => {
+      throw new Error('database unavailable');
+    });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const logout = await app.fetch(
+        new Request(`${origin}/admin/logout`, { headers: { Cookie: browserAdminCookie } }),
+        env,
+      );
+      expect(logout.status).toBe(302);
+      expect(logout.headers.get('Location')).toBe('/admin/login');
+      expect(logout.headers.getSetCookie()).toEqual(
+        expect.arrayContaining([expect.stringMatching(/^admin_token=;.*Max-Age=0/)]),
+      );
+    } finally {
+      update.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('explains why an existing ordinary account cannot sign in to the admin dashboard', async () => {
     expect((await callback(await start())).status).toBe(302);
     const response = await callback(await startAdmin(), 'text/html');

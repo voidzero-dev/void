@@ -297,11 +297,12 @@ app.get('/logout', async (context) => {
   const token = getCookie(context, 'admin_token');
   const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'admin') : null;
   if (payload?.sid) {
+    // Clear the cookie even if the database is unavailable.
     await revokeHumanSession(context.get('db'), {
       sid: payload.sid,
       sub: payload.sub,
       aud: 'admin',
-    });
+    }).catch((error: unknown) => console.error('Failed to revoke admin session', error));
   }
   deleteCookie(context, 'admin_token', { path: '/' });
   return context.redirect('/admin/login');
