@@ -401,6 +401,7 @@ export const operatorCommands: Array<OperatorCommand> = [
     description: 'Repair missing queue authentication tokens',
     path: '/system/backfill-queue-tokens',
     method: 'POST',
+    values: { cursor: 'Opaque cursor returned by the previous run' },
   },
   {
     group: 'system',

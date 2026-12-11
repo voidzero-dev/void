@@ -362,6 +362,8 @@ type SecurityCopyResources = Readonly<{
 }>;
 
 const PAGE = 100;
+/** Pages one listing reads, bounding the provider calls of one sweep. */
+const MAX_PAGES = 50;
 
 /** Every resource whose name starts with `namePart` (the prefix, or one copy's script). */
 async function listSecurityRuntimeCopyResources(
@@ -381,19 +383,25 @@ async function listSecurityRuntimeCopyResources(
   const mine = (name: unknown): name is string =>
     typeof name === 'string' && name.startsWith(namePart);
   const stores: Array<CreatedStore> = [];
-  const pages = async <Row>(url: string, take: (row: Row) => void) => {
-    for (let page = 1; page <= 50; page++) {
+  const pages = async <Row>(label: string, url: string, take: (row: Row) => void) => {
+    for (let page = 1; page <= MAX_PAGES; page++) {
       const rows = await cfFetch<Array<Row>>(
         `${url}per_page=${PAGE}&page=${page}`,
         target.apiToken,
       );
       rows.forEach(take);
       if (rows.length < PAGE) {
-        break;
+        return;
       }
     }
+    // Resources past the last page are not seen, so this sweep cannot remove
+    // them. Say so rather than report a clean sweep.
+    console.warn(
+      `[security] runtime copy sweep stopped after listing ${MAX_PAGES * PAGE} ${label}; copies listed later are not removed.`,
+    );
   };
   await pages<{ uuid?: unknown; name?: unknown }>(
+    'D1 databases',
     `${base}/d1/database?name=${encodeURIComponent(namePart)}&`,
     (row) => {
       if (mine(row.name) && typeof row.uuid === 'string') {
@@ -401,11 +409,15 @@ async function listSecurityRuntimeCopyResources(
       }
     },
   );
-  await pages<{ id?: unknown; title?: unknown }>(`${base}/storage/kv/namespaces?`, (row) => {
-    if (mine(row.title) && typeof row.id === 'string') {
-      stores.push({ kind: 'kv', name: row.title, id: row.id });
-    }
-  });
+  await pages<{ id?: unknown; title?: unknown }>(
+    'KV namespaces',
+    `${base}/storage/kv/namespaces?`,
+    (row) => {
+      if (mine(row.title) && typeof row.id === 'string') {
+        stores.push({ kind: 'kv', name: row.title, id: row.id });
+      }
+    },
+  );
   const buckets = await cfFetch<{ buckets?: Array<{ name?: unknown }> }>(
     `${base}/r2/buckets?name_contains=${encodeURIComponent(namePart)}&per_page=1000`,
     target.apiToken,

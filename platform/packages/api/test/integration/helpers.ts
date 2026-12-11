@@ -783,6 +783,42 @@ export async function clearTables(db: Db): Promise<void> {
 }
 
 /** Keep both orphan sweeps while skipping the provider-settling wait in in-memory tests. */
+/**
+ * Enforce the Workers limit of 1,000 subrequests per invocation on provider
+ * fetches and KV/R2 binding calls, failing the rest the way the runtime does.
+ * Call after `mockCfApi`. `reset` starts a new invocation.
+ */
+export function limitSubrequests(
+  env: Pick<TestEnv, 'ROUTING' | 'STATIC_ASSETS_R2'>,
+  limit = 1000,
+): { used(): number; reset(): void } {
+  let used = 0;
+  const spend = () => {
+    if (++used > limit) {
+      throw new Error('Too many subrequests.');
+    }
+  };
+  const charge = <T extends object>(target: T, methods: ReadonlyArray<keyof T & string>) => {
+    for (const method of methods) {
+      const original = (target[method] as (...args: Array<unknown>) => unknown).bind(target);
+      vi.spyOn(target, method as never).mockImplementation(((...args: Array<unknown>) => {
+        spend();
+        return original(...args);
+      }) as never);
+    }
+  };
+  // `fetch` is already the provider mock; wrap it rather than replace its
+  // implementation, which would make it call itself.
+  const providerFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => {
+    spend();
+    return providerFetch(...args);
+  });
+  charge(env.ROUTING, ['get', 'put', 'delete', 'list']);
+  charge(env.STATIC_ASSETS_R2, ['get', 'put', 'delete', 'list', 'head']);
+  return { used: () => used, reset: () => (used = 0) };
+}
+
 export function skipOrphanSweepDelay(): void {
   const schedule = globalThis.setTimeout;
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>

@@ -107,12 +107,12 @@ operationsRoutes.get('/system/cli-versions', async (context) =>
 );
 operationsRoutes.post('/system/backfill-queue-tokens', async (context) => {
   const body = await readBody(context);
-  const result = await backfillPlatformQueueTokens(context.env, dryRun(body));
+  const result = await backfillPlatformQueueTokens(context.env, dryRun(body), body.cursor);
   return context.json(
     dryRun(body)
       ? preview('system.backfill-queue-tokens', 'queue:*', { ...result })
       : { ...result, ok: result.errored === 0, partial: result.errored > 0 && result.updated > 0 },
-    result.errored > 0 && !dryRun(body) ? 207 : 200,
+    (result.errored > 0 || !result.complete) && !dryRun(body) ? 207 : 200,
   );
 });
 operationsRoutes.post('/system/sandbox-drain', async (context) => {
