@@ -15,6 +15,7 @@ import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
+import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
 const FETCH_SERVER_PATH = fileURLToPath(import.meta.resolve('#self/runtime/fetch-server'));
@@ -105,7 +106,7 @@ export type CompileOptions = {
   /**
    * Whether the generated route module is being compiled for the Vite dev
    * server. Also picks the manual trigger auth rule: dev accepts only
-   * `x-void-dev-trigger`; every build uses the proxy token or build key.
+   * `x-void-dev-trigger`; every build requires the platform proxy token.
    */
   dev?: boolean;
   /**
@@ -695,12 +696,18 @@ export function compileRouteTable(
   }
 
   if (scan.jobs.length > 0 || scan.queues.length > 0) {
+    // Builds embed no per-build secret: one would change the Worker on every rebuild.
+    // Without the platform proxy token, nobody may call these endpoints.
     lines.push(
       'function __voidTriggerUnauthorized(c) {',
-      '  const __token = c.req.header("x-void-internal");',
-      '  const __expected = __getRawEnv()?.__VOID_PROXY_TOKEN;',
-      '  const __devToken = c.req.header("x-void-dev-trigger");',
-      '  return __VOID_SERVE ? __devToken !== __VOID_DEV_TRIGGER_TOKEN : __expected ? __token !== __expected : __token !== __VOID_BUILD_KEY;',
+      ...(options.dev === true
+        ? [
+            `  return c.req.header("x-void-dev-trigger") !== ${JSON.stringify(options.devTriggerToken ?? crypto.randomUUID())};`,
+          ]
+        : [
+            '  const __expected = __getRawEnv()?.__VOID_PROXY_TOKEN;',
+            '  return !__expected || c.req.header("x-void-internal") !== __expected;',
+          ]),
       '}',
       '',
     );
@@ -999,26 +1006,22 @@ export function compileRouteTable(
     'const __rawEnvStore = new AsyncLocalStorage();',
     'export function __withRawEnv(env, fn) { return __rawEnvStore.run(env, fn); }',
     'function __getRawEnv() { return __rawEnvStore.getStore(); }',
-    // Build-time key for internal route auth when __VOID_PROXY_TOKEN is absent.
-    // Embedded in the compiled route table — only same-build callers know it.
-    `export const __VOID_BUILD_KEY = ${JSON.stringify(crypto.randomUUID())};`,
-    `export const __VOID_DEV_TRIGGER_TOKEN = ${JSON.stringify(options.devTriggerToken ?? crypto.randomUUID())};`,
     // Manual trigger auth (`/__void/scheduled`, `/__void/queue`) is fixed when the
     // module is compiled, not read from `import.meta.env.DEV`: a build with
-    // NODE_ENV=development still has DEV=true, and must keep the proxy-token /
-    // build-key rule. Only the Vite dev server compiles with `dev: true`.
+    // NODE_ENV=development still has DEV=true, and must keep the proxy-token
+    // rule. Only the Vite dev server compiles with `dev: true`.
     `const __VOID_SERVE = ${JSON.stringify(options.dev === true)};`,
     // Baked ISR policy. The ordered page table preserves explicit opt-outs and
     // object-config inheritance before the flat fallback map is consulted.
-    // `__VOID_ISR_DEPLOYMENT_ID` MUST be a COMPILE-TIME LITERAL —
-    // stringified here at build time exactly like `__VOID_BUILD_KEY` above — so every
-    // isolate of a deployment shares one id (edge-cache keys, KV keys, and the
-    // `revalidate()` purge path must all agree). A runtime `crypto.randomUUID()` in the
-    // emitted source would mint a fresh id per isolate and break cache reads + purge.
+    // `__VOID_ISR_DEPLOYMENT_ID` is the fallback ISR cache namespace, used when the
+    // Worker has no version metadata binding. It MUST be a COMPILE-TIME LITERAL so every
+    // isolate shares one id (edge-cache keys, KV keys, and the `revalidate()` purge path
+    // must all agree). Builds emit a fixed placeholder that the routing plugin replaces
+    // with a digest of the bundle, so an unchanged app rebuilds byte for byte.
     `export const __VOID_ISR_REVALIDATE = ${JSON.stringify(mergedRevalidate)};`,
     `export const __VOID_ISR_PAGES = ${JSON.stringify(isrPages)};`,
     `export const __VOID_ISR_PATH_REVALIDATE = ${JSON.stringify(isrPathRevalidate)};`,
-    `export const __VOID_ISR_DEPLOYMENT_ID = ${JSON.stringify(crypto.randomUUID())};`,
+    `export const __VOID_ISR_DEPLOYMENT_ID = ${JSON.stringify(ISR_BUILD_ID_PLACEHOLDER)};`,
     '',
     `export default app;`,
   );
@@ -1361,9 +1364,9 @@ export interface WorkerEntryOptions {
   /**
    * When present, wraps the render path with the self-host ISR cache ladder.
    * `runtimePath` is the import specifier for `handleIsr`. The deployment id is
-   * NOT passed here - the single source of truth is the compile-time
-   * `__VOID_ISR_DEPLOYMENT_ID` const imported from the route table. Absent
-   * for managed, dev, and non-ISR builds.
+   * NOT passed here: it is the Worker version id when the build has a version
+   * metadata binding, else the compile-time `__VOID_ISR_DEPLOYMENT_ID` const
+   * imported from the route table. Absent for managed, dev, and non-ISR builds.
    */
   isr?: { runtimePath: string; queryAllowlist?: Record<string, Array<string>> };
   /**
@@ -1472,7 +1475,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       : `export { VoidLiveStreamDurableObject as ${liveClassName} };\n__setLiveBindingName(${JSON.stringify(liveBindingName)});\n${liveDevCall}`
     : '';
   const workflowOptions = [
-    isr && 'isrDeploymentId: __VOID_ISR_DEPLOYMENT_ID',
+    isr && 'isrDeploymentId: __voidIsrDeploymentId',
     envSchemaModule && 'validateEnv: _validateEnvOnce',
     remotePath && `remoteEnv: (env) => ${createRemoteEnvCall}`,
   ]
@@ -1525,18 +1528,23 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
 
   // ISR wiring (self-host only, non-managed builds). When `isr` is absent
   // every fragment below is an empty string.
+  // Each deploy gets a fresh cache: a native Cloudflare deploy keys it by the Worker
+  // version id, read at runtime so the uploaded modules stay the same across rebuilds.
+  const isrVersionId = versionMetadataBinding
+    ? `env[${JSON.stringify(versionMetadataBinding)}]?.id ?? `
+    : '';
   const isrImport = isr
-    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\n`
+    ? `import { handleIsr } from ${JSON.stringify(isr.runtimePath)};\nimport { __VOID_ISR_REVALIDATE, __VOID_ISR_PAGES, __VOID_ISR_PATH_REVALIDATE, __VOID_ISR_DEPLOYMENT_ID } from 'virtual:void-routes';\nconst __voidIsrDeploymentId = (env) => ${isrVersionId}__VOID_ISR_DEPLOYMENT_ID;\n`
     : '';
   const isrDeploymentStamp = isr
-    ? `  env.__VOID_ISR_DEPLOYMENT_ID ??= __VOID_ISR_DEPLOYMENT_ID;\n`
+    ? `  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);\n`
     : '';
   const fetchHandler = `__createWorkerFetch({
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
     internalRoute: __voidHandleInternalRoute,
-    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __VOID_ISR_DEPLOYMENT_ID, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __VOID_ISR_DEPLOYMENT_ID, queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
+    collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
     ? `  if (env.__VOID_REMOTE === "1") env = ${createRemoteEnvCall};\n`

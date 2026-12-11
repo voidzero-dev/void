@@ -824,11 +824,12 @@ describe('typed Worker fetch execution', () => {
   it('stamps ISR deployment once, refreshes host and bypasses the cache for WebSocket upgrades', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
-    const fetch = worker({ isr: { deploymentId: 'deploy-one', handle } });
+    const fetch = worker({ isr: { deploymentId: () => 'deploy-one', handle } });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
       'cache',
     );
     expect(env.__VOID_ISR_HOST).toBe('one.test');
+    expect(env.__VOID_ISR_DEPLOYMENT_ID).toBe('deploy-one');
     env.__VOID_ISR_DEPLOYMENT_ID = 'existing';
     await fetch(
       new Request('https://two.test/app', { headers: { upgrade: 'websocket' } }),
@@ -2045,7 +2046,7 @@ describe('native HTTPS policy', () => {
   it('redirects HTTP before ISR and the app, keeping path, query and method', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const app = { fetch: vi.fn(async () => new Response('app')) };
-    const fetch = worker({ alwaysUseHttps: true, app, isr: { deploymentId: 'd', handle } });
+    const fetch = worker({ alwaysUseHttps: true, app, isr: { deploymentId: () => 'd', handle } });
     const response = await fetch(
       new Request('http://oxc.rs/docs?q=1', { method: 'POST' }),
       { ISR_CACHE: {} },
@@ -2074,7 +2075,7 @@ describe('native HTTPS policy', () => {
     },
   ])('serves the cached page for $name', async ({ url, alwaysUseHttps }) => {
     const handle = vi.fn(async () => new Response('cache'));
-    const fetch = worker({ alwaysUseHttps, isr: { deploymentId: 'd', handle } });
+    const fetch = worker({ alwaysUseHttps, isr: { deploymentId: () => 'd', handle } });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('cache');

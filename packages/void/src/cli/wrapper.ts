@@ -242,6 +242,12 @@ export async function generateWrapper(
     features,
     migrations,
     migrationPlanBundle,
+    features.isr
+      ? hashWorkerFiles(workerDir, alreadyWrapped ? originalPath : mainPath, [
+          mainPath,
+          originalPath,
+        ])
+      : undefined,
   );
   // Compile first, then atomically replace the entry. A failed build must leave
   // it usable; a repeated --skip-build must never copy the wrapper over the app.
@@ -255,6 +261,35 @@ export async function generateWrapper(
   } finally {
     rmSync(stagedPath, { force: true });
   }
+}
+
+/**
+ * Digest of the Worker's files, with the original entry in place of the wrapper. The
+ * wrapper keys the ISR cache by it when the Worker has no version metadata binding, so
+ * the same build yields the same wrapper and a changed build gets a fresh cache.
+ */
+function hashWorkerFiles(workerDir: string, entryPath: string, skip: Array<string>): string {
+  const hash = createHash('sha256').update(readFileSync(entryPath)).update('\0');
+  const files: Array<string> = [];
+  const walk = (directory: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        walk(path);
+      } else if (!skip.includes(path) && !path.endsWith('.tmp')) {
+        files.push(path);
+      }
+    }
+  };
+  walk(workerDir);
+  for (const path of files.sort()) {
+    hash
+      .update(toSlash(path.slice(workerDir.length)))
+      .update('\0')
+      .update(readFileSync(path))
+      .update('\0');
+  }
+  return hash.digest('hex').slice(0, 32);
 }
 
 async function bundleFrameworkIsr(root: string, workerDir: string): Promise<void> {
@@ -601,6 +636,7 @@ function generateWrapperSource(
   features: WrapperFeatures,
   migrations?: Array<{ name: string; sql: string }>,
   migrationPlanBundle?: MigrationPlanBundle,
+  isrBuildId?: string,
 ): string {
   const lines: Array<string> = [];
   lines.push(
@@ -613,7 +649,9 @@ function generateWrapperSource(
   if (features.isr) {
     lines.push(
       'import { handleFrameworkIsr } from "./__void_isr.mjs";',
-      `const __voidIsrDeploymentId = ${JSON.stringify(crypto.randomUUID())};`,
+      // Each native deploy gets a fresh cache, keyed by the Worker version id. It is read at
+      // runtime, so redeploying an unchanged build uploads the same wrapper.
+      `const __voidIsrDeploymentId = (env) => ${features.versionMetadataBinding ? `env[${JSON.stringify(features.versionMetadataBinding)}]?.id ?? ` : ''}${JSON.stringify(isrBuildId ?? '')};`,
       `const __voidIsrPolicy = ${JSON.stringify({
         revalidate: features.isr.revalidate,
         queryAllowlist: features.isr.queryAllowlist,
@@ -652,7 +690,7 @@ function generateWrapperSource(
     );
     if (features.isr) {
       lines.push(
-        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId;',
+        '  env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env);',
         '  env.__VOID_ISR_HOST = url.hostname;',
       );
     }
@@ -750,7 +788,7 @@ function generateWrapperSource(
     if (features.isr) {
       lines.push(
         '  if (env.ISR_CACHE && request.headers.get("upgrade")?.toLowerCase() !== "websocket") {',
-        '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId }, (req) => original.fetch(req, env, ctx));',
+        '    const cached = await handleFrameworkIsr(request, env, ctx, { ...__voidIsrPolicy, deploymentId: __voidIsrDeploymentId(env) }, (req) => original.fetch(req, env, ctx));',
         '    if (cached) return cached;',
         '  }',
       );
@@ -773,7 +811,7 @@ function generateWrapperSource(
   if (features.crons.length > 0) {
     lines.push(
       features.isr
-        ? '  scheduled(controller, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId; return handleScheduled(controller, env, ctx); },'
+        ? '  scheduled(controller, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env); return handleScheduled(controller, env, ctx); },'
         : '  scheduled: handleScheduled,',
     );
   }
@@ -781,7 +819,7 @@ function generateWrapperSource(
   if (features.queues.length > 0) {
     lines.push(
       features.isr
-        ? '  queue(batch, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId; return handleQueue(batch, env, ctx); },'
+        ? '  queue(batch, env, ctx) { env.__VOID_ISR_DEPLOYMENT_ID ??= __voidIsrDeploymentId(env); return handleQueue(batch, env, ctx); },'
         : '  queue: handleQueue,',
     );
   }
