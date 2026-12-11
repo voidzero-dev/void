@@ -236,6 +236,9 @@ export async function provisionSandboxController(input: {
       method: 'PUT',
       headers: { Authorization: `Bearer ${apiToken}`, 'If-None-Match': '*' },
       body: form,
+      // Covers the error body read too. A timed-out upload may still land; the
+      // next attempt finds it through its settings.
+      signal: AbortSignal.timeout(60_000),
     });
     if (!response.ok && response.status !== 409 && response.status !== 412) {
       throw new Error(

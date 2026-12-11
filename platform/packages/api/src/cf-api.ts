@@ -32,6 +32,7 @@ export async function deleteDispatchScript(
     {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${apiToken}` },
+      signal: AbortSignal.timeout(30_000),
     },
   );
   if (!res.ok && res.status !== 404) {

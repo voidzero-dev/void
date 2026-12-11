@@ -2411,6 +2411,50 @@ describe('POST /projects/:id/deploy', () => {
     expect(errorEvent!.message).toMatch(/queue.*emails.*other-dispatch/i);
   });
 
+  it('finishes compensation when deleting the uploaded Worker never answers', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'queue-conflict-hung-delete');
+    mockCfApi({
+      addQueueConsumer: () =>
+        Response.json(
+          { success: false, errors: [{ code: 100, message: 'queue already has a consumer' }] },
+          { status: 400 },
+        ),
+      listQueueConsumers: () =>
+        cfSuccess([{ consumer_id: 'c_other', script: 'other-dispatch', settings: {} }]),
+    });
+    const mocked = globalThis.fetch;
+    const hungDeletes: Array<string> = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (init?.method === 'DELETE' && url.includes(`/dispatch/namespaces/`)) {
+        hungDeletes.push(url);
+        const signal = init.signal;
+        return new Promise<Response>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason));
+        });
+      }
+      return mocked(input, init);
+    });
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 20 : ms));
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        manifest: {
+          version: 3,
+          bindings: {},
+          queues: [{ name: 'emails', bindingName: 'QUEUE_EMAILS' }],
+        },
+      }),
+      env,
+    );
+    const events = (await readAllEvents(res)) as Array<{ event: string }>;
+
+    expect(hungDeletes.length).toBeGreaterThan(0);
+    expect(events.at(-1)?.event).toBe('error');
+  });
+
   it('streams events in pipeline order', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'stream-test');

@@ -425,6 +425,7 @@ export async function recoverFailedDeployment(input: {
       await fetch(workerUploadUrl, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
+        signal: AbortSignal.timeout(30_000),
       }).catch((e: unknown) =>
         logger.error('catch', 'orphan_worker_delete_failed', e, {
           workerName,
