@@ -374,6 +374,7 @@ export async function recoverFailedDeployment(input: {
       // keeps other deploys out until `hostMoveDeadline`. The reconcile under
       // the lock then finds them on the committed release.
       const db = context.get('db');
+      let failedInRestore = false;
       try {
         try {
           const unlockedProject = await getProject(db, projectId);
@@ -414,6 +415,7 @@ export async function recoverFailedDeployment(input: {
           const claimed = await getDeployment(tx, deployment.id);
           if (claimed?.status === 'compensating') {
             await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+            failedInRestore = true;
           }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
@@ -479,7 +481,19 @@ export async function recoverFailedDeployment(input: {
         await releaseDeploymentCompensation(db, deployment.id).catch(() => {});
         throw error;
       }
+      if (failedInRestore) {
+        logger.info('status_transition', 'status_change', {
+          deploymentId: deployment.id,
+          from: input.currentStatus,
+          to: 'failed',
+          reason: failureEvent,
+        });
+        input.currentStatus = 'failed';
+      }
     }
+    // The deployment is already failed, so a Sandbox drain now inspects its
+    // container application. Delete it before the slower Worker DELETE.
+    await cleanupSandboxController();
     if (workerUploaded && workerUploadUrl) {
       await fetch(workerUploadUrl, {
         method: 'DELETE',
@@ -491,18 +505,19 @@ export async function recoverFailedDeployment(input: {
         }),
       );
     }
-    await cleanupSandboxController();
 
     const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&
       CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
-    logger.info('status_transition', 'status_change', {
-      deploymentId: deployment.id,
-      from: input.currentStatus,
-      to: wasCanceled ? 'canceled' : 'failed',
-      reason: failureEvent,
-    });
+    if (input.currentStatus !== (wasCanceled ? 'canceled' : 'failed')) {
+      logger.info('status_transition', 'status_change', {
+        deploymentId: deployment.id,
+        from: input.currentStatus,
+        to: wasCanceled ? 'canceled' : 'failed',
+        reason: failureEvent,
+      });
+    }
     await updateDeploymentStatus(
       context.get('db'),
       deployment.id,

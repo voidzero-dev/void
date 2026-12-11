@@ -2826,14 +2826,18 @@ describe('managed native Durable Objects', () => {
         }
         if (key.startsWith('cutover-compensated:')) {
           markerWrites++;
-          throw new Error('KV is unavailable');
         }
         return put(key, value, options);
       });
 
     const broken = await deploy('two');
     expect(broken.events.at(-1)).toMatchObject({ event: 'error' });
+    const [abandoned] = (
+      await env.db.select().from(deployments).where(eq(deployments.project_id, project.id))
+    ).filter(({ id }) => id !== first.id);
+    expect(abandoned.status).toBe('failed');
     expect(markerWrites).toBe(0);
+    expect(await env.ROUTING.get(`cutover-compensated:${abandoned.id}`)).toBeNull();
     expect(currentRelease(worker)).toBe(first.id);
     routingPut.mockRestore();
     const next = await deploy('three');
