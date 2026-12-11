@@ -1079,6 +1079,8 @@ async function restoreObject(
  * deadline: compensation runs it in the time this pass leaves.
  * `beforeHost` runs before each host move; a caller moving hosts outside the
  * lock throws from it to stop once it no longer owns the operation.
+ * `onlyFrom` limits the pass to hosts that still run that release. A host on
+ * any other release belongs to whoever moved it there.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1090,6 +1092,7 @@ export async function reconcileManagedDurableObjects(
   deadline?: number,
   projectResources?: ReadonlyArray<Resource>,
   beforeHost?: () => Promise<void>,
+  onlyFrom?: string,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -1119,7 +1122,7 @@ export async function reconcileManagedDurableObjects(
     }
     const previous = release(current);
     const next = desired.has(resource.binding_name) ? deploymentId : null;
-    if (previous === next) {
+    if (previous === next || (onlyFrom !== undefined && previous !== onlyFrom)) {
       continue;
     }
     await beforeHost?.();

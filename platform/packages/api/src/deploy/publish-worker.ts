@@ -414,12 +414,22 @@ export async function publishWorkerDeployment(input: {
         const committed = lockedProject?.active_deployment_id
           ? await getDeployment(tx, lockedProject.active_deployment_id)
           : null;
+        // Put back only the hosts that still run this release. The deployment
+        // that took over may already have moved the rest to its own release,
+        // in a fence that commits before it goes live. The project still
+        // points at the release it replaces, so moving those hosts back to it
+        // would send the new release live on old hosts.
         await reconcileManagedDurableObjects(
           context.env,
           tx,
           projectId,
           committed?.id ?? null,
           committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          deployment.id,
         );
       })
       .catch((restoreError: unknown) => {
