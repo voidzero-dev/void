@@ -34,9 +34,12 @@ The bytes stored under a key must hash to that key. Each writer enforces this:
   When the listing shows a stored object whose size, or whose ETag (the MD5 of a one-part
   object), differs from the request, the platform reads that object once. Only if its bytes
   do not hash to the key does it sign `If-Match: "<that ETag>"` instead, so the PUT
-  replaces exactly the object it checked. The CLI treats `412` as success under either
-  condition: another upload got there first, admission checks sizes again, and readers
-  check bytes.
+  replaces exactly the object it checked. An object larger than any module Cloudflare
+  accepts (64 MiB) is wrong without a read. The reads share a 30 second deadline. An object
+  not checked by then gets no URL, so the CLI takes it as stored, and admission (another
+  size) or the run's digest check (the same size) reports it. The CLI treats `412` as
+  success under either condition: another upload got there first, admission checks sizes
+  again, and readers check bytes.
 - **The platform promotes modules into the store** from inputs that did not go there
   directly: inline deploys, connected apps, and CLIs that predate the store. It uses the
   existing verified streaming copy (`putDurableSnapshotModule`), and only for hashes the

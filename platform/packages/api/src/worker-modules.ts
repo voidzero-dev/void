@@ -12,6 +12,7 @@ import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.t
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
+import { untilAborted } from './provisioning/durable-snapshot.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
 import { streamSha256 } from './worker-upload.ts';
 
@@ -138,17 +139,50 @@ export async function listStoredWorkerModules(
  * Returns the ETag to replace when its bytes do not hash to its key, 'intact'
  * when they do, and 'missing' when it is gone. A request alone never earns
  * an overwrite of good bytes that retained releases share.
+ *
+ * An object larger than `maxSize` is wrong without a read: no release can
+ * hold a module that big. A read that `signal` stops first is 'unknown', and
+ * the caller must not replace it.
  */
 export async function checkStoredWorkerModule(
   r2: Pick<R2Bucket, 'get'>,
-  projectId: string,
   sha256: string,
-): Promise<'missing' | 'intact' | Readonly<{ replace: string }>> {
-  const object = await r2.get(workerModuleKey(projectId, sha256));
+  listed: Pick<StoredWorkerModule, 'key' | 'size' | 'etag'>,
+  maxSize: number,
+  signal: AbortSignal,
+): Promise<'missing' | 'intact' | 'unknown' | Readonly<{ replace: string }>> {
+  if (listed.size > maxSize) {
+    return { replace: listed.etag };
+  }
+  const read = r2.get(listed.key);
+  let object: R2ObjectBody | null;
+  try {
+    object = await untilAborted(read, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      // Release a body that arrives after the deadline.
+      read.then((late) => late?.body.cancel()).catch(() => {});
+      return 'unknown';
+    }
+    throw error;
+  }
   if (!object) {
     return 'missing';
   }
-  const digest = await streamSha256(object.body as ReadableStream<Uint8Array>);
+  const body = object.body as ReadableStream<Uint8Array>;
+  if (object.size > maxSize) {
+    body.cancel().catch(() => {});
+    return { replace: object.etag };
+  }
+  let digest: string;
+  try {
+    digest = await streamSha256(body, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      return 'unknown';
+    }
+    throw error;
+  }
   return digest === sha256 ? 'intact' : { replace: object.etag };
 }
 

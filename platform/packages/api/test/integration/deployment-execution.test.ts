@@ -24,6 +24,7 @@ import {
 } from '../../src/db.ts';
 import { DatabaseConnectionLostError } from '../../src/db/client.ts';
 import { MIGRATION_OUT_OF_TIME } from '../../src/deploy/migrations.ts';
+import { CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES } from '../../src/deploy/shared.ts';
 import {
   DEPLOYMENT_COMPENSATION_RESERVE_MS,
   DEPLOYMENT_INVOCATION_MS,
@@ -1913,6 +1914,92 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(
       await (await env.STATIC_ASSETS_R2.get(storeKey(workerInput.modules[0].sha256)))!.text(),
     ).toBe(worker);
+  });
+
+  it('replaces a stored module larger than any Worker module without reading it', async () => {
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    const key = storeKey(module.sha256);
+    await env.STATIC_ASSETS_R2.put(key, 'export default { old: 1 };');
+    const r2 = env.STATIC_ASSETS_R2;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation(async (options) => {
+      const page = await list(options);
+      return {
+        ...page,
+        objects: page.objects.map((object) =>
+          object.key === key
+            ? ({
+                key,
+                size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1,
+                etag: object.etag,
+                uploaded: object.uploaded,
+              } as R2Object)
+            : object,
+        ),
+      };
+    });
+    const get = r2.get.bind(r2);
+    let reads = 0;
+    vi.spyOn(r2, 'get').mockImplementation((name, options) => {
+      if (name === key) {
+        reads++;
+      }
+      return get(name, options);
+    });
+    const response = await requestStoreUrls([module]);
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update('export default { old: 1 };').digest('hex')}"`,
+    );
+    expect(reads).toBe(0);
+  });
+
+  it('issues no URL for a stored module whose read outlasts the check', async () => {
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    const key = storeKey(module.sha256);
+    await env.STATIC_ASSETS_R2.put(key, 'export default { old: 1 };');
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    let canceled = false;
+    let reading = false;
+    vi.spyOn(r2, 'get').mockImplementation(async (name, options) => {
+      const object = await get(name, options);
+      if (name !== key || !object) {
+        return object;
+      }
+      reading = true;
+      // The first bytes arrive, then nothing more.
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('export'));
+        },
+        cancel() {
+          canceled = true;
+        },
+      });
+      return Object.assign(object, { body });
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let response: Response;
+    try {
+      const pending = requestStoreUrls([module]);
+      await vi.waitFor(() => expect(reading).toBe(true));
+      await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
+      vi.useRealTimers();
+      response = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(response.status).toBe(200);
+    // Nothing proves these bytes wrong, so nothing may replace them.
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(canceled).toBe(true);
+    expect(await (await r2.get(key))!.text()).toBe('export default { old: 1 };');
   });
 
   it('admits a module another deploy repaired before its conditional PUT', async () => {
