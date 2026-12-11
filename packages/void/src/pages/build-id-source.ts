@@ -9,8 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, normalize, relative } from 'pathslash';
-import { loadEnv, searchForWorkspaceRoot } from 'vite';
-import type { UserConfig } from 'vite';
+import { searchForWorkspaceRoot } from 'vite';
 import { findInstalledPackage } from '../installed-packages.ts';
 import { LOCKFILE_NAMES, WORKSPACE_FILE_NAMES } from '../shared/package-managers.ts';
 
@@ -89,31 +88,10 @@ export function computePagesBuildId(
   inputs: PagesBuildInputs = {},
 ): string {
   root = normalize(root);
-  let id = currentBuildIds.get(root);
-  if (id === undefined) {
-    id = hashAppSource(root, excludeDirs, inputs);
-    currentBuildIds.set(root, id);
+  const current = currentBuildIds.get(root);
+  if (current !== undefined) {
+    return current;
   }
-  return id;
-}
-
-/**
- * The client build id for the current build of an app: the one `computePagesBuildId` made
- * when Pages asked for it, or the same hash made now. It does not record the hash, so it needs
- * no `endPagesBuild`, and a build that hashes the tree late cannot pin it for the next one.
- */
-export function computeClientBuildId(root: string, userConfig: UserConfig, mode: string): string {
-  return (
-    currentBuildIds.get(normalize(root)) ??
-    hashAppSource(
-      normalize(root),
-      buildIdExcludes(root, userConfig),
-      clientBuildInputs(root, userConfig, mode),
-    )
-  );
-}
-
-function hashAppSource(root: string, excludeDirs: Array<string>, inputs: PagesBuildInputs): string {
   const workspace = searchForWorkspaceRoot(root);
   const excluded = new Set(
     excludeDirs.map((dir) => (isAbsolute(dir) ? normalize(dir) : join(root, dir))),
@@ -126,6 +104,7 @@ function hashAppSource(root: string, excludeDirs: Array<string>, inputs: PagesBu
     id = contentIdOf(workspace, files, buildInputs);
     writeCachedId(root, fingerprint, id);
   }
+  currentBuildIds.set(root, id);
   return id;
 }
 
@@ -328,66 +307,4 @@ function writeCachedId(root: string, fingerprint: string, id: string): void {
   } catch {
     // A read-only tree still builds; it just pays for the second pass.
   }
-}
-
-/**
- * The files that are not app source: the build output of every environment, and
- * assets that never take part in a chunk hash.
- */
-export function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
-  const dirs = new Set<string>(['dist']);
-  const add = (dir: unknown) => {
-    if (typeof dir === 'string') {
-      dirs.add(dir);
-    }
-  };
-  add(userConfig.build?.outDir);
-  for (const environment of Object.values(userConfig.environments ?? {})) {
-    add(environment?.build?.outDir);
-  }
-  add(userConfig.publicDir === undefined ? 'public' : userConfig.publicDir);
-  return [...dirs].map((dir) => (isAbsolute(dir) ? dir : join(root, dir)));
-}
-
-/** Entries sorted by key, so the order they were written in does not change the id. */
-function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
-  return Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-}
-
-/**
- * Values the client bundle inlines without appearing in a source file: the
- * env vars Vite exposes, and the app's `define` entries. Two builds that differ
- * only here still emit different chunks, so the id has to cover them.
- */
-export function clientBuildInputs(
-  root: string,
-  userConfig: UserConfig,
-  mode: string,
-): PagesBuildInputs {
-  const { envDir } = userConfig;
-  // `false` skips the .env files, but shell values still reach the client.
-  const env = loadEnv(
-    mode,
-    typeof envDir === 'string'
-      ? isAbsolute(envDir)
-        ? envDir
-        : join(root, envDir)
-      : (envDir ?? root),
-    // Fixed-prefix VITE_ keys an env.ts declares reach the client whatever the prefix.
-    [...new Set(['VITE_', ...[userConfig.envPrefix ?? []].flat()])],
-  );
-  return {
-    // Vite also inlines MODE, BASE_URL, and DEV/PROD from NODE_ENV.
-    env: JSON.stringify([
-      sortedEntries(env),
-      mode,
-      userConfig.base ?? null,
-      process.env.NODE_ENV ?? null,
-    ]),
-    // The client environment can add or override defines of its own.
-    define: JSON.stringify([
-      sortedEntries(userConfig.define ?? {}),
-      sortedEntries(userConfig.environments?.client?.define ?? {}),
-    ]),
-  };
 }

@@ -17,11 +17,7 @@ import {
   isStaleBuild,
   isStaleBuildReload,
 } from '../../../edge/src/pages-protocol.ts';
-import {
-  computeClientBuildId,
-  computePagesBuildId,
-  endPagesBuild,
-} from '../../src/pages/build-id-source.ts';
+import { computePagesBuildId, endPagesBuild } from '../../src/pages/build-id-source.ts';
 import { pagesBuildId } from '../../src/pages/build-id.ts';
 import { createPagesPlugin } from '../../src/pages/plugin.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
@@ -146,21 +142,6 @@ describe('computePagesBuildId', () => {
 
     endPagesBuild(root);
     expect(computePagesBuildId(root, [])).not.toBe(first);
-  });
-
-  it('gives the fallback ISR namespace the Pages id without pinning one itself', () => {
-    const root = createSourceFixture('export default function Page() {}\n');
-    const client = computeClientBuildId(root, {}, 'production');
-    expect(computeClientBuildId(root, {}, 'production')).toBe(client);
-
-    // A build that hashes the tree after Pages ended its build cannot pin the next one.
-    writeFileSync(join(root, 'pages/index.tsx'), 'export default function Page() { return 1 }\n');
-    const changed = computeClientBuildId(root, {}, 'production');
-    expect(changed).not.toBe(client);
-
-    const pages = computePagesBuildId(root, []);
-    writeFileSync(join(root, 'pages/index.tsx'), 'export default function Page() { return 2 }\n');
-    expect(computeClientBuildId(root, {}, 'production')).toBe(pages);
   });
 
   it('ends a build through an equivalent spelling of the app root', () => {

@@ -9,13 +9,7 @@ import {
   normalizePath,
   parseSync,
 } from 'vite';
-import type {
-  DevEnvironment,
-  Plugin,
-  ResolvedConfig,
-  RunnableDevEnvironment,
-  UserConfig,
-} from 'vite';
+import type { DevEnvironment, Plugin, ResolvedConfig, RunnableDevEnvironment } from 'vite';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { completeApplicationAnalysis } from './application-routing.ts';
 import { hasApiRoutes, hasDocumentRoutes, resolveAssetRoutingPolicy } from './asset-routing.ts';
@@ -43,8 +37,9 @@ import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
-import { computeClientBuildId } from './pages/build-id-source.ts';
+import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
+import { buildIdExcludes, clientBuildInputs } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -479,9 +474,8 @@ export function routingPlugin(
   let isrRevalidate: number | Record<string, number> | undefined;
   let isrPages: Array<{ pattern: string; revalidate?: number }> | undefined;
   let isrPathRevalidate: Record<string, number> | undefined;
-  // What the client build id is computed from, for the fallback ISR namespace.
-  let buildUserConfig: UserConfig = {};
-  let buildMode = 'production';
+  // A hash of the client sources, for the fallback ISR namespace.
+  let clientBuildId: (() => string) | undefined;
 
   function getClientAuthPath(id: string): string {
     const framework = VIRTUAL_CLIENT_RE.exec(id)?.[2] as AuthClientFramework | undefined;
@@ -822,8 +816,17 @@ export function routingPlugin(
     },
     config(userConfig, env) {
       previewing = env.isPreview === true;
-      buildUserConfig = userConfig;
-      buildMode = env.mode;
+      clientBuildId = () => {
+        const id = computePagesBuildId(
+          root,
+          buildIdExcludes(root, userConfig),
+          clientBuildInputs(root, userConfig, env.mode),
+        );
+        // Every environment has resolved its config by now. Ending the build keeps the
+        // id out of the next build in this process.
+        endPagesBuild(root);
+        return id;
+      };
       routeEnvironment = env.command === 'serve' && !env.isPreview ? 'dev' : 'prod';
       // Dev only, so builds never see the environment.
       const authConfigEnvironmentConfig =
@@ -901,14 +904,8 @@ export function routingPlugin(
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
         if (this.environment.name !== 'client') {
-          // Only a Worker that bakes ISR in reads the fallback id. Pages apps with deploy
-          // recovery computed the same id already, for the client build id define.
-          stampIsrBuildId(
-            bundle,
-            isrRevalidate === undefined
-              ? ''
-              : computeClientBuildId(root, buildUserConfig, buildMode),
-          );
+          // Only a Worker that bakes ISR in reads the fallback id.
+          stampIsrBuildId(bundle, isrRevalidate === undefined ? '' : (clientBuildId?.() ?? ''));
         }
         if (this.environment.name === 'client') {
           clientAssets = manifest
