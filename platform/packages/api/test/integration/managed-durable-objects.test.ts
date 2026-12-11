@@ -1226,6 +1226,40 @@ describe('managed native Durable Objects', () => {
     expect(await r2.head(orphan)).toBeNull();
   });
 
+  it('resumes within a project when listing its bundles takes the whole sweep budget', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const prefix = `worker-bundles/${project.id}/`;
+    for (let i = 0; i < BUNDLE_SWEEP_SUBREQUEST_BUDGET; i++) {
+      const deployment = await createDeployment(env.db, project.id, '{}');
+      await r2.put(`${prefix}${deployment.id}/modules.json`, '{}');
+    }
+    const orphan = `${prefix}~orphan/modules.json`;
+    await r2.put(orphan, '{}');
+    // R2 is allowed to return shorter pages than requested.
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation((options) =>
+      list(options?.prefix === prefix && options.delimiter ? { ...options, limit: 1 } : options),
+    );
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(await r2.head(orphan)).toBeNull();
+  });
+
+  it('deletes orphan bundles across multiple pages in one sweep while budget remains', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const prefix = `worker-bundles/${project.id}/`;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation((options) =>
+      list(options?.prefix === prefix && options.delimiter ? { ...options, limit: 1 } : options),
+    );
+    for (const id of ['orphan-a', 'orphan-b', 'orphan-c']) {
+      await r2.put(`${prefix}${id}/modules.json`, '{}');
+    }
+    expect(await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db)).toBe(3);
+  });
+
   it('lists and deletes bundles a few at a time rather than one by one', async () => {
     await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;

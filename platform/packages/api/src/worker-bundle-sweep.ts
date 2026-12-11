@@ -63,8 +63,8 @@ const ENDED_STATUSES = ['failed', 'canceled'] as const;
 class Budget {
   constructor(private left: number) {}
 
-  take(calls: number): boolean {
-    if (this.left < calls) {
+  take(calls: number, reserve = 0): boolean {
+    if (this.left < calls + reserve) {
       return false;
     }
     this.left -= calls;
@@ -74,7 +74,12 @@ class Budget {
 
 /** A prefix to delete; `deploymentId` names a deployment row to update first. */
 type Target = Readonly<{ prefix: string; deploymentId?: string }>;
-type Plan = { targets: Array<Target>; complete: boolean };
+type Plan = {
+  targets: Array<Target>;
+  complete: boolean;
+  nextCursor?: string;
+  pageStart?: string;
+};
 
 /**
  * Walk project prefixes and delete the bundles of deployments that ended
@@ -86,8 +91,8 @@ type Plan = { targets: Array<Target>; complete: boolean };
  *
  * Projects go in groups of `R2_CONCURRENCY`, the requests one invocation can
  * have waiting at once: the group's listings, then its deletes, run that many
- * at a time. The KV key holds the last project finished in order, so a run
- * that stops partway resumes after it.
+ * at a time. The KV key records the last finished project, or a project and
+ * its deployment-list cursor when the sweep stops partway through it.
  */
 export async function sweepEndedDeploymentBundles(
   r2: R2Bucket,
@@ -97,7 +102,12 @@ export async function sweepEndedDeploymentBundles(
 ): Promise<number> {
   // The resume point read, the project listing and the closing write.
   const budget = new Budget(BUNDLE_SWEEP_SUBREQUEST_BUDGET - 3);
-  const after = await kv.get(SWEEP_KEY);
+  const after = (await kv.get(SWEEP_KEY)) ?? '';
+  // A completed project is stored by ID. A partial one also carries an opaque R2 cursor.
+  const separator = after.indexOf('\n');
+  const lastProject = separator < 0 ? after : after.slice(0, separator);
+  const partial = separator >= 0;
+  const deploymentCursor = partial ? after.slice(separator + 1) || undefined : undefined;
   const page = await r2.list({
     prefix: ROOT,
     delimiter: '/',
@@ -105,7 +115,7 @@ export async function sweepEndedDeploymentBundles(
     limit: Math.min(R2_DELETE_BATCH, BUNDLE_SWEEP_SUBREQUEST_BUDGET),
     // '0' follows '/' in byte order: this skips every key of that project and
     // no other project.
-    ...(after ? { startAfter: `${ROOT}${after}0` } : {}),
+    ...(lastProject ? { startAfter: `${ROOT}${lastProject}${partial ? '' : '0'}` } : {}),
   });
   const projectIds = page.delimitedPrefixes.map((prefix) => prefix.slice(ROOT.length, -1));
   const rows =
@@ -133,7 +143,15 @@ export async function sweepEndedDeploymentBundles(
         project?.status === 'deleting'
           ? { targets: [], complete: true }
           : project
-            ? await planProject(r2, db, projectId, project.active, ended, budget)
+            ? await planProject(
+                r2,
+                db,
+                projectId,
+                project.active,
+                ended,
+                budget,
+                projectId === lastProject ? deploymentCursor : undefined,
+              )
             : // A project row that is gone left a write that landed after teardown.
               { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
     });
@@ -153,10 +171,12 @@ export async function sweepEndedDeploymentBundles(
       removed += result.removed;
       if (!result.complete) {
         plans[index].complete = false;
+        plans[index].nextCursor = plans[index].pageStart;
       }
     });
     for (const [index, plan] of plans.entries()) {
       if (!plan.complete) {
+        finished = `${group[index]}\n${plan.nextCursor ?? ''}`;
         stopped = true;
         break;
       }
@@ -192,14 +212,18 @@ async function planProject(
   activeId: string | null,
   ended: ReturnType<typeof endedDeployment>,
   budget: Budget,
+  cursor?: string,
 ): Promise<Plan> {
   const prefix = `${ROOT}${projectId}/`;
   const targets: Array<Target> = [];
-  let cursor: string | undefined;
-  // Each page needs the previous page's cursor.
+  // If deletion runs out of budget, restart at the first page that contained a target.
+  let pageStart = cursor;
   do {
-    if (!budget.take(1)) {
-      return { targets, complete: false };
+    if (!budget.take(1, 2 * Math.max(R2_CONCURRENCY, targets.length))) {
+      return { targets, complete: false, nextCursor: cursor, pageStart };
+    }
+    if (!targets.length) {
+      pageStart = cursor;
     }
     const listed = await r2.list({
       prefix,
@@ -228,7 +252,7 @@ async function planProject(
     }
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor !== undefined);
-  return { targets, complete: true };
+  return { targets, complete: true, pageStart };
 }
 
 /**
