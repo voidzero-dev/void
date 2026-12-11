@@ -1,4 +1,8 @@
-import { PlatformAccessClient } from '../../src/cli/platform-access-provision.ts';
+import {
+  PlatformAccessClient,
+  platformAccessPublicDestinations,
+} from '../../src/cli/platform-access-provision.ts';
+import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 
 type RecordValue = Record<string, unknown>;
 export function platformAccessFixture(): {
@@ -12,6 +16,8 @@ export function platformAccessFixture(): {
   /** The Access organization; set deny_unmatched_requests for Default-Deny. */
   organization: RecordValue;
   loseNextApplicationResponse: () => void;
+  /** Reject the next application create with this HTTP status, as Cloudflare would. */
+  rejectNextApplication: (status: number) => void;
 } {
   const apps = new Map<string, RecordValue>();
   const tokens = new Map<string, RecordValue>();
@@ -28,6 +34,7 @@ export function platformAccessFixture(): {
   const organization: RecordValue = { auth_domain: 'company.cloudflareaccess.com' };
   const calls: Array<{ method: string; path: string; body?: RecordValue }> = [];
   let loseApplicationResponse = false;
+  let rejectApplication: number | undefined;
   let sequence = 0;
   const transport = {
     request: async <T>(path: string, init?: RequestInit): Promise<T> => {
@@ -58,6 +65,23 @@ export function platformAccessFixture(): {
         tokens.set(token.id, token);
         result = token;
       } else if (target === 'apps' && method === 'POST') {
+        if (rejectApplication) {
+          const status = rejectApplication;
+          rejectApplication = undefined;
+          throw new PlatformCloudflareApiError('Cloudflare API error: rejected', status);
+        }
+        // Cloudflare allows one application per public hostname and path.
+        const requested = platformAccessPublicDestinations(body ?? {});
+        if (
+          [...apps.values()].some((app) =>
+            platformAccessPublicDestinations(app).some((entry) => requested.includes(entry)),
+          )
+        ) {
+          throw new PlatformCloudflareApiError(
+            'Cloudflare API error: access.api.error.application_already_exists',
+            409,
+          );
+        }
         const id = `app-${++sequence}`;
         const app: RecordValue = { ...body, id, aud: `${id}-audience` };
         const oidc = app.saas_app as RecordValue | undefined;
@@ -78,6 +102,11 @@ export function platformAccessFixture(): {
         result = (app.policies as Array<RecordValue>).map((entry, index) =>
           entry.id === 'employees' ? policy : { id: `inline-${index}`, ...entry },
         );
+      } else if (target.startsWith('apps/') && method === 'DELETE') {
+        if (!apps.delete(target.slice(5))) {
+          throw new PlatformCloudflareApiError('Cloudflare API error: not found', 404);
+        }
+        result = { id: target.slice(5) };
       } else if (target.startsWith('apps/')) {
         const app = structuredClone(apps.get(target.slice(5)));
         if (!app) {
@@ -105,6 +134,9 @@ export function platformAccessFixture(): {
     organization,
     loseNextApplicationResponse() {
       loseApplicationResponse = true;
+    },
+    rejectNextApplication(status) {
+      rejectApplication = status;
     },
   };
 }
