@@ -1,7 +1,7 @@
 # `packages/void/test/e2e`
 
-Gated live-account end-to-end tests. These run real Cloudflare operations against the selected
-account and skip when credentials are absent. They never delete remote resources.
+Gated live end-to-end tests. These run real deploys against a Cloudflare account or a Void
+platform and skip when their variables are absent. They never delete remote resources.
 
 ## `cloudflare-deploy-live.test.ts`
 
@@ -67,3 +67,49 @@ group to serialize updates to that account's test resources.
 The GitHub Environment must allow deployments from `main` only. This server-side branch policy
 keeps its credentials away from pull-request code even if a PR changes the workflow. Other test jobs
 receive no Cloudflare credentials and skip the live suite.
+
+## `platform-deploy-live.test.ts`
+
+Deploys isolated copies of two tracked playgrounds to a Void platform through `void deploy`,
+without a terminal, as CI runs it:
+
+- `playground/static-pages` deploys once, then again unchanged, which reuses every asset.
+- `playground/react-pages` deploys a Worker, assets and migrations.
+- A second `react-pages` deploy starts while the first is with the platform. It must stop with
+  HTTP 409 and name the running deployment and `void project cancel`.
+- A page that imports a missing module must fail the build before any upload, with the build
+  output saved.
+
+Each deployed URL must answer with a 200, or with a redirect to Cloudflare Access when the
+platform's apps sit behind it. The tests check output and exit codes, not serving behaviour, which
+the platform's own tests cover.
+
+### Prerequisites
+
+No CI job sets `VOID_E2E_PLATFORM_URL`, so the suite only runs when an operator asks for it.
+
+| Environment variable    | Purpose                                                                    |
+| ----------------------- | -------------------------------------------------------------------------- |
+| `VOID_E2E_PLATFORM_URL` | API URL of the platform to deploy to, as `void connect` saved it.          |
+| `VOID_E2E_NAMESPACE`    | Short lowercase namespace for this operator's projects. Reuse it each run. |
+
+The CLI authenticates as it does for you: with `VOID_TOKEN` when set, otherwise your saved
+`void account login` for that platform. Your account needs permission to create projects.
+
+### Running it
+
+```sh
+vp run build:core
+
+VOID_E2E_PLATFORM_URL=https://api.void.example VOID_E2E_NAMESPACE=my-team \
+  vp test run packages/void/test/e2e/platform-deploy-live.test.ts
+```
+
+The first run creates the projects; later runs deploy to them again. The suite reserves:
+
+- `void-e2e-<namespace>-static`
+- `void-e2e-<namespace>-pages`, with the database its migrations create
+
+Runs with the same platform and namespace must be serialized. The projects, their deployments and
+their data stay after every run. Delete them with `void project delete` when you no longer need
+them; the suite never deletes anything.

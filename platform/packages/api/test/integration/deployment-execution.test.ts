@@ -19,6 +19,7 @@ import {
   failStaleDeployments,
   getProject,
 } from '../../src/db.ts';
+import { DatabaseConnectionLostError } from '../../src/db/client.ts';
 import {
   dispatchPendingDeployments,
   getDeploymentOperation,
@@ -32,6 +33,8 @@ import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as cleanup from '../../src/provisioning/cleanup.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as reconcile from '../../src/provisioning/reconcile.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as deploy from '../../src/routes/deploy.ts';
 import {
@@ -602,6 +605,41 @@ describe('durable deployment admission and observation', () => {
       await reader.cancel();
       reader.releaseLock();
     }
+  });
+
+  it('reports the executor step and how long it has been quiet without storing heartbeats', async () => {
+    const id = await admit();
+    const ownerId = crypto.randomUUID();
+    await env.db
+      .update(deploymentOperations)
+      .set({ owner_id: ownerId, status: 'running' })
+      .where(eq(deploymentOperations.id, id));
+    const heartbeat = async () =>
+      execution.deploymentEventPage(await getDeploymentOperation(env.db, id), 0);
+
+    await execution.appendDeploymentEvent(env.db, id, ownerId, {
+      event: 'heartbeat',
+      step: 'worker_upload',
+    });
+    const fresh = await heartbeat();
+    expect(fresh.events).toEqual([]);
+    expect(fresh.heartbeat).toMatchObject({ step: 'worker_upload', status: 'running' });
+    expect(fresh.heartbeat?.quietMs).toBeGreaterThanOrEqual(0);
+    expect(fresh.heartbeat?.quietMs).toBeLessThan(5000);
+
+    await env.db
+      .update(deploymentOperations)
+      .set({ progress_at: sql`LOCALTIMESTAMP - interval '2 minutes'` })
+      .where(eq(deploymentOperations.id, id));
+    // An executor that lost the lease cannot claim the run is alive.
+    await execution.appendDeploymentEvent(env.db, id, crypto.randomUUID(), {
+      event: 'heartbeat',
+      step: 'prerender',
+    });
+    const quiet = await heartbeat();
+    expect(quiet.heartbeat?.step).toBe('worker_upload');
+    expect(quiet.heartbeat?.quietMs).toBeGreaterThanOrEqual(120_000);
+    expect(quiet.heartbeat?.quietMs).toBeLessThan(130_000);
   });
 
   it('protects observation with project authorization and rejects a receipt under another owned project', async () => {
@@ -1226,6 +1264,28 @@ describe('durable execution claim and revocation', () => {
       event: 'error',
       message: deployment.error_message,
       step: 'authorization',
+    });
+  });
+
+  it('reports why the database connection closed during the cutover', async () => {
+    const id = await admit();
+    // createDb turns a transaction whose connection closed into this error
+    // instead of Drizzle's `Failed query: rollback`.
+    vi.spyOn(reconcile, 'reconcileManagedResources').mockRejectedValueOnce(
+      new DatabaseConnectionLostError(
+        new Error('Connection terminated unexpectedly'),
+        new Error('Failed query: select 1\nparams: secret'),
+      ),
+    );
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation).toMatchObject({ status: 'terminal' });
+    expect(operation?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'The database connection closed during a transaction, so it was rolled back',
+      causes: ['Connection terminated unexpectedly'],
+      step: expect.any(String),
     });
   });
 });

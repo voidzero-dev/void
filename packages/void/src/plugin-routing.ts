@@ -249,6 +249,7 @@ export function routingPlugin(
     }
     const { dts } = generateRouteTypes(scan, routesDir, outDir, pagesDir, {
       typedRoutes: options.routing?.typedRoutes,
+      rewrites: options.routing?.rewrites,
     });
     writeFileIfChanged(join(outDir, 'routes.d.ts'), dts);
   }

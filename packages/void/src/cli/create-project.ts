@@ -1,7 +1,6 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { PlatformApiError } from './client.ts';
 import type { CreateProjectResponse, PlatformClient } from './client.ts';
-import { pc, sanitizeTerminalText } from './output.ts';
+import { pc, sanitizeTerminalText, log } from './output.ts';
 import { attachSelectedPlatform, writeProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 import { promptProjectSlug } from './prompt.ts';

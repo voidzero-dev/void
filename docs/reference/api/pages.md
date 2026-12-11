@@ -82,7 +82,7 @@ type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 
 Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
 
-Only same-origin GET links prefetch. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
+Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
 Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page.
 

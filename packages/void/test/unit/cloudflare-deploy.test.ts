@@ -30,7 +30,16 @@ import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import ignore from 'ignore';
 import { toSlash } from 'pathslash';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import {
   activateCloudflareVersion as activateCloudflareVersionPrimitive,
@@ -71,6 +80,7 @@ import {
   validateAuthMigrationSchema,
 } from '../../src/cli/deploy-migrations.ts';
 import { computeDesiredCloudflareResources } from '../../src/cli/deploy-resources.ts';
+import { readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import {
   assertNoConfigOverrideInProjectDotenv,
   deployChildEnv,
@@ -120,11 +130,18 @@ import { readConfig } from '../../src/config.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
 // these deps. Calls that pass their own deps are unchanged.
-// Deploy-log tests point homedir() at a temp folder; every other caller keeps the real one.
-const logHome = vi.hoisted(() => ({ dir: '' }));
+// Deploy-log tests point homedir() at their own temp folder. Every other test shares one temp
+// home, so a deploy's logs and timings never land in the real ~/.void.
+const logHome = vi.hoisted(() => ({ dir: '', shared: '' }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: () => logHome.dir || actual.homedir() };
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  logHome.shared = mkdtempSync(join(actual.tmpdir(), 'void-cloudflare-home-'));
+  return { ...actual, homedir: () => logHome.dir || logHome.shared };
+});
+afterAll(() => {
+  rmSync(logHome.shared, { recursive: true, force: true });
 });
 const runDeployCloudflareDeps = vi.hoisted(() => ({
   current: undefined as CloudflareDeployDeps | undefined,
@@ -3829,6 +3846,33 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
 // ---------------------------------------------------------------------------
 
 describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
+  it("keeps each deploy's phase times for the next estimate", async () => {
+    // Its own home: other tests here deploy from the same project folder.
+    logHome.dir = mkdtempSync(join(tmpdir(), 'void-cloudflare-timings-'));
+    onTestFinished(() => {
+      rmSync(logHome.dir, { recursive: true, force: true });
+      logHome.dir = '';
+    });
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'timed-site' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ name: 'timed-site', account_id: 'acc123' }),
+      'dist/index.html': '<h1>Static</h1>',
+    });
+    const deploy = () =>
+      captureDeployOutput(() =>
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, harness().deps),
+      );
+
+    await deploy();
+    await deploy();
+
+    const runs = readDeployHistory(`cloudflare:${resolve(root)}`);
+    expect(runs).toHaveLength(2);
+    // Without a build command the build phase is left out.
+    expect(Object.keys(runs[0].phases)).toEqual(['prepare', 'publish']);
+  });
+
   const generatedStaticConfig = (root: string) =>
     join(root, '.void/deploy/cloudflare/wrangler-static.json');
   const staticEntry = (root: string) =>

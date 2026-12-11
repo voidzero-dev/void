@@ -10,14 +10,20 @@ import { getContentType } from '@void/edge';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import type { NotFoundHandling, RoutingConfig } from '../config.ts';
 import { getTokenSource } from './auth.ts';
+import { DeployConflictError } from './client.ts';
 import type { PlatformClient } from './client.ts';
 import type { ManifestOnlyDeployPayload } from './client.ts';
+import { resolveDeployConflict } from './deploy-conflict.ts';
+import type { ConflictChoice } from './deploy-conflict.ts';
 import {
+  deployFailureHeadline,
+  describeDeployStep,
   formatConnectionLostMessage,
   formatDeployFailureMessage,
   formatStreamDeployError,
 } from './deploy-errors.ts';
 import { log, DeployEventError } from './deploy-helpers.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import { readSecurityPackageClaims } from './deploy-security-packages.ts';
 import type { ApplyDeployEventResult, StreamDeployResult } from './deploy-types.ts';
 import { uploadAssetsToR2 } from './direct-r2-upload.ts';
@@ -25,7 +31,7 @@ import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatCount } from './output.ts';
+import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
 import type { DeployEvent, DeployManifest, DeployWorkerInput } from './types.ts';
 
@@ -102,17 +108,67 @@ export function applyDeployEvent(event: DeployEvent, s: SpinnerResult): ApplyDep
         // project may be unreachable (first deploy) or still serving the
         // previous deploy (later deploy). Degrade the message accordingly.
         s.stop(
-          'Deployed, but routing was not published — the project may be unreachable or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+          highlightCommands(
+            'Deployed, but routing was not published — the project may be unreachable or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+          ),
         );
       } else {
         s.clear();
       }
       return { kind: 'done', event };
     case 'error':
-      s.stop('Deploy failed');
-      return { kind: 'error', message: event.message };
+      s.error(deployFailureHeadline(event.step));
+      return {
+        kind: 'error',
+        message: event.message,
+        step: event.step,
+        ...(event.causes && { causes: event.causes }),
+      };
   }
   return { kind: 'continue' };
+}
+
+/**
+ * How long the platform's executor can go without reporting before the CLI
+ * says so. Three missed heartbeats: the executor reports every 15 seconds.
+ */
+export const EXECUTOR_QUIET_MS = 45_000;
+/**
+ * Without `quietMs` (older platforms), how long without a new event before the
+ * CLI says progress has stalled. A guess, kept from before `quietMs`.
+ */
+const LEGACY_STALL_MS = 90_000;
+/**
+ * How long without any line from the platform API before the CLI says it is
+ * not responding. Twice the longest normal gap: the direct deploy stream sends
+ * a heartbeat every 15 seconds; the receipt stream and polling, every second.
+ */
+const API_SILENCE_MS = 30_000;
+/** How often to check for that silence. Arbitrary: well under the threshold. */
+const API_SILENCE_CHECK_MS = 1000;
+
+/** The executor step behind each event that sets the spinner's message. */
+const EVENT_STEPS = new Map([
+  ['asset_upload', 'asset_upload'],
+  ['provisioning', 'provisioning'],
+  ['migration_start', 'migration'],
+  ['migration', 'migration'],
+  ['worker_upload', 'worker_upload'],
+  ['queue_setup', 'queue_setup'],
+  ['prerender', 'prerender'],
+]);
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** When automatic recovery can start, in local time, or nothing without a lease. */
+function recoveryNotice(recoveryAt: string | undefined): string {
+  if (!recoveryAt) {
+    return '';
+  }
+  const time = new Date(recoveryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return ` If it stopped, automatic recovery starts at ${time}.`;
 }
 
 /**
@@ -129,8 +185,26 @@ export async function streamDeployEvents(
   const startedAt = Date.now();
   let deploymentId: string | null = null;
   let lastProgressAt = startedAt;
-  let waitNotice: string | undefined;
+  let waitNotice: 'recovering' | 'stalled' | 'quiet' | undefined;
   let interrupted = false;
+  /** The executor's step at the last heartbeat, and the step the spinner shows. */
+  let heartbeatStep: string | undefined;
+  let shownStep: string | undefined;
+  // The platform sends a line at least every 15 seconds, so a long silence
+  // means the API is not answering, not that the deploy is slow.
+  let lastLineAt = startedAt;
+  let apiSilent = false;
+  const silenceCheck = setInterval(() => {
+    const silentMs = Date.now() - lastLineAt;
+    if (!apiSilent && silentMs >= API_SILENCE_MS) {
+      apiSilent = true;
+      log.warn(
+        `No response from the platform API for ${formatWait(silentMs)}. Still trying; the deploy goes on without the CLI.`,
+      );
+      cliLog?.warn('deploy_api_silent', { deploymentId, silentMs });
+    }
+  }, API_SILENCE_CHECK_MS);
+  silenceCheck.unref();
   cliLog?.info('stream_start', { projectId });
   const onSigint = () => {
     interrupted = true;
@@ -152,33 +226,72 @@ export async function streamDeployEvents(
 
   try {
     for await (const event of events) {
+      lastLineAt = Date.now();
+      if (apiSilent) {
+        apiSilent = false;
+        log.info('The platform API is responding again.');
+        cliLog?.info('deploy_api_responding', { deploymentId });
+      }
       if (event.event === 'heartbeat') {
+        const id = deploymentId ?? event.deploymentId ?? '';
+        const activity = describeDeployStep(event.step) ?? event.step.replaceAll('_', ' ');
         const fields = {
           deploymentId,
           step: event.step,
           status: event.status,
           recoveryAt: event.recoveryAt,
+          quietMs: event.quietMs,
         };
-        if (event.status === 'recovering' && waitNotice !== 'recovering') {
-          log.info(
-            `Deployment ${deploymentId ?? event.deploymentId ?? ''} is recovering; waiting for its result.`,
-          );
-          cliLog?.info('deploy_recovering', fields);
-          waitNotice = 'recovering';
-        } else if (Date.now() - lastProgressAt >= 90_000 && waitNotice === undefined) {
+        if (event.status === 'recovering') {
+          if (waitNotice !== 'recovering') {
+            log.info(`Deployment ${id} is recovering; waiting for its result.`);
+            cliLog?.info('deploy_recovering', fields);
+            waitNotice = 'recovering';
+          }
+        } else if (event.quietMs !== undefined) {
+          // The platform says how long the executor has been silent, so a long
+          // step with a live executor is not mistaken for a stall.
+          if (event.quietMs >= EXECUTOR_QUIET_MS) {
+            if (waitNotice !== 'quiet') {
+              log.warn(
+                `Deployment ${id} has not heard from the platform's executor for ${formatWait(event.quietMs)} (last step: ${activity}).` +
+                  recoveryNotice(event.recoveryAt) +
+                  highlightCommands(' Inspect with `void project status`.'),
+              );
+              cliLog?.warn('deploy_executor_quiet', fields);
+              waitNotice = 'quiet';
+            }
+          } else {
+            if (waitNotice === 'quiet') {
+              log.info(`Deployment ${id} is reporting again (${activity}).`);
+              cliLog?.info('deploy_executor_reporting', fields);
+            }
+            waitNotice = undefined;
+            // A step without an event that sets the spinner, such as clearing
+            // the page cache, shows up only here. Showing it once per change
+            // keeps an event's more detailed message until the step moves on.
+            const known = describeDeployStep(event.step);
+            if (event.step !== heartbeatStep && event.step !== shownStep && known) {
+              s.message(`${capitalize(known)}...`);
+              shownStep = event.step;
+            }
+          }
+          heartbeatStep = event.step;
+        } else if (Date.now() - lastProgressAt >= LEGACY_STALL_MS && waitNotice === undefined) {
           log.warn(
-            `Deployment ${deploymentId ?? event.deploymentId ?? ''} has not reported new progress for 90 seconds (last reported progress: ${event.step.replaceAll('_', ' ')}).` +
-              (event.recoveryAt
-                ? ` Automatic recovery can start after ${event.recoveryAt} if execution was interrupted.`
-                : '') +
-              ' Inspect with `void project status`.',
+            `Deployment ${id} has not reported new progress for ${formatWait(LEGACY_STALL_MS)} (last reported progress: ${activity}).` +
+              recoveryNotice(event.recoveryAt) +
+              highlightCommands(' Inspect with `void project status`.'),
           );
           cliLog?.warn('deploy_progress_stalled', fields);
           waitNotice = 'stalled';
         }
       } else {
         lastProgressAt = Date.now();
-        waitNotice = undefined;
+        shownStep = EVENT_STEPS.get(event.event) ?? shownStep;
+        if (waitNotice !== 'recovering') {
+          waitNotice = undefined;
+        }
       }
       const result = applyDeployEvent(event, s);
       if (result.kind === 'start') {
@@ -201,27 +314,70 @@ export async function streamDeployEvents(
       } else if (result.kind === 'error') {
         cliLog?.error('deploy_server_error', undefined, {
           deploymentId,
+          step: result.step,
           message: result.message,
+          causes: result.causes,
         });
         throw new DeployEventError(
-          formatDeployFailureMessage(result.message, deploymentId, cliLog?.path ?? null),
+          formatDeployFailureMessage(
+            result.message,
+            deploymentId,
+            cliLog?.path ?? null,
+            result.causes,
+          ),
         );
       }
     }
   } catch (err) {
-    if (err instanceof DeployEventError || interrupted) {
+    // The caller decides what to do about a deploy that is in the way.
+    if (err instanceof DeployEventError || err instanceof DeployConflictError || interrupted) {
       throw err;
     }
     cliLog?.error('stream_deploy_caught', err, { deploymentId });
-    s.stop('Deploy failed');
+    s.error('Deploy failed');
     throw formatStreamDeployError(err, deploymentId, cliLog?.path ?? null);
   } finally {
+    clearInterval(silenceCheck);
     process.removeListener('SIGINT', onSigint);
   }
 
   cliLog?.warn('stream_no_terminal_event', { deploymentId });
-  s.stop('Deploy failed');
+  s.error('Lost connection to the platform');
   throw new Error(formatConnectionLostMessage(deploymentId, cliLog?.path ?? null));
+}
+
+/**
+ * Upload one batch to R2 under `message`, counting its bytes in the deploy's
+ * estimate. `release` drops each buffer once R2 acknowledges it.
+ */
+function uploadBatch(
+  items: Array<DirectR2PutItem>,
+  {
+    s,
+    message,
+    cliLog,
+    progress,
+  }: {
+    s: SpinnerResult;
+    message: string;
+    cliLog: CliLogger | undefined;
+    progress: DeployProgress | undefined;
+  },
+  release: (item: DirectR2PutItem) => void,
+): Promise<void> {
+  // Sizes are read now: each body is cleared before `onAfterPut` runs.
+  const sizes = new Map(items.map((item) => [item.path, item.body?.length ?? 0]));
+  // Before the message, so it never shows the previous batch's bytes.
+  let total = 0;
+  for (const size of sizes.values()) {
+    total += size;
+  }
+  progress?.startUploadBatch(total);
+  s.message(message);
+  return uploadAssetsToR2(items, cliLog, undefined, (item) => {
+    release(item);
+    progress?.uploaded(sizes.get(item.path) ?? 0);
+  });
 }
 
 /**
@@ -237,6 +393,7 @@ async function uploadWorkerModules(
   workerFiles: Map<string, Buffer>,
   s: SpinnerResult,
   cliLog: CliLogger | undefined,
+  progress: DeployProgress | undefined,
 ): Promise<DeployWorkerInput> {
   const modules = Array.from(workerFiles, ([name, body]) => ({
     name,
@@ -263,8 +420,8 @@ async function uploadWorkerModules(
     url: urls[index].url,
     headers: urls[index].headers,
   }));
-  s.message(`Uploading ${formatCount(items.length, 'worker module')} to R2...`);
-  await uploadAssetsToR2(items, cliLog, undefined, (item) => {
+  const message = `Uploading ${formatCount(items.length, 'worker module')} to R2...`;
+  await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
     workerFiles.delete(item.path);
   });
   return { id, modules };
@@ -300,6 +457,7 @@ export async function streamDirectR2Deploy({
   root,
   spinner: s,
   cliLog,
+  progress,
 }: {
   client: PlatformClient;
   projectId: string;
@@ -315,6 +473,8 @@ export async function streamDirectR2Deploy({
   root?: string;
   spinner: SpinnerResult;
   cliLog?: CliLogger;
+  /** Times the upload and platform phases for the deploy's estimate. */
+  progress?: DeployProgress;
 }): Promise<StreamDeployResult> {
   if (manifest.version === FLAGS_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
@@ -333,9 +493,10 @@ export async function streamDirectR2Deploy({
     root && workerFiles && workerFiles.size > 0
       ? readSecurityPackageClaims(root, workerFiles)
       : null;
+  progress?.start('upload');
   const workerInput =
     workerFiles && workerFiles.size > 0
-      ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog)
+      ? await uploadWorkerModules(client, projectId, workerFiles, s, cliLog, progress)
       : undefined;
 
   if (needed.length > 0) {
@@ -424,11 +585,11 @@ export async function streamDirectR2Deploy({
       };
     });
 
-    s.message(`Uploading ${formatCount(items.length, 'asset')} to R2...`);
+    const message = `Uploading ${formatCount(items.length, 'asset')} to R2...`;
     // Per-PUT cleanup: once R2 acks the upload, drop the buffer from the
     // CLI-side cache so peak memory under the bounded upload pool stays
     // close to `R2_PUT_CONCURRENCY` × asset size, not the full bundle.
-    await uploadAssetsToR2(items, cliLog, undefined, (item) => {
+    await uploadBatch(items, { s, message, cliLog, progress }, (item) => {
       assetFiles.delete(item.path);
     });
   } else {
@@ -454,6 +615,7 @@ export async function streamDirectR2Deploy({
     payload.securityPackages = securityPackages;
   }
 
+  progress?.start('platform');
   s.message('Finalizing deploy...');
   cliLog?.info('finalize_start', {
     workerFileCount: workerInput?.modules.length ?? 0,
@@ -463,12 +625,33 @@ export async function streamDirectR2Deploy({
   const finalizeStartedAt = Date.now();
 
   try {
-    return await streamDeployEvents(
-      projectId,
-      client.finalizeDeploy(projectId, payload),
-      s,
-      cliLog,
-    );
+    let choice: ConflictChoice | undefined;
+    while (true) {
+      try {
+        return await streamDeployEvents(
+          projectId,
+          client.finalizeDeploy(projectId, payload),
+          s,
+          cliLog,
+        );
+      } catch (err) {
+        if (!(err instanceof DeployConflictError)) {
+          throw err;
+        }
+        // The uploads stay valid for hours, so only the finalize is sent again.
+        // Waiting on the other deploy is not this project's usual platform time.
+        progress?.end();
+        choice = await resolveDeployConflict({
+          client,
+          projectId,
+          conflict: err,
+          spinner: s,
+          cliLog,
+          choice,
+        });
+        progress?.start('platform');
+      }
+    }
   } finally {
     cliLog?.info('finalize_end', { durationMs: Date.now() - finalizeStartedAt });
   }
@@ -486,7 +669,9 @@ export function warnUnpublishedRouting(result: StreamDeployResult): void {
     return;
   }
   log.warn(
-    'Routing was not published for this deploy. The project may be unreachable (first deploy) or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+    highlightCommands(
+      'Routing was not published for this deploy. The project may be unreachable (first deploy) or still serving the previous deploy. Re-run `void deploy` to publish routing.',
+    ),
   );
 }
 

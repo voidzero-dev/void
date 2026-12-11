@@ -346,6 +346,11 @@ export type DeployEvent =
       step: string;
       status?: 'queued' | 'running' | 'recovering';
       recoveryAt?: string;
+      /**
+       * How long the executor has not reported, measured by the platform.
+       * Older platforms omit it.
+       */
+      quietMs?: number;
     }
   | { event: 'asset_upload'; total: number; new: number; cached: number }
   | { event: 'asset_upload_done' }
@@ -371,7 +376,13 @@ export type DeployEvent =
       migrations?: number;
       published?: boolean;
     }
-  | { event: 'error'; message: string; step: string };
+  | {
+      event: 'error';
+      message: string;
+      step: string;
+      /** Why it failed, outermost to root: one sanitized line per entry. */
+      causes?: Array<string>;
+    };
 
 export {
   MANIFEST_REDIRECT_RULE_STATUSES,

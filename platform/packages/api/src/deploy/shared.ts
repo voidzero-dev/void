@@ -100,6 +100,37 @@ export function sanitizeDeployErrorMessage(message: string): string {
   return message;
 }
 
+const MAX_DEPLOY_ERROR_CAUSES = 4;
+const MAX_DEPLOY_ERROR_CAUSE_LENGTH = 200;
+
+/**
+ * The `cause` chain under a deploy error, outermost to root, for the error
+ * event's `causes`. Each entry is the first line of one error's message: a
+ * Drizzle query error keeps its SQL but not the `params:` line after it.
+ */
+export function deployErrorCauses(error: unknown, message: string): Array<string> {
+  const causes: Array<string> = [];
+  const seen = new Set([message]);
+  let cursor = error instanceof Error ? error.cause : undefined;
+  for (let depth = 0; depth < 8 && cursor !== undefined && cursor !== null; depth++) {
+    const text = cursor instanceof Error ? cursor.message : String(cursor);
+    const line = sanitizeDeployErrorMessage(text.split('\n', 1)[0]).trim();
+    const cause =
+      line.length > MAX_DEPLOY_ERROR_CAUSE_LENGTH
+        ? `${line.slice(0, MAX_DEPLOY_ERROR_CAUSE_LENGTH - 1)}…`
+        : line;
+    if (cause && !seen.has(cause)) {
+      seen.add(cause);
+      causes.push(cause);
+      if (causes.length === MAX_DEPLOY_ERROR_CAUSES) {
+        break;
+      }
+    }
+    cursor = cursor instanceof Error ? cursor.cause : undefined;
+  }
+  return causes;
+}
+
 // Bounded concurrency for the R2 head check that verifies declared assets
 // were actually uploaded by the CLI before the JSON-mode deploy proceeds.
 // 20 matches R2's typical head-throughput sweet spot — verifying 5000

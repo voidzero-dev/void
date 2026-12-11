@@ -25,6 +25,8 @@ import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetc
 import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
+import { resolveRoutingRules } from './routing-rules.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
@@ -110,6 +112,8 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
+  /** Static `routing` rules the server applies before it routes, in its order. */
+  routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData?: boolean;
   staticPageDataFastPath?: boolean;
   viewTransitions: boolean;
@@ -394,6 +398,7 @@ export async function createPageNavigationEngine<Component>(
     components,
     layoutTree,
     routeMeta,
+    routingRules = [],
     staticPageData: STATIC_PAGE_DATA_ENABLED = false,
     staticPageDataFastPath: STATIC_PAGE_DATA_FAST_PATH = STATIC_PAGE_DATA_ENABLED,
     prefetchHoverDelay: PREFETCH_HOVER_DELAY,
@@ -403,8 +408,11 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const matchRoute = (url: string) =>
-    config.matchRoute(decodePagePath(new URL(url, 'http://x').pathname));
+  const matchRoute = (url: string) => {
+    // Host-specific rules compare the page's hostname, as the server does.
+    const pathname = resolveRoutingRules(new URL(url, window.location.origin), routingRules);
+    return pathname === null ? null : config.matchRoute(decodePagePath(pathname));
+  };
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();

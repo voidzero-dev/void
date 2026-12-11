@@ -89,6 +89,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export type { ClientRoutingRule } from './routing-rules.ts';
 
 // --- Types ---
 

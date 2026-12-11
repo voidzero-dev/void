@@ -211,7 +211,8 @@ const HELP_TREE = {
       },
       {
         command: '--debug',
-        description: 'Mirror the deploy log to stderr (always written to ~/.void/logs)',
+        description:
+          "Show the build's output and mirror the deploy log to stderr (both saved in ~/.void/logs)",
       },
     ],
     examples: [
