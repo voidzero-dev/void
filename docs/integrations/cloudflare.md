@@ -351,4 +351,4 @@ Configure [revalidation](../guide/edge/revalidation.md) globally, per path, or p
 
 `revalidate()` clears shared storage and the current data center's edge cache. Other data centers can serve cached responses until their cache lifetime expires. Pages data requests in a data center that hasn't rendered the HTML are generated live.
 
-Each deploy starts with a fresh cache.
+Each new version of the Worker starts with a fresh cache: every deploy, and every secret change with `void secret put` or `void secret sync`.
