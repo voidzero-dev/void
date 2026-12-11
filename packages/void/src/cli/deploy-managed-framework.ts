@@ -39,6 +39,7 @@ import {
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
+import type { DeployManifest } from './types.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, bundleEntry, cleanupWrapper } from './wrapper.ts';
 
@@ -56,6 +57,7 @@ export async function runFrameworkDeploy(
   gitMetadata?: GitDeployMetadata,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
+  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -271,6 +273,7 @@ export async function runFrameworkDeploy(
   // by the framework via `runtime/db/migrations`); the deploy body only
   // needs `manifest.migrations.pending` so the platform knows to invoke
   // the worker's `/__void/migrate` endpoint after dispatch.
+  warnIgnoredCloudflare?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

@@ -65,7 +65,7 @@ import {
 import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
-import type { AssetConfig } from './types.ts';
+import type { AssetConfig, DeployManifest } from './types.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
 
@@ -85,6 +85,7 @@ export async function runFullDeploy(
   detected?: DetectedFramework,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
+  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   cliLog?.info('deploy_mode', {
     mode: 'full',
@@ -318,6 +319,7 @@ export async function runFullDeploy(
         // Rules were already merged above.
         undefined,
         cliLog,
+        warnIgnoredCloudflare,
         voidConfig.routing?.notFound,
         voidConfig.routing?.alwaysUseHttps,
         progress,
@@ -510,6 +512,7 @@ export async function runFullDeploy(
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
   });
+  warnIgnoredCloudflare?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,
