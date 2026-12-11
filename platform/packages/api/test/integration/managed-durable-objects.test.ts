@@ -35,7 +35,7 @@ import {
   reconcileManagedDurableObjects,
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
-import { SNAPSHOT_PUT_ATTEMPTS } from '../../src/provisioning/durable-snapshot.ts';
+import { SNAPSHOT_PUT_ATTEMPTS, untilAborted } from '../../src/provisioning/durable-snapshot.ts';
 import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
@@ -56,6 +56,7 @@ import {
 import {
   DURABLE_SNAPSHOT_BUDGET_MS,
   WORKER_UPLOAD_BUDGET_MS,
+  WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_OUT_OF_TIME,
 } from '../../src/worker-upload.ts';
 import {
@@ -1027,6 +1028,36 @@ describe('managed native Durable Objects', () => {
       expect((await rollback(first.id!)).status).toBe(200);
       expect(reads.store).toBe(3);
       expect((await hostModules())['chunk-1.js']).toBe('export const chunk1 = 1;');
+    });
+
+    it('rolls back from the module store when the optional pack read stalls', async () => {
+      const target = await deploy();
+      await deploy('two');
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      let readingPack = false;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation((key, options) => {
+        if (key === packKey(target.id!)) {
+          readingPack = true;
+          return new Promise<never>(() => {});
+        }
+        return get(key, options);
+      });
+      // The in-process provider parses uploads locally. Honor the signal like a real fetch.
+      const providerFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+        untilAborted(providerFetch(input, init), init?.signal ?? undefined),
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const response = rollback(target.id!);
+        await vi.waitFor(() => expect(readingPack).toBe(true));
+        await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_IDLE_MS);
+        expect((await response).status).toBe(200);
+        const worker = await durableObjectWorkerName(project.id, binding.className);
+        expect(currentRelease(worker)).toBe(target.id);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('drops a corrupted pack and replays the release from the store', async () => {

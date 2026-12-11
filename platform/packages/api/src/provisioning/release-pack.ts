@@ -139,6 +139,7 @@ export function releasePackModules(
   bucket: Pick<R2Bucket, 'get'>,
   key: string,
   modules: ReadonlyArray<WorkerModule>,
+  progress = { reading: false },
 ): ReadonlyArray<WorkerModule> {
   // Every release module has a recorded digest; without one, read the store.
   const digests = modules.map((module) => module.sha256);
@@ -146,9 +147,18 @@ export function releasePackModules(
     return modules;
   }
   const total = modules.reduce((sum, module) => sum + module.size, 0);
+  // One pack read is in flight at a time: first the lookup, then sequential slices.
+  const track = async <T>(read: Promise<T>): Promise<T> => {
+    progress.reading = true;
+    try {
+      return await read;
+    } finally {
+      progress.reading = false;
+    }
+  };
   let state: Promise<PackState> | undefined;
   const load = () =>
-    (state ??= bucket.get(key).then(
+    (state ??= track(bucket.get(key)).then(
       (object): PackState => {
         if (!object) {
           return { kind: 'store' };
@@ -173,7 +183,7 @@ export function releasePackModules(
       const pack = await load();
       return pack.kind === 'store'
         ? module.open()
-        : slice(pack, index, module.size, digests[index]);
+        : slice(pack, index, module.size, digests[index], track);
     },
   }));
 }
@@ -183,6 +193,7 @@ function slice(
   index: number,
   size: number,
   sha256: string,
+  track: <T>(read: Promise<T>) => Promise<T>,
 ): ReadableStream<Uint8Array> {
   const hash = createHash('sha256');
   let remaining = size;
@@ -202,7 +213,7 @@ function slice(
         if (remaining > 0 && !chunk) {
           let result: ReadableStreamReadResult<Uint8Array>;
           try {
-            result = await pack.reader.read();
+            result = await track(pack.reader.read());
           } catch (error) {
             throw new ReleasePackError('The release pack could not be read.', false, {
               cause: error,

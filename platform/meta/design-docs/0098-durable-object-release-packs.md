@@ -79,8 +79,9 @@ Otherwise every module is read from the store, as before. Each module is a slice
 stream, read only when the upload body reaches it, and checked against its size and SHA-256
 before it ends. A slice that fails the check stops the body before its closing boundary, as a
 store module that fails does. The platform then deletes the pack and replays the release once
-more from the store, within the same deadline. A store module that fails its check still fails
-the replay.
+more from the store, within the same deadline. If R2 stalls while opening or reading the pack,
+the idle watchdog triggers the same fallback and leaves the pack in place. A store module that
+fails its check still fails the replay.
 
 Security scans and `materialize-durable-snapshots` read the store, not the pack.
 

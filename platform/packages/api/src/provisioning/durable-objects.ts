@@ -180,12 +180,13 @@ async function upload(
   modules: ReadonlyArray<WorkerModule>,
   create = false,
   runDeadline?: number,
+  replay?: { deadline: number; pack?: { reading: boolean } },
 ): Promise<void> {
   // A release sends the application's modules again in one attempt, so it
   // gets as long as the application upload had, but never past the end of a
   // queued deployment run's uploads. A stalled one is still cut by the idle
   // and response limits.
-  const deadline = workerUploadDeadline(runDeadline);
+  const deadline = workerUploadDeadline(replay?.deadline ?? runDeadline);
   const runLimited = deadline === runDeadline;
   // A release replays the application's modules; stream them like the
   // application upload so the whole bundle is never held in memory.
@@ -197,6 +198,9 @@ async function upload(
   });
   const failed = (error: unknown) => {
     const timeout = watchdog.fired();
+    if (timeout === 'idle' && watchdog.stalledOn() === 'storage' && replay?.pack?.reading) {
+      return new ReleasePackError('The release pack stopped providing bytes.', false);
+    }
     return (
       body.failure() ??
       (timeout
@@ -929,9 +933,14 @@ async function restoreObject(
     );
     // One read of the release pack instead of one per module (design doc 0098).
     const packKey = releasePackKey(projectId, deploymentId);
-    const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules);
+    const progress = { reading: false };
+    const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
+    const replayDeadline = workerUploadDeadline(deadline);
     try {
-      await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline);
+      await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
+        deadline: replayDeadline,
+        pack: progress,
+      });
     } catch (error) {
       if (!(error instanceof ReleasePackError)) {
         throw error;
@@ -941,7 +950,9 @@ async function restoreObject(
       if (error.corrupt) {
         await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
       }
-      await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline);
+      await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline, {
+        deadline: replayDeadline,
+      });
     }
   }
   const after = await readBindings(env, resource.cf_id);
