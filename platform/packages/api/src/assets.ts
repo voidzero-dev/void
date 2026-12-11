@@ -710,7 +710,7 @@ function workerBundlePrefix(projectId: string, deploymentId: string): string {
 export const PENDING_UPLOAD_PROTECTION_SECONDS = 3600;
 
 /** Maximum keys per R2 list/delete call. Per the R2 S3 compatibility limits. */
-const R2_DELETE_BATCH = 1000;
+export const R2_DELETE_BATCH = 1000;
 
 /**
  * Walk every R2 object under `prefix` and delete it in batches of 1000.

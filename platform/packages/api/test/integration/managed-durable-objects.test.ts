@@ -39,6 +39,7 @@ import {
 import { deployments, projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
+  BUNDLE_SWEEP_SUBREQUEST_BUDGET,
   FAILED_BUNDLE_GRACE_MS,
   sweepEndedDeploymentBundles,
 } from '../../src/worker-bundle-sweep.ts';
@@ -244,7 +245,7 @@ async function rollback(id: string) {
 /** Walk every bundle prefix, including those earlier tests left behind. */
 async function sweepBundles(now?: number) {
   for (let call = 0; call < 50; call++) {
-    const removed = await sweepEndedDeploymentBundles(
+    const { removed } = await sweepEndedDeploymentBundles(
       env.STATIC_ASSETS_R2,
       env.ROUTING,
       env.db,
@@ -827,6 +828,46 @@ describe('managed native Durable Objects', () => {
     await sweepBundles();
     expect(await r2.head(late)).toBeNull();
     expect(await r2.head(stray)).toBeNull();
+  });
+
+  it('stays within its subrequest budget and asks to continue', async () => {
+    await sweepBundles();
+    const r2 = env.STATIC_ASSETS_R2;
+    const strays = Array.from(
+      { length: BUNDLE_SWEEP_SUBREQUEST_BUDGET },
+      (_, index) =>
+        `worker-bundles/prj_budget_${String(index).padStart(3, '0')}/dpl_gone/modules.json`,
+    );
+    for (const key of strays) {
+      await r2.put(key, '{}');
+    }
+    let calls = 0;
+    for (const method of ['list', 'delete', 'put', 'get', 'head'] as const) {
+      const original = r2[method].bind(r2) as (...args: Array<unknown>) => Promise<unknown>;
+      vi.spyOn(r2, method).mockImplementation((async (...args: Array<unknown>) => {
+        calls++;
+        return original(...args);
+      }) as never);
+    }
+    for (const method of ['get', 'put', 'delete'] as const) {
+      const original = env.ROUTING[method].bind(env.ROUTING) as (
+        ...args: Array<unknown>
+      ) => Promise<unknown>;
+      vi.spyOn(env.ROUTING, method).mockImplementation((async (...args: Array<unknown>) => {
+        calls++;
+        return original(...args);
+      }) as never);
+    }
+    const first = await sweepEndedDeploymentBundles(r2, env.ROUTING, env.db);
+    expect(calls).toBeLessThanOrEqual(BUNDLE_SWEEP_SUBREQUEST_BUDGET);
+    expect(first.unfinished).toBe(true);
+    expect(first.removed).toBeGreaterThan(0);
+    expect(first.removed).toBeLessThan(strays.length);
+    vi.restoreAllMocks();
+    await sweepBundles();
+    for (const key of strays) {
+      expect(await r2.head(key)).toBeNull();
+    }
   });
 
   it('refuses to replace an existing Worker whose bindings are empty', async () => {

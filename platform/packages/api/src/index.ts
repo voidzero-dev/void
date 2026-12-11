@@ -756,9 +756,13 @@ async function runScheduledMaintenance(
   );
   // Failed and canceled deployments are never retained, so retention never
   // evicts their bundles.
-  await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
-    console.error('[scheduled] ended deployment bundle sweep failed', error),
-  );
+  await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db)
+    .then(({ unfinished }) => {
+      fastTier.unfinished ||= unfinished;
+    })
+    .catch((error: unknown) =>
+      console.error('[scheduled] ended deployment bundle sweep failed', error),
+    );
 
   // Fast tier: a resumable Zero Trust batch owns the rest of this invocation so
   // it stays within the per-invocation subrequest budget. A failed batch does
