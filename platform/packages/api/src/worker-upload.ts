@@ -246,6 +246,16 @@ export async function streamSha256(
   signal?: AbortSignal,
 ): Promise<string> {
   const hash = createHash('sha256');
+  await consumeStream(stream, signal, (chunk) => hash.update(chunk));
+  return hash.digest('hex');
+}
+
+/** Cancel the upstream reader directly so a stalled read releases its connection in workerd. */
+export async function consumeStream(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+  onChunk: (chunk: Uint8Array) => void,
+): Promise<void> {
   const reader = stream.getReader();
   const cancel = () => reader.cancel(signal?.reason).catch(noop);
   if (signal?.aborted) {
@@ -258,9 +268,9 @@ export async function streamSha256(
       const { done, value } = await reader.read();
       signal?.throwIfAborted();
       if (done) {
-        return hash.digest('hex');
+        return;
       }
-      hash.update(value);
+      onChunk(value);
     }
   } finally {
     signal?.removeEventListener('abort', cancel);

@@ -2118,6 +2118,50 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).not.toBe(first.id);
   });
 
+  it('aborts an asset body that stalls after R2 returns its headers', async () => {
+    const hash = 'a'.repeat(32);
+    const key = `assets/${project.id}/${hash}`;
+    const manifest = { '/asset.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
+    await env.STATIC_ASSETS_R2.put(key, new Uint8Array([1]));
+    const first = await deploy('first', [binding], {}, manifest);
+    await deploy('two', [binding], {}, manifest);
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    const pulling = vi.fn();
+    const cancel = vi.fn();
+    vi.spyOn(r2, 'get').mockImplementation(async (requested, options) => {
+      const object = await get(requested, options);
+      if (object && requested === key) {
+        const body = new ReadableStream<Uint8Array>(
+          { pull: pulling, cancel },
+          { highWaterMark: 0 },
+        );
+        return Object.assign(object, { body, arrayBuffer: () => new Response(body).arrayBuffer() });
+      }
+      return object;
+    });
+    const release = await stored(first.id!);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const restore = reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        release,
+        undefined,
+        Date.now() + WORKER_UPLOAD_BUDGET_MS,
+      );
+      const rejected = expect(restore).rejects.toThrow('time limit while reading');
+      await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(WORKER_UPLOAD_BUDGET_MS / 2);
+      await rejected;
+      expect(cancel).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops a restored host’s other asset reads when one fails', async () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     // Fill the pool, so every other read is in flight when one fails.

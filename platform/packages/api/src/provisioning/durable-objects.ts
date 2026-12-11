@@ -42,6 +42,7 @@ import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
 import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
+  readSnapshotAsset,
   untilAborted,
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
@@ -850,10 +851,13 @@ async function restoreObject(
           throw error;
         }
         if (object && signal.aborted) {
-          await object.body.cancel();
+          void object.body.cancel(signal.reason).catch(() => {});
         }
         signal.throwIfAborted();
-        return object ? new Uint8Array(await object.arrayBuffer()) : null;
+        if (!object) {
+          return null;
+        }
+        return readSnapshotAsset(object, signal);
       };
       try {
         await uploadPool(

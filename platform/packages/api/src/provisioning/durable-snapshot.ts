@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  consumeStream,
   streamSha256,
   trackedModuleStream,
   withKnownLength,
@@ -44,6 +45,23 @@ export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undef
     signal.addEventListener('abort', abort, { once: true });
     promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
+}
+
+/** Buffer one full R2 asset for the upload, within the restore's deadline. */
+export async function readSnapshotAsset(
+  object: Pick<R2ObjectBody, 'body' | 'size'>,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  if (offset !== bytes.length) {
+    throw new Error('Custom Durable Object asset ended before its recorded size.');
+  }
+  return bytes;
 }
 
 /** Immutable release writes can be recovered after a lost R2 acknowledgement. */
