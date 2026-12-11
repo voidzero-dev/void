@@ -4392,6 +4392,41 @@ describe('page client prefetch', () => {
     await router.visit('/people/ada');
     await settle();
 
-    expect(prefetchContext).not.toHaveBeenCalled();
+    // The context loads alongside the page chunk, before Void knows the page has no prefetch.
+    expect(prefetchContext).toHaveBeenCalledOnce();
+  });
+
+  it('calls it once for every spelling of the same destination', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada?tab=posts');
+    await router.prefetch('http://localhost/~ada?tab=posts');
+    await router.prefetch('/people/ada?tab=posts#bio');
+    await router.prefetch(new URL('http://localhost/people/ada?tab=posts'));
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    await router.prefetch('/people/ada?tab=likes');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+
+    router.flush('/people/ada?tab=posts');
+    await router.prefetch('/~ada?tab=posts');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [undefined, 1],
+    [1, 2],
+  ])("throttles a visit's call by the Link's cacheFor (%s)", async (cacheFor, calls) => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada', cacheFor === undefined ? {} : { _prefetchCacheFor: cacheFor });
+    await settle();
+    await router.prefetch('/~ada');
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledTimes(calls);
   });
 });
