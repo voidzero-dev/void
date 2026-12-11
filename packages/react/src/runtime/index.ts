@@ -31,6 +31,7 @@ export {
   FrontmatterContext,
 } from './context.ts';
 export type { InferProps } from 'void';
+export type { PagePrefetch, PagePrefetchArgs, PagePrefetchContext } from 'void/routes';
 export type Deferred<T> = Promise<T>;
 
 export type {

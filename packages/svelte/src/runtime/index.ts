@@ -25,5 +25,6 @@ export {
   type VoidActionError,
 } from 'void/pages-client';
 export type { DeferredState as Deferred, InferProps } from 'void';
+export type { PagePrefetch, PagePrefetchArgs, PagePrefetchContext } from 'void/routes';
 
 export type { ClientHead, PageError, ErrorPageProps } from 'void/pages-client';
