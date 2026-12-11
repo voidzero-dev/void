@@ -305,6 +305,7 @@ export async function deleteSandboxController(
   sandbox: NonNullable<DeployManifest['sandbox']>,
   counters: SandboxCounterNamespace,
   db?: Db,
+  cleanupComplete = true,
 ): Promise<void> {
   const workerName = sandboxControllerWorkerName(projectId, deploymentId);
   const settings = await readSettings(accountId, apiToken, workerName);
@@ -325,7 +326,7 @@ export async function deleteSandboxController(
     }
     await revokeDeploymentCapacity(counters, db, undefined, projectId, deploymentId);
     if (db) {
-      await markCleanupComplete(db, deploymentId);
+      await setCleanupComplete(db, deploymentId, cleanupComplete);
     }
     return;
   }
@@ -358,7 +359,7 @@ export async function deleteSandboxController(
     );
   }
   if (db) {
-    await markCleanupComplete(db, deploymentId);
+    await setCleanupComplete(db, deploymentId, cleanupComplete);
   }
 }
 
@@ -391,11 +392,11 @@ async function revokeDeploymentCapacity(
   await counter.revokeDeployment(projectId, deploymentId);
 }
 
-async function markCleanupComplete(db: Db, deploymentId: string): Promise<void> {
+async function setCleanupComplete(db: Db, deploymentId: string, complete: boolean): Promise<void> {
   await db
     .update(deployments)
     .set({
-      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,cleanupComplete}', 'true'::jsonb)::text`,
+      manifest: sql`jsonb_set(${deployments.manifest}::jsonb, '{sandbox,runtime,cleanupComplete}', to_jsonb(${complete}::boolean))::text`,
     })
     .where(eq(deployments.id, deploymentId));
 }

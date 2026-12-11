@@ -406,6 +406,9 @@ async function sweepSandboxDeployments(
   // In-flight deployments first: the second pass and a retry depend on them.
   pending.sort((a, b) => Number(inFlight.has(b.id)) - Number(inFlight.has(a.id)));
   for (const deployment of pending.slice(0, options.limit)) {
+    // A late provider write can land after this sweep, even if the deployment
+    // becomes terminal before the next request. Keep it eligible for that retry.
+    const cleanupComplete = !inFlight.has(deployment.id);
     if (isManagedSandbox(deployment.manifest)) {
       await deleteSandboxController(
         context.env.CF_ACCOUNT_ID,
@@ -415,6 +418,7 @@ async function sweepSandboxDeployments(
         deployment.sandbox,
         context.env.SANDBOX_CONCURRENCY_COUNTER,
         db,
+        cleanupComplete,
       );
       continue;
     }
@@ -436,12 +440,11 @@ async function sweepSandboxDeployments(
       );
       alreadyDeletedCfIds.add(orphan.id);
     }
-    // Only Sandbox deploys from before the managed runtime take this path, so
-    // none is still deploying. Record the result so a retry skips the lookup.
+    // Record the result for Sandbox deploys from before the managed runtime.
     await db
       .update(deploymentsTable)
       .set({
-        manifest: drizzleSql`jsonb_set(${deploymentsTable.manifest}::jsonb, '{sandbox,runtime}', COALESCE(${deploymentsTable.manifest}::jsonb #> '{sandbox,runtime}', '{}'::jsonb) || '{"cleanupComplete": true}'::jsonb)::text`,
+        manifest: drizzleSql`jsonb_set(${deploymentsTable.manifest}::jsonb, '{sandbox,runtime}', COALESCE(${deploymentsTable.manifest}::jsonb #> '{sandbox,runtime}', '{}'::jsonb) || jsonb_build_object('cleanupComplete', ${cleanupComplete}::boolean))::text`,
       })
       .where(eq(deploymentsTable.id, deployment.id));
   }

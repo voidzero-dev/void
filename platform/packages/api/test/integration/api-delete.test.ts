@@ -21,6 +21,7 @@ import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as projectAccess from '../../src/project-access.ts';
 import { reconcileProjectCleanupJobs } from '../../src/provisioning/cleanup.ts';
+import { provisionSandboxController } from '../../src/provisioning/sandbox-controller.ts';
 import {
   CLOSED_PROXY_TOKEN_STATE,
   deriveProxyToken,
@@ -1626,6 +1627,46 @@ describe('DELETE /projects/:id — long deployment histories', () => {
     expect((await deleteProject(project, user.jwt)).status).toBe(200);
     expect(await db.getProject(env.db, project.id)).toBeNull();
     expect(await env.ROUTING.get(project.slug)).toBeNull();
+  });
+
+  it('rechecks a Sandbox that finished provisioning between deletion batches', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'late-sandbox');
+    const [deploymentId] = await seedHistory(project, {
+      count: 61,
+      sandbox: 61,
+      sandboxCleanupComplete: false,
+    });
+    await env.db
+      .update(deployments)
+      .set({ status: 'uploading' })
+      .where(eq(deployments.id, deploymentId));
+    const cf = mockCfApi();
+    expect((await deleteProject(project, user.jwt)).status).toBe(409);
+
+    // A provider write that was already in flight lands after the first sweep.
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: 'void-api',
+      identity: { projectId: project.id, deploymentId, userId: user.id, slug: project.slug },
+      sandbox: {
+        bindingName: 'SANDBOX',
+        className: 'Sandbox',
+        containerName: 'void-sandbox',
+        image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+      },
+    });
+    await env.db
+      .update(deployments)
+      .set({ status: 'canceled' })
+      .where(eq(deployments.id, deploymentId));
+    expect(cf.state.containerApps.size).toBe(1);
+    expect(cf.state.hostScripts.size).toBe(1);
+
+    expect((await deleteProject(project, user.jwt)).status).toBe(200);
+    expect(cf.state.containerApps.size).toBe(0);
+    expect(cf.state.hostScripts.size).toBe(0);
   });
 
   it('removes Sandbox deployments across retries and then deletes the project', async () => {
