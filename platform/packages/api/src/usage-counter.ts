@@ -18,6 +18,7 @@ import {
   setProjectBrowserRate,
   setProjectUsageBlock,
   setProjectsRoutingSuspension,
+  syncProjectUsageKeys,
   verifyActiveProjectOwner,
 } from './routing.ts';
 import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
@@ -617,30 +618,33 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     if (!body.deferPolicyPublication && state.ownerUserId) {
       const browserRate = (await resolvePlanLimits(db, state.plan)).browserRequestsPer10Seconds;
+      // A refresh, not a transition: write only keys that drifted.
       for (const projectId of Object.keys(state.projectSlugs)) {
-        await setProjectAiBlock(
+        const rate = await syncProjectUsageKeys(
           this.env.ROUTING,
           db,
           projectId,
           state.ownerUserId,
-          state.aiSuspended,
+          {
+            aiBlocked: state.aiSuspended,
+            browserBlocked: state.browserSuspended,
+            planRate: browserRate,
+          },
         );
-        await setProjectUsageBlock(
-          this.env.ROUTING,
-          db,
-          'browser',
-          projectId,
-          state.ownerUserId,
-          state.browserSuspended,
-        );
-        await this.publishBrowserRate(db, state, projectId, state.ownerUserId, browserRate);
+        if (rate === null) {
+          delete state.publishedBrowserPlans[projectId];
+        } else {
+          state.publishedBrowserPlans[projectId] = state.plan;
+        }
       }
     }
 
-    await this.saveState(state);
-    if (Object.keys(state.historicalAiWindows).length > 0) {
-      await this.ensureAiAlarm();
-    }
+    await this.saveState(state, {
+      scheduleAiAlarm:
+        state.aiSuspended ||
+        state.browserSuspended ||
+        Object.keys(state.historicalAiWindows).length > 0,
+    });
     return Response.json({ ok: true });
   }
 
@@ -968,15 +972,17 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       (projectId) => !ownedProjectIds.has(projectId),
     );
     await this.retainTransferredProjectWindows(db, state, transferredProjectIds);
-    if (Object.keys(state.historicalAiWindows).length > 0) {
-      // Deleting the last project also deletes its ownership history, so the
-      // scheduler can no longer discover this counter for billing rollover.
-      const owner = await getUser(db, state.ownerUserId);
+    const owner = await getUser(db, state.ownerUserId);
+    // The hourly pass cannot discover detached history or a service-only block.
+    if (
+      Object.keys(state.historicalAiWindows).length > 0 ||
+      state.aiSuspended ||
+      state.browserSuspended
+    ) {
       if (!owner) {
         await this.ctx.storage.deleteAlarm();
         return;
       }
-      state.plan = owner.plan;
       if (owner.billing_cycle_start) {
         const billingPeriodStart = getCurrentBillingPeriodStart(owner.billing_cycle_start);
         if (billingPeriodStart.getTime() > Date.parse(state.billingPeriodStart)) {
@@ -992,20 +998,20 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         }
       }
     }
-    const currentOwner = await getUser(db, state.ownerUserId);
-    if (currentOwner) {
-      state.plan = currentOwner.plan;
+    if (owner) {
+      state.plan = owner.plan;
     }
     const limits = await resolvePlanLimits(db, state.plan);
     const projectIds = [...ownedProjectIds];
     // Closed windows still need reconciliation on unlimited plans: detachment
     // preserves their samples without depending on provider availability.
-    // Otherwise inactive accounts only wake while receipt pruning has work.
+    // Idle accounts still wake to expire quota blocks and prune receipts.
     if (
       Object.keys(state.historicalAiWindows).length === 0 &&
       (limits.aiNeuronsPerMonth === 0 || projectIds.length === 0)
     ) {
-      if (await this.saveState(state)) {
+      const hasWatermarks = await this.saveState(state);
+      if (hasWatermarks || state.aiSuspended || state.browserSuspended) {
         await this.ctx.storage.setAlarm(Date.now() + AI_ALARM_INTERVAL_MS);
       }
       return;

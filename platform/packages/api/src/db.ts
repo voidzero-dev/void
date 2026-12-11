@@ -160,7 +160,7 @@ export {
   getAllProjectsWithOwner,
   getFirstAdmin,
   backfillSeededUserProviderId,
-  getUsersWithProjectsBatch,
+  getUsageRolloverBatch,
   getAllowlistEntryStatuses,
   unsuspendUserIfReason,
   updatePlatformEventStatus,

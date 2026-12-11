@@ -626,13 +626,18 @@ describe('DELETE /projects/:id', () => {
     expect((await request()).status).toBe(200);
     expect(await db.getProject(env.db, project.id)).toBeNull();
     const replacement = await createTestProject(env.db, user.id, project.slug);
-    await env.ROUTING.put(project.slug, JSON.stringify({ projectId: replacement.id }));
+    await env.ROUTING.put(
+      project.slug,
+      JSON.stringify({ projectId: replacement.id, userId: user.id }),
+    );
     await scheduled(
       { cron: FAST_CRON, scheduledTime: Date.now() } as ScheduledController,
       env as unknown as Parameters<typeof scheduled>[1],
       createMockExecutionContext(),
     );
-    expect(await env.ROUTING.get(project.slug)).toBe(JSON.stringify({ projectId: replacement.id }));
+    expect(await env.ROUTING.get(project.slug)).toBe(
+      JSON.stringify({ projectId: replacement.id, userId: user.id }),
+    );
   });
 
   it('keeps the AI logging key until the project row is gone', async () => {

@@ -364,7 +364,13 @@ Every admin write is additionally same-origin checked in `admin/middleware/auth.
   bindings. Workers deployed by older platform versions may still have the
   dormant producer binding; their unsigned SDK frames are ignored. Redeploying
   removes those legacy bindings but is not required for trusted gate metering.
-- **Scheduled enforcement** runs hourly from the worker cron and reconciles request/AI usage against plan limits.
+- **Scheduled rollover** advances each usage counter's billing period, lifts expired
+  request suspensions and refreshes the counter's project set
+  (`src/usage-rollover.ts`). Each slice spends at most 200 KV operations and 300
+  subrequests and saves its cursor in platform settings. The hourly pass visits users
+  suspended for request or sandbox usage. A counter with an AI or Browser Run block
+  checks its billing period on its own alarm. Every user is visited once a day. A pass
+  that does not fit the hourly slice keeps the two-minute tier armed until it finishes.
 - **Per-request runtime limits** are carried in routing data and enforced by `dispatch`.
 - **The two-minute cron is idle unless armed.** It returns before opening a
   database connection when the `fast-maintenance` marker is absent from routing

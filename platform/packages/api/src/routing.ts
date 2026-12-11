@@ -113,6 +113,41 @@ export async function setProjectBrowserRate(
   return rate;
 }
 
+/**
+ * Make a project's usage-policy keys match its counter: the AI and browser
+ * blocks and its Quick Action rate (its own override, else `planRate`). Unlike
+ * the setters above it reads each key and writes only those that differ, so the
+ * counter's periodic refresh leaves converged keys alone. Returns the published
+ * rate, or `null` when the project no longer belongs to the expected owner.
+ */
+export async function syncProjectUsageKeys(
+  routing: KVNamespace,
+  db: Db,
+  projectId: string,
+  expectedOwnerUserId: string,
+  desired: Readonly<{ aiBlocked: boolean; browserBlocked: boolean; planRate: number }>,
+): Promise<number | null> {
+  let rate: number | null = null;
+  await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
+    const blocks = [
+      ['ai', desired.aiBlocked],
+      ['browser', desired.browserBlocked],
+    ] as const;
+    for (const [kind, blocked] of blocks) {
+      const key = projectUsageBlockKey(kind, projectId);
+      if (((await routing.get(key)) !== null) !== blocked) {
+        await (blocked ? routing.put(key, '1') : routing.delete(key));
+      }
+    }
+    const published = (await readProjectBrowserRateOverride(tx, projectId)) ?? desired.planRate;
+    if ((await routing.get(browserRateKey(projectId))) !== String(published)) {
+      await routing.put(browserRateKey(projectId), String(published));
+    }
+    rate = published;
+  });
+  return rate;
+}
+
 export async function ensureProjectUsagePolicy(
   namespace: ApiEnv['Bindings']['USAGE_COUNTER'],
   project: Pick<Project, 'id' | 'user_id' | 'slug' | 'created_at'>,
@@ -183,6 +218,13 @@ export async function setProjectAiBlock(
 export type RoutingSuspensionUpdate =
   | { op: 'suspend'; reason: string; force: boolean }
   | { op: 'unsuspend'; matchReason: string | null };
+
+/** The routing reads and writes the suspension helpers make; `KVNamespace` satisfies it. */
+export type RoutingTextStore = Readonly<{
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}>;
 
 type RoutingUndo = { restore: boolean; value: string | null };
 
@@ -256,7 +298,7 @@ export function resolveRoutingUndo(
  * first rejection is thrown afterwards so the caller retries.
  */
 export async function applyRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   keys: ReadonlyArray<string>,
   update: RoutingSuspensionUpdate,
   project?: Readonly<{ id: string; protection: ProjectZeroTrustRouting | null }>,
@@ -330,7 +372,7 @@ export async function applyRoutingSuspension(
  * project was attempted. No-ops for an empty project list.
  */
 export async function setProjectsRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   db: Db,
   projects: ReadonlyArray<{
     id: string;

@@ -34,9 +34,6 @@ import { capabilityMiddleware, getPlatformCapabilities } from './capabilities.ts
 import { CronScheduler } from './cron-scheduler.ts';
 import {
   createDb,
-  getUsersWithProjectsBatch,
-  unsuspendUserIfReason,
-  getDomainsByProjectIds,
   getPendingDomainsOlderThan,
   getPendingDomains,
   getPendingDomainsNewerThan,
@@ -49,7 +46,6 @@ import {
   hasQueuedContainerBuilds,
   getProject,
   getDomain,
-  getOpenProjectOwnershipPeriodsByProjectIds,
   getProjectsByIds,
   getUsersByIds,
 } from './db.ts';
@@ -142,7 +138,6 @@ import secrets from './routes/secrets.ts';
 import securityPageRoutes from './routes/security-page.ts';
 import { projectUsage, accountUsage } from './routes/usage.ts';
 import { webhookRoutes } from './routes/webhooks.ts';
-import { setProjectsRoutingSuspension } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import {
@@ -155,21 +150,17 @@ import { SecurityScanControl } from './security/control.ts';
 import { runSecurityMaintenance } from './security/maintenance.ts';
 import { reconcilePendingPublicRequests } from './security/public-gate-flow.ts';
 import { SecurityScanScheduler } from './security/scheduler.ts';
-import { isAdminSuspended, REASON_REQUESTS_EXCEEDED } from './suspension.ts';
-import { getCurrentBillingPeriodStart } from './tiers.ts';
+import { isAdminSuspended } from './suspension.ts';
 import type { Domain } from './types.ts';
 import { ensureUsageSigningKey, USAGE_PROTOCOL_VERSION } from './usage-auth.ts';
 import { UsageCounter } from './usage-counter.ts';
+import { runUsageRolloverSlice } from './usage-rollover.ts';
 import { replayFailedWebhookDeliveries } from './webhook-replay.ts';
 import { resumePlatformZeroTrustOperation } from './zero-trust/installation.ts';
 import { lockZeroTrustConfiguration } from './zero-trust/lock.ts';
 import { reconcilePendingProjectZeroTrust } from './zero-trust/maintenance.ts';
 import { reconcileProjectZeroTrustDomains } from './zero-trust/project.ts';
-import {
-  MAX_ROUTING_KEYS_PER_RUN,
-  resolveProjectZeroTrustRoutingForPublication,
-  withProjectZeroTrustRouting,
-} from './zero-trust/routing.ts';
+import { MAX_ROUTING_KEYS_PER_RUN } from './zero-trust/routing.ts';
 import type { RoutingBudget } from './zero-trust/routing.ts';
 import { markProjectCustomDomainsChanged } from './zero-trust/state.ts';
 
@@ -666,8 +657,6 @@ app.route('/admin/config/plans', adminPlans);
 app.route('/admin/invitations', adminInvitations);
 app.route('/admin', adminSystem);
 
-const BATCH_SIZE = 50;
-
 const PENDING_DOMAIN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Pending custom domains created within this window are reconciled on the
@@ -818,25 +807,31 @@ async function runScheduledMaintenance(
   }
 
   // Fast tier (every 2 min): if no Zero Trust batch consumed this invocation,
-  // reconcile recently-created pending domains (within the last 30 min). The
-  // heavier hourly maintenance does not run on this tick.
+  // reconcile recently-created pending domains (within the last 30 min) and
+  // continue an unfinished usage rollover pass. The heavier hourly maintenance
+  // does not run on this tick.
   if (controller.cron === FAST_CRON) {
-    if (!capabilities.customDomains) {
-      return;
-    }
-    const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
-    const young = await getPendingDomainsNewerThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
-    fastTier.unfinished ||= young.length > 0;
-    if (young.length === MAX_PENDING_RECONCILE_PER_RUN) {
-      console.warn(
-        `[scheduled] fast pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
+    if (capabilities.customDomains) {
+      const cutoff = new Date(controller.scheduledTime - RECENT_PENDING_WINDOW_MS).toISOString();
+      const young = await getPendingDomainsNewerThan(db, cutoff, MAX_PENDING_RECONCILE_PER_RUN);
+      fastTier.unfinished ||= young.length > 0;
+      if (young.length === MAX_PENDING_RECONCILE_PER_RUN) {
+        console.warn(
+          `[scheduled] fast pending-domain reconcile hit the per-run cap (${MAX_PENDING_RECONCILE_PER_RUN}); remaining pending domains will be processed on the next run`,
+        );
+      }
+      // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
+      // does (see the hourly call below and tryActivateDomain's comment).
+      await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
+        console.error('[scheduled] fast pending-domain reconcile failed:', err),
       );
     }
-    // Fast tier does NOT re-trigger HTTP DCV via PATCH — only the hourly tier
-    // does (see the hourly call below and tryActivateDomain's comment).
-    await reconcilePendingDomains(env, db, young, false).catch((err: unknown) =>
-      console.error('[scheduled] fast pending-domain reconcile failed:', err),
-    );
+    // Continue a usage rollover pass that did not fit the hourly slice.
+    await runUsageRolloverSlice(env, db)
+      .then((result) => {
+        fastTier.unfinished ||= result.unfinished;
+      })
+      .catch((error: unknown) => console.error('[scheduled] usage rollover failed:', error));
     return;
   }
 
@@ -1029,27 +1024,13 @@ async function runScheduledMaintenance(
     );
   }
 
-  let offset = 0;
-  while (true) {
-    let batch;
-    try {
-      batch = await getUsersWithProjectsBatch(db, BATCH_SIZE, offset);
-    } catch (err) {
-      console.error('[scheduled] failed to fetch user batch at offset', offset, err);
-      break;
-    }
-    if (batch.length === 0) {
-      break;
-    }
-
-    await Promise.allSettled(
-      batch.map(({ user, projects, needsUsageReconciliation }) =>
-        processUserRollover(env, db, user, projects, needsUsageReconciliation),
-      ),
-    );
-
-    offset += BATCH_SIZE;
-  }
+  // Usage rollover: one budgeted slice. A pass that does not fit keeps the
+  // two-minute tier armed until it finishes.
+  await runUsageRolloverSlice(env, db)
+    .then((result) => {
+      fastTier.unfinished ||= result.unfinished;
+    })
+    .catch((error: unknown) => console.error('[scheduled] usage rollover failed:', error));
 }
 
 // Reconcile a set of pending custom domains: for each, re-run the shared
@@ -1258,143 +1239,6 @@ export async function cleanupStalePendingDomains(
   if (cleaned > 0) {
     console.log(`[scheduled] cleaned up ${cleaned} stale pending domain(s)`);
   }
-}
-
-async function processUserRollover(
-  env: ApiEnv['Bindings'],
-  db: Db,
-  user: { id: string; plan: string; billing_cycle_start: string; suspended_reason: string | null },
-  userProjects: ReadonlyArray<{ id: string; slug: string; created_at: string }>,
-  needsUsageReconciliation: boolean,
-): Promise<void> {
-  // Backfill userId into old KV routing entries (all plans, before early return).
-  // Wrapped in try/catch so a malformed KV entry doesn't block rollover/unsuspension.
-  try {
-    for (const project of userProjects) {
-      await db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT id FROM projects WHERE id = ${project.id} FOR UPDATE`);
-        const current = await getProject(tx, project.id);
-        if (!current || current.user_id !== user.id || current.status === 'deleting') {
-          return;
-        }
-
-        // Resolve both route keys and values behind the same fence as deploy,
-        // protection changes, domain activation, transfer, and deletion.
-        const domainMap = await getDomainsByProjectIds(tx, [current.id]);
-        const protection = await resolveProjectZeroTrustRoutingForPublication(tx, current.id);
-        const keys = [
-          current.slug,
-          ...(domainMap.get(current.id) ?? [])
-            .filter((domain) => domain.status === 'active')
-            .map((domain) => `domain:${domain.hostname}`),
-        ];
-        for (const key of keys) {
-          const raw = await env.ROUTING.get(key);
-          if (!raw) {
-            continue;
-          }
-          const routing = JSON.parse(raw) as { userId?: string };
-          if (!routing.userId) {
-            routing.userId = current.user_id;
-            await env.ROUTING.put(
-              key,
-              withProjectZeroTrustRouting(JSON.stringify(routing), protection, current.id),
-            );
-          }
-        }
-      });
-    }
-  } catch (err) {
-    console.error(`[backfill] userId backfill failed for user ${user.id}:`, err);
-  }
-
-  if (!needsUsageReconciliation) {
-    return;
-  }
-
-  const billingPeriodStart = getCurrentBillingPeriodStart(user.billing_cycle_start).toISOString();
-  const projectSlugs: Record<string, string> = {};
-  const projectOwnershipStarts: Record<string, string> = {};
-  const ownershipPeriods = await getOpenProjectOwnershipPeriodsByProjectIds(
-    db,
-    userProjects.map((project) => project.id),
-  );
-  const ownershipStarts = new Map(
-    ownershipPeriods.map((period) => [period.project_id, period.starts_at]),
-  );
-  for (const p of userProjects) {
-    projectSlugs[p.id] = p.slug;
-    projectOwnershipStarts[p.id] = ownershipStarts.get(p.id) ?? p.created_at;
-  }
-
-  const doId = env.USAGE_COUNTER.idFromName(user.id);
-  const stub = env.USAGE_COUNTER.get(doId);
-
-  // Send rollover check (DO only resets if period actually changed).
-  // The DO does the sandbox-block KV delete + sandbox_runtime DB unsuspend
-  // inline because it owns that state; request-suspension cleanup stays here
-  // because the DO doesn't know which project slugs were marked suspended.
-  const rolloverRes = await stub.fetch(
-    new Request('https://do/rollover', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ billingPeriodStart, plan: user.plan, userId: user.id }),
-    }),
-  );
-
-  if (rolloverRes.ok) {
-    const result = await rolloverRes.json<{
-      rolled: boolean;
-      unsuspendRequests?: boolean;
-      unsuspendAi?: boolean;
-      requestsSuspended?: boolean;
-    }>();
-
-    if (result.rolled && result.unsuspendRequests) {
-      // DB side of the request-cap unsuspend. Match-guarded, so it's a no-op if
-      // a later sandbox suspension overwrote `suspended_reason` (the DO latch,
-      // not the DB reason, is the authority for the KV reconcile below).
-      await unsuspendUserIfReason(db, user.id, REASON_REQUESTS_EXCEEDED);
-    }
-
-    // KV side, EVERY pass: reconcile the `suspended` marker on slug + active
-    // `domain:<host>` routes against the DO's authoritative request latch. When
-    // the user is not request-suspended, clear any lingering `requests_exceeded`
-    // marker (reason-scoped — never lifts an admin suspension). The DO resets
-    // its latch on rollover but cannot clear KV (it lacks the project + domain
-    // list). Running this every pass — not just on the rollover pass — makes the
-    // cleanup self-healing: a partial KV-write failure is retried next run
-    // instead of stranding routes at 429 until the next deploy. This mirrors the
-    // DO `/init` re-stamp, which already re-applies the marker every pass while
-    // the latch is true. (`undefined` from an old DO during a deploy: skipped,
-    // and reconciled on the next pass once the DO is updated.)
-    if (result.requestsSuspended === false) {
-      await setProjectsRoutingSuspension(
-        env.ROUTING,
-        db,
-        userProjects.map((project) => ({ ...project, user_id: user.id })),
-        {
-          op: 'unsuspend',
-          matchReason: REASON_REQUESTS_EXCEEDED,
-        },
-      );
-    }
-  }
-
-  // Initialize DO with current project slugs (handles new users/projects)
-  await stub.fetch(
-    new Request('https://do/init', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        plan: user.plan,
-        billingPeriodStart,
-        projectSlugs,
-        projectOwnershipStarts,
-        userId: user.id,
-      }),
-    }),
-  );
 }
 
 export {
