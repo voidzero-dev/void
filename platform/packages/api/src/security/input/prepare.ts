@@ -899,21 +899,28 @@ export async function prepareSecurityScanInputFiles(
           signal,
         );
   // The backlog the base scan left: its own copy first, as the project copy is written
-  // after the commit and can be lost. With both gone the base cannot be trusted.
+  // after the commit and can be lost. The project copy counts only when it holds as many
+  // files as the base recorded (a lost write leaves an older one). Without either, the base
+  // cannot be trusted.
   const baseBacklog =
     base === null
       ? null
       : await readText(r2, `${securityRawOutputPrefix(scan.projectId, base.id)}backlog.json`);
   const projectBacklog =
     baseBacklog === null
-      ? await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`)
-      : null;
+      ? parseSecurityBacklog(
+          await readText(r2, `${securityScanProjectPrefix(scan.projectId)}backlog.json`),
+        )
+      : [];
   const backlogLost =
-    base !== null && base.backlogFiles > 0 && baseBacklog === null && projectBacklog === null;
+    base !== null &&
+    base.backlogFiles > 0 &&
+    baseBacklog === null &&
+    projectBacklog.length !== base.backlogFiles;
   if (backlogLost) {
     console.warn('[security-scan] base backlog lost', { scanId, baseScanId: base.id });
   }
-  const backlog = parseSecurityBacklog(baseBacklog ?? projectBacklog);
+  const backlog = baseBacklog !== null ? parseSecurityBacklog(baseBacklog) : projectBacklog;
   const fallbackOf =
     scan.trigger === 'fallback' ? securityFallbackFullReason(scan.coverageNotes) : null;
   let tier = chooseSecurityTier({

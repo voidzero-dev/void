@@ -549,7 +549,7 @@ describe('a large first scan in parts', () => {
     expect(send.mock.calls[0][0].text).toContain('Scanned     part of the project · full scan');
   });
 
-  it("reads the base scan's own backlog; with both copies gone it starts again in parts", async () => {
+  it("reads the base scan's own backlog; with a stale or no project copy it starts again in parts", async () => {
     const app = await largeApp();
     await app.step('ss_1');
     await app.r2.delete(app.backlogKey);
@@ -558,9 +558,18 @@ describe('a large first scan in parts', () => {
       files_scanned: 25,
       backlog_files: 11,
     });
-    await app.r2.delete(app.backlogKey);
+    // An older project copy (a promote was lost) does not hold the base backlog: start again.
+    await app.r2.put(app.backlogKey, JSON.stringify({ version: 1, paths: [] }));
     await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_2')}backlog.json`);
     expect(await app.step('ss_3')).toMatchObject({
+      tier: 'full',
+      files_scanned: 25,
+      backlog_files: 36,
+      coverage_notes: expect.arrayContaining(['no-usable-base', 'in-parts']),
+    });
+    await app.r2.delete(app.backlogKey);
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_3')}backlog.json`);
+    expect(await app.step('ss_4')).toMatchObject({
       tier: 'full',
       files_scanned: 25,
       backlog_files: 36,

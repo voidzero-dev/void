@@ -7,7 +7,7 @@ import { parseTask } from '../../../security-scanner/src/runner/task.ts';
 import { securityBatchCaps } from '../../src/security/input/backlog.ts';
 import { buildSecurityScanInput } from '../../src/security/input/build.ts';
 import type { SecurityInputPlan } from '../../src/security/input/build.ts';
-import { bundleSources, sha256Hex } from '../../src/security/input/t2.ts';
+import { bundleSources, SECURITY_BUILT_PREFIX, sha256Hex } from '../../src/security/input/t2.ts';
 import type { SecurityModuleFile } from '../../src/security/input/t2.ts';
 import { tarStream } from '../../src/security/input/tar.ts';
 
@@ -303,7 +303,8 @@ describe('buildSecurityScanInput in parts', () => {
     for (const name of names) {
       expect(unpacked.has(`input/${name}`)).toBe(true);
     }
-    expect([...built.sourceIndex.keys()].sort()).toEqual(names.slice(0, 25));
+    // Waiting files keep their hashes, so the next diff can still tell a built-only change.
+    expect([...built.sourceIndex.keys()].sort()).toEqual([...names].sort());
     // The runner gets a batch as a diff of its files, so an older runner reviews just those.
     expect(built.task).toMatchObject({ tier: 'built_diff', batch: true });
     expect(parseTask(JSON.parse(unpacked.get('task.json')!))).toMatchObject({
@@ -316,6 +317,26 @@ describe('buildSecurityScanInput in parts', () => {
     const smaller = buildSecurityScanInput(plan({ ...app(files), batch: securityBatchCaps(2) }));
     expect(smaller.focus).toEqual(names.slice(0, 6));
     expect(smaller.backlog).toHaveLength(54);
+  });
+
+  it('sends a built-only change of a module whose files wait in the backlog', () => {
+    const first = buildSecurityScanInput(plan(app(files)));
+    const base = bundleOf(files);
+    const head = base.map((m) =>
+      m.name === 'index.js' ? module('index.js', 'globalThis.leak = fetch("/admin");') : m,
+    );
+    const next = buildSecurityScanInput(
+      plan({
+        tier: DIFF,
+        head: { modules: head, main: 'index.js' },
+        base: {
+          modules: new Map(base.filter((m) => m.text !== '').map((m) => [m.name, m.sha256])),
+          sources: first.sourceIndex,
+        },
+        backlog: first.backlog,
+      }),
+    );
+    expect(next.focus).toContain(`${SECURITY_BUILT_PREFIX}index.js`);
   });
 
   it('batches only project files; unverified packages stay for traces', () => {
