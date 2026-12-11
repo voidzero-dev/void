@@ -1,11 +1,15 @@
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'pathslash';
-import { loadEnv, mergeConfig, normalizePath } from 'vite';
+import { dirname } from 'pathslash';
+import { mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
 import type { RoutingConfig } from '../config.ts';
-import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
-import type { PagesBuildInputs } from './build-id-source.ts';
+import {
+  buildIdExcludes,
+  clientBuildInputs,
+  computePagesBuildId,
+  endPagesBuild,
+} from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
 import { assertLinkPrefetchValue } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
@@ -83,64 +87,6 @@ type CreatePagesPluginOptions = {
   ) => string;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
-
-/**
- * The files that are not app source: the build output of every environment, and
- * assets that never take part in a chunk hash.
- */
-function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
-  const dirs = new Set<string>(['dist']);
-  const add = (dir: unknown) => {
-    if (typeof dir === 'string') {
-      dirs.add(dir);
-    }
-  };
-  add(userConfig.build?.outDir);
-  for (const environment of Object.values(userConfig.environments ?? {})) {
-    add(environment?.build?.outDir);
-  }
-  add(userConfig.publicDir === undefined ? 'public' : userConfig.publicDir);
-  return [...dirs].map((dir) => (isAbsolute(dir) ? dir : join(root, dir)));
-}
-
-/** Entries sorted by key, so the order they were written in does not change the id. */
-function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
-  return Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-}
-
-/**
- * Values the client bundle inlines without appearing in a source file: the
- * env vars Vite exposes, and the app's `define` entries. Two builds that differ
- * only here still emit different chunks, so the id has to cover them.
- */
-function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): PagesBuildInputs {
-  const { envDir } = userConfig;
-  // `false` skips the .env files, but shell values still reach the client.
-  const env = loadEnv(
-    mode,
-    typeof envDir === 'string'
-      ? isAbsolute(envDir)
-        ? envDir
-        : join(root, envDir)
-      : (envDir ?? root),
-    // Fixed-prefix VITE_ keys an env.ts declares reach the client whatever the prefix.
-    [...new Set(['VITE_', ...[userConfig.envPrefix ?? []].flat()])],
-  );
-  return {
-    // Vite also inlines MODE, BASE_URL, and DEV/PROD from NODE_ENV.
-    env: JSON.stringify([
-      sortedEntries(env),
-      mode,
-      userConfig.base ?? null,
-      process.env.NODE_ENV ?? null,
-    ]),
-    // The client environment can add or override defines of its own.
-    define: JSON.stringify([
-      sortedEntries(userConfig.define ?? {}),
-      sortedEntries(userConfig.environments?.client?.define ?? {}),
-    ]),
-  };
-}
 
 /**
  * The rules the client router applies before it looks up a page: `routing.rewrites`,

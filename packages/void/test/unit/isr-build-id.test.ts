@@ -34,6 +34,18 @@ describe('stampIsrBuildId', () => {
     expect(changed['routes.js'].code).not.toBe(code);
   });
 
+  it('gives a new id when only the client build id changes', () => {
+    const first = bundle('render()');
+    stampIsrBuildId(first, 'client-1');
+    const same = bundle('render()');
+    stampIsrBuildId(same, 'client-1');
+    expect(same['routes.js'].code).toBe(first['routes.js'].code);
+
+    const changed = bundle('render()');
+    stampIsrBuildId(changed, 'client-2');
+    expect(changed['routes.js'].code).not.toBe(first['routes.js'].code);
+  });
+
   it('leaves a bundle without the placeholder alone', () => {
     const client = { 'app.js': { type: 'chunk' as const, fileName: 'app.js', code: 'app()' } };
     stampIsrBuildId(client);
