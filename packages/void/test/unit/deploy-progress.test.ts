@@ -110,6 +110,26 @@ describe('DeployProgress', () => {
     expect(progress.step()).toBe('');
   });
 
+  it('times the whole deploy, waits included, and each phase it ran', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, [], time.now);
+    progress.start('check');
+    time.advance(2000);
+    // Waiting out another deploy belongs to no phase.
+    progress.end();
+    time.advance(5000);
+    progress.start('platform');
+    time.advance(3000);
+
+    expect(progress.timing()).toEqual({
+      totalMs: 10_000,
+      phases: [
+        { phase: 'check', ms: 2000 },
+        { phase: 'platform', ms: 3000 },
+      ],
+    });
+  });
+
   it('records each phase and the speed across upload batches', () => {
     const time = clock();
     const progress = new DeployProgress(phases, [], time.now);

@@ -1,4 +1,12 @@
-import { formatCountBold, note, pc, printSuccess, sanitizeTerminalText } from './output.ts';
+import type { DeployTiming } from './deploy-progress.ts';
+import {
+  formatCountBold,
+  formatDuration,
+  note,
+  pc,
+  printSuccess,
+  sanitizeTerminalText,
+} from './output.ts';
 
 /** The first line of a deploy: what is deployed where, with the progress right below it. */
 export function printDeployContext(project: string, destination: string): void {
@@ -27,6 +35,8 @@ type DeploySummaryDetails = {
   ssr?: boolean;
   revalidate?: number | Record<string, number>;
   framework?: string | true;
+  /** How long the deploy took, from `DeployProgress.timing()`. */
+  timing?: DeployTiming;
 };
 
 /** The box that closes a deploy, titled with the deployed URL when there is one. */
@@ -34,59 +44,106 @@ export function printDeploySummary(details: DeploySummaryDetails, url?: string):
   note(formatDeploySummary(details), url);
 }
 
-/** Only include counts confirmed by the deployment target. */
+/** A duration in the summary: `215ms`, `2.4s`, `48s` or `3m 7s`. */
+export function formatSummaryDuration(ms: number): string {
+  if (ms < 60_000) {
+    return formatDuration(ms);
+  }
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/** Each phase with its time, the slowest in yellow so it is clear where the time went. */
+function formatPhases(timing: DeployTiming): string {
+  const slowest = Math.max(...timing.phases.map(({ ms }) => ms));
+  return timing.phases
+    .map(({ phase, ms }) => {
+      const took = formatSummaryDuration(ms);
+      return `${pc.dim(phase)} ${timing.phases.length > 1 && ms === slowest ? pc.yellow(took) : took}`;
+    })
+    .join(pc.dim(' · '));
+}
+
+/** `count` in bold, followed by `text`. */
+function counted(count: number, text: string): string {
+  return `${pc.bold(String(count))} ${text}`;
+}
+
+/**
+ * Only include counts confirmed by the deployment target. Each line is a dim label and its
+ * value, with counts in bold and the time in green.
+ */
 export function formatDeploySummary(details: DeploySummaryDetails): string {
-  const lines: Array<string> = [];
-  if (details.workerName) {
-    lines.push(`Worker: ${details.workerName}`);
+  const rows: Array<[label: string, value: string]> = [];
+  if (details.typeLabel) {
+    rows.push(['Type', details.typeLabel]);
+  }
+  if (details.framework) {
+    rows.push(['Framework', details.framework === true ? 'framework mode' : details.framework]);
   }
 
-  const output: Array<string> = [];
+  const worker: Array<string> = [];
+  if (details.workerName) {
+    worker.push(pc.cyan(details.workerName));
+  }
   if (details.workers !== undefined) {
-    output.push(formatCountBold(details.workers, 'worker module'));
+    worker.push(counted(details.workers, details.workers === 1 ? 'module' : 'modules'));
+  }
+  if (worker.length) {
+    rows.push(['Worker', worker.join(pc.dim(' · '))]);
   }
   if (details.assets !== undefined) {
-    let assets = formatCountBold(details.assets, 'static asset');
+    let assets = counted(details.assets, details.assets === 1 ? 'file' : 'files');
     if (details.unchangedAssets) {
       assets += pc.dim(
         ` (${details.unchangedAssets} unchanged, ${details.assets - details.unchangedAssets} uploaded)`,
       );
     }
-    output.push(assets);
-  }
-  if (details.typeLabel) {
-    lines.push([details.typeLabel, output.join(', ')].filter(Boolean).join(' — '));
-  } else if (output.length) {
-    lines.push(output.join(', '));
+    rows.push(['Assets', assets]);
   }
 
+  const migrations: Array<string> = [];
   if (details.migrations) {
-    lines.push(`${formatCountBold(details.migrations, 'migration')} applied`);
+    migrations.push(counted(details.migrations, 'applied'));
   }
   if (details.d1MigrationsCurrent) {
-    lines.push('D1 migrations up to date');
+    migrations.push(pc.green('D1 up to date'));
+  }
+  if (migrations.length) {
+    rows.push(['Migrations', migrations.join(pc.dim(' · '))]);
   }
   if (details.cronJobs) {
-    lines.push(`${formatCountBold(details.cronJobs, 'cron job')} scheduled`);
+    rows.push(['Cron jobs', counted(details.cronJobs, 'scheduled')]);
   }
   if (details.queues) {
-    lines.push(`${formatCountBold(details.queues, 'queue')} configured`);
+    rows.push(['Queues', counted(details.queues, 'configured')]);
   }
   if (details.prerenderedPages) {
-    lines.push(`${formatCountBold(details.prerenderedPages, 'page')} prerendered`);
+    rows.push(['Pages', counted(details.prerenderedPages, 'prerendered')]);
   }
+
+  const rendering: Array<string> = [];
   if (details.ssr) {
-    lines.push('SSR enabled');
+    rendering.push('SSR');
   }
   if (details.revalidate) {
-    lines.push(
+    rendering.push(
       typeof details.revalidate === 'number'
-        ? `ISR revalidate: ${details.revalidate}s`
-        : `ISR revalidate: ${formatCountBold(Object.keys(details.revalidate).length, 'path rule')}`,
+        ? `ISR every ${pc.bold(`${details.revalidate}s`)}`
+        : `ISR on ${formatCountBold(Object.keys(details.revalidate).length, 'path rule')}`,
     );
   }
-  if (details.framework) {
-    lines.push(details.framework === true ? 'Framework mode' : `Framework: ${details.framework}`);
+  if (rendering.length) {
+    rows.push(['Rendering', rendering.join(pc.dim(' · '))]);
   }
-  return lines.join('\n');
+
+  if (details.timing) {
+    rows.push(['Took', pc.green(pc.bold(formatSummaryDuration(details.timing.totalMs)))]);
+    if (details.timing.phases.length) {
+      rows.push(['Steps', formatPhases(details.timing)]);
+    }
+  }
+
+  const width = Math.max(...rows.map(([label]) => label.length));
+  return rows.map(([label, value]) => `${pc.dim(label.padEnd(width))}  ${value}`).join('\n');
 }

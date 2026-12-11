@@ -698,6 +698,6 @@ export async function runCloudflareStaticDeploy(
     cliLog,
   });
   progress.save();
-  printDeploySummary({ workerName, typeLabel }, execution.previewUrl);
+  printDeploySummary({ workerName, typeLabel, timing: progress.timing() }, execution.previewUrl);
   printDeploySuccess();
 }

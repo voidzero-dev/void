@@ -179,7 +179,10 @@ export async function runStaticDeploy(
   });
   progress.save();
 
-  printDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }, result.url);
+  printDeploySummary(
+    { typeLabel, assets: result.assets, unchangedAssets: skipped, timing: progress.timing() },
+    result.url,
+  );
 
   warnUnpublishedRouting(result);
   printDeploySuccess(result.published !== false);

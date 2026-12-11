@@ -28,6 +28,12 @@ const SPINNER_CHROME_COLUMNS = 6;
 /** Below this, a shortened message says too little, so the estimate is dropped first. Arbitrary. */
 const MIN_MESSAGE_COLUMNS = 20;
 
+/** How long a finished deploy took, in total and in each phase it ran, in order. */
+export type DeployTiming = {
+  totalMs: number;
+  phases: Array<{ phase: DeployPhase; ms: number }>;
+};
+
 export type DeployEstimate = {
   /** Time spent in this deploy's phases so far. */
   elapsedMs: number;
@@ -56,6 +62,7 @@ export class DeployProgress {
   private upload: { doneBytes: number; totalBytes: number; startedAt: number } | undefined;
   private uploadedBytes = 0;
   private uploadMs = 0;
+  private readonly startedAt: number;
 
   constructor(
     /** The phases this deploy runs, in order. */
@@ -64,7 +71,9 @@ export class DeployProgress {
     private readonly now: () => number = Date.now,
     /** Where `save()` records this deploy; without one, nothing is recorded. */
     private readonly historyKey?: string,
-  ) {}
+  ) {
+    this.startedAt = now();
+  }
 
   /**
    * Track a managed deploy of `projectId` on the platform at `apiUrl`, estimated from that
@@ -154,6 +163,21 @@ export class DeployProgress {
     if (this.upload) {
       this.upload.doneBytes += bytes;
     }
+  }
+
+  /**
+   * How long the deploy has taken since it was tracked, including waits between phases such as
+   * another deploy finishing, and how long each phase ran.
+   */
+  timing(): DeployTiming {
+    this.end();
+    return {
+      totalMs: this.now() - this.startedAt,
+      phases: this.phases.flatMap((phase) => {
+        const ms = this.measured[phase];
+        return ms === undefined ? [] : [{ phase, ms }];
+      }),
+    };
   }
 
   /** The finished deploy, for the history. */

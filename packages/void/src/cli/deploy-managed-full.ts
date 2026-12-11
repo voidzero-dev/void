@@ -538,6 +538,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      timing: progress.timing(),
     },
     result.url,
   );

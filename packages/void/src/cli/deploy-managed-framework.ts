@@ -298,6 +298,7 @@ export async function runFrameworkDeploy(
       prerenderedPages: prerender?.length,
       revalidate,
       framework: detected.name,
+      timing: progress.timing(),
     },
     result.url,
   );
