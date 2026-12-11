@@ -1245,6 +1245,83 @@ describe('managed native Durable Objects', () => {
       expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
     });
 
+    it('leaves a full attempt from the store when the previous release pack dribbles to the deadline', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      let readingPack = false;
+      let storeReads = 0;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key, options) => {
+        if (key === packKey(first.id!)) {
+          readingPack = true;
+          const object = (await get(key, options))!;
+          const bytes = new Uint8Array(await object.arrayBuffer());
+          let sent = 0;
+          // One byte every 10 seconds: never idle for WORKER_UPLOAD_IDLE_MS.
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              await new Promise((resolve) => {
+                setTimeout(resolve, 10_000);
+              });
+              controller.enqueue(bytes.slice(sent, ++sent));
+            },
+          });
+          return Object.assign(object, { body }) as R2ObjectBody;
+        }
+        if (key.startsWith(`worker-modules/${project.id}/`)) {
+          storeReads++;
+        }
+        return get(key, options);
+      });
+      // The upload budget leaves one attempt and 40 seconds.
+      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
+        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000,
+      );
+      const providerFetch = globalThis.fetch;
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+        untilAborted(providerFetch(input, init), init?.signal ?? undefined),
+      );
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        let settled = false;
+        const result = deployFromStore('one', changedChunks).finally(() => {
+          settled = true;
+        });
+        await vi.waitFor(() => expect(readingPack).toBe(true));
+        for (let step = 0; step < 30 && !settled; step++) {
+          await vi.advanceTimersByTimeAsync(5000);
+        }
+        const second = await result;
+        expect(second.id).toBeDefined();
+        expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+        // The cut attempt opened the changed chunk ahead; the next one read
+        // all seven modules from the store.
+        expect(storeReads).toBe(1 + 7);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await env.STATIC_ASSETS_R2.head(packKey(first.id!))).not.toBeNull();
+    });
+
+    it('uploads from the store without waiting for a differing pack to be deleted', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      const pack = await (await env.STATIC_ASSETS_R2.get(packKey(first.id!)))!.text();
+      await env.STATIC_ASSETS_R2.put(packKey(first.id!), pack.replace('chunk4 = 4', 'chunk4 = 9'));
+      const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+      let evicting = false;
+      vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation((keys) => {
+        if (keys === packKey(first.id!)) {
+          evicting = true;
+          // The delete never answers.
+          return new Promise<never>(() => {});
+        }
+        return remove(keys);
+      });
+      const second = await deployFromStore('one', changedChunks);
+      expect(evicting).toBe(true);
+      expect(second.id).toBeDefined();
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+    }, 20_000);
+
     // The live release snapshot names the base pack's modules.
     const snapshotKeyOf = (id: string) =>
       `worker-bundles/${project.id}/${id}/durable/snapshot.json`;

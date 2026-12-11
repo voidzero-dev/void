@@ -116,19 +116,26 @@ its own pack in step with the body, whichever source each module came from.
 | The pack is missing or has another size than its snapshot lists                         | Matched modules read the store.                                            |
 | A slice differs from its digest                                                         | The attempt runs again without the base. The pack is deleted.              |
 | A pack read fails, or the idle watchdog fires on storage while the pack is read         | The attempt runs again without the base. The pack stays.                   |
+| The attempt reaches its base cutoff                                                     | The attempt runs again without the base. The pack stays.                   |
 
-In the last two cases the body stopped before its closing boundary, so Cloudflare saved nothing.
-The attempt runs again at once, does not count as a retry, and shares the upload's deadline. A
-base problem never fails the deployment and is never reported as a changed module. A slice that
-differs from the live release's own snapshot proves the pack wrong for every reader, so it is
-deleted, as a host replay would delete it. A stall or read error proves nothing about the bytes.
+In the slice and read cases the body stopped before its closing boundary, so Cloudflare saved
+nothing. The attempt runs again at once, does not count as a retry, and shares the upload's
+deadline. A base problem never fails the deployment and is never reported as a changed module. A
+slice that differs from the live release's own snapshot proves the pack wrong for every reader, so
+it is deleted, as a host replay would delete it. The upload does not wait for that delete. A stall
+or read error proves nothing about the bytes.
 
-The snapshot read's limit is `WORKER_UPLOAD_IDLE_MS`, cut to what the upload budget leaves
-after `WORKER_UPLOAD_MIN_ATTEMPT_MS` for the first attempt. With nothing left it is skipped, as
-it is when no module has a digest (inline modules). The read adds one R2 read and a decryption
-to each such deployment. Only apps with custom Durable Objects write packs, so only they get a
-base. Writing packs for other apps would store a copy of every release and is not part of this
-design.
+An attempt that reads the base must end `WORKER_UPLOAD_MIN_ATTEMPT_MS` before the upload deadline,
+so one attempt from the store always fits. A pack that sends a byte now and then never trips the
+idle watchdog, and without this cutoff it could hold the attempt until the deadline. A body that
+ended before the cutoff may have been saved, and the next attempt checks for that as any retry
+does. No attempt reads the base once the cutoff has passed.
+
+The snapshot read's limit is `WORKER_UPLOAD_IDLE_MS`, cut to the base cutoff. With nothing left
+it is skipped, as it is when no module has a digest (inline modules). The read adds one R2 read
+and a decryption to each such deployment. Only apps with custom Durable Objects write packs, so
+only they get a base. Writing packs for other apps would store a copy of every release and is not
+part of this design.
 
 ## Relation to the module store
 

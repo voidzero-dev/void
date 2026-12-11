@@ -658,6 +658,9 @@ export async function uploadDeploymentWorker(input: {
   // when at least WORKER_UPLOAD_MIN_ATTEMPT_MS is left after its backoff.
   const budgetEndsAt = workerUploadDeadline(input.deadline);
   const runLimited = budgetEndsAt === input.deadline;
+  // When an attempt that reads the live release pack must end, so that one
+  // attempt from the store still fits.
+  const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
   // until one stores it, unless an attempt stalled on it: the pack is only a
@@ -677,7 +680,7 @@ export async function uploadDeploymentWorker(input: {
         project,
         deployment.id,
         workerFiles,
-        Math.min(WORKER_UPLOAD_IDLE_MS, budgetEndsAt - Date.now() - WORKER_UPLOAD_MIN_ATTEMPT_MS),
+        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff - Date.now()),
         logger,
       )
     : undefined;
@@ -703,10 +706,13 @@ export async function uploadDeploymentWorker(input: {
         )
       : storeReading(workerFiles);
     const upload = workerUploadBody(metadata, reading.modules, WORKER_UPLOAD_READ_AHEAD, pack);
+    // An attempt that reads the base ends early enough to leave one attempt
+    // from the store: a pack that dribbles keeps the idle timer quiet.
+    const usesBase = base !== undefined && reading.reused > 0;
     const watchdog = uploadWatchdog(upload.progress, {
       idleMs: WORKER_UPLOAD_IDLE_MS,
       responseMs: WORKER_UPLOAD_RESPONSE_MS,
-      deadline: budgetEndsAt,
+      deadline: usesBase ? baseCutoff : budgetEndsAt,
     });
     // No retry once the attempts so far leave too little budget for another.
     const isFinal = () =>
@@ -730,10 +736,11 @@ export async function uploadDeploymentWorker(input: {
       // A base pack slice that fails, or a stall while the base is read, stops
       // the body before its closing boundary, so Cloudflare saved nothing. It
       // is not the release's problem: the caller runs the attempt again without it.
+      // The base cutoff ends the attempt the same way, wherever it was.
       if (
-        base &&
-        reading.reused > 0 &&
+        usesBase &&
         (failure instanceof ReleasePackError ||
+          watchdog.fired() === 'deadline' ||
           (watchdog.fired() === 'idle' &&
             watchdog.stalledOn() === 'storage' &&
             baseProgress.reading))
@@ -741,9 +748,15 @@ export async function uploadDeploymentWorker(input: {
         const packFailure =
           failure instanceof ReleasePackError
             ? failure
-            : new ReleasePackError('The live release pack stopped providing bytes.', false, {
-                cause: error,
-              });
+            : new ReleasePackError(
+                watchdog.fired() === 'deadline'
+                  ? 'The upload from the live release pack reached its cutoff.'
+                  : 'The live release pack stopped providing bytes.',
+                false,
+                { cause: error },
+              );
+        // A body that ended may have been saved before the cutoff.
+        maybeSaved ||= upload.progress().done;
         logger.warn('worker_upload', 'base_pack_failed', {
           attempt,
           baseDeploymentId: base.deploymentId,
@@ -882,6 +895,10 @@ export async function uploadDeploymentWorker(input: {
   };
   await retryWithBackoff(
     async (attempt) => {
+      // A base attempt needs time before its cutoff.
+      if (liveBase && Date.now() >= baseCutoff) {
+        liveBase = undefined;
+      }
       if (liveBase) {
         try {
           return await uploadAttempt(attempt, liveBase);
@@ -891,8 +908,9 @@ export async function uploadDeploymentWorker(input: {
           }
           // Bytes that differ from the live release's own snapshot prove the
           // pack wrong for every reader; a stall or read error proves nothing.
+          // The delete is not awaited: the attempt from the store needs the time.
           if (error.corrupt) {
-            await context.env.STATIC_ASSETS_R2.delete(liveBase.key).catch(() => {});
+            void context.env.STATIC_ASSETS_R2.delete(liveBase.key).catch(() => {});
           }
           liveBase = undefined;
         }
