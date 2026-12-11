@@ -152,8 +152,9 @@ export type DirectR2PutItem = {
   /** Headers the platform required us to send (e.g. Content-Md5, Content-Type). */
   headers: Record<string, string>;
   /**
-   * The PUT is conditional (`If-None-Match: *`) on a content-addressed key, so
-   * R2's 412 means the same bytes are already stored and counts as uploaded.
+   * The PUT is conditional on a content-addressed key (`If-None-Match: *`, or
+   * `If-Match` to replace wrong bytes). R2's 412 means another upload got
+   * there first and counts as uploaded: admission checks the store again.
    */
   existingIsUploaded?: boolean;
 };

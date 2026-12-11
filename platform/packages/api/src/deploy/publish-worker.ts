@@ -55,7 +55,11 @@ import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
-import { assertDeploymentCanProceed, assertDeploymentNotCanceled } from './guards.ts';
+import {
+  SUPERSEDED_BUILD_ERROR_MESSAGE,
+  assertDeploymentCanProceed,
+  assertDeploymentNotCanceled,
+} from './guards.ts';
 import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { prerenderTargets, prewarmPages } from './prerender.ts';
 import {
@@ -383,8 +387,9 @@ export async function publishWorkerDeployment(input: {
   // operation changed in between.
   //
   // Without the lock, another deployment can take over this cutover and go live
-  // while an upload is still in flight, so the upload lands after it. When this
-  // deployment then finds it no longer owns the cutover, it puts the hosts back
+  // while an upload is still in flight, so the upload lands after it. This
+  // deployment checks it still owns the cutover before each host. Once it
+  // finds it does not, it moves no more hosts and puts the moved ones back
   // on the committed release under the lock: compensation stands down for a
   // deployment that lost ownership, so nothing else would.
   const restoreHostsIfSuperseded = async (error: unknown): Promise<never> => {
@@ -422,6 +427,22 @@ export async function publishWorkerDeployment(input: {
       });
     throw error;
   };
+  // Workers KV can serve an old cutover intent for up to a minute, so the
+  // PostgreSQL status is the check that holds: a takeover commits this
+  // deployment as live, failed or compensating, all of which stop here.
+  // Known gap: a takeover writes its intent inside the admission transaction,
+  // before that status commits, and no committed row marks it earlier. Until
+  // it commits, a stale KV read lets one more host move start. Closing that
+  // needs a committed takeover record or the project lock before each move.
+  const assertOwnsCutover = async (): Promise<void> => {
+    const intent = parseCutoverMarker(
+      await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
+    );
+    if (intent?.projectId !== projectId || intent.ownerId !== cutoverOwnerId) {
+      throw new Error(SUPERSEDED_BUILD_ERROR_MESSAGE);
+    }
+    await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
+  };
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
   try {
@@ -433,6 +454,8 @@ export async function publishWorkerDeployment(input: {
       manifest,
       undefined,
       input.deadline,
+      undefined,
+      assertOwnsCutover,
     );
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   } catch (error) {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -29,9 +30,9 @@ import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   blobWorkerModule,
+  consumeStream,
   listR2Objects,
   r2WorkerModule,
-  streamSha256,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -47,6 +48,7 @@ import {
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
+import type { ReleasePackEntry } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -123,6 +125,31 @@ async function readBindings(
     }
     throw error;
   }
+}
+
+/** Waits between binding reads while Cloudflare does not show a write yet. */
+const BINDING_READ_DELAYS_MS = [250, 500, 1000];
+
+/**
+ * Read a host's bindings again while `ready` rejects them. A script that was
+ * just created can read back as missing or empty for a second or two. No wait
+ * starts that would end past `deadline`.
+ */
+async function readBindingsUntil(
+  env: DispatchWorkerEnv,
+  worker: string,
+  ready: (bindings: Array<Binding> | undefined) => boolean,
+  deadline?: number,
+): Promise<Array<Binding> | undefined> {
+  let bindings = await readBindings(env, worker);
+  for (const wait of BINDING_READ_DELAYS_MS) {
+    if (ready(bindings) || (deadline !== undefined && Date.now() + wait >= deadline)) {
+      break;
+    }
+    await delay(wait);
+    bindings = await readBindings(env, worker);
+  }
+  return bindings;
 }
 
 export function verifyManagedDurableObjectOwnership(
@@ -351,7 +378,7 @@ export async function prepareManagedDurableObjects(
       if (!bindings) {
         const initial = idle(env, projectId, binding.className, true);
         await upload(env, worker, initial.metadata, initial.modules, true);
-        bindings = await readBindings(env, worker);
+        bindings = await readBindingsUntil(env, worker, (value) => Boolean(value?.length));
       }
       if (!bindings) {
         throw new Error('Custom Durable Object was not visible after provisioning.');
@@ -513,17 +540,21 @@ export async function storeDurableObjectSnapshot(
       );
     }
     // Stored input modules carry their verified digest; inline modules are
-    // hashed from memory.
+    // hashed from memory, with the MD5 a store object's ETag is compared to.
     const hashes: Array<string> = [];
+    const md5s = new Map<string, string>();
     for (const module of modules) {
       checkDeadline();
-      hashes.push(
-        module.sha256 ??
-          (await untilAborted<string>(
-            module.open().then((stream) => streamSha256(stream, signal)),
-            signal,
-          )),
+      if (module.sha256 !== undefined) {
+        hashes.push(module.sha256);
+        continue;
+      }
+      const digests = await untilAborted(
+        module.open().then((stream) => streamDigests(stream, signal)),
+        signal,
       );
+      hashes.push(digests.sha256);
+      md5s.set(digests.sha256, digests.md5);
     }
     // Admission already indexed store uploads under the project lock.
     const toPromote = new Map<string, WorkerModule>();
@@ -553,12 +584,25 @@ export async function storeDurableObjectSnapshot(
         listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
         signal,
       );
+      // A stored object of another size, or another MD5 when the bytes were
+      // hashed here, holds wrong bytes: overwrite that exact object. A staged
+      // module of the same size is not read again to compare (design doc 0097).
+      const copies: Array<{ sha256: string; module: WorkerModule; replace?: string }> = [];
+      for (const [sha256, module] of toPromote) {
+        const object = stored.get(sha256);
+        const md5 = md5s.get(sha256);
+        if (!object) {
+          copies.push({ sha256, module });
+        } else if (object.size !== module.size || (md5 !== undefined && object.etag !== md5)) {
+          copies.push({ sha256, module, replace: object.etag });
+        }
+      }
       // Copies run a few at a time. The first failure aborts the others
       // rather than letting them copy the rest.
       await uploadPool(
-        [...toPromote].filter(([sha256, module]) => stored.get(sha256)?.size !== module.size),
+        copies,
         DURABLE_SNAPSHOT_COPY_CONCURRENCY,
-        async ([sha256, module]) => {
+        async ({ sha256, module, replace }) => {
           try {
             checkDeadline();
             await putDurableSnapshotModule(
@@ -567,6 +611,7 @@ export async function storeDurableObjectSnapshot(
               module,
               sha256,
               signal,
+              replace,
             );
           } catch (error) {
             controller.abort(error);
@@ -609,6 +654,20 @@ export async function storeDurableObjectSnapshot(
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
 }
 
+/** Lowercase hex SHA-256 and MD5 of a stream, read once. */
+async function streamDigests(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<{ sha256: string; md5: string }> {
+  const sha256 = createHash('sha256');
+  const md5 = createHash('md5');
+  await consumeStream(stream, signal, (chunk) => {
+    sha256.update(chunk);
+    md5.update(chunk);
+  });
+  return { sha256: sha256.digest('hex'), md5: md5.digest('hex') };
+}
+
 /**
  * The application modules a stored release snapshot holds (`bundle_stored`).
  * Security scans read a recovered inline deploy from here (design doc 0095, M10).
@@ -624,22 +683,59 @@ export async function loadStoredWorkerModules(
   return (await loadSnapshot(env, projectId, deploymentId)).modules;
 }
 
+type SnapshotEnv = Pick<
+  Env,
+  'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
+>;
+
+async function readSnapshot(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Snapshot | undefined> {
+  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
+  if (!object) {
+    return undefined;
+  }
+  const credential = JSON.parse(await object.text()) as Credential;
+  return JSON.parse(
+    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
+  ) as Snapshot;
+}
+
+/**
+ * The modules of a release's pack, in pack order, from its version 2
+ * snapshot: the upload body wrote the pack from the same module list.
+ * Undefined for a release without one; the pack is then not used.
+ */
+export async function releasePackEntries(
+  env: SnapshotEnv,
+  projectId: string,
+  deploymentId: string,
+): Promise<Array<ReleasePackEntry> | undefined> {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (snapshot?.version !== 2) {
+    return undefined;
+  }
+  const entries: Array<ReleasePackEntry> = [];
+  for (const file of snapshot.files) {
+    if (file.size === undefined) {
+      return undefined;
+    }
+    entries.push({ sha256: file.sha256, size: file.size });
+  }
+  return entries;
+}
+
 async function loadSnapshot(
-  env: Pick<
-    Env,
-    'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
-  >,
+  env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
-  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
-  if (!object) {
+  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  if (!snapshot) {
     throw new Error('Custom Durable Object release snapshot is missing.');
   }
-  const credential = JSON.parse(await object.text()) as Credential;
-  const snapshot = JSON.parse(
-    await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
-  ) as Snapshot;
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
     changed: 'Custom Durable Object release module changed.',
@@ -955,12 +1051,23 @@ async function restoreObject(
       });
     }
   }
-  const after = await readBindings(env, resource.cf_id);
-  if (
-    !after ||
-    verify(env, projectId, resource, after) !== namespaceId ||
-    release(after) !== deploymentId
-  ) {
+  const published = (after: Array<Binding> | undefined): after is Array<Binding> =>
+    after !== undefined &&
+    verify(env, projectId, resource, after) === namespaceId &&
+    release(after) === deploymentId;
+  const after = await readBindingsUntil(
+    env,
+    resource.cf_id,
+    (value) => {
+      try {
+        return published(value);
+      } catch {
+        return false;
+      }
+    },
+    deadline,
+  );
+  if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
   }
 }
@@ -970,6 +1077,8 @@ async function restoreObject(
  * `deadline` (epoch ms) is when a queued deployment run's uploads must end,
  * the uploads that undo this pass included. The recorded undo gets no
  * deadline: compensation runs it in the time this pass leaves.
+ * `beforeHost` runs before each host move; a caller moving hosts outside the
+ * lock throws from it to stop once it no longer owns the operation.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -980,6 +1089,7 @@ export async function reconcileManagedDurableObjects(
   recordUndo?: (undo: () => Promise<void>) => void,
   deadline?: number,
   projectResources?: ReadonlyArray<Resource>,
+  beforeHost?: () => Promise<void>,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -1012,6 +1122,7 @@ export async function reconcileManagedDurableObjects(
     if (previous === next) {
       continue;
     }
+    await beforeHost?.();
     recordUndo?.(() => restoreObject(env, projectId, resource, previous));
     const started = Date.now();
     await restoreObject(

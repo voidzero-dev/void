@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { isRecord } from '@void/deploy-core';
 import { desc, eq, sql } from 'drizzle-orm';
@@ -404,12 +405,10 @@ type MemoryR2Entry = {
   uploaded: Date;
 };
 
-function memoryR2Etag(): string {
-  // Stable-ish etag: monotonically increasing counter is enough for tests
-  // to detect "same object, different object, same bytes different identity".
-  return `memr2-${++memoryR2EtagCounter}-${Math.random().toString(36).slice(2, 10)}`;
+/** Like R2 for a single-part object: the lowercase hex MD5 of its bytes. */
+function memoryR2Etag(body: ArrayBuffer): string {
+  return createHash('md5').update(new Uint8Array(body)).digest('hex');
 }
-let memoryR2EtagCounter = 0;
 
 async function readStreamToBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = stream.getReader();
@@ -468,8 +467,12 @@ class MemoryR2Bucket {
     // behaviour on a wildcard etagDoesNotMatch='*' hit: if the key exists,
     // the put is a no-op and returns null. We still need to drain any
     // ReadableStream so a streaming producer (such as a hashing transform)
-    // sees closure and settles its state.
-    const preconditionFail = options?.onlyIf?.etagDoesNotMatch === '*' && this.store.has(key);
+    // sees closure and settles its state. `etagMatches` fails on a missing key.
+    const existing = this.store.get(key);
+    const etagMatches = options?.onlyIf?.etagMatches;
+    const preconditionFail =
+      (options?.onlyIf?.etagDoesNotMatch === '*' && existing !== undefined) ||
+      (etagMatches !== undefined && existing?.etag !== etagMatches);
 
     let body: ArrayBuffer;
     if (typeof value === 'string') {
@@ -491,7 +494,7 @@ class MemoryR2Bucket {
       body,
       httpMetadata: options?.httpMetadata,
       customMetadata: options?.customMetadata,
-      etag: memoryR2Etag(),
+      etag: memoryR2Etag(body),
       uploaded: new Date(),
     };
     this.store.set(key, entry);
@@ -539,7 +542,7 @@ class MemoryR2Bucket {
     cursor?: string;
     limit?: number;
   }): Promise<{
-    objects: Array<{ key: string; size: number; uploaded: Date }>;
+    objects: Array<{ key: string; size: number; etag: string; uploaded: Date }>;
     delimitedPrefixes: Array<string>;
     truncated: boolean;
     cursor?: string;
@@ -551,7 +554,7 @@ class MemoryR2Bucket {
     const after = [options?.startAfter, options?.cursor]
       .filter((value): value is string => value !== undefined)
       .reduce<string | undefined>((a, b) => (a === undefined || b > a ? b : a), undefined);
-    const entries = new Map<string, { size: number; uploaded: Date } | null>();
+    const entries = new Map<string, { size: number; etag: string; uploaded: Date } | null>();
     for (const [key, entry] of this.store) {
       if (!key.startsWith(prefix)) {
         continue;
@@ -563,13 +566,15 @@ class MemoryR2Bucket {
       }
       entries.set(
         name,
-        name === key ? { size: entry.body.byteLength, uploaded: entry.uploaded } : null,
+        name === key
+          ? { size: entry.body.byteLength, etag: entry.etag, uploaded: entry.uploaded }
+          : null,
       );
     }
     const sorted = [...entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const page = sorted.slice(0, options?.limit ?? 1000);
     const truncated = page.length < sorted.length;
-    const objects: Array<{ key: string; size: number; uploaded: Date }> = [];
+    const objects: Array<{ key: string; size: number; etag: string; uploaded: Date }> = [];
     const delimitedPrefixes: Array<string> = [];
     for (const name of page) {
       const object = entries.get(name);

@@ -195,6 +195,26 @@ export async function deleteRollbackLease(db: Db, id: string, ownerId: string): 
   return deleted.length === 1;
 }
 
+/**
+ * Keep a running rollback lease from looking abandoned while its owner still
+ * works outside the project lock. False once another request owns it.
+ */
+export async function refreshRollbackLease(db: Db, id: string, ownerId: string): Promise<boolean> {
+  const updated = await db
+    .update(deployments)
+    .set({ updated_at: sql`now()` })
+    .where(
+      and(
+        eq(deployments.id, id),
+        eq(deployments.source, 'rollback-lease'),
+        sql`${deployments.manifest}::jsonb ->> 'ownerId' = ${ownerId}`,
+        sql`${deployments.manifest}::jsonb ->> 'state' = 'running'`,
+      ),
+    )
+    .returning({ id: deployments.id });
+  return updated.length === 1;
+}
+
 export async function updateRollbackLeaseState(
   db: Db,
   id: string,

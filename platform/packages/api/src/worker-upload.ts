@@ -172,14 +172,14 @@ export function blobWorkerModule(name: string, content: Blob): WorkerModule {
 
 /**
  * A module stored in R2, checked against its size and digest as it streams.
- * With `discard`, bytes that end complete but differ are deleted, so a
- * content-addressed key that holds the wrong bytes can be uploaded again.
+ * A store object with wrong bytes is left in place: R2 deletes take no
+ * condition, so a delete could remove a repair that lands first. The next
+ * deploy replaces it with an ETag-conditional PUT (design doc 0097).
  */
 export function r2WorkerModule(
   bucket: Pick<R2Bucket, 'get'>,
   module: Readonly<{ name: string; key: string; type: string; size: number; sha256: string }>,
   errors: Readonly<{ missing: string; changed: string }>,
-  discard?: Pick<R2Bucket, 'delete'>,
 ): WorkerModule {
   return {
     name: module.name,
@@ -197,7 +197,6 @@ export function r2WorkerModule(
         module.size,
         module.sha256,
         errors.changed,
-        discard && (() => discard.delete(module.key).catch(() => {})),
       );
     },
   };
@@ -213,7 +212,6 @@ function verifiedStream(
   size: number,
   sha256: string,
   message: string,
-  onChanged?: () => Promise<void>,
 ): ReadableStream<Uint8Array> {
   // node:crypto hashes incrementally in both workerd (nodejs_compat) and the
   // Node integration tests; crypto.DigestStream exists only in workerd.
@@ -224,15 +222,13 @@ function verifiedStream(
       transform(chunk, controller) {
         received += chunk.byteLength;
         if (received > size) {
-          void onChanged?.();
           throw new WorkerModuleIntegrityError(message);
         }
         hash.update(chunk);
         controller.enqueue(chunk);
       },
-      async flush() {
+      flush() {
         if (received !== size || hash.digest('hex') !== sha256) {
-          await onChanged?.();
           throw new WorkerModuleIntegrityError(message);
         }
       },
@@ -568,7 +564,8 @@ export type UploadWatchdog = Readonly<{
  */
 export function uploadWatchdog(
   progress: () => UploadProgress,
-  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number }>,
+  /** `deadline` may move later while the upload runs; it is read at each check. */
+  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number | (() => number) }>,
 ): UploadWatchdog {
   const controller = new AbortController();
   let fired: UploadTimeout | undefined;
@@ -578,7 +575,7 @@ export function uploadWatchdog(
     timer = undefined;
     const state = progress();
     let kind: UploadTimeout = 'deadline';
-    let at = limits.deadline;
+    let at = typeof limits.deadline === 'function' ? limits.deadline() : limits.deadline;
     const limit: [UploadTimeout, number] =
       state.done && state.doneAt !== undefined
         ? ['response', state.doneAt + limits.responseMs]

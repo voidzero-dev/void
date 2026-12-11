@@ -84,13 +84,17 @@ export async function putDurableSnapshotObject(
 /** Writes one snapshot object tries before it gives up. */
 export const SNAPSHOT_PUT_ATTEMPTS = 3;
 
-/** Stream one Worker module into an immutable release copy. */
+/**
+ * Stream one Worker module into an immutable release copy. With `replace`,
+ * overwrite only the object with that ETag, which holds the wrong bytes.
+ */
 export async function putDurableSnapshotModule(
   bucket: Pick<R2Bucket, 'put' | 'get'>,
   key: string,
   module: WorkerModule,
   digest: string,
   signal?: AbortSignal,
+  replace?: string,
 ): Promise<void> {
   await putVerifiedSnapshotObject(
     bucket,
@@ -106,6 +110,7 @@ export async function putDurableSnapshotModule(
       };
     },
     signal,
+    replace,
   );
 }
 
@@ -115,14 +120,18 @@ async function putVerifiedSnapshotObject(
   expected: string,
   body: () => SnapshotBody,
   signal: AbortSignal | undefined,
+  replace?: string,
 ): Promise<void> {
   let failure: unknown;
+  let etag = replace;
   for (let attempt = 0; attempt < SNAPSHOT_PUT_ATTEMPTS; attempt++) {
     signal?.throwIfAborted();
     const { value, failure: sourceFailure, release } = body();
     try {
       const written = await untilAborted(
-        bucket.put(key, value, { onlyIf: { etagDoesNotMatch: '*' } }),
+        bucket.put(key, value, {
+          onlyIf: etag === undefined ? { etagDoesNotMatch: '*' } : { etagMatches: etag },
+        }),
         signal,
       );
       if (written) {
@@ -141,19 +150,27 @@ async function putVerifiedSnapshotObject(
     }
     // R2 reads are strongly consistent. Verify an acknowledged or ambiguous
     // write before accepting it; the condition also fences any late PUT.
-    const digest = await untilAborted(
-      bucket
-        .get(key)
-        .then(
-          (stored) => stored && streamSha256(stored.body as ReadableStream<Uint8Array>, signal),
-        ),
+    const stored = await untilAborted(
+      bucket.get(key).then(
+        async (object) =>
+          object && {
+            etag: object.etag,
+            digest: await streamSha256(object.body as ReadableStream<Uint8Array>, signal),
+          },
+      ),
       signal,
     );
-    if (digest !== null) {
-      if (digest === expected) {
+    if (stored) {
+      if (stored.digest === expected) {
         return;
       }
-      throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
+      // The wrong bytes being replaced are still there: try again.
+      if (etag === undefined || stored.etag !== etag) {
+        throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
+      }
+    } else {
+      // The object being replaced is gone, so write it as a new one.
+      etag = undefined;
     }
     if (attempt < SNAPSHOT_PUT_ATTEMPTS - 1) {
       await delay(200 * 2 ** attempt, undefined, { signal });

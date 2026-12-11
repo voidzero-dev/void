@@ -13,9 +13,12 @@ import type { Db } from './db.ts';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from './deployment-execution.ts';
 import { deployments, projects } from './schema.ts';
 import { USAGE_ROLLOVER_SUBREQUEST_BUDGET } from './usage-rollover.ts';
+import { WORKER_MODULE_PROTECTION_MS } from './worker-modules.ts';
 
 const ROOT = 'worker-bundles/';
-const SWEEP_KEY = 'worker-bundle-sweep:v1';
+// v2 checkpoints can name a bundle to resume after; older releases read v1 and
+// would pass that to R2 as a cursor, so a platform rollback must not see them.
+const SWEEP_KEY = 'worker-bundle-sweep:v2';
 
 /**
  * Subrequests to Cloudflare services, R2 and KV included, that one Workers
@@ -72,27 +75,58 @@ class Budget {
   }
 }
 
-/** A prefix to delete; `deploymentId` names a deployment row to update first. */
-type Target = Readonly<{ prefix: string; deploymentId?: string }>;
+/**
+ * A prefix to delete; `deploymentId` names a deployment row to update first.
+ * `keepNewerThan` keeps a page that holds an object uploaded at or after that time.
+ * `listed` is the name the project listing gave it, under the project prefix.
+ */
+type Target = Readonly<{
+  prefix: string;
+  deploymentId?: string;
+  keepNewerThan?: number;
+  listed?: string;
+}>;
 type Plan = {
   targets: Array<Target>;
   complete: boolean;
+  /** Where the project listing stopped when the budget ran out. */
   nextCursor?: string;
-  pageStart?: string;
+  /** The first target, in listing order, whose delete did not finish. */
+  unfinished?: number;
+  /** That target's listed name: the next run lists from it. */
+  resumeAt?: string;
 };
+
+/**
+ * Where a partial sweep of a project resumes: `project\ncursor` when its
+ * listing stopped, `project\n\nname` at the listed name whose delete did not
+ * finish. A cursor would restart at the page that named it, so the targets
+ * before it on that page, young prefixes kept, would be listed again.
+ */
+type Resume = Readonly<{ cursor?: string; from?: string }>;
+
+function parseResume(rest: string): Resume {
+  const separator = rest.indexOf('\n');
+  if (separator < 0) {
+    return rest ? { cursor: rest } : {};
+  }
+  const from = rest.slice(separator + 1);
+  return from ? { from } : {};
+}
 
 /**
  * Walk project prefixes and delete the bundles of deployments that ended
  * without going live, are not retained or active, and ended more than
- * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose deployment or project row is
- * gone go too. Each R2 or KV call spends one unit of
+ * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose project row is gone go too, and
+ * bundles without a deployment row once nothing in them is newer than
+ * `WORKER_MODULE_PROTECTION_MS`. Each R2 or KV call spends one unit of
  * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`; what does not fit waits for the next
  * hourly run. Returns the number of objects deleted.
  *
  * Projects go in groups of `R2_CONCURRENCY`, the requests one invocation can
  * have waiting at once: the group's listings, then its deletes, run that many
  * at a time. The KV key records the last finished project, or a project and
- * its deployment-list cursor when the sweep stops partway through it.
+ * where to resume in it when the sweep stops partway through (`Resume`).
  */
 export async function sweepEndedDeploymentBundles(
   r2: R2Bucket,
@@ -107,7 +141,7 @@ export async function sweepEndedDeploymentBundles(
   const separator = after.indexOf('\n');
   const lastProject = separator < 0 ? after : after.slice(0, separator);
   const partial = separator >= 0;
-  const deploymentCursor = partial ? after.slice(separator + 1) || undefined : undefined;
+  const resume = partial ? parseResume(after.slice(separator + 1)) : {};
   const page = await r2.list({
     prefix: ROOT,
     delimiter: '/',
@@ -150,13 +184,16 @@ export async function sweepEndedDeploymentBundles(
                 project.active,
                 ended,
                 budget,
-                projectId === lastProject ? deploymentCursor : undefined,
+                now - WORKER_MODULE_PROTECTION_MS,
+                projectId === lastProject ? resume : {},
               )
             : // A project row that is gone left a write that landed after teardown.
               { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
     });
-    const work = plans.flatMap((plan, index) => plan.targets.map((target) => ({ target, index })));
-    await uploadPool(work, R2_CONCURRENCY, async ({ target, index }) => {
+    const work = plans.flatMap((plan, index) =>
+      plan.targets.map((target, order) => ({ target, index, order })),
+    );
+    await uploadPool(work, R2_CONCURRENCY, async ({ target, index, order }) => {
       if (target.deploymentId) {
         // Clear the flag first: a delete whose response is lost leaves the
         // prefix for the next pass to find, but nothing would find a flag
@@ -167,16 +204,25 @@ export async function sweepEndedDeploymentBundles(
           .set({ bundle_stored: false })
           .where(and(eq(deployments.id, target.deploymentId), ended));
       }
-      const result = await deletePrefix(r2, target.prefix, budget);
+      const result = await deletePrefix(r2, target, budget);
       removed += result.removed;
-      if (!result.complete) {
-        plans[index].complete = false;
-        plans[index].nextCursor = plans[index].pageStart;
+      // Resume at the first target left undeleted. A target before it that
+      // finished, including a young prefix that was kept, is not listed again.
+      const plan = plans[index];
+      if (!result.complete && (plan.unfinished === undefined || order < plan.unfinished)) {
+        plan.complete = false;
+        plan.unfinished = order;
+        plan.resumeAt = target.listed;
+        // A whole project prefix resumes at its start.
+        plan.nextCursor = undefined;
       }
     });
     for (const [index, plan] of plans.entries()) {
       if (!plan.complete) {
-        finished = `${group[index]}\n${plan.nextCursor ?? ''}`;
+        finished =
+          plan.resumeAt === undefined
+            ? `${group[index]}\n${plan.nextCursor ?? ''}`
+            : `${group[index]}\n\n${plan.resumeAt}`;
         stopped = true;
         break;
       }
@@ -212,25 +258,30 @@ async function planProject(
   activeId: string | null,
   ended: ReturnType<typeof endedDeployment>,
   budget: Budget,
-  cursor?: string,
+  keepNewerThan: number,
+  resume: Resume,
 ): Promise<Plan> {
   const prefix = `${ROOT}${projectId}/`;
   const targets: Array<Target> = [];
-  // If deletion runs out of budget, restart at the first page that contained a target.
-  let pageStart = cursor;
+  let cursor = resume.cursor;
+  // Every key of `from` and of each later name sorts after the bare name
+  // `from`, so the listing starts there and skips nothing still to do.
+  let startAfter = resume.from === undefined ? undefined : `${prefix}${resume.from}`;
   do {
     if (!budget.take(1, 2 * Math.max(R2_CONCURRENCY, targets.length))) {
-      return { targets, complete: false, nextCursor: cursor, pageStart };
-    }
-    if (!targets.length) {
-      pageStart = cursor;
+      if (startAfter !== undefined) {
+        // Nothing was listed: resume where this run would have started.
+        return { targets, complete: false, resumeAt: resume.from };
+      }
+      return { targets, complete: false, nextCursor: cursor };
     }
     const listed = await r2.list({
       prefix,
       delimiter: '/',
       limit: R2_DELETE_BATCH,
-      ...(cursor ? { cursor } : {}),
+      ...(cursor ? { cursor } : startAfter ? { startAfter } : {}),
     });
+    startAfter = undefined;
     const ids = listed.delimitedPrefixes.map((delimited) => delimited.slice(prefix.length, -1));
     const rows =
       ids.length === 0
@@ -242,26 +293,32 @@ async function planProject(
     const byId = new Map(rows.map((row) => [row.id, row]));
     for (const deploymentId of ids) {
       const row = byId.get(deploymentId);
-      // A deployment row exists before anything is written under its prefix,
-      // so a prefix without one belongs to no deployment.
+      // Admission writes `modules.json` before its deployment row commits, so
+      // a prefix without a row may belong to a deployment not visible yet.
       if (!row) {
-        targets.push({ prefix: `${prefix}${deploymentId}/` });
+        targets.push({
+          prefix: `${prefix}${deploymentId}/`,
+          keepNewerThan,
+          listed: deploymentId,
+        });
       } else if (deploymentId !== activeId && row.ended) {
-        targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId });
+        targets.push({ prefix: `${prefix}${deploymentId}/`, deploymentId, listed: deploymentId });
       }
     }
     cursor = listed.truncated ? listed.cursor : undefined;
   } while (cursor !== undefined);
-  return { targets, complete: true, pageStart };
+  return { targets, complete: true };
 }
 
 /**
  * Delete a prefix one page at a time: a list and a delete per page, in order,
  * since deleted keys leave the listing and each page starts from the front.
+ * A page with an object newer than `target.keepNewerThan` stops the delete; the next
+ * pass finds the prefix again, so this counts as done.
  */
 async function deletePrefix(
   r2: R2Bucket,
-  prefix: string,
+  target: Target,
   budget: Budget,
 ): Promise<{ removed: number; complete: boolean }> {
   let removed = 0;
@@ -269,7 +326,14 @@ async function deletePrefix(
     if (!budget.take(2)) {
       return { removed, complete: false };
     }
-    const listed = await r2.list({ prefix, limit: R2_DELETE_BATCH });
+    const listed = await r2.list({ prefix: target.prefix, limit: R2_DELETE_BATCH });
+    const keepNewerThan = target.keepNewerThan;
+    if (
+      keepNewerThan !== undefined &&
+      listed.objects.some((object) => object.uploaded.getTime() >= keepNewerThan)
+    ) {
+      return { removed, complete: true };
+    }
     if (listed.objects.length > 0) {
       await r2.delete(listed.objects.map((object) => object.key));
       removed += listed.objects.length;

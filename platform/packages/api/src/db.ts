@@ -63,6 +63,7 @@ export {
   beginDeploymentCutover,
   getDeployment,
   deleteRollbackLease,
+  refreshRollbackLease,
   updateRollbackLeaseState,
   getProjectDeployments,
   getAllProjectDeployments,

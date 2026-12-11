@@ -185,7 +185,7 @@ export async function prepareInstallationAppAccess(input: {
     if (!process.stdin.isTTY) {
       throw new Error(
         blockedPlatformHostnames.length
-          ? `platform: App access requires an Access-management token.\n${platformDefaultDenyInstructions({ accountName: input.plan.account.name, hostnames: blockedPlatformHostnames })}`
+          ? `platform: App access requires an Access-management token.\n${platformDefaultDenyInstructions({ accountName: input.plan.account.name, hostnames: blockedPlatformHostnames, authConfig: true })}`
           : 'platform: App access requires VOID_PLATFORM_APP_ACCESS_TOKEN or appAccess.tokenEnv in --auth-config, scoped to the hosting account with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read.',
       );
     }

@@ -294,6 +294,7 @@ describe('guided installation app access', () => {
     expect(String(error)).toContain('platform.example.test (platform API)');
     expect(String(error)).toContain('proxy.example.test (platform proxy)');
     expect(String(error)).toContain('VOID_PLATFORM_APP_ACCESS_TOKEN');
+    expect(String(error)).toContain('appAccess.tokenEnv in --auth-config');
     expect(String(error)).toContain('Access: Apps and Policies Edit');
     expect(checkpoint.appAccessSetupJson).toBeUndefined();
   });

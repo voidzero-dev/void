@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   ReleasePackError,
+  basePackModules,
+  matchReleasePackEntries,
   releasePackModules,
   writeReleasePack,
 } from '../../src/provisioning/release-pack.ts';
@@ -175,5 +177,108 @@ describe('release packs', () => {
     await expect(text(body.stream)).rejects.toThrow('read failed');
     expect(await pack.stored(new AbortController().signal)).toBe(false);
     await expect(result).rejects.toBeDefined();
+  });
+});
+
+describe('base packs', () => {
+  const base = { 'a.js': 'export const a = 1;', 'gone.js': 'export const gone = 0;', 'b.js': 'b;' };
+  const entries = Object.values(base).map((code) => {
+    const bytes = encoder.encode(code);
+    return { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength };
+  });
+  const packBytes = encoder.encode(Object.values(base).join(''));
+
+  it('reads kept modules from one base read and the rest from the store', async () => {
+    const reads: Array<string> = [];
+    const { bucket, state } = packBucket(packBytes);
+    const modules = [
+      storeModule('a.js', base['a.js'], reads),
+      storeModule('new.js', 'export const added = 2;', reads),
+      storeModule('b.js', base['b.js'], reads),
+    ];
+    const reading = basePackModules(bucket, KEY, entries, modules);
+    expect(reading.reused).toBe(2);
+    const sent = await text(workerUploadBody({}, reading.modules).stream);
+    expect(sent).toContain(base['a.js']);
+    expect(sent).toContain('export const added = 2;');
+    expect(sent).toContain(base['b.js']);
+    // The skipped module straddles 3-byte chunks.
+    expect(sent).not.toContain('gone');
+    expect(state.gets).toBe(1);
+    expect(reads).toEqual(['new.js']);
+    expect(reading.served()).toBe(2);
+    expect(reading.fallback()).toBeUndefined();
+  });
+
+  it('copies the same bytes it sends', async () => {
+    const reads: Array<string> = [];
+    const modules = [storeModule('b.js', base['b.js'], reads), storeModule('new.js', 'x;', reads)];
+    let stored = '';
+    const writer = writeReleasePack(
+      {
+        async put(_key: string, value: ReadableStream<Uint8Array>) {
+          stored = await text(value);
+          return {};
+        },
+      } as unknown as R2Bucket,
+      KEY,
+      5,
+    );
+    const reading = basePackModules(packBucket(packBytes).bucket, KEY, entries, modules);
+    await text(workerUploadBody({}, reading.modules, undefined, writer).stream);
+    expect(await writer.stored(new AbortController().signal)).toBe(true);
+    expect(stored).toBe('b;x;');
+  });
+
+  it('reads the store when the base is missing or has another size, and says so', async () => {
+    for (const [bytes, reason] of [
+      [null, 'missing'],
+      [encoder.encode('short'), 'size'],
+    ] as const) {
+      const reads: Array<string> = [];
+      const modules = [storeModule('a.js', base['a.js'], reads)];
+      const reading = basePackModules(packBucket(bytes).bucket, KEY, entries, modules);
+      await text(workerUploadBody({}, reading.modules).stream);
+      expect(reads).toEqual(['a.js']);
+      // The module matched the base, but the base served none.
+      expect(reading.reused).toBe(1);
+      expect(reading.served()).toBe(0);
+      expect(reading.fallback()).toBe(reason);
+    }
+  });
+
+  it('fails a base slice whose bytes differ as a pack error, not a module error', async () => {
+    const changed = encoder.encode(Object.values(base).join('').replace('a = 1', 'a = 9'));
+    const modules = [storeModule('a.js', base['a.js'], [])];
+    const reading = basePackModules(packBucket(changed).bucket, KEY, entries, modules);
+    const body = workerUploadBody({}, reading.modules);
+    await expect(text(body.stream)).rejects.toThrow();
+    expect(body.failure()).toBeInstanceOf(ReleasePackError);
+    expect((body.failure() as ReleasePackError).corrupt).toBe(true);
+  });
+
+  it('keeps inline modules without a digest on their own read', () => {
+    const inline = blobWorkerModule('a.js', new Blob([base['a.js']]));
+    const reading = basePackModules(packBucket(packBytes).bucket, KEY, entries, [inline]);
+    expect(reading.reused).toBe(0);
+    expect(reading.modules[0]).toBe(inline);
+  });
+
+  it('matches the longest run of modules in base order', () => {
+    const entry = (sha256: string) => ({ sha256, size: 1 });
+    const module = (sha256: string) => ({ sha256, size: 1 });
+    // A module moved to the front costs one store read, not the rest.
+    expect(
+      matchReleasePackEntries(['a', 'b', 'c', 'd'].map(entry), ['d', 'a', 'b', 'c'].map(module)),
+    ).toEqual([-1, 0, 1, 2]);
+    // Copies match copies in order; another size is another module.
+    expect(
+      matchReleasePackEntries(['a', 'a', 'b'].map(entry), [
+        module('a'),
+        { sha256: 'b', size: 2 },
+        module('a'),
+        module('a'),
+      ]),
+    ).toEqual([0, -1, 1, -1]);
   });
 });

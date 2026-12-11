@@ -12,7 +12,9 @@ import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.t
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
+import { untilAborted } from './provisioning/durable-snapshot.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
+import { streamSha256 } from './worker-upload.ts';
 
 const STORE_ROOT = 'worker-modules/';
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -95,25 +97,96 @@ async function readWorkerModuleIndex(
   }
 }
 
+/**
+ * One store object as a listing reports it. Store objects are written in one
+ * part, so `etag` is the hex MD5 of their bytes.
+ */
+export type StoredWorkerModule = Readonly<{
+  key: string;
+  size: number;
+  etag: string;
+  uploaded: Date;
+}>;
+
 /** Every object in a project's store, by hash, from paginated listings. */
 export async function listStoredWorkerModules(
   r2: Pick<R2Bucket, 'list'>,
   projectId: string,
-): Promise<Map<string, Readonly<{ key: string; size: number; uploaded: Date }>>> {
+): Promise<Map<string, StoredWorkerModule>> {
   const prefix = workerModulePrefix(projectId);
-  const stored = new Map<string, Readonly<{ key: string; size: number; uploaded: Date }>>();
+  const stored = new Map<string, StoredWorkerModule>();
   let cursor: string | undefined;
   do {
     const page = await r2.list({ prefix, ...(cursor ? { cursor } : {}) });
     for (const object of page.objects) {
       const hash = workerModuleKeyHash(projectId, object.key);
       if (hash) {
-        stored.set(hash, { key: object.key, size: object.size, uploaded: object.uploaded });
+        stored.set(hash, {
+          key: object.key,
+          size: object.size,
+          etag: object.etag,
+          uploaded: object.uploaded,
+        });
       }
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
   return stored;
+}
+
+/**
+ * Read a store object whose listing disagrees with what a deployer described.
+ * Returns the ETag to replace when its bytes do not hash to its key, 'intact'
+ * when they do, and 'missing' when it is gone. A request alone never earns
+ * an overwrite of good bytes that retained releases share.
+ *
+ * An object larger than `maxSize` is wrong without a read: no release can
+ * hold a module that big. A read that `signal` stops first, or that would
+ * start after it aborted, is 'unknown', and the caller must not replace it.
+ */
+export async function checkStoredWorkerModule(
+  r2: Pick<R2Bucket, 'get'>,
+  sha256: string,
+  listed: Pick<StoredWorkerModule, 'key' | 'size' | 'etag'>,
+  maxSize: number,
+  signal: AbortSignal,
+): Promise<'missing' | 'intact' | 'unknown' | Readonly<{ replace: string }>> {
+  if (listed.size > maxSize) {
+    return { replace: listed.etag };
+  }
+  if (signal.aborted) {
+    return 'unknown';
+  }
+  const read = r2.get(listed.key);
+  let object: R2ObjectBody | null;
+  try {
+    object = await untilAborted(read, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      // Release a body that arrives after the deadline.
+      read.then((late) => late?.body.cancel()).catch(() => {});
+      return 'unknown';
+    }
+    throw error;
+  }
+  if (!object) {
+    return 'missing';
+  }
+  const body = object.body as ReadableStream<Uint8Array>;
+  if (object.size > maxSize) {
+    body.cancel().catch(() => {});
+    return { replace: object.etag };
+  }
+  let digest: string;
+  try {
+    digest = await streamSha256(body, signal);
+  } catch (error) {
+    if (signal.aborted) {
+      return 'unknown';
+    }
+    throw error;
+  }
+  return digest === sha256 ? 'intact' : { replace: object.etag };
 }
 
 /**

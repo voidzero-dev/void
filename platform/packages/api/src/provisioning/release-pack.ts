@@ -3,7 +3,8 @@
  *
  * A deployment with custom Durable Objects keeps its modules, in upload
  * order, in one R2 object beside its release snapshot. Each host replay then
- * takes one read instead of one per module. The snapshot lists the module
+ * takes one read instead of one per module, and the next upload reads the
+ * modules it keeps from the live release's pack. The snapshot lists the module
  * sizes and digests, so the pack has no index of its own. It is a cache: the
  * module store keeps every byte, and a missing or damaged pack costs time,
  * not correctness.
@@ -116,16 +117,58 @@ export class ReleasePackError extends Error {
   }
 }
 
+/** Why a pack read fell back to the store. */
+export type PackFallback = 'missing' | 'size' | 'unreadable';
+
 type PackState =
-  | Readonly<{ kind: 'store' }>
+  | Readonly<{ kind: 'store'; reason: PackFallback }>
   | {
       kind: 'pack';
       reader: ReadableStreamDefaultReader<Uint8Array>;
+      /** The size of each module the pack holds, in order. */
+      sizes: ReadonlyArray<number>;
       /** Bytes read past the end of the previous module. */
       rest: Uint8Array | undefined;
       /** The module whose bytes come next. */
       next: number;
     };
+
+/** Tracks the one pack read in flight: first the lookup, then sequential reads. */
+function packReads(progress: { reading: boolean }) {
+  return async <T>(read: Promise<T>): Promise<T> => {
+    progress.reading = true;
+    try {
+      return await read;
+    } finally {
+      progress.reading = false;
+    }
+  };
+}
+
+/** The pack at `key`, when it holds exactly `sizes` in total; else the store. */
+function openPack(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  sizes: ReadonlyArray<number>,
+  track: <T>(read: Promise<T>) => Promise<T>,
+): Promise<PackState> {
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  return track(bucket.get(key)).then(
+    (object): PackState => {
+      if (!object) {
+        return { kind: 'store', reason: 'missing' };
+      }
+      const body = object.body as ReadableStream<Uint8Array>;
+      if (object.size !== total) {
+        body.cancel().catch(noop);
+        return { kind: 'store', reason: 'size' };
+      }
+      return { kind: 'pack', reader: body.getReader(), sizes, rest: undefined, next: 0 };
+    },
+    // A pack that cannot be read is not needed.
+    (): PackState => ({ kind: 'store', reason: 'unreadable' }),
+  );
+}
 
 /**
  * The release modules, read from the pack at `key` when it holds exactly
@@ -146,32 +189,14 @@ export function releasePackModules(
   if (!digests.every((digest): digest is string => digest !== undefined)) {
     return modules;
   }
-  const total = modules.reduce((sum, module) => sum + module.size, 0);
-  // One pack read is in flight at a time: first the lookup, then sequential slices.
-  const track = async <T>(read: Promise<T>): Promise<T> => {
-    progress.reading = true;
-    try {
-      return await read;
-    } finally {
-      progress.reading = false;
-    }
-  };
+  const track = packReads(progress);
   let state: Promise<PackState> | undefined;
   const load = () =>
-    (state ??= track(bucket.get(key)).then(
-      (object): PackState => {
-        if (!object) {
-          return { kind: 'store' };
-        }
-        const body = object.body as ReadableStream<Uint8Array>;
-        if (object.size !== total) {
-          body.cancel().catch(noop);
-          return { kind: 'store' };
-        }
-        return { kind: 'pack', reader: body.getReader(), rest: undefined, next: 0 };
-      },
-      // A pack that cannot be read is not needed.
-      (): PackState => ({ kind: 'store' }),
+    (state ??= openPack(
+      bucket,
+      key,
+      modules.map((module) => module.size),
+      track,
     ));
 
   return modules.map((module, index) => ({
@@ -183,46 +208,224 @@ export function releasePackModules(
       const pack = await load();
       return pack.kind === 'store'
         ? module.open()
-        : slice(pack, index, module.size, digests[index], track);
+        : slice(pack, index, index, digests[index], track, false);
     },
   }));
 }
 
+/** One module of a release pack, in pack order. */
+export type ReleasePackEntry = Readonly<{ sha256: string; size: number }>;
+
+/**
+ * For each module, the index of the base entry it reuses, or -1. Matches
+ * equal digests and sizes in order (the n-th copy of a module to the n-th
+ * copy in the base), then keeps the longest run of matches whose base
+ * indexes increase, so one pass over the base serves them all.
+ */
+export function matchReleasePackEntries(
+  entries: ReadonlyArray<ReleasePackEntry>,
+  modules: ReadonlyArray<Pick<WorkerModule, 'sha256' | 'size'>>,
+): Array<number> {
+  const positions = new Map<string, Array<number>>();
+  entries.forEach((entry, index) => {
+    const id = `${entry.sha256}:${entry.size}`;
+    const list = positions.get(id);
+    if (list) {
+      list.push(index);
+    } else {
+      positions.set(id, [index]);
+    }
+  });
+  const candidates = modules.map((module) => {
+    const list =
+      module.sha256 === undefined ? undefined : positions.get(`${module.sha256}:${module.size}`);
+    return list?.shift() ?? -1;
+  });
+  // Longest increasing subsequence of the candidates, by patience sorting.
+  // tails[k] is the module ending the best run of length k + 1 found so far.
+  const tails: Array<number> = [];
+  const previous = candidates.map(() => -1);
+  candidates.forEach((candidate, index) => {
+    if (candidate < 0) {
+      return;
+    }
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (candidates[tails[middle]] < candidate) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    previous[index] = low > 0 ? tails[low - 1] : -1;
+    tails[low] = index;
+  });
+  const matches = candidates.map(() => -1);
+  for (let index = tails.at(-1) ?? -1; index >= 0; index = previous[index]) {
+    matches[index] = candidates[index];
+  }
+  return matches;
+}
+
+/**
+ * The modules an upload body reads, and how many match the base pack.
+ * `served` counts the modules the pack gave so far, and `fallback` says why
+ * the matched modules read the store instead, once the pack was opened.
+ */
+export type BasePackReading = Readonly<{
+  modules: ReadonlyArray<WorkerModule>;
+  reused: number;
+  served(): number;
+  fallback(): PackFallback | undefined;
+}>;
+
+/** A reading without a base pack. */
+export function storeReading(modules: ReadonlyArray<WorkerModule>): BasePackReading {
+  return { modules, reused: 0, served: () => 0, fallback: () => undefined };
+}
+
+/**
+ * Modules of a new release, those also in a previous release read from its
+ * pack at `key` (design doc 0098). `entries` lists the base pack's modules in
+ * pack order, from its release snapshot. Matched modules are slices of one
+ * read, taken in pack order; the bytes of base modules not reused are read
+ * and dropped. The other modules keep their own reads, so an upload body
+ * still opens them ahead. Each slice is checked against its size and digest.
+ * A base that is missing or has another size falls back to `modules`.
+ */
+export function basePackModules(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  entries: ReadonlyArray<ReleasePackEntry>,
+  modules: ReadonlyArray<WorkerModule>,
+  progress = { reading: false },
+): BasePackReading {
+  const matches = matchReleasePackEntries(entries, modules);
+  let last = matches.length - 1;
+  while (last >= 0 && matches[last] < 0) {
+    last--;
+  }
+  if (last < 0) {
+    return storeReading(modules);
+  }
+  const track = packReads(progress);
+  let state: Promise<PackState> | undefined;
+  const load = () =>
+    (state ??= openPack(
+      bucket,
+      key,
+      entries.map((entry) => entry.size),
+      track,
+    ));
+  let reused = 0;
+  let served = 0;
+  let fallback: PackFallback | undefined;
+  let from = 0;
+  const wrapped = modules.map((module, index): WorkerModule => {
+    const at = matches[index];
+    const sha256 = module.sha256;
+    if (at < 0 || sha256 === undefined) {
+      return module;
+    }
+    reused++;
+    const start = from;
+    from = at + 1;
+    return {
+      name: module.name,
+      type: module.type,
+      size: module.size,
+      sha256,
+      ...(module.key === undefined ? {} : { key: module.key }),
+      async open() {
+        const pack = await load();
+        if (pack.kind === 'store') {
+          fallback = pack.reason;
+          return module.open();
+        }
+        served++;
+        return slice(pack, start, at, sha256, track, index === last);
+      },
+    };
+  });
+  return { modules: wrapped, reused, served: () => served, fallback: () => fallback };
+}
+
+/** Read and drop `length` bytes of the pack. */
+async function skip(
+  pack: Extract<PackState, { kind: 'pack' }>,
+  length: number,
+  track: <T>(read: Promise<T>) => Promise<T>,
+): Promise<void> {
+  let remaining = length;
+  while (remaining > 0) {
+    let chunk = pack.rest;
+    pack.rest = undefined;
+    if (!chunk) {
+      chunk = await readPack(pack, track);
+    }
+    if (chunk.byteLength > remaining) {
+      pack.rest = chunk.subarray(remaining);
+    }
+    remaining -= Math.min(remaining, chunk.byteLength);
+  }
+}
+
+async function readPack(
+  pack: Extract<PackState, { kind: 'pack' }>,
+  track: <T>(read: Promise<T>) => Promise<T>,
+): Promise<Uint8Array> {
+  let result: ReadableStreamReadResult<Uint8Array>;
+  try {
+    result = await track(pack.reader.read());
+  } catch (error) {
+    throw new ReleasePackError('The release pack could not be read.', false, {
+      cause: error,
+    });
+  }
+  if (result.done) {
+    throw new ReleasePackError('The release pack ended early.', true);
+  }
+  return result.value;
+}
+
+/**
+ * Module `index` of the pack, read once the previous slice ended at module
+ * `from`; the modules between are skipped. With `last`, the pack read ends
+ * with this slice.
+ */
 function slice(
   pack: Extract<PackState, { kind: 'pack' }>,
+  from: number,
   index: number,
-  size: number,
   sha256: string,
   track: <T>(read: Promise<T>) => Promise<T>,
+  last: boolean,
 ): ReadableStream<Uint8Array> {
   const hash = createHash('sha256');
-  let remaining = size;
+  let remaining = pack.sizes[index];
   let started = false;
   // No pull before the first read: an opened slice waits for its turn.
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         if (!started) {
-          if (pack.next !== index) {
+          if (pack.next !== from) {
             throw new ReleasePackError('Release pack modules were read out of order.', false);
           }
           started = true;
+          let gap = 0;
+          for (let skipped = from; skipped < index; skipped++) {
+            gap += pack.sizes[skipped];
+          }
+          await skip(pack, gap, track);
+          pack.next = index;
         }
         let chunk = pack.rest;
         pack.rest = undefined;
         if (remaining > 0 && !chunk) {
-          let result: ReadableStreamReadResult<Uint8Array>;
-          try {
-            result = await track(pack.reader.read());
-          } catch (error) {
-            throw new ReleasePackError('The release pack could not be read.', false, {
-              cause: error,
-            });
-          }
-          if (result.done) {
-            throw new ReleasePackError('The release pack ended early.', true);
-          }
-          chunk = result.value;
+          chunk = await readPack(pack, track);
         }
         if (chunk && chunk.byteLength > remaining) {
           pack.rest = chunk.subarray(remaining);
@@ -245,6 +448,10 @@ function slice(
           controller.enqueue(chunk);
         }
         pack.next++;
+        if (last) {
+          // Nothing reads the rest of the pack.
+          pack.reader.cancel().catch(noop);
+        }
         controller.close();
       },
       cancel(reason) {
