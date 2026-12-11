@@ -55,7 +55,9 @@ The bytes stored under a key must hash to that key. Each writer enforces this:
   no condition, so a queued run deletes an object only after a HEAD shows it is still the
   object it read, and only when the HEAD size is wrong or a read of the full length had
   another digest. A read that ended short leaves the object, because the bytes may be good
-  and retained releases share them. The next deploy uploads a deleted module again.
+  and retained releases share them. The HEAD narrows the race with a repair but does not
+  close it: a repair that lands between the HEAD and the DELETE is deleted too. The next
+  deploy uploads a deleted module again.
 
 ### Rejected: S3 `CopyObject` for promotion
 

@@ -137,6 +137,11 @@ and the collector keeps the store objects of a release as long as the release ke
 `bundle_stored` mark. The pack never stands in for a store object, so losing it costs time and
 not correctness.
 
+A module served from the base pack is not read from the store at upload, so a store object with
+wrong bytes of the right size is not caught there. A current CLI's upload URL request catches it,
+because its ETag differs from the module's MD5 (design doc 0097). Otherwise the next read of the
+store object fails its digest check.
+
 Each pack is the size of its upload's modules. For the 1,307-module app that is 51.7 MB per
 retained release with custom Durable Objects. That is the same order as the per-release module copies
 snapshots kept before the store.
