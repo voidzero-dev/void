@@ -27,6 +27,7 @@ import {
   createResource,
   getBuild,
   getProjectBuilds,
+  getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
   getAccessibleProjectsByUserId,
@@ -95,6 +96,7 @@ import {
   snapshotQueueConsumer,
   updateHyperdrive,
 } from '../provisioning/cloudflare-api.ts';
+import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
 import {
   addDestination,
   listDestinations,
@@ -946,6 +948,7 @@ const app = new Hono<ApiEnv>()
     let rollbackErrorResponse: Response | undefined;
     let rollbackErrorToThrow: unknown;
     let leaseReleaseError: AggregateError | undefined;
+    let hostsMovedBeforeLock = false;
 
     // The entire rollback cutover runs inside a single row-locked tx so
     // concurrent rollbacks / applies / renames serialize and no external
@@ -1079,6 +1082,27 @@ const app = new Hono<ApiEnv>()
         const leaseId = rollbackLeaseId;
         if (!leaseId) {
           throw new Error('Rollback publication requires an owned lease.');
+        }
+        // Moving a custom Durable Object host replays every module of the
+        // target onto it, which takes minutes for a large app: longer than a
+        // transaction holding the project lock keeps its connection. Move the
+        // hosts first, under the rollback lease. The reconcile under the lock
+        // then finds them on the target, and a failed rollback moves them back
+        // to the committed deployment below, outside the lock too.
+        const unlockedTarget = await getDeployment(context.get('db'), deploymentId);
+        if (
+          unlockedTarget?.project_id === projectId &&
+          unlockedTarget.retained &&
+          unlockedTarget.manifest
+        ) {
+          hostsMovedBeforeLock = true;
+          await reconcileManagedDurableObjects(
+            context.env,
+            context.get('db'),
+            projectId,
+            deploymentId,
+            JSON.parse(unlockedTarget.manifest) as DeployManifest,
+          );
         }
         rollbackResult = await context.get('db').transaction(async (tx) => {
           // Lock the project row via `SELECT … FOR UPDATE` — per-project,
@@ -1659,6 +1683,47 @@ const app = new Hono<ApiEnv>()
         rollbackResult = rollbackResultCandidate;
       }
 
+      // Move hosts moved ahead of the lock back to the committed deployment,
+      // unless the rollback may have committed or another operation has since
+      // taken over the project.
+      let hostRestoreError: unknown;
+      if (hostsMovedBeforeLock && !rollbackCommitted && ambiguousCommitOutcome !== 'unknown') {
+        try {
+          const db = context.get('db');
+          const activeLease = await getActiveDeployment(db, projectId);
+          let stillOwnsLease = false;
+          if (activeLease && activeLease.id === rollbackLeaseId && activeLease.manifest) {
+            try {
+              const lease = JSON.parse(activeLease.manifest) as { ownerId?: unknown };
+              stillOwnsLease = lease.ownerId === rollbackOwnerId;
+            } catch {
+              // Corrupt or replaced ownership always suppresses stale undo.
+            }
+          }
+          const committedProject = stillOwnsLease ? await getProject(db, projectId) : null;
+          const committedActive = committedProject?.active_deployment_id
+            ? await getDeployment(db, committedProject.active_deployment_id)
+            : null;
+          if (
+            committedProject &&
+            committedProject.status !== 'deleting' &&
+            (!committedActive || committedActive.manifest)
+          ) {
+            await reconcileManagedDurableObjects(
+              context.env,
+              db,
+              projectId,
+              committedActive?.id ?? null,
+              committedActive?.manifest
+                ? (JSON.parse(committedActive.manifest) as DeployManifest)
+                : null,
+            );
+          }
+        } catch (error) {
+          hostRestoreError = error;
+        }
+      }
+
       if (!rollbackCommitted && !externalCompensated && externalUndo.length > 0) {
         if (ambiguousCommitOutcome === 'not_committed') {
           const compensationErrors: Array<unknown> = [];
@@ -1756,6 +1821,26 @@ const app = new Hono<ApiEnv>()
           // `applied` lease lets a retry finish success; a `running` lease
           // remains a fail-closed fence until it can be reconciled.
         }
+      }
+      if (hostRestoreError !== undefined) {
+        releaseRollbackLease = false;
+        if (rollbackLeaseId) {
+          await updateRollbackLeaseState(
+            context.get('db'),
+            rollbackLeaseId,
+            deploymentId,
+            'retryable',
+            rollbackOwnerId,
+            rollbackOwnerId,
+          ).catch(() => {
+            // The owned running lease is still a fail-closed fence.
+          });
+        }
+        // oxlint-disable-next-line preserve-caught-error -- The original failure is already preserved in AggregateError.errors.
+        throw new AggregateError(
+          [err, hostRestoreError],
+          'rollback failed and its Durable Object hosts could not be restored',
+        );
       }
       if (rollbackCommitted) {
         // Continue through finally so the rollback lease is released, then

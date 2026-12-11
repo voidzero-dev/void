@@ -1223,6 +1223,48 @@ describe('managed native Durable Objects', () => {
     expect(restores).toEqual([0]);
   });
 
+  it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
+    const first = await deploy();
+    const second = await deploy('two');
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const locks = trackProjectLocks();
+    const uploads: Array<{ release: unknown; locks: number }> = [];
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (init?.method !== 'PUT' || !url.endsWith(`/scripts/${worker}`)) {
+        return stubbed(input, init);
+      }
+      const held = locks.held;
+      const response = await stubbed(input, init);
+      uploads.push({ release: currentRelease(worker), locks: held });
+      return response;
+    });
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+
+    const failedRollback = await rollback(first.id!);
+    expect(failedRollback.status).toBe(500);
+    expect(currentRelease(worker)).toBe(second.id);
+    expect(uploads).toEqual([
+      { release: first.id, locks: 0 },
+      { release: second.id, locks: 0 },
+    ]);
+
+    uploads.length = 0;
+    const rolledBack = await rollback(first.id!);
+    expect(rolledBack.status).toBe(200);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(uploads).toEqual([{ release: first.id, locks: 0 }]);
+  });
+
   it('idles a first release after a lost publication acknowledgement without deleting storage', async () => {
     failPublication = true;
     const failed = await deploy();
