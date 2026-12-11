@@ -54,17 +54,27 @@ describe('R2 bucket creation', () => {
   );
 });
 
+function queues(count: number, name: (index: number) => string) {
+  return Array.from({ length: count }, (_, index) => ({
+    queue_id: `id-${name(index)}`,
+    queue_name: name(index),
+  }));
+}
+
 describe('exact-name lookups', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('stops when the provider ignores the page and repeats the list', async () => {
-    const list = () => cfSuccess([{ queue_id: 'other', queue_name: 'app-jobs-dlq' }]);
+    const list = () => cfSuccess(queues(100, (i) => `app-jobs-dlq-${i}`));
     const request = vi.fn().mockImplementation(list);
     vi.stubGlobal('fetch', request);
     await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).rejects.toThrow(
       'Queue not found: app-jobs',
     );
     expect(request).toHaveBeenCalledTimes(2);
+    expect(String(request.mock.calls[1][0])).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/queues?name=app-jobs&page=2&per_page=100`,
+    );
   });
 
   it('stops after a short page without a total', async () => {
@@ -83,7 +93,7 @@ describe('exact-name lookups', () => {
     let page = 0;
     const request = vi.fn().mockImplementation(() => {
       page++;
-      return cfSuccess([{ queue_id: `q${page}`, queue_name: `app-jobs-${page}` }]);
+      return cfSuccess(queues(100, (i) => `app-jobs-${page}-${i}`));
     });
     vi.stubGlobal('fetch', request);
     await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).rejects.toThrow('more than 100 pages');

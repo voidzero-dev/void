@@ -257,16 +257,14 @@ async function findByExactName<T>(
   apiToken: string,
   name: string,
   nameOf: (item: T) => string,
-  perPage?: number,
+  perPage: number,
 ): Promise<T | undefined> {
   let seen = 0;
   let previous: string | undefined;
   for (let page = 1; page <= EXACT_NAME_PAGE_CAP; page++) {
     const pageUrl = new URL(url);
     pageUrl.searchParams.set('page', String(page));
-    if (perPage !== undefined) {
-      pageUrl.searchParams.set('per_page', String(perPage));
-    }
+    pageUrl.searchParams.set('per_page', String(perPage));
     const { result, result_info: info } = await cfFetchEnvelope<ReadonlyArray<T>>(
       pageUrl.href,
       apiToken,
@@ -287,7 +285,7 @@ async function findByExactName<T>(
         ? page >= info.total_pages
         : info?.total_count !== undefined
           ? seen >= info.total_count
-          : pageSize !== undefined && result.length < pageSize);
+          : result.length < pageSize);
     if (done) {
       return undefined;
     }
@@ -341,12 +339,14 @@ export async function getQueueByName(
   name: string,
 ): Promise<QueueInfo> {
   const params = new URLSearchParams({ name });
-  // The queues list documents no page size, so its own default is kept.
+  // One shared account holds every project's queues; 100 per page × the page
+  // cap covers the 10,000-queue account limit. The CLI sends the same size.
   const match = await findByExactName<QueueInfo>(
     `${CF_API_BASE}/${accountId}/queues?${params}`,
     apiToken,
     name,
     (queue) => queue.queue_name,
+    100,
   );
   if (!match) {
     throw new Error(`Queue not found: ${name}`);
