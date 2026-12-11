@@ -423,10 +423,7 @@ describe('routingPlugin', () => {
   });
 
   it('refuses to load the route table in the client environment', async () => {
-    const plugin = createRoutingPlugin(createBareTempRoot(), {
-      isAuthEnabled: () => false,
-      devTriggerToken: 'secret-dev-token',
-    });
+    const plugin = createRoutingPlugin(createBareTempRoot(), { isAuthEnabled: () => false });
     const load = getHookHandler(plugin.load) as (
       this: { environment?: { name?: string } },
       id: string,
@@ -441,7 +438,7 @@ describe('routingPlugin', () => {
     ).rejects.toThrow('server-only');
     await expect(
       load.call({ environment: { name: 'void_worker' } }, 'virtual:void-routes'),
-    ).resolves.toContain('secret-dev-token');
+    ).resolves.toContain('const __VOID_SERVE = true;');
   });
 
   it.each([
