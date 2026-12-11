@@ -101,7 +101,7 @@ function metaKey(entry: NonNullable<HeadDescriptor['meta']>[number]): string {
  * override's `titleTemplate`, else the loader's. Meta entries replace the one with the same
  * `name` or `property`, and links replace every earlier link with the same `rel`.
  */
-export function mergeClientHead(
+function mergeClientHead(
   base: HeadConfig | undefined,
   layers: ReadonlyArray<ClientHead>,
 ): HeadDescriptor | undefined {
