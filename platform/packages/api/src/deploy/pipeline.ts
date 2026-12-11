@@ -1010,7 +1010,7 @@ export async function runDeploymentPipeline(input: {
         const assetConfig = uploadDeploymentWorkerResult.assetConfig;
 
         // Every candidate must start before migrations or traffic reach it.
-        if (candidateServesReadiness(manifest)) {
+        if (candidateServesReadiness(manifest, cliVersion)) {
           currentStep = 'readiness';
           markPhase('readiness');
           await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
@@ -1021,6 +1021,8 @@ export async function runDeploymentPipeline(input: {
             logger,
             deadline: execution?.deadline,
           });
+          // End the readiness phase here, not at the next step's phase.
+          markPhase('worker_ready');
         } else {
           logger.info('readiness', 'skipped', { reason: 'no_readiness_endpoint' });
         }

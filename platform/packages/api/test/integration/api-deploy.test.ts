@@ -4237,6 +4237,46 @@ describe('POST /projects/:id/deploy', () => {
         env.DISPATCH = originalDispatch;
       }
     });
+
+    it.each([
+      ['an SPA with API routes', ['/api', '/api/*']],
+      ['a pure SPA', undefined],
+    ])(
+      'does not probe %s whose CLI 0.10.4 asset config serves the shell for /__void/ready',
+      async (_label, runWorkerFirst) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'readiness-old-spa');
+        mockCfApi();
+        // Static Assets answers every path outside run_worker_first with index.html.
+        const dispatch = vi.fn(
+          async () =>
+            new Response('<!doctype html><div id="app"></div>', {
+              headers: { 'content-type': 'text/html' },
+            }),
+        );
+        env.DISPATCH = { get: () => ({ fetch: dispatch }) } as unknown as DispatchNamespace;
+        const request = await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: {
+            version: 3,
+            bindings: {},
+            assetConfig: {
+              not_found_handling: 'single-page-application',
+              ...(runWorkerFirst ? { run_worker_first: runWorkerFirst } : {}),
+            },
+          },
+        });
+        request.headers.set('x-void-cli-version', '0.10.4');
+
+        const res = await app.fetch(request, env);
+        expect(res.status).toBe(200);
+        const events = parseDeployStream(await res.text());
+        expect(events.at(-1)).toMatchObject({ event: 'done' });
+        expect(
+          events.some((event) => isDeployEvent(event) && event.event === 'worker_readiness'),
+        ).toBe(false);
+        expect(dispatch).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('does not delete new worker when deploy succeeds (routing switched)', async () => {

@@ -1,7 +1,9 @@
+import { matchLiteralPattern } from '@void/edge';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../env.ts';
+import { compareVersions } from '../middleware/cli-version.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import type { DeployManifest } from '../types.ts';
+import type { AssetConfig, DeployManifest } from '../types.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 import { CF_READINESS_RETRY } from './shared.ts';
 
@@ -15,18 +17,62 @@ export const READINESS_FAILED =
 const READINESS_NEXT_STEP =
   'The live deployment was not changed. Check that every secret and environment variable the app requires is set (`void secret list`), then deploy again.';
 
+const READINESS_PATH = '/__void/ready';
+/** The first CLI release whose framework wrapper answers `/__void/ready`. */
+const FRAMEWORK_WRAPPER_READINESS_CLI = '0.7.7';
+
 /**
- * Whether the candidate Worker answers `/__void/ready`. Every Void runtime
- * build does. A framework build does only through the wrapper the CLI adds
- * for cron jobs, queues or migrations, and an unwrapped one would route the
- * path to the app and fail the probe.
+ * Whether the asset config sends `/__void/ready` to the Worker. Under a
+ * single-page-application fallback, Static Assets answers any path outside
+ * `run_worker_first` with `index.html`. CLIs before 0.10.5 left `/__void/*`
+ * out of that list. Matches rules the way dispatch does.
  */
-export function candidateServesReadiness(manifest: DeployManifest): boolean {
+function assetsReachWorker(assetConfig: AssetConfig | undefined): boolean {
+  if (assetConfig?.not_found_handling !== 'single-page-application') {
+    return true;
+  }
+  const rules = assetConfig.run_worker_first;
+  if (typeof rules === 'boolean') {
+    return rules;
+  }
+  let workerFirst = false;
+  for (const rule of rules ?? []) {
+    const excluded = rule.startsWith('!');
+    if (matchLiteralPattern(excluded ? rule.slice(1) : rule, READINESS_PATH)) {
+      if (excluded) {
+        return false;
+      }
+      workerFirst = true;
+    }
+  }
+  return workerFirst;
+}
+
+/**
+ * Whether the candidate Worker answers `/__void/ready`, so a failed probe
+ * means it did not start. Every Void runtime build does, unless its asset
+ * config serves the SPA shell first. A framework build does only through the
+ * wrapper the CLI adds for cron jobs, queues or migrations (from CLI 0.7.7),
+ * and an unwrapped one routes the path to the app.
+ */
+export function candidateServesReadiness(
+  manifest: DeployManifest,
+  cliVersion: string | null,
+): boolean {
+  if (!assetsReachWorker(manifest.assetConfig)) {
+    return false;
+  }
   const type = manifest.type ?? (manifest.framework ? 'framework' : 'void');
   if (type === 'void') {
     return true;
   }
   if (type !== 'framework') {
+    return false;
+  }
+  if (
+    cliVersion !== null &&
+    (compareVersions(cliVersion, FRAMEWORK_WRAPPER_READINESS_CLI) ?? 0) < 0
+  ) {
     return false;
   }
   return (
