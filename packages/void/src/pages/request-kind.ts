@@ -1,5 +1,6 @@
 import { PAGE_REQUEST_KIND_HEADER } from '@void/edge';
 import type { Context } from 'hono';
+import { getRawRuntimeEnv } from '../runtime/env/raw.ts';
 
 /** A page-data request from the Pages client, for a navigation or a prefetch. */
 function isPagesRequest(c: Context): boolean {
@@ -10,8 +11,13 @@ function isPagesRequest(c: Context): boolean {
  * A prerender renders the HTML and the page-data file that later serves both
  * navigations and prefetches, so it never reports a prefetch.
  */
-function isPrerender(c: Context): boolean {
-  return (c.env as { __VOID_PRERENDER?: string } | undefined)?.__VOID_PRERENDER === '1';
+function isPrerender(): boolean {
+  // The app's env hides internal bindings, so read the raw one.
+  try {
+    return getRawRuntimeEnv().__VOID_PRERENDER === '1';
+  } catch {
+    return false;
+  }
 }
 
 function varyOn(c: Context, name: string): void {
@@ -48,6 +54,6 @@ export function installRequestKind(c: Context): void {
     // A prefetch and a navigation now get different answers. The Pages client
     // does not reuse a prefetch that varies on Purpose for the navigation.
     varyOn(c, 'Purpose');
-    return c.req.header('Purpose')?.trim().toLowerCase() === 'prefetch' && !isPrerender(c);
+    return c.req.header('Purpose')?.trim().toLowerCase() === 'prefetch' && !isPrerender();
   };
 }

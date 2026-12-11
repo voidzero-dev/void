@@ -258,6 +258,16 @@ describe('playground/static-pages build (output: static)', () => {
     expect(aboutData.props.content).toBe('About page content');
   });
 
+  it('prerenders the document and the page data a loader tells apart', () => {
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    expect(html).toContain('>document</p>');
+    // The file serves client navigations and prefetches alike.
+    const data = deserializePageData<{ props: { kind: string } }>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    expect(data.props.kind).toBe('navigation');
+  });
+
   it('prerenders client-only pages as shells with static page data', () => {
     const clientOnlyPath = join(DIST, 'client/client-only.html');
     expect(existsSync(clientOnlyPath)).toBe(true);
@@ -372,6 +382,7 @@ describe('playground/static-pages build (output: static)', () => {
       '/docs/*',
       '/items/*',
       '/posts/*',
+      '/request-kind',
       '/tags/*',
     ]);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');
