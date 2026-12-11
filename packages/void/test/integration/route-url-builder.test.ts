@@ -533,6 +533,31 @@ function typecheck(
 }
 
 describe('standalone routeUrl utility', () => {
+  it('typechecks rewrite sources after running void prepare', async () => {
+    const root = await createFixture({
+      extraFiles: {
+        'void.config.ts':
+          "export default { routing: { typedRoutes: true, rewrites: { '/profile-:username': '/users/:username' } } };",
+        'prepared.ts': `import type { RouteUrl } from 'void/routes';
+const profile: RouteUrl = '/profile-ada';
+// @ts-expect-error the rewrite does not match this path
+const unknown: RouteUrl = '/unknown/path';
+void [profile, unknown];`,
+      },
+    });
+    rmSync(join(root, '.void'), { recursive: true });
+    const prepared = spawnSync(
+      process.execPath,
+      [join(packageRoot, 'dist/cli/cli.mjs'), 'prepare'],
+      {
+        cwd: root,
+        encoding: 'utf8',
+      },
+    );
+    expect(prepared.status, prepared.stderr).toBe(0);
+    expect(typecheck(root, 'generated', ['prepared.ts'])).toEqual({ output: '', status: 0 });
+  });
+
   it.each(['generated', 'package'] as const)(
     'preserves HTTP, WebSocket and page action contracts for both syntaxes through %s declarations',
     async (declarations) => {
