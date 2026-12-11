@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { PagePrefetch } from "@void/svelte";
+  import type { PagePrefetch } from 'void/routes';
 
   // Records each call so the browser tests can check when Void prefetches this page.
   // An app would start this page's requests in its data client here.

@@ -31,7 +31,6 @@ export {
   FrontmatterContext,
 } from './context.ts';
 export type { DeferredState as Deferred, InferProps } from 'void';
-export type { PagePrefetch, PagePrefetchArgs, PagePrefetchContext } from 'void/routes';
 
 export type {
   ClientHead,

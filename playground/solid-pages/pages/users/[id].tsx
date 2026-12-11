@@ -1,5 +1,5 @@
 import { Link } from '@void/solid';
-import type { PagePrefetch } from '@void/solid';
+import type { PagePrefetch } from 'void/routes';
 import type { Props } from './[id].server.ts';
 
 // Records each call so the browser tests can check when Void prefetches this page.
