@@ -8,6 +8,7 @@ import {
   getDeployment,
   cancelDeployment,
   updateDeploymentStatus,
+  releaseDeploymentCompensation,
   deleteRollbackLease,
   updateRollbackLeaseState,
   getDomainsByProjectId,
@@ -702,6 +703,8 @@ export async function settleDeploymentForSandboxDrain(
         options.reason ?? 'Sandbox drain cutover compensation incomplete',
         { force: true },
       );
+      // This recovery wrote only under the lock: the next one may retry at once.
+      await releaseDeploymentCompensation(tx, deployment.id);
       return { state: 'recovery_incomplete' } as const;
     }
     await updateDeploymentStatus(
