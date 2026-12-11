@@ -88,7 +88,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 
 ### AI neuron limits
 
-Void reads each account's AI usage from AI Gateway analytics every hour. It uses the runtime token, which needs **Account → Account Analytics → Read** ([token permissions](../installation/credentials.md#runtime-token-permissions)). If a read fails, Void keeps the account's last usage and any AI blocks, logs the error, and tries again later.
+Void reads each account's AI usage from AI Gateway analytics every hour. It uses the runtime token, which needs **Account → Account Analytics → Read** ([token permissions](../installation/credentials.md#runtime-token-permissions)). If a read fails within a billing period, Void keeps the account's last usage and any AI blocks, logs the error, and tries again later. A new billing period still lifts the previous period's blocks.
 
 ### Workflow limits
 
