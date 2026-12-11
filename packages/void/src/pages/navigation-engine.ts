@@ -585,18 +585,19 @@ export async function createPageNavigationEngine<Component>(
   /**
    * Calls the page's `prefetch` export for `url` (without its hash), unless it was called
    * for that destination within `ttl.stale`. A visit uses up a prefetch made with a
-   * `cacheFor` of zero. Errors are ignored: the page fetches for itself when it renders.
+   * `cacheFor` of zero, and a refresh always calls it, as it always reruns the loader.
+   * Errors are ignored: the page fetches for itself when it renders.
    */
   function runPagePrefetch(
     match: PageRouteMatch,
     url: string,
     ttl: CacheForResult,
     pageModule: Promise<PageComponentModule<Component>>,
-    visit = false,
+    intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
   ): void {
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
-    if (visit && current?.singleUse) {
+    if (intent === 'visit' && current?.singleUse) {
       if (current.staleAt === null) {
         // The click consumes the pending hover. Run its hook once when ready.
         current.singleUse = false;
@@ -605,13 +606,13 @@ export async function createPageNavigationEngine<Component>(
       }
       return;
     }
-    if (current?.staleAt === null || isPagePrefetchCurrent(key)) {
+    if (intent !== 'refresh' && (current?.staleAt === null || isPagePrefetchCurrent(key))) {
       return;
     }
     // Claim the destination before either import. A flush invalidates the pending call too.
     const entry: PagePrefetchEntry = {
       staleAt: null,
-      singleUse: !visit && ttl.stale === 0 && ttl.expires === 0,
+      singleUse: intent !== 'visit' && ttl.stale === 0 && ttl.expires === 0,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
@@ -1075,13 +1076,14 @@ export async function createPageNavigationEngine<Component>(
     // that component. Handle it while data is pending, even if the visit aborts.
     preloadComponentPromise?.catch(() => {});
     // Start the page's own requests with the visit, unless a recent prefetch already did.
-    if (matchedPage && preloadModule && !options._refresh) {
+    // A refresh reloads them, as it does the page data.
+    if (matchedPage && preloadModule) {
       runPagePrefetch(
         matchedPage,
         fetchUrl,
         prefetchTtl(options._prefetchCacheFor),
         preloadModule,
-        true,
+        options._refresh ? 'refresh' : 'visit',
       );
     }
 
