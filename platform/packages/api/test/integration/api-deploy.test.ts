@@ -5942,6 +5942,84 @@ describe('Deploy with prerendering', () => {
     expect(deployment?.status).toBe('live');
   });
 
+  it('skips a prerender page that never answers and still goes live', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'prerender-hang');
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    // Shrink only the per-page prerender timeout so the test does not wait 30 seconds.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 50 : ms));
+    env.DISPATCH = {
+      get: vi.fn().mockReturnValue({
+        fetch: vi.fn((request: Request) =>
+          new URL(request.url).pathname === '/slow'
+            ? new Promise<Response>(() => {})
+            : Promise.resolve(
+                new Response('<html>fast</html>', {
+                  headers: { 'content-type': 'text/html' },
+                }),
+              ),
+        ),
+      }),
+    };
+    mockCfApi();
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        manifest: { version: 3, bindings: {}, revalidate: 60, prerender: ['/', '/slow'] },
+      }),
+      env,
+    );
+    const events = parseDeployStream(await res.text()) as Array<DeployEvent>;
+
+    expect(events.find((event) => event.event === 'prerender_warning')).toEqual({
+      event: 'prerender_warning',
+      message:
+        'Skipped prerendering: 1 page took longer than 30s (/slow). These pages render on their first request.',
+    });
+    expect(events.at(-1)?.event).toBe('done');
+    const [deployment] = await env.db
+      .select({ id: deployments.id, status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.project_id, project.id));
+    expect(deployment.status).toBe('live');
+    const store = createIsrStore(env.STATIC_ASSETS_R2);
+    const base = `${project.id}/isr/v3/${deployment.id}/${project.slug}.void.app`;
+    expect(await store.has(`${base}/__index__`)).toBe(true);
+    expect(await store.has(`${base}/slow`)).toBe(false);
+  });
+
+  it('rejects a deploy that prerenders more ISR pages than the limit', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'prerender-cap');
+    const dispatchGet = vi.fn();
+    env.DISPATCH = { get: dispatchGet };
+    mockCfApi();
+    const prerender = Array.from({ length: 1001 }, (_, index) => `/pages/${index}`);
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        // A path without a positive TTL is never fetched, so it does not count.
+        manifest: {
+          version: 3,
+          bindings: {},
+          revalidate: { '/pages/:id': 60 },
+          prerender: [...prerender, '/static'],
+        },
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      event: 'error',
+      message: expect.stringContaining('This deploy prerenders 1001 ISR pages; the limit is 1000.'),
+    });
+    expect(dispatchGet).not.toHaveBeenCalled();
+    expect(
+      await env.db.select().from(deployments).where(eq(deployments.project_id, project.id)),
+    ).toEqual([]);
+  });
+
   it('does not prewarm non-HTML output from a framework prerender path', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'framework-prerender-json');

@@ -364,7 +364,8 @@ export type DeployEvent =
   | { event: 'worker_upload_done' }
   | { event: 'queue_setup'; queues: Array<string> }
   | { event: 'queue_consumer_conflict'; queue: string; ownerScript: string }
-  | { event: 'prerender'; pages: number }
+  | { event: 'prerender'; pages: number; completed?: number }
+  | { event: 'prerender_warning'; message: string }
   | { event: 'prerender_done' }
   | {
       event: 'done';
