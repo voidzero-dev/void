@@ -2247,7 +2247,7 @@ describe('platform security commands', () => {
     );
   });
 
-  it('sets the scan input-token, call and spend limits, with auto for the automatic spend limit', async () => {
+  it('sets the scan token, call and spend limits, with auto for the automatic spend limit', async () => {
     quiet();
     const calls = serve([
       { dryRun: true, action: 'security.policy', target: 'platform', expectedRevision: 3 },
@@ -2259,6 +2259,8 @@ describe('platform security commands', () => {
       'limits',
       '--scan-input-tokens',
       '10000000',
+      '--scan-output-tokens',
+      '200000',
       '--scan-calls',
       '500',
       '--scan-usd',
@@ -2267,7 +2269,12 @@ describe('platform security commands', () => {
     );
     await run('limits', '--scan-usd', '2.50', '--yes');
     expect(calls.filter((call) => call.body?.dryRun).map((call) => call.body?.limits)).toEqual([
-      { maxInputTokens: 10_000_000, modelCallsPerScan: 500, maxScanUsd: null },
+      {
+        maxInputTokens: 10_000_000,
+        maxOutputTokens: 200_000,
+        modelCallsPerScan: 500,
+        maxScanUsd: null,
+      },
       { maxScanUsd: 2.5 },
     ]);
     expect(() => parseOperatorArgs(['security', 'limits', '--scan-usd', 'lots'])).toThrow(
