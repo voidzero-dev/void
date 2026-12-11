@@ -15,7 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { R2_CONCURRENCY } from '../../src/concurrency.ts';
+import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import { CUTOVER_RECOVERY_STALE_MS } from '../../src/deploy/recovery.ts';
 import {
@@ -25,6 +25,7 @@ import {
 } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { materializeDurableSnapshots } from '../../src/operator/durable-snapshot-operations.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
 import {
   DURABLE_SNAPSHOT_COPY_CONCURRENCY,
@@ -34,6 +35,7 @@ import {
   reconcileManagedDurableObjects,
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
+import { SNAPSHOT_PUT_ATTEMPTS } from '../../src/provisioning/durable-snapshot.ts';
 import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
@@ -408,8 +410,9 @@ describe('managed native Durable Objects', () => {
       setTimeout(resolve, 700);
     });
     expect(result.events.at(-1)).toMatchObject({ event: 'error', step: 'worker_upload' });
-    // The copies already started when it failed, and no more.
-    expect(copied.length).toBeLessThanOrEqual(2 + DURABLE_SNAPSHOT_COPY_CONCURRENCY);
+    // The copies already started when it failed, and no more: the first wave,
+    // plus one from each other worker that finished alongside the failing copy.
+    expect(copied.length).toBeLessThanOrEqual(2 * DURABLE_SNAPSHOT_COPY_CONCURRENCY - 1);
     expect(applicationUploads()).toBe(0);
   });
 
@@ -618,6 +621,93 @@ describe('managed native Durable Objects', () => {
     expect((await materialize({ dryRun: true })).result.missing).toBe(0);
   });
 
+  it('resumes a release whose copies run past the call budget', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    const runs: Array<{ copied: number; complete: boolean; nextCursor: string | null }> = [];
+    let cursor: string | undefined;
+    do {
+      // A spent budget still starts one copy, so each call makes progress.
+      const result = await materializeDurableSnapshots(env.db, bindings, { cursor, budgetMs: 0 });
+      runs.push({
+        copied: result.copied,
+        complete: result.complete,
+        nextCursor: result.nextCursor,
+      });
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && runs.length < 10);
+
+    expect(runs).toEqual([
+      { copied: 1, complete: false, nextCursor: release.id },
+      { copied: 1, complete: false, nextCursor: release.id },
+      { copied: 1, complete: true, nextCursor: null },
+    ]);
+    const body = deployBody('one', [binding], {}, {}, chunks(2));
+    for (const [name, source] of Object.entries(body.workerFiles)) {
+      const key = `worker-bundles/${project.id}/${release.id}/durable/modules/${name}`;
+      expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(atob(source));
+    }
+  });
+
+  it('reads the releases it materializes concurrently', async () => {
+    const releases = 3;
+    for (let index = 0; index < releases; index++) {
+      await deploy(`release-${index}`, [binding], {}, {}, chunks(2));
+    }
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    let inFlight = 0;
+    let peak = 0;
+    const r2 = Object.create(env.STATIC_ASSETS_R2) as R2Bucket;
+    r2.get = async (...args: Parameters<R2Bucket['get']>) => {
+      if (!args[0].endsWith('/durable/snapshot.json')) {
+        return await env.STATIC_ASSETS_R2.get(...args);
+      }
+      peak = Math.max(peak, ++inFlight);
+      await setImmediate();
+      try {
+        return await env.STATIC_ASSETS_R2.get(...args);
+      } finally {
+        inFlight--;
+      }
+    };
+    const result = await materializeDurableSnapshots(env.db, { ...bindings, STATIC_ASSETS_R2: r2 });
+    expect(result).toMatchObject({ complete: true, failed: 0, missing: releases * 3 });
+    expect(peak).toBe(releases);
+  });
+
+  it('stops a call before it passes the R2 subrequest limit', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    // The snapshot read, one listing and one copy's worst case, plus one
+    // finished copy: enough for some copies per call, never for all of them.
+    const subrequestLimit = 2 + SNAPSHOT_PUT_ATTEMPTS * 3 + 2;
+    const calls: Array<{ r2: number; copied: number }> = [];
+    let cursor: string | undefined;
+    do {
+      let r2 = 0;
+      const counted = countR2Calls(env.STATIC_ASSETS_R2, () => r2++);
+      const result = await materializeDurableSnapshots(
+        env.db,
+        { ...bindings, STATIC_ASSETS_R2: counted },
+        { cursor, subrequestLimit },
+      );
+      calls.push({ r2, copied: result.copied });
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && calls.length < 10);
+
+    expect(cursor).toBeUndefined();
+    expect(calls.length).toBeGreaterThan(1);
+    for (const call of calls) {
+      expect(call.r2).toBeLessThanOrEqual(subrequestLimit);
+      expect(call.copied).toBeGreaterThan(0);
+    }
+    const body = deployBody('one', [binding], {}, {}, chunks(2));
+    for (const [name, source] of Object.entries(body.workerFiles)) {
+      const key = `worker-bundles/${project.id}/${release.id}/durable/modules/${name}`;
+      expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(atob(source));
+    }
+  });
+
   it('restores a release snapshot stored before the module store', async () => {
     const first = await deploy();
     await deploy('two');
@@ -664,6 +754,32 @@ describe('managed native Durable Objects', () => {
     expect(writes.filter((write) => write.name === worker).at(-1)!.modules['index.js']).toContain(
       'code: "one"',
     );
+  });
+
+  it('reads the module indexes of referencing releases concurrently', async () => {
+    for (const code of ['one', 'two', 'three']) {
+      await deploy(code);
+    }
+    let inFlight = 0;
+    let peak = 0;
+    const r2: Pick<R2Bucket, 'get' | 'list' | 'delete'> = {
+      list: (options) => env.STATIC_ASSETS_R2.list(options),
+      delete: (keys) => env.STATIC_ASSETS_R2.delete(keys),
+      get: async (key: string) => {
+        if (!key.endsWith('/modules.json')) {
+          return await env.STATIC_ASSETS_R2.get(key);
+        }
+        peak = Math.max(peak, ++inFlight);
+        await setImmediate();
+        try {
+          return await env.STATIC_ASSETS_R2.get(key);
+        } finally {
+          inFlight--;
+        }
+      },
+    };
+    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    expect(peak).toBe(3);
   });
 
   it('collects shared modules once no deployment references them', async () => {
