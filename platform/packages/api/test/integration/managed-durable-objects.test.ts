@@ -1505,6 +1505,84 @@ describe('managed native Durable Objects', () => {
     expect(provider.state.hostScripts.get(worker)!.bindings).toEqual([]);
   });
 
+  /**
+   * After the `afterPut`-th class host upload, answer the next `reads` binding
+   * reads of a class host as Cloudflare does for a script it does not show
+   * yet: a 404 or an empty list.
+   */
+  function lagHostBindings(afterPut: number, reads: number, answer: '404' | 'empty' = '404') {
+    let puts = 0;
+    let lagging = 0;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const path = url.includes('/scripts/void-do-') ? url.split('/scripts/')[1] : undefined;
+      if (path !== undefined && !path.includes('/') && init?.method === 'PUT') {
+        const response = await stubbed(input, init);
+        if (++puts === afterPut) {
+          lagging = reads;
+        }
+        return response;
+      }
+      if (path?.endsWith('/bindings') && !init?.method && lagging > 0) {
+        lagging--;
+        return answer === 'empty'
+          ? cfSuccess([])
+          : Response.json(
+              { success: false, errors: [{ code: 10_007, message: 'script not found' }] },
+              { status: 404 },
+            );
+      }
+      return stubbed(input, init);
+    });
+  }
+
+  it.each([
+    { afterPut: 1, answer: '404' as const, step: 'creating the host' },
+    { afterPut: 1, answer: 'empty' as const, step: 'creating the host' },
+    { afterPut: 2, answer: '404' as const, step: 'publishing the release' },
+    { afterPut: 2, answer: 'empty' as const, step: 'publishing the release' },
+  ])(
+    'waits for a class host to read back after $step (answer $answer)',
+    async ({ afterPut, answer }) => {
+      lagHostBindings(afterPut, 1, answer);
+      const result = await deploy();
+      expect(result.id).toBeDefined();
+      expect((await getDeployment(env.db, result.id!))?.status).toBe('live');
+      expect(currentRelease(await durableObjectWorkerName(project.id, binding.className))).toBe(
+        result.id,
+      );
+    },
+  );
+
+  it('fails a created class host that never reads back', async () => {
+    // The first read and every retry miss it.
+    lagHostBindings(1, 4);
+    const result = await deploy();
+    expect(result.id).toBeUndefined();
+    expect(result.events).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: 'Custom Durable Object was not visible after provisioning.',
+      }),
+    );
+  });
+
+  it('fails a published class host that never reads back', async () => {
+    const first = await deploy();
+    await deploy('two');
+    lagHostBindings(1, 4);
+    await expect(
+      reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        await stored(first.id!),
+      ),
+    ).rejects.toThrow('Custom Durable Object publication could not be verified.');
+  });
+
   it('runs the published class through real RPC and retains data after upgrade, rollback, and restart', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'void-managed-native-'));
     let runtime: Miniflare | undefined;

@@ -125,6 +125,31 @@ async function readBindings(
   }
 }
 
+/** Waits between binding reads while Cloudflare does not show a write yet. */
+const BINDING_READ_DELAYS_MS = [250, 500, 1000];
+
+/**
+ * Read a host's bindings again while `ready` rejects them. A script that was
+ * just created can read back as missing or empty for a second or two. No wait
+ * starts that would end past `deadline`.
+ */
+async function readBindingsUntil(
+  env: DispatchWorkerEnv,
+  worker: string,
+  ready: (bindings: Array<Binding> | undefined) => boolean,
+  deadline?: number,
+): Promise<Array<Binding> | undefined> {
+  let bindings = await readBindings(env, worker);
+  for (const wait of BINDING_READ_DELAYS_MS) {
+    if (ready(bindings) || (deadline !== undefined && Date.now() + wait >= deadline)) {
+      break;
+    }
+    await delay(wait);
+    bindings = await readBindings(env, worker);
+  }
+  return bindings;
+}
+
 export function verifyManagedDurableObjectOwnership(
   env: Pick<Env, 'DISPATCH_NAMESPACE'>,
   projectId: string,
@@ -351,7 +376,7 @@ export async function prepareManagedDurableObjects(
       if (!bindings) {
         const initial = idle(env, projectId, binding.className, true);
         await upload(env, worker, initial.metadata, initial.modules, true);
-        bindings = await readBindings(env, worker);
+        bindings = await readBindingsUntil(env, worker, (value) => Boolean(value?.length));
       }
       if (!bindings) {
         throw new Error('Custom Durable Object was not visible after provisioning.');
@@ -955,12 +980,23 @@ async function restoreObject(
       });
     }
   }
-  const after = await readBindings(env, resource.cf_id);
-  if (
-    !after ||
-    verify(env, projectId, resource, after) !== namespaceId ||
-    release(after) !== deploymentId
-  ) {
+  const published = (after: Array<Binding> | undefined): after is Array<Binding> =>
+    after !== undefined &&
+    verify(env, projectId, resource, after) === namespaceId &&
+    release(after) === deploymentId;
+  const after = await readBindingsUntil(
+    env,
+    resource.cf_id,
+    (value) => {
+      try {
+        return published(value);
+      } catch {
+        return false;
+      }
+    },
+    deadline,
+  );
+  if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
   }
 }
