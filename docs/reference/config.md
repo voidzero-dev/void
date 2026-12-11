@@ -440,7 +440,7 @@ The default is `false`, which writes `posts.html`. API routes keep their URLs, a
 
 #### `routing.typedRoutes`
 
-Check URL strings against your app's routes in links, router methods, redirects, rewrites, island forms, cache revalidation, and stream clients. This changes TypeScript checks only; navigation at runtime stays the same.
+Check URL strings against your app's routes in links, router methods, redirects, rewrites, island forms, cache revalidation, and stream clients. URLs that a [`routing.rewrites`](#routing-rewrites) source matches also count. This changes TypeScript checks only; navigation at runtime stays the same.
 
 ```ts
 routing: {

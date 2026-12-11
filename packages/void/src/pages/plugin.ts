@@ -2,11 +2,14 @@ import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
+import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
+import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
 import { assertLinkPrefetchValue } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
 import { scanPages } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
@@ -73,7 +76,11 @@ type CreatePagesPluginOptions = {
   root?: string;
   deployRecovery?: boolean;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
-  generateClient: (scan: PageScanResult, staticPageData: StaticPageDataBuildOptions) => string;
+  generateClient: (
+    scan: PageScanResult,
+    staticPageData: StaticPageDataBuildOptions,
+    routingRules: Array<ClientRoutingRule>,
+  ) => string;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
 
@@ -135,6 +142,24 @@ function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): 
   };
 }
 
+/**
+ * The rules the client router applies before it looks up a page: `routing.rewrites`,
+ * behind the `routing.redirects` the server checks first. Without rewrites there is
+ * nothing to apply. Fallbacks and middleware rewrites depend on the request, so
+ * only the server applies them.
+ */
+export function clientRoutingRules(routing: RoutingConfig | undefined): Array<ClientRoutingRule> {
+  const rewrites = convertRewritesConfig(routing?.rewrites);
+  if (!rewrites) {
+    return [];
+  }
+  const redirects = convertRedirectsConfig(routing?.redirects) ?? [];
+  return [
+    ...redirects.map(({ source, host }) => ({ source, destination: null, host })),
+    ...rewrites.map(({ source, destination, host }) => ({ source, destination, host })),
+  ];
+}
+
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
 export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOptions): Plugin {
   let pageScan: PageScanResult | null = null;
@@ -194,7 +219,11 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(pageScan, staticPageData);
+          return options.generateClient(
+            pageScan,
+            staticPageData,
+            clientRoutingRules(readConfig(root).routing),
+          );
         }
       },
     },

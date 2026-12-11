@@ -13,6 +13,7 @@ import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 import { collectPrerenderPaths } from '../../src/prerender.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/static-pages';
@@ -23,6 +24,9 @@ function removeWranglerConfig(root: string) {
   rmSync(join(root, 'wrangler.jsonc'), { force: true });
   rmSync(join(root, 'wrangler.json'), { force: true });
 }
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 it('prerenders all 12 pages with a shared rate limit of three', () => {
   const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);

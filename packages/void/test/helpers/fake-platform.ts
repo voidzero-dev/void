@@ -1,0 +1,602 @@
+/**
+ * A local stand-in for the Void platform API that serves the endpoints `void deploy` calls.
+ *
+ * Tests start it with `startFakePlatform()` and point `VOID_API_URL` at it. It also runs on its
+ * own for local CLI work and for recording terminal output:
+ *
+ *   node packages/void/test/helpers/fake-platform.ts --scenario stall --port 41800
+ *
+ * The file uses only Node built-ins and erasable TypeScript so Node runs it directly.
+ */
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Buffer } from '../../src/cli/node-buffer.ts';
+
+/** A deploy event as the platform streams it. The CLI validates the shape. */
+export type FakeDeployEvent = { event: string; [key: string]: unknown };
+
+/**
+ * One scripted deploy event, emitted `afterMs` after the previous one. `step` is the
+ * executor's step from then on, as its heartbeats report it; it defaults to the event's
+ * name. With `executorSilent`, the executor stops reporting until the next entry.
+ */
+export type FakeTimelineEntry = {
+  afterMs: number;
+  event: FakeDeployEvent;
+  step?: string;
+  executorSilent?: boolean;
+};
+
+export type FakePlatformScenario = {
+  /** Events after `start`, in order. End with a `done` or `error` event. */
+  timeline: Array<FakeTimelineEntry>;
+  /** Another deployment is running: the deploy request gets 409 until it finishes. */
+  conflict?: FakeRunningDeployment;
+  /** Delay for each direct-to-R2 upload. */
+  uploadDelayMs?: number;
+  /**
+   * The API stops answering this long after the deploy stream opens: the stream sends
+   * nothing and event polling gets 503, until `durationMs` later.
+   */
+  apiOutage?: { afterMs: number; durationMs: number };
+};
+
+/** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
+export type FakeRunningDeployment = {
+  id: string;
+  commit: string | null;
+  status: 'pending' | 'uploading' | 'migrating' | 'prerendering';
+  /** How long before the first conflict it started. */
+  startedAgoMs: number;
+  /** It goes live this long after the first conflict. Omit to keep it running. */
+  finishesAfterMs?: number;
+};
+
+export type FakePlatformOptions = {
+  scenario: FakePlatformScenario;
+  port?: number;
+  /**
+   * Multiplies every scenario delay and interval. Tests pass a small value to replay a scenario
+   * quickly; recordings use 1 for real-time pacing.
+   */
+  timeScale?: number;
+  /** Called for every request the server does not recognize. */
+  onUnhandled?: (method: string, path: string) => void;
+};
+
+export type FakePlatform = {
+  url: string;
+  projectId: string;
+  projectSlug: string;
+  /** Method and path of every request, in arrival order. */
+  requests: Array<string>;
+  close: () => Promise<void>;
+};
+
+/** Arbitrary: higher than any real release, so every CLI minimum-version check passes. */
+const DEFAULT_PLATFORM_VERSION = '99.0.0';
+
+/**
+ * The platform's receipt stream polls the deployment every 1000ms and sends a heartbeat when a poll
+ * found no new events. See `deploymentReceiptResponse` in
+ * `platform/packages/api/src/deployment-execution.ts`.
+ */
+const RECEIPT_POLL_INTERVAL_MS = 1000;
+
+/**
+ * Copied from `DEPLOYMENT_EXECUTION_LEASE_MS` in the same file: the platform may start recovery
+ * this long after an execution was claimed. Heartbeats report it as `recoveryAt`.
+ */
+const EXECUTION_LEASE_MS = 18 * 60_000;
+
+/** Copied from the platform's deploy pipeline: a running executor reports this often. */
+const EXECUTOR_HEARTBEAT_MS = 15_000;
+
+/**
+ * Arbitrary: makes the upload phase visible without slowing tests. With the CLI's 10 parallel
+ * uploads, the playground app's ~115 files take about half a second.
+ */
+const DEFAULT_UPLOAD_DELAY_MS = 40;
+
+/**
+ * The CLI warns once the executor has been quiet for 45 seconds (`EXECUTOR_QUIET_MS`). The
+ * stall scenario stays quiet 15 seconds longer so the warning appears before the next event.
+ */
+const DEFAULT_STALL_MS = 60_000;
+
+// Scenario delays below are arbitrary demo pacing, not measured platform timings.
+
+/** Successful deploy of a Worker app with four bundled migrations. */
+export function successScenario(): FakePlatformScenario {
+  return {
+    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
+    timeline: [
+      { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
+      { afterMs: 600, event: { event: 'asset_upload_done' } },
+      { afterMs: 300, event: { event: 'worker_upload', modules: 120 } },
+      { afterMs: 1500, event: { event: 'worker_upload_done' } },
+      { afterMs: 300, event: { event: 'migration_start', pending: 4 } },
+      ...[1, 2, 3, 4].map((index) => ({
+        afterMs: 500,
+        event: { event: 'migration', name: `000${index}_init.sql`, durationMs: 412 },
+      })),
+      { afterMs: 400, event: { event: 'worker_readiness' } },
+      {
+        afterMs: 800,
+        event: {
+          event: 'done',
+          deployment: 'dpl_fake0000001',
+          url: 'https://react-pages.void.test',
+          urls: ['https://react-pages.void.test'],
+          assets: 87,
+          workers: 1,
+          migrations: 4,
+          published: true,
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * The executor stops reporting during the Worker upload, comes back, then fails.
+ * `stallMs` should exceed the CLI's quiet-executor threshold to show its warning.
+ */
+export function stallScenario(stallMs: number = DEFAULT_STALL_MS): FakePlatformScenario {
+  return {
+    uploadDelayMs: DEFAULT_UPLOAD_DELAY_MS,
+    timeline: [
+      { afterMs: 400, event: { event: 'asset_upload', total: 87, new: 29, cached: 58 } },
+      { afterMs: 300, event: { event: 'worker_upload', modules: 120 }, executorSilent: true },
+      { afterMs: stallMs, event: { event: 'migration_start', pending: 4 }, step: 'migration' },
+      {
+        afterMs: 3000,
+        // The message and causes the platform sends when the database connection
+        // drops in the middle of a deploy transaction.
+        event: {
+          event: 'error',
+          step: 'migration',
+          message: 'The database connection closed during a transaction, so it was rolled back',
+          causes: ['Connection terminated unexpectedly'],
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * A deploy with a long prerender while the executor keeps reporting, then a page cache
+ * clear with no event of its own. The CLI should show both steps and warn about neither.
+ */
+export function slowStepScenario(): FakePlatformScenario {
+  const success = successScenario();
+  const done = success.timeline.filter((entry) => entry.event.event === 'done');
+  return {
+    ...success,
+    timeline: [
+      ...success.timeline.filter((entry) => entry.event.event !== 'done'),
+      // Arbitrary: longer than the CLI's 45-second quiet threshold.
+      { afterMs: 300, event: { event: 'prerender', pages: 412 } },
+      // A recorded event the CLI does not show, so the next step comes from heartbeats only.
+      { afterMs: 70_000, event: { event: 'prerender_done' }, step: 'cache_clear' },
+      // Arbitrary: long enough to read the cache clear step.
+      ...done.map((entry) => ({ ...entry, afterMs: 4000 })),
+    ],
+  };
+}
+
+/**
+ * The platform API stops answering for 40 seconds during a long Worker upload. Longer than
+ * the CLI's 30-second silence threshold and its 30-second stream read timeout, so the CLI
+ * warns and then follows the deploy by polling.
+ */
+export function apiOutageScenario(): FakePlatformScenario {
+  const success = successScenario();
+  return {
+    ...success,
+    apiOutage: { afterMs: 2000, durationMs: 40_000 },
+    timeline: success.timeline.map((entry) =>
+      // Arbitrary: the upload outlasts the outage, so the deploy is still running after it.
+      entry.event.event === 'worker_upload_done' ? { ...entry, afterMs: 50_000 } : entry,
+    ),
+  };
+}
+
+/**
+ * Another deployment of the project is still running. It finishes after
+ * `finishesAfterMs`, then the deploy goes through as in `successScenario`.
+ */
+export function conflictScenario(
+  // Arbitrary demo pacing: long enough to see the wait, short enough to watch.
+  finishesAfterMs: number | undefined = 15_000,
+): FakePlatformScenario {
+  return {
+    ...successScenario(),
+    conflict: {
+      id: 'dpl_fakerunning1',
+      commit: '4f9c2e1a7b3d5f60',
+      status: 'uploading',
+      // Arbitrary: a deploy a teammate started a few minutes ago.
+      startedAgoMs: 3 * 60_000,
+      finishesAfterMs,
+    },
+  };
+}
+
+export const fakePlatformScenarios: Record<string, () => FakePlatformScenario> = {
+  success: successScenario,
+  stall: () => stallScenario(),
+  slow: slowStepScenario,
+  'api-outage': apiOutageScenario,
+  conflict: () => conflictScenario(),
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Array<Buffer> = [];
+  for await (const chunk of req) {
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Start the fake platform on `127.0.0.1`. A port of 0 (the default) picks a free one. */
+export async function startFakePlatform(options: FakePlatformOptions): Promise<FakePlatform> {
+  const scenario = options.scenario;
+  const timeScale = options.timeScale ?? 1;
+  const scaled = (ms: number): number => ms * timeScale;
+  const projectId = 'proj_fake00000001';
+  const projectSlug = 'react-pages';
+  const deploymentId = 'dpl_fake0000001';
+  const requests: Array<string> = [];
+  const openResponses = new Set<ServerResponse>();
+  let origin = '';
+
+  const project = {
+    id: projectId,
+    user_id: 'usr_fake',
+    slug: projectSlug,
+    type: 'void',
+    created_at: '2026-01-01T00:00:00.000Z',
+    custom_domain: null,
+    role: 'owner',
+  };
+
+  /** Events with sequence numbers, recorded as the timeline plays, for the polling endpoint. */
+  const played: Array<{ seq: number; event: FakeDeployEvent }> = [];
+  let terminal = false;
+  /** Asset count from the last preflight, reported back in `done` like the platform does. */
+  let assetTotal: number | undefined;
+  /** When the scenario's running deployment was first in the way, and whether it was canceled. */
+  let conflictSeenAt: number | undefined;
+  let conflictCanceled = false;
+
+  /** The running deployment as the list shows it now, or undefined without one. */
+  function runningDeployment(): Record<string, unknown> | undefined {
+    const running = scenario.conflict;
+    if (!running) {
+      return undefined;
+    }
+    const seenAt = (conflictSeenAt ??= Date.now());
+    const finished =
+      running.finishesAfterMs !== undefined &&
+      Date.now() - seenAt >= scaled(running.finishesAfterMs);
+    return {
+      id: running.id,
+      status: conflictCanceled ? 'canceled' : finished ? 'live' : running.status,
+      source: 'cli',
+      commit: running.commit,
+      manifest: null,
+      error_message: null,
+      retained: false,
+      applied_migrations: null,
+      created_at: new Date(seenAt - running.startedAgoMs).toISOString(),
+      deployed_at: null,
+    };
+  }
+
+  /** The executor's step, when it last reported, and whether it has stopped reporting. */
+  let executorStep = 'queued';
+  let executorReportedAt = Date.now();
+  let executorSilent = false;
+  let claimedAt = Date.now();
+  let streamOpenedAt: number | undefined;
+
+  function inApiOutage(): boolean {
+    const outage = scenario.apiOutage;
+    if (!outage || streamOpenedAt === undefined) {
+      return false;
+    }
+    const elapsed = Date.now() - streamOpenedAt;
+    return (
+      elapsed >= scaled(outage.afterMs) && elapsed < scaled(outage.afterMs + outage.durationMs)
+    );
+  }
+
+  /** A receipt heartbeat, like the platform builds from the executor's last report. */
+  function receiptHeartbeat(): FakeDeployEvent {
+    const sinceReport = Date.now() - executorReportedAt;
+    // A reporting executor sends a heartbeat every 15 seconds, so it is never quieter than that.
+    const quietMs = executorSilent ? sinceReport : sinceReport % scaled(EXECUTOR_HEARTBEAT_MS);
+    return {
+      event: 'heartbeat',
+      deploymentId,
+      step: executorStep,
+      status: 'running',
+      recoveryAt: new Date(claimedAt + EXECUTION_LEASE_MS).toISOString(),
+      // In scenario time, which is what the CLI's thresholds measure.
+      quietMs: Math.round(quietMs / timeScale),
+    };
+  }
+
+  async function streamDeploy(res: ServerResponse): Promise<void> {
+    res.writeHead(200, {
+      'content-type': 'application/x-ndjson',
+      'x-void-deployment-id': deploymentId,
+    });
+    openResponses.add(res);
+    res.on('close', () => openResponses.delete(res));
+    const write = (event: FakeDeployEvent): void => {
+      if (!res.writableEnded && !res.destroyed && !inApiOutage()) {
+        res.write(`${JSON.stringify(event)}\n`);
+      }
+    };
+    let seq = 0;
+    const record = (event: FakeDeployEvent): void => {
+      seq += 1;
+      played.push({ seq, event });
+      write({ ...event, seq });
+    };
+    record({ event: 'start', deploymentId });
+    claimedAt = Date.now();
+    streamOpenedAt = claimedAt;
+    executorReportedAt = claimedAt;
+    let recordedSinceLastPoll = false;
+    // Like the platform's receipt stream: a poll that found no new events sends a heartbeat.
+    const heartbeat = setInterval(() => {
+      if (recordedSinceLastPoll) {
+        recordedSinceLastPoll = false;
+        return;
+      }
+      write(receiptHeartbeat());
+    }, scaled(RECEIPT_POLL_INTERVAL_MS));
+    try {
+      for (const entry of scenario.timeline) {
+        await sleep(scaled(entry.afterMs));
+        recordedSinceLastPoll = true;
+        executorStep = entry.step ?? entry.event.event;
+        executorReportedAt = Date.now();
+        executorSilent = entry.executorSilent === true;
+        if (res.destroyed && !scenario.apiOutage) {
+          return;
+        }
+        record(
+          entry.event.event === 'done' && assetTotal !== undefined
+            ? { ...entry.event, assets: assetTotal }
+            : entry.event,
+        );
+        if (entry.event.event === 'done' || entry.event.event === 'error') {
+          terminal = true;
+          break;
+        }
+      }
+    } finally {
+      clearInterval(heartbeat);
+      res.end();
+    }
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', origin);
+    const method = req.method ?? 'GET';
+    const path = url.pathname;
+    requests.push(`${method} ${path}`);
+    const projectPath = `/projects/${projectId}`;
+
+    if (path === '/.well-known/void-platform') {
+      return sendJson(res, 200, {
+        apiUrl: origin,
+        applicationDomain: 'void.test',
+        authenticationProviders: ['github'],
+        capabilities: {
+          ai: false,
+          customDomains: false,
+          email: false,
+          githubActions: false,
+          githubOAuth: true,
+          googleOAuth: false,
+          managedBuilds: false,
+          sandbox: false,
+        },
+        displayName: 'Fake platform',
+        installationId: null,
+        platformVersion: DEFAULT_PLATFORM_VERSION,
+        proxyUrl: origin,
+        schemaVersion: 1,
+      });
+    }
+    if (path === '/capabilities') {
+      return sendJson(res, 200, {
+        skipMigrations: true,
+        d1ReadReplication: true,
+        browserRun: true,
+        flagship: true,
+      });
+    }
+    if (method === 'GET' && path === projectPath) {
+      return sendJson(res, 200, project);
+    }
+    if (method === 'GET' && path === '/projects/resolve') {
+      return sendJson(res, 200, {
+        project: url.searchParams.get('slug') === projectSlug ? project : null,
+      });
+    }
+    if (method === 'GET' && path === `${projectPath}/secrets`) {
+      return sendJson(res, 200, []);
+    }
+    if (method === 'GET' && path === `${projectPath}/deployments`) {
+      const running = runningDeployment();
+      return sendJson(res, 200, {
+        deployments: running ? [running] : [],
+        activeDeploymentId: null,
+      });
+    }
+    if (
+      method === 'POST' &&
+      scenario.conflict &&
+      path === `${projectPath}/deployments/${scenario.conflict.id}/cancel`
+    ) {
+      conflictCanceled = true;
+      return sendJson(res, 200, {
+        ok: true,
+        deploymentId: scenario.conflict.id,
+        status: 'canceling',
+      });
+    }
+    if (method === 'POST' && path === `${projectPath}/prerender-token`) {
+      return sendJson(res, 200, { token: 'fake-prerender-token' });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/preflight`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        assetManifest: Record<string, unknown>;
+      };
+      const paths = Object.keys(body.assetManifest);
+      assetTotal = paths.length;
+      // Arbitrary: a third of the assets are new, like a redeploy where most files are unchanged.
+      const needed = paths.filter((_, index) => index % 3 === 0);
+      return sendJson(res, 200, {
+        needed,
+        total: paths.length,
+        skipped: paths.length - needed.length,
+      });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/upload-urls`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        assets: Array<{ blake3: string }>;
+      };
+      const urls: Record<string, { url: string; headers: Record<string, string> }> = {};
+      for (const asset of body.assets) {
+        urls[asset.blake3] = { url: `${origin}/__r2/assets/${asset.blake3}`, headers: {} };
+      }
+      return sendJson(res, 200, { urls });
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy/worker-upload-urls`) {
+      const body = JSON.parse((await readBody(req)).toString()) as {
+        modules: Array<{ sha256: string }>;
+      };
+      return sendJson(res, 200, {
+        id: 'wup_fake',
+        urls: body.modules.map((module) => ({
+          url: `${origin}/__r2/worker/${module.sha256}`,
+          headers: {},
+        })),
+      });
+    }
+    if (method === 'PUT' && path.startsWith('/__r2/')) {
+      await readBody(req);
+      await sleep(scaled(scenario.uploadDelayMs ?? 0));
+      res.writeHead(200);
+      res.end();
+      return;
+    }
+    if (method === 'POST' && path === `${projectPath}/deploy`) {
+      await readBody(req);
+      const running = runningDeployment();
+      if (running && !['live', 'canceled'].includes(String(running.status))) {
+        return sendJson(res, 409, { error: 'deploy in progress', deployment: running.id });
+      }
+      return streamDeploy(res);
+    }
+    if (method === 'GET' && path === `${projectPath}/deployments/${deploymentId}/events`) {
+      if (inApiOutage()) {
+        return sendJson(res, 503, { error: 'fake platform: API outage' });
+      }
+      const since = Number(url.searchParams.get('since') ?? '0');
+      const events = played.filter((item) => item.seq > since);
+      return sendJson(res, 200, {
+        deploymentId,
+        events,
+        lastSeq: events.at(-1)?.seq ?? since,
+        terminal,
+        ...(!terminal && { heartbeat: receiptHeartbeat() }),
+      });
+    }
+    if (method === 'GET' && path === `${projectPath}/security`) {
+      return sendJson(res, 404, { error: 'not found' });
+    }
+
+    options.onUnhandled?.(method, path);
+    return sendJson(res, 404, { error: `fake platform: no handler for ${method} ${path}` });
+  }
+
+  const server: Server = createServer((req, res) => {
+    handle(req, res).catch((error: unknown) => {
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: String(error) });
+      } else {
+        res.destroy();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(options.port ?? 0, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('fake platform: could not read the listening address');
+  }
+  origin = `http://127.0.0.1:${address.port}`;
+
+  return {
+    url: origin,
+    projectId,
+    projectSlug,
+    requests,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const res of openResponses) {
+          res.destroy();
+        }
+        server.close(() => resolve());
+        server.closeAllConnections();
+      }),
+  };
+}
+
+async function main(): Promise<void> {
+  const args = process.argv.slice(2);
+  const option = (name: string): string | undefined => {
+    const index = args.indexOf(`--${name}`);
+    return index === -1 ? undefined : args[index + 1];
+  };
+  const name = option('scenario') ?? 'success';
+  const createScenario = fakePlatformScenarios[name];
+  if (!createScenario) {
+    throw new Error(
+      `Unknown scenario "${name}". Choose one of: ${Object.keys(fakePlatformScenarios).join(', ')}.`,
+    );
+  }
+  const platform = await startFakePlatform({
+    scenario: createScenario(),
+    port: Number(option('port') ?? '0'),
+    onUnhandled: (method, path) => process.stderr.write(`unhandled: ${method} ${path}\n`),
+  });
+  process.stdout.write(
+    `${JSON.stringify({ url: platform.url, projectId: platform.projectId, projectSlug: platform.projectSlug })}\n`,
+  );
+  process.on('SIGINT', () => {
+    void platform.close().then(() => process.exit(0));
+  });
+  process.on('SIGTERM', () => {
+    void platform.close().then(() => process.exit(0));
+  });
+}
+
+if (import.meta.main) {
+  await main();
+}

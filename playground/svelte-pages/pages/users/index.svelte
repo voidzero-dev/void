@@ -25,6 +25,7 @@
       </li>
     {/each}
   </ul>
+  <p><Link href="/~1" prefetch="hover">Alice's profile</Link></p>
 
   <h2>Add User</h2>
   <Form {form}>

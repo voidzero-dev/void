@@ -1,7 +1,7 @@
-import { log, outro } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import { printSuccess, dim, tablePrefix } from './output.ts';
+import { printSuccess, dim, tablePrefix, log } from './output.ts';
 import type { ProjectArgs } from './project-args.ts';
 import { readProjectConfig } from './project.ts';
 import { requireProjectBySlug } from './resolve-project.ts';

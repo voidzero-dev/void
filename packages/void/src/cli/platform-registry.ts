@@ -9,13 +9,14 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, hostname } from 'node:os';
+import { hostname } from 'node:os';
 import { parsePlatformInstallationManifest } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { join, resolve } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
 import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
+import { voidHomeDirectory } from './void-home.ts';
 
 const PLATFORM_REGISTRY_SCHEMA_VERSION = 1 as const;
 
@@ -55,7 +56,7 @@ type PlatformRecoveryEnvelope = Readonly<{
 }>;
 
 export function platformRegistryDirectory(): string {
-  return process.env.VOID_PLATFORM_REGISTRY_DIR ?? join(homedir(), '.void', 'platforms');
+  return process.env.VOID_PLATFORM_REGISTRY_DIR ?? join(voidHomeDirectory(), 'platforms');
 }
 
 export function normalizePlatformApiUrl(value: string): string {

@@ -281,6 +281,7 @@ export async function publishWorkerDeployment(input: {
   const { schedules } = manifest;
   const hasCrons = schedules && schedules.length > 0;
 
+  input.currentStep = 'cache_clear';
   await clearIsrCache(
     createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
     projectId,
@@ -288,12 +289,14 @@ export async function publishWorkerDeployment(input: {
   );
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
-  input.currentStep = 'prerender';
   if (
     manifest.prerender &&
     manifest.prerender.length > 0 &&
     (manifest.revalidate || (manifest.pages && manifest.pages.length > 0))
   ) {
+    // Only a deploy that prerenders reports this step, so a failure after a
+    // skipped prerender is not blamed on it.
+    input.currentStep = 'prerender';
     markPhase('prerender');
     emit({ event: 'prerender', pages: manifest.prerender.length });
     input.logger.info('status_transition', 'status_change', {

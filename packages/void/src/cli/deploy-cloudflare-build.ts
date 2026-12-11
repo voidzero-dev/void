@@ -1,4 +1,3 @@
-import { execSync } from 'node:child_process';
 import { existsSync, lstatSync } from 'node:fs';
 import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
 import {
@@ -34,15 +33,17 @@ import {
   bindingIdentityKey,
   deployPointerPath,
 } from './deploy-binding-snapshot.ts';
+import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
-import { log, getExitCode, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
+import { log, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
 import {
   validateAuthMigrationSchema,
   assertRemoteMigrationsDeployable,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import {
   scrubManagedDeployBuildMarkers,
   scrubWranglerAuthCredentials,
@@ -50,6 +51,7 @@ import {
 } from './deploy-transport.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
+import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import type { FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware, isRealKvId, provisionCloudflareResources } from './provision.ts';
@@ -70,6 +72,9 @@ export async function buildCloudflareWorker(input: {
   readonly detectedFramework: ReturnType<typeof detectFramework>;
   readonly source: CloudflareDeploySource;
   readonly preflight: CloudflarePreflight;
+  readonly cliLog?: CliLogger;
+  /** Times the build and the checks after it for the deploy's estimate. */
+  readonly progress?: DeployProgress;
 }): Promise<{
   migrations: ReturnType<typeof collectMigrations>;
   d1MigrateToken: string | undefined;
@@ -128,12 +133,19 @@ export async function buildCloudflareWorker(input: {
   const runBuild =
     deps.runBuild ??
     ((env: NodeJS.ProcessEnv) => {
-      const command = resolveFullDeployBuildCommand(
+      const { command, label } = resolveFullDeployBuildCommand(
         root,
         voidConfig.inference?.build,
         frameworkPreset?.buildCommand,
-      ).command;
-      execSync(command, { cwd: root, stdio: 'inherit', env });
+      );
+      return runDeployBuild({
+        command,
+        label,
+        cwd: root,
+        env,
+        cliLog: input.cliLog,
+        usualMs: input.progress?.usual('build'),
+      });
     });
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
@@ -145,18 +157,17 @@ export async function buildCloudflareWorker(input: {
   const astroComplianceRegion = astroConfigPath
     ? parseRootWranglerConfig(configPath).compliance_region
     : undefined;
-  try {
+  await buildOrExit(async () => {
     if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
       if (lstatSync(join(root, '.cloudflare')).isSymbolicLink()) {
         throw new Error('Cloudflare Build Output must be inside the project.');
       }
       await cleanBuildOutputDir(root);
     }
-    runBuild(buildChildEnv);
-  } catch (err) {
-    log.error(`deploy: build failed — ${getErrorMessage(err)}`);
-    return exit(getExitCode(err));
-  }
+    input.progress?.start('build');
+    await runBuild(buildChildEnv);
+  }, exit);
+  input.progress?.start('prepare');
   log.step('Preparing deployment...');
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
   // adapter's runtime defaults from this build before it does so.
