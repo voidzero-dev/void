@@ -5,6 +5,8 @@ import {
   createD1Database,
   createR2Bucket,
   ensureFlagshipApp,
+  getKVNamespaceByTitle,
+  getQueueByName,
   setD1ReadReplication,
   createHyperdrive,
   ensureHyperdriveCachingDisabled,
@@ -50,6 +52,43 @@ describe('R2 bucket creation', () => {
       );
     },
   );
+});
+
+describe('exact-name lookups', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('stops when the provider ignores the page and repeats the list', async () => {
+    const list = () => cfSuccess([{ queue_id: 'other', queue_name: 'app-jobs-dlq' }]);
+    const request = vi.fn().mockImplementation(list);
+    vi.stubGlobal('fetch', request);
+    await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).rejects.toThrow(
+      'Queue not found: app-jobs',
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops after a short page without a total', async () => {
+    const request = vi.fn().mockResolvedValue(cfSuccess([{ id: 'other', title: 'app-kv-2' }]));
+    vi.stubGlobal('fetch', request);
+    await expect(getKVNamespaceByTitle(ACCOUNT, TOKEN, 'app-kv')).rejects.toThrow(
+      'KV namespace not found: app-kv',
+    );
+    expect(request).toHaveBeenCalledOnce();
+    expect(String(request.mock.calls[0][0])).toBe(
+      `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/storage/kv/namespaces?page=1&per_page=1000`,
+    );
+  });
+
+  it('gives up after the page cap rather than looping forever', async () => {
+    let page = 0;
+    const request = vi.fn().mockImplementation(() => {
+      page++;
+      return cfSuccess([{ queue_id: `q${page}`, queue_name: `app-jobs-${page}` }]);
+    });
+    vi.stubGlobal('fetch', request);
+    await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).rejects.toThrow('more than 100 pages');
+    expect(request).toHaveBeenCalledTimes(100);
+  });
 });
 
 function cfSuccess(result: unknown): Response {

@@ -2,12 +2,18 @@ import type { R2LocationHint } from '@void/deploy-core';
 
 export const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
 const CF_ZONE_API_BASE = 'https://api.cloudflare.com/client/v4/zones';
+const EXACT_NAME_PAGE_CAP = 100;
 
 type CfApiResult<T> = Readonly<{
   success: boolean;
   errors: ReadonlyArray<{ code: number; message: string }>;
   result: T;
-  result_info?: { cursor?: string | null };
+  result_info?: {
+    cursor?: string | null;
+    per_page?: number;
+    total_count?: number;
+    total_pages?: number;
+  };
 }>;
 
 /**
@@ -240,19 +246,75 @@ export async function createR2Bucket(
   });
 }
 
+/**
+ * Pages through a Cloudflare list endpoint for the item named exactly `name`.
+ * The KV and queue list endpoints ignore name filters and the D1 filter is a
+ * search, so the first result can belong to another project. Names are unique
+ * per account, so the first exact match is the only one.
+ */
+async function findByExactName<T>(
+  url: string,
+  apiToken: string,
+  name: string,
+  nameOf: (item: T) => string,
+  perPage?: number,
+): Promise<T | undefined> {
+  let seen = 0;
+  let previous: string | undefined;
+  for (let page = 1; page <= EXACT_NAME_PAGE_CAP; page++) {
+    const pageUrl = new URL(url);
+    pageUrl.searchParams.set('page', String(page));
+    if (perPage !== undefined) {
+      pageUrl.searchParams.set('per_page', String(perPage));
+    }
+    const { result, result_info: info } = await cfFetchEnvelope<ReadonlyArray<T>>(
+      pageUrl.href,
+      apiToken,
+    );
+    const match = result.find((item) => nameOf(item) === name);
+    if (match) {
+      return match;
+    }
+    seen += result.length;
+    // An endpoint that ignores `page` repeats the same list; it has been read.
+    const signature = JSON.stringify(result);
+    // Prefer the provider's totals; it may serve fewer items per page than asked.
+    const pageSize = info?.per_page ?? perPage;
+    const done =
+      result.length === 0 ||
+      signature === previous ||
+      (info?.total_pages !== undefined
+        ? page >= info.total_pages
+        : info?.total_count !== undefined
+          ? seen >= info.total_count
+          : pageSize !== undefined && result.length < pageSize);
+    if (done) {
+      return undefined;
+    }
+    previous = signature;
+  }
+  throw new Error(
+    `Cloudflare returned more than ${EXACT_NAME_PAGE_CAP} pages looking for ${name}.`,
+  );
+}
+
 export async function getD1DatabaseByName(
   accountId: string,
   apiToken: string,
   name: string,
 ): Promise<D1DatabaseInfo> {
-  const result = await cfFetch<ReadonlyArray<D1DatabaseInfo>>(
-    `${CF_API_BASE}/${accountId}/d1/database?name=${encodeURIComponent(name)}`,
+  const params = new URLSearchParams({ name });
+  const match = await findByExactName<D1DatabaseInfo>(
+    `${CF_API_BASE}/${accountId}/d1/database?${params}`,
     apiToken,
+    name,
+    (database) => database.name,
+    1000,
   );
-  if (result.length === 0) {
+  if (!match) {
     throw new Error(`D1 database not found: ${name}`);
   }
-  return result[0];
+  return match;
 }
 
 export async function getKVNamespaceByTitle(
@@ -260,14 +322,17 @@ export async function getKVNamespaceByTitle(
   apiToken: string,
   title: string,
 ): Promise<KVNamespaceInfo> {
-  const result = await cfFetch<ReadonlyArray<KVNamespaceInfo>>(
-    `${CF_API_BASE}/${accountId}/storage/kv/namespaces?title=${encodeURIComponent(title)}`,
+  const match = await findByExactName<KVNamespaceInfo>(
+    `${CF_API_BASE}/${accountId}/storage/kv/namespaces`,
     apiToken,
+    title,
+    (namespace) => namespace.title,
+    1000,
   );
-  if (result.length === 0) {
+  if (!match) {
     throw new Error(`KV namespace not found: ${title}`);
   }
-  return result[0];
+  return match;
 }
 
 export async function getQueueByName(
@@ -275,14 +340,18 @@ export async function getQueueByName(
   apiToken: string,
   name: string,
 ): Promise<QueueInfo> {
-  const result = await cfFetch<ReadonlyArray<QueueInfo>>(
-    `${CF_API_BASE}/${accountId}/queues?name=${encodeURIComponent(name)}`,
+  const params = new URLSearchParams({ name });
+  // The queues list documents no page size, so its own default is kept.
+  const match = await findByExactName<QueueInfo>(
+    `${CF_API_BASE}/${accountId}/queues?${params}`,
     apiToken,
+    name,
+    (queue) => queue.queue_name,
   );
-  if (result.length === 0) {
+  if (!match) {
     throw new Error(`Queue not found: ${name}`);
   }
-  return result[0];
+  return match;
 }
 
 export async function deleteD1Database(
