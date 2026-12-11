@@ -177,13 +177,13 @@ function matchedPageTtl(
 }
 
 /**
- * A pattern is LITERAL when it has no param (`:name`), regex (`{...}`), or
+ * A pattern is LITERAL when it has no param (`:name` or `[name]`), regex (`{...}`), or
  * wildcard (`*`) marker — so `matchSegmentPattern` matches ONLY the exact path,
  * never an arbitrary one. Used by `matchesLiteralPage` (applied to the whole
  * pattern).
  */
 function isLiteralPattern(pattern: string): boolean {
-  return !/[:{*]/.test(pattern);
+  return !/[:{*[]/.test(pattern);
 }
 
 /**
