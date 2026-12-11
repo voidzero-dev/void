@@ -17,6 +17,7 @@ import { extname, join, relative } from 'pathslash';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record as object } from './cf-config-migrate.ts';
 import { getVoidUserAgent } from './cf-user-agent.ts';
+import { remainingCloudflareTimeMs } from './cloudflare-operation-timeout.ts';
 import { Buffer } from './node-buffer.ts';
 
 type Json = Record<string, unknown>;
@@ -560,7 +561,7 @@ async function apiResult(
     },
     ...(body ? { body: form ? body : JSON.stringify(body) } : {}),
     redirect: 'manual',
-    signal: AbortSignal.timeout(timeout),
+    signal: AbortSignal.timeout(remainingCloudflareTimeMs(timeout)),
   });
   const parsed = object(await response.json());
   const result = object(parsed?.result);
@@ -849,7 +850,7 @@ async function prepareContainerMetadata(options: {
     if (duration <= 0) {
       throw new Error('Cloudflare Container image preparation timed out.');
     }
-    return duration;
+    return remainingCloudflareTimeMs(duration);
   };
   const prepared = new Map<string, string>();
   const result: Array<Json> = [];
@@ -966,7 +967,7 @@ async function ensureContainerApplications(options: {
       ) {
         throw cause;
       }
-      await delay(Math.min(2000, deadline - Date.now()));
+      await delay(remainingCloudflareTimeMs(Math.min(2000, deadline - Date.now())));
     }
   }
   const versionBindings = object(version.resources)?.bindings;

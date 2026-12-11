@@ -4,6 +4,11 @@ import { tmpdir } from 'node:os';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { join } from 'pathslash';
 import { CF_VERSION_SOURCE_MAX_OUTPUT_BYTES } from './cf-command-values.ts';
+import {
+  cloudflareOperationTimeoutMessage,
+  cloudflareOperationTimeoutMs,
+  remainingCloudflareTimeMs,
+} from './cloudflare-operation-timeout.ts';
 import { Buffer } from './node-buffer.ts';
 import { resolveCloudflareOperationArgv } from './preset.ts';
 import { stopCommand, stopWithCli } from './subprocess.ts';
@@ -140,37 +145,6 @@ function writeUncapturedOperationOutput(result: { stdout: string; stderr: string
 }
 
 /**
- * cf limits each API request to 60 seconds, but not an upload's body or an
- * operation's sequence of requests. These bound a whole operation instead.
- */
-const OPERATION_TIMEOUT_MS = 10 * 60 * 1000;
-const LONG_OPERATION_TIMEOUT_MS = 30 * 60 * 1000;
-/** Operations that upload a Worker, assets or SQL, or apply them to a database. */
-const LONG_OPERATIONS: ReadonlySet<CloudflareOperation['type']> = new Set([
-  'versions.upload',
-  'worker.deploy',
-  'previews.deploy',
-  'd1.execute',
-  'd1.import',
-  'd1.migrations.apply',
-  'd1.time-travel.restore',
-]);
-
-/** How long an operation may run before Void stops it. */
-export function cloudflareOperationTimeoutMs(type: CloudflareOperation['type']): number {
-  return LONG_OPERATIONS.has(type) ? LONG_OPERATION_TIMEOUT_MS : OPERATION_TIMEOUT_MS;
-}
-
-function formatDuration(ms: number): string {
-  const minutes = ms / 60_000;
-  if (Number.isInteger(minutes)) {
-    return minutes === 1 ? '1 minute' : `${minutes} minutes`;
-  }
-  const seconds = Math.ceil(ms / 1000);
-  return seconds === 1 ? '1 second' : `${seconds} seconds`;
-}
-
-/**
  * Run an operation child without blocking the event loop, so spinners keep
  * animating. The child leads its own process group, so stopping it also stops
  * the cf processes it started.
@@ -208,10 +182,7 @@ function runOperationChild(
       }
     };
     const timer = setTimeout(
-      () =>
-        stop(
-          `Cloudflare operation ${options.type} did not finish within ${formatDuration(options.timeoutMs)}, so Void stopped it. Check your network connection and https://www.cloudflarestatus.com, then retry.`,
-        ),
+      () => stop(cloudflareOperationTimeoutMessage(options.type, options.timeoutMs)),
       options.timeoutMs,
     );
     const collect = (chunks: Array<Buffer>) => (chunk: Buffer) => {
@@ -299,7 +270,9 @@ export function createCloudflareProcessRunner(options: {
         operation.type === 'versions.view' && operation.includeSource
           ? CF_VERSION_SOURCE_MAX_OUTPUT_BYTES
           : 32 * 1024 * 1024,
-      timeoutMs: options.timeoutMs ?? cloudflareOperationTimeoutMs(operation.type),
+      timeoutMs: remainingCloudflareTimeMs(
+        options.timeoutMs ?? cloudflareOperationTimeoutMs(operation.type),
+      ),
     });
     const decoded = decodeCloudflareOperationResult({ ...result, status: result.status ?? 1 });
     if (!run.capture) {

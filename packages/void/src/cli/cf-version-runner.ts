@@ -28,6 +28,10 @@ import { isSecretBindingType, uploadPinnedCloudflareVersion } from './cf-version
 import type { CfCommand } from './cf-version-api.ts';
 import { withCloudflareVersionMessage } from './cf-version-message.ts';
 import { publishCloudflareWorkerSettings } from './cf-worker-settings.ts';
+import {
+  remainingCloudflareTimeMs,
+  withCloudflareOperationDeadline,
+} from './cloudflare-operation-timeout.ts';
 import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import type { WranglerAuthTokenResult } from './deploy-cloudflare-auth.ts';
 import { Buffer } from './node-buffer.ts';
@@ -244,7 +248,7 @@ export function createCfResourceVerifier(options: {
           name,
           ...(jurisdiction ? ['--cf-r2-jurisdiction', jurisdiction] : []),
         ],
-        { cwd: directory, capture: true },
+        { cwd: directory, capture: true, timeoutMs: remainingCloudflareTimeMs() },
       );
       const body = result.data ?? parseJson(result.stdout);
       if (!isCleanCloudflareExit(result) || !record(body) || body[resource.response] !== name) {
@@ -437,7 +441,7 @@ export function createCfVersionRunner(options: {
 }): CloudflareCommandRunner {
   const { output, workerName, runCf } = options;
   const run = async (args: Array<string>, capture: boolean, cwd = output.directory) => {
-    const result = await runCf(args, { cwd, capture });
+    const result = await runCf(args, { cwd, capture, timeoutMs: remainingCloudflareTimeMs() });
     return { ...result, data: result.data ?? parseJson(result.stdout) };
   };
   // Session bearer read before upload, so a deploy that cannot get one (Global API Key session,
@@ -545,7 +549,7 @@ export function createCfVersionRunner(options: {
     }
   };
 
-  return async (operation, command) => {
+  return withCloudflareOperationDeadline(async (operation, command) => {
     if (operation.type === 'triggers.clear-workflow-schedules') {
       if (operation.workerName !== workerName || !options.clearWorkflowSchedules) {
         return failed('The Cloudflare Workflow schedule publisher is unavailable for this Worker.');
@@ -677,7 +681,7 @@ export function createCfVersionRunner(options: {
         ? await runCf(args, {
             cwd: output.directory,
             capture: true,
-            timeoutMs: 30_000,
+            timeoutMs: remainingCloudflareTimeMs(30_000),
             maxOutputBytes: CF_VERSION_SOURCE_MAX_OUTPUT_BYTES,
           })
         : await run(args, true);
@@ -1019,5 +1023,5 @@ export function createCfVersionRunner(options: {
     }
 
     return failed(`Unsupported Cloudflare activation operation: ${operation.type}`);
-  };
+  });
 }

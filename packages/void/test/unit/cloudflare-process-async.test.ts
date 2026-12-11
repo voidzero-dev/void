@@ -6,10 +6,8 @@ import { fileURLToPath } from 'node:url';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterAll, describe, expect, it, vi } from 'vite-plus/test';
-import {
-  cloudflareOperationTimeoutMs,
-  createCloudflareProcessRunner,
-} from '../../src/cli/cloudflare-process.ts';
+import { cloudflareOperationTimeoutMs } from '../../src/cli/cloudflare-operation-timeout.ts';
+import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import { withDeployEstimate } from '../../src/cli/deploy-progress.ts';
 import type { DeployProgress } from '../../src/cli/deploy-progress.ts';
 
