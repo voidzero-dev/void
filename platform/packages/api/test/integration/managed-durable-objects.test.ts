@@ -1093,6 +1093,29 @@ describe('managed native Durable Objects', () => {
     });
   });
 
+  it('replaces a stored module of the wrong size from the staged input of an older CLI', async () => {
+    const deployment = await createDeployment(env.db, project.id, null);
+    const r2 = env.STATIC_ASSETS_R2;
+    const code = 'export default {};';
+    const input = {
+      name: 'index.js',
+      key: `deployment-inputs/${project.id}/${crypto.randomUUID()}/0`,
+      digest: createHash('sha256').update(code).digest('hex'),
+      type: 'application/javascript',
+    };
+    await r2.put(input.key, code);
+    await r2.put(storeKey(code), 'export default { old: 1 };');
+    await storeDurableObjectSnapshot(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      deployment.id,
+      { bindings: [] },
+      [deploymentInputModule(r2, input, code.length)],
+    );
+    expect(await (await r2.get(storeKey(code)))!.text()).toBe(code);
+  });
+
   it('restores an older-CLI module reused while the collector is deleting it', async () => {
     const deployment = await createDeployment(env.db, project.id, null);
     const r2 = env.STATIC_ASSETS_R2;
@@ -2746,6 +2769,34 @@ describe('managed native Durable Objects', () => {
     expect(await durableObjectWorkerName(firstProject.id, binding.className)).not.toBe(
       await durableObjectWorkerName(project.id, binding.className),
     );
+  });
+
+  it('replaces a stored module of the wrong size when an inline deploy promotes it', async () => {
+    const code = atob(deployBody().workerFiles['index.js']);
+    await env.STATIC_ASSETS_R2.put(storeKey(code), 'truncated');
+    const result = await deploy();
+    expect(result.id).toBeDefined();
+    expect((await getDeployment(env.db, result.id!))?.status).toBe('live');
+    expect(await (await env.STATIC_ASSETS_R2.get(storeKey(code)))!.text()).toBe(code);
+  });
+
+  it('replaces a stored module of the same size with other bytes when an inline deploy promotes it', async () => {
+    const code = atob(deployBody().workerFiles['index.js']);
+    const first = await deploy();
+    await deploy('two');
+    // Same length, different bytes: only the ETag (MD5) can tell.
+    await env.STATIC_ASSETS_R2.put(storeKey(code), code.replace('DurableObject', 'DurableObjecT'));
+    const third = await deploy();
+    expect((await getDeployment(env.db, third.id!))?.status).toBe('live');
+    expect(await (await env.STATIC_ASSETS_R2.get(storeKey(code)))!.text()).toBe(code);
+    // Without its pack, the first release replays from the repaired store.
+    await env.STATIC_ASSETS_R2.delete(
+      `worker-bundles/${project.id}/${first.id}/durable/modules.pack`,
+    );
+    expect((await rollback(first.id!)).status).toBe(200);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(writes.filter((write) => write.name === worker).at(-1)!.modules['index.js']).toBe(code);
   });
 
   it('fails closed if stored rollback code changed', async () => {

@@ -3,7 +3,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { findMissingR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
-import { uploadPool } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
 import type { Db } from '../db.ts';
 import { handleManifestOnlyDeploy } from '../deploy/execute.ts';
@@ -32,6 +32,7 @@ import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-acc
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
 import {
+  checkStoredWorkerModule,
   isWorkerModuleStoreKey,
   listStoredWorkerModules,
   workerModuleKey,
@@ -354,10 +355,29 @@ async function storeWorkerUploadUrls(
     byHash.set(module.sha256, { size: module.size, md5 });
   }
   // Admission checks again under the project lock; this only skips uploads.
-  const stored = await listStoredWorkerModules(context.env.STATIC_ASSETS_R2, projectId);
-  const missing = [...byHash].filter(
-    ([sha256, module]) => stored.get(sha256)?.size !== module.size,
-  );
+  const r2 = context.env.STATIC_ASSETS_R2;
+  const stored = await listStoredWorkerModules(r2, projectId);
+  // A missing hash gets a PUT that cannot overwrite. An object whose size or
+  // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
+  // replaces that exact object. Nothing is deleted here.
+  const missing: Array<[string, Readonly<{ size: number; md5: string; replace?: string }>]> = [];
+  const suspect: Array<[string, Readonly<{ size: number; md5: string }>]> = [];
+  for (const [sha256, module] of byHash) {
+    const object = stored.get(sha256);
+    if (!object) {
+      missing.push([sha256, module]);
+    } else if (object.size !== module.size || object.etag !== module.md5) {
+      suspect.push([sha256, module]);
+    }
+  }
+  await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module]) => {
+    const check = await checkStoredWorkerModule(r2, projectId, sha256);
+    if (check === 'missing') {
+      missing.push([sha256, module]);
+    } else if (check !== 'intact') {
+      missing.push([sha256, { ...module, replace: check.replace }]);
+    }
+  });
 
   logger.info('worker_upload_urls', 'request', {
     moduleCount: modules.length,
@@ -383,7 +403,7 @@ async function storeWorkerUploadUrls(
             md5: module.md5,
             contentType: 'application/octet-stream',
             contentLength: module.size,
-            ifNoneMatch: '*',
+            ...(module.replace === undefined ? { ifNoneMatch: '*' } : { ifMatch: module.replace }),
             ttlSeconds: UPLOAD_URL_TTL_SECONDS,
           },
           signingKeyCache,

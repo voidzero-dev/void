@@ -13,6 +13,7 @@ import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
+import { streamSha256 } from './worker-upload.ts';
 
 const STORE_ROOT = 'worker-modules/';
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -95,25 +96,60 @@ async function readWorkerModuleIndex(
   }
 }
 
+/**
+ * One store object as a listing reports it. Store objects are written in one
+ * part, so `etag` is the hex MD5 of their bytes.
+ */
+export type StoredWorkerModule = Readonly<{
+  key: string;
+  size: number;
+  etag: string;
+  uploaded: Date;
+}>;
+
 /** Every object in a project's store, by hash, from paginated listings. */
 export async function listStoredWorkerModules(
   r2: Pick<R2Bucket, 'list'>,
   projectId: string,
-): Promise<Map<string, Readonly<{ key: string; size: number; uploaded: Date }>>> {
+): Promise<Map<string, StoredWorkerModule>> {
   const prefix = workerModulePrefix(projectId);
-  const stored = new Map<string, Readonly<{ key: string; size: number; uploaded: Date }>>();
+  const stored = new Map<string, StoredWorkerModule>();
   let cursor: string | undefined;
   do {
     const page = await r2.list({ prefix, ...(cursor ? { cursor } : {}) });
     for (const object of page.objects) {
       const hash = workerModuleKeyHash(projectId, object.key);
       if (hash) {
-        stored.set(hash, { key: object.key, size: object.size, uploaded: object.uploaded });
+        stored.set(hash, {
+          key: object.key,
+          size: object.size,
+          etag: object.etag,
+          uploaded: object.uploaded,
+        });
       }
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
   return stored;
+}
+
+/**
+ * Read a store object whose listing disagrees with what a deployer described.
+ * Returns the ETag to replace when its bytes do not hash to its key, 'intact'
+ * when they do, and 'missing' when it is gone. A request alone never earns
+ * an overwrite of good bytes that retained releases share.
+ */
+export async function checkStoredWorkerModule(
+  r2: Pick<R2Bucket, 'get'>,
+  projectId: string,
+  sha256: string,
+): Promise<'missing' | 'intact' | Readonly<{ replace: string }>> {
+  const object = await r2.get(workerModuleKey(projectId, sha256));
+  if (!object) {
+    return 'missing';
+  }
+  const digest = await streamSha256(object.body as ReadableStream<Uint8Array>);
+  return digest === sha256 ? 'intact' : { replace: object.etag };
 }
 
 /**

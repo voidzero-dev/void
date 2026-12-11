@@ -29,13 +29,23 @@ The bytes stored under a key must hash to that key. Each writer enforces this:
   `Content-Length`, `Content-MD5` and `If-None-Match: *`, the same headers the asset upload
   and the security local check already sign. R2 rejects a body of the wrong size or MD5,
   and it refuses to overwrite an object that already exists. A URL therefore cannot replace
-  a module after it is uploaded, which was the reason not to point snapshots at deploy
-  inputs. The CLI treats `412` as success, because the hash is already stored.
+  a good module after it is uploaded, which was the reason not to point snapshots at deploy
+  inputs. R2 does not tie a key to its SHA-256, so an object can still hold wrong bytes.
+  When the listing shows a stored object whose size, or whose ETag (the MD5 of a one-part
+  object), differs from the request, the platform reads that object once. Only if its bytes
+  do not hash to the key does it sign `If-Match: "<that ETag>"` instead, so the PUT
+  replaces exactly the object it checked. The CLI treats `412` as success under either
+  condition: another upload got there first, admission checks sizes again, and readers
+  check bytes.
 - **The platform promotes modules into the store** from inputs that did not go there
   directly: inline deploys, connected apps, and CLIs that predate the store. It uses the
   existing verified streaming copy (`putDurableSnapshotModule`), and only for hashes the
   store does not hold. Old CLIs sign only the length of their input objects, so the copy
-  must hash what it reads.
+  must hash what it reads. A stored object of another size, or, for an inline module hashed
+  in memory, another MD5, holds wrong bytes. The copy overwrites it with
+  `onlyIf: { etagMatches }` and reads it back. A staged module of the same size is not read
+  again to compare, because that read would cost the time the snapshot saves. Readers
+  catch such an object instead.
 - **Every reader checks the bytes again.** `r2WorkerModule` verifies size and SHA-256 as it
   streams, so a store object with the wrong bytes fails the deploy or restore. It cannot
   ship different code. When a run finds such an object, it deletes it with a condition on
@@ -67,8 +77,8 @@ type Response = { id: string; uploads: Record<string, { url; headers }> }; // ke
 ```
 
 To decide which modules are missing, the platform lists `worker-modules/{projectId}/`.
-That costs one call per 1,000 keys and returns sizes, so it is cheaper than one HEAD per
-module. The response presigns only missing hashes, once per hash, even when two module
+That costs one call per 1,000 keys and returns sizes and ETags, so it is cheaper than one
+HEAD per module. The response presigns only missing hashes, once per hash, even when two module
 names share the same bytes. The CLI uploads those and then finalizes with
 `workerInput: { id, modules, store: true }`. The admitted input points each module's `key`
 at `worker-modules/{projectId}/{sha256}`. The executor streams every module from
@@ -223,6 +233,10 @@ a Durable Object has no snapshot or restore. With the new CLI it goes from 1,308
 - Live (checked 2026-12-10 with the platform's presigner): R2 refuses a second presigned PUT
   to an existing store key with `412`, a body whose MD5 differs with `400`, and a body of
   another length with `403`.
+- Live (2026-12-11): a presigned PUT with a signed `If-Match` of the stored ETag, quoted or
+  not, replaces the object; another ETag, or a missing key, gives `412`. A one-part
+  object's ETag is the hex MD5 of its bytes. R2 accepts any bytes that match the signed MD5
+  and length under any key. Neither the binding nor S3 `DeleteObject` takes a condition.
 - Live (2026-12-11, a test platform on its own account, Workers Paid, an app of 2,611
   modules whose Durable Object class host also takes every module). R2 counts are from
   sampled analytics.

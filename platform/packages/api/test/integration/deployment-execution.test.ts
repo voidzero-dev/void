@@ -1832,6 +1832,116 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await env.db.select().from(deploymentOperations)).toEqual([]);
   });
 
+  /**
+   * A presigned PUT as R2 answers it: 412 when a signed condition fails, 400
+   * for a body whose MD5 differs, 403 for another length.
+   */
+  async function presignedPut(
+    sha256: string,
+    upload: { headers: Record<string, string> },
+    text: string,
+  ) {
+    const r2 = env.STATIC_ASSETS_R2;
+    const key = storeKey(sha256);
+    const existing = await r2.head(key);
+    const ifMatch = upload.headers['If-Match'];
+    if (upload.headers['If-None-Match'] === '*' && existing) {
+      return 412;
+    }
+    if (ifMatch !== undefined) {
+      const etag =
+        ifMatch.startsWith('"') && ifMatch.endsWith('"') ? ifMatch.slice(1, -1) : ifMatch;
+      if (existing?.etag !== etag) {
+        return 412;
+      }
+    }
+    if (upload.headers['Content-Md5'] !== createHash('md5').update(text).digest('base64')) {
+      return 400;
+    }
+    if (upload.headers['Content-Length'] !== String(new TextEncoder().encode(text).byteLength)) {
+      return 403;
+    }
+    await r2.put(key, text);
+    return 200;
+  }
+
+  it.each([
+    ['another size', 'export default { old: 1 };'],
+    ['the same size', 'export default [];'],
+  ])('replaces a stored module with wrong bytes of %s and deploys it', async (_label, wrong) => {
+    const worker = 'export default {};';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const [module] = describeModules({ 'index.js': worker });
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), wrong);
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    // A PUT may replace only the object that was checked, never by deleting it.
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(uploads[module.sha256].headers['If-None-Match']).toBeUndefined();
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(200);
+    const workerInput = {
+      id,
+      modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+      store: true as const,
+    };
+    const admitted = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    expect((await getDeployment(env.db, deploymentId))?.status).toBe('live');
+    expect(uploadedModules).toEqual([worker]);
+  });
+
+  it('keeps a stored module whose bytes are right when a request claims another md5', async () => {
+    const worker = 'export default {};';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const [module] = describeModules({ 'index.js': worker });
+    const response = await requestStoreUrls([{ ...module, md5: '0'.repeat(32) }]);
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(
+      await (await env.STATIC_ASSETS_R2.get(storeKey(workerInput.modules[0].sha256)))!.text(),
+    ).toBe(worker);
+  });
+
+  it('admits a module another deploy repaired before its conditional PUT', async () => {
+    mockCfApi();
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), 'export default { old: 1 };');
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    // Another deploy replaces the object first, so this PUT's condition fails.
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), worker);
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(412);
+    const admitted = await post(
+      crypto.randomUUID(),
+      workerPayload({
+        id,
+        modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+        store: true,
+      }),
+    );
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    expect((await getDeployment(env.db, deploymentId))?.status).toBe('live');
+  });
+
   it('fails a deploy whose stored module changed and discards it for the next upload', async () => {
     mockCfApi();
     const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });

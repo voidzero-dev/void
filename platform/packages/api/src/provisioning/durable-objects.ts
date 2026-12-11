@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -29,9 +30,9 @@ import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   blobWorkerModule,
+  consumeStream,
   listR2Objects,
   r2WorkerModule,
-  streamSha256,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -538,17 +539,21 @@ export async function storeDurableObjectSnapshot(
       );
     }
     // Stored input modules carry their verified digest; inline modules are
-    // hashed from memory.
+    // hashed from memory, with the MD5 a store object's ETag is compared to.
     const hashes: Array<string> = [];
+    const md5s = new Map<string, string>();
     for (const module of modules) {
       checkDeadline();
-      hashes.push(
-        module.sha256 ??
-          (await untilAborted<string>(
-            module.open().then((stream) => streamSha256(stream, signal)),
-            signal,
-          )),
+      if (module.sha256 !== undefined) {
+        hashes.push(module.sha256);
+        continue;
+      }
+      const digests = await untilAborted(
+        module.open().then((stream) => streamDigests(stream, signal)),
+        signal,
       );
+      hashes.push(digests.sha256);
+      md5s.set(digests.sha256, digests.md5);
     }
     // Admission already indexed store uploads under the project lock.
     const toPromote = new Map<string, WorkerModule>();
@@ -578,12 +583,25 @@ export async function storeDurableObjectSnapshot(
         listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
         signal,
       );
+      // A stored object of another size, or another MD5 when the bytes were
+      // hashed here, holds wrong bytes: overwrite that exact object. A staged
+      // module of the same size is not read again to compare (design doc 0097).
+      const copies: Array<{ sha256: string; module: WorkerModule; replace?: string }> = [];
+      for (const [sha256, module] of toPromote) {
+        const object = stored.get(sha256);
+        const md5 = md5s.get(sha256);
+        if (!object) {
+          copies.push({ sha256, module });
+        } else if (object.size !== module.size || (md5 !== undefined && object.etag !== md5)) {
+          copies.push({ sha256, module, replace: object.etag });
+        }
+      }
       // Copies run a few at a time. The first failure aborts the others
       // rather than letting them copy the rest.
       await uploadPool(
-        [...toPromote].filter(([sha256, module]) => stored.get(sha256)?.size !== module.size),
+        copies,
         DURABLE_SNAPSHOT_COPY_CONCURRENCY,
-        async ([sha256, module]) => {
+        async ({ sha256, module, replace }) => {
           try {
             checkDeadline();
             await putDurableSnapshotModule(
@@ -592,6 +610,7 @@ export async function storeDurableObjectSnapshot(
               module,
               sha256,
               signal,
+              replace,
             );
           } catch (error) {
             controller.abort(error);
@@ -632,6 +651,20 @@ export async function storeDurableObjectSnapshot(
     .update(deployments)
     .set({ bundle_stored: true })
     .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
+}
+
+/** Lowercase hex SHA-256 and MD5 of a stream, read once. */
+async function streamDigests(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+): Promise<{ sha256: string; md5: string }> {
+  const sha256 = createHash('sha256');
+  const md5 = createHash('md5');
+  await consumeStream(stream, signal, (chunk) => {
+    sha256.update(chunk);
+    md5.update(chunk);
+  });
+  return { sha256: sha256.digest('hex'), md5: md5.digest('hex') };
 }
 
 /**

@@ -41,6 +41,11 @@ export type PresignAssetPutOptions = Readonly<{
   ttlSeconds?: number;
   /** Approval-bound uploads must never replace an existing content-addressed object. */
   ifNoneMatch?: '*';
+  /**
+   * Replace only the object with this ETag (unquoted). R2 answers 412 when the
+   * key holds another object or none. Not allowed with `ifNoneMatch`.
+   */
+  ifMatch?: string;
   contentLength?: number;
   /**
    * Override the signing timestamp. Used by tests for deterministic output;
@@ -123,7 +128,7 @@ export async function presignAssetPut(
   // want — Content-Type, Content-Md5 and Content-Length must be covered by
   // the signature so R2 rejects tampered uploads.
   const headers: Record<'Content-Type', string> &
-    Partial<Record<'Content-Md5' | 'If-None-Match' | 'Content-Length', string>> = {
+    Partial<Record<'Content-Md5' | 'If-None-Match' | 'If-Match' | 'Content-Length', string>> = {
     'Content-Type': opts.contentType,
   };
   if (opts.md5 !== undefined) {
@@ -131,6 +136,15 @@ export async function presignAssetPut(
   }
   if (opts.ifNoneMatch) {
     headers['If-None-Match'] = opts.ifNoneMatch;
+  }
+  if (opts.ifMatch !== undefined) {
+    if (opts.ifNoneMatch) {
+      throw new Error('ifMatch and ifNoneMatch cannot both be set');
+    }
+    if (opts.ifMatch === '' || opts.ifMatch.includes('"')) {
+      throw new Error('ifMatch must be an unquoted ETag');
+    }
+    headers['If-Match'] = `"${opts.ifMatch}"`;
   }
   if (opts.contentLength !== undefined) {
     if (!Number.isSafeInteger(opts.contentLength) || opts.contentLength < 0) {
