@@ -2,6 +2,7 @@ import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
+import { WeightedLimiter } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -201,26 +202,123 @@ export async function createAssetUploadSession(
 }
 
 /**
+ * Raw asset bytes one upload holds in memory at once. A Worker isolate has
+ * 128 MiB, and a deploy holds Worker modules and other state beside the
+ * assets. One asset can be 25 MiB, which still fits.
+ * https://developers.cloudflare.com/workers/platform/limits/#memory
+ */
+export const ASSET_UPLOAD_BYTE_BUDGET = 32 * 1024 * 1024;
+
+/** Where an upload reads the bytes of the assets Cloudflare asks for. */
+export type AssetSource = Readonly<{
+  /** Bytes of the asset with `hash`, as its manifest entry records them. */
+  size: (hash: string) => number;
+  /**
+   * Reads one asset, or returns undefined when it does not exist. Once
+   * `signal` aborts, stop reading and cancel any body not yet read.
+   */
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>;
+  /** Reads to run at once across the whole upload. */
+  concurrency: number;
+}>;
+
+function mapAssetSource(assetsByHash: ReadonlyMap<string, AssetEntry>): AssetSource {
+  return {
+    size: (hash) => assetsByHash.get(hash)?.bytes.byteLength ?? 0,
+    load: async (hash) => assetsByHash.get(hash),
+    concurrency: UPLOAD_CONCURRENCY,
+  };
+}
+
+/**
+ * Splits each bucket into upload requests of at most `maxBytes` of raw asset
+ * bytes, so two can be held at once within the budget. Cloudflare returns the
+ * completion token once every requested file has arrived, whichever request
+ * carries it. A bucket under the limit is sent as Cloudflare grouped it.
+ */
+function assetUploadBatches(
+  buckets: ReadonlyArray<ReadonlyArray<string>>,
+  size: (hash: string) => number,
+  maxBytes: number,
+): Array<{ hashes: Array<string>; bytes: number; bucketIndex: number }> {
+  const batches: Array<{ hashes: Array<string>; bytes: number; bucketIndex: number }> = [];
+  for (const [bucketIndex, bucket] of buckets.entries()) {
+    let batch: (typeof batches)[number] | undefined;
+    for (const hash of bucket) {
+      const bytes = size(hash);
+      if (!batch || (batch.hashes.length > 0 && batch.bytes + bytes > maxBytes)) {
+        batch = { hashes: [], bytes: 0, bucketIndex };
+        batches.push(batch);
+      }
+      batch.hashes.push(hash);
+      batch.bytes += bytes;
+    }
+  }
+  return batches;
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/**
  * Step 2: Upload asset file contents for each bucket.
  *
- * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). On CF gateway
- * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
- * Gateway errors get several free retries before counting against the attempt
- * limit, matching Wrangler's behavior.
+ * Each bucket is read from `assets` only when its turn comes, and the reads
+ * and requests in flight hold at most `byteBudget` raw bytes; a larger bucket
+ * is sent in parts. Requests run concurrently (up to UPLOAD_CONCURRENCY). On
+ * CF gateway errors (524), concurrency drops to 1 and gateway-specific backoff
+ * applies. Gateway errors get several free retries before counting against
+ * the attempt limit, matching Wrangler's behavior. A failed read stops the
+ * upload: nothing new starts, and it rejects once the reads in flight settle.
  */
 export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  assetsByHash: Map<string, AssetEntry>,
+  assets: ReadonlyMap<string, AssetEntry> | AssetSource,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
-  }: { retryDelayMs?: number; gatewayDelayMs?: number } = {},
+    byteBudget = ASSET_UPLOAD_BYTE_BUDGET,
+    signal: outerSignal,
+  }: {
+    retryDelayMs?: number;
+    gatewayDelayMs?: number;
+    byteBudget?: number;
+    /** Ends the upload; reads and requests in flight are cancelled. */
+    signal?: AbortSignal;
+  } = {},
 ): Promise<string> {
   if (!buckets.some((bucket) => bucket.length > 0)) {
     console.log('[assets] all assets cached — session JWT is completion token');
     return jwt;
+  }
+  outerSignal?.throwIfAborted();
+
+  const source = assets instanceof Map ? mapAssetSource(assets) : (assets as AssetSource);
+  const batches = assetUploadBatches(buckets, source.size, Math.max(1, byteBudget / 2));
+  const bytes = new WeightedLimiter(byteBudget);
+  const reads = new WeightedLimiter(source.concurrency);
+  const controller = new AbortController();
+  const signal = outerSignal
+    ? AbortSignal.any([outerSignal, controller.signal])
+    : controller.signal;
+  let stopped: { error: unknown } | undefined;
+  function stop(error: unknown): void {
+    stopped ??= { error };
+    controller.abort(error);
   }
 
   let completionJwt = '';
@@ -247,35 +345,98 @@ export async function uploadAssetBuckets(
     }
   }
 
-  async function uploadBucket(bucket: ReadonlyArray<string>, bucketIndex: number): Promise<void> {
-    console.log(
-      `[assets] uploading bucket ${bucketIndex + 1}/${buckets.length}: ${bucket.length} file(s)`,
+  /**
+   * Reads every asset of one batch. A failed read stops the whole upload, and
+   * the batch rejects only once none of its reads is running.
+   */
+  async function loadBatch(
+    hashes: ReadonlyArray<string>,
+    bucketIndex: number,
+  ): Promise<Array<AssetUploadPart>> {
+    const parts: Array<AssetUploadPart> = [];
+    let failure: { error: unknown } | undefined;
+    let next = 0;
+    async function worker(): Promise<void> {
+      while (!failure && next < hashes.length) {
+        const index = next++;
+        const hash = hashes[index];
+        let held = 0;
+        try {
+          held = await reads.acquire(1, signal);
+          signal.throwIfAborted();
+          const entry = await source.load(hash, signal);
+          signal.throwIfAborted();
+          if (!entry) {
+            throw new AssetHashMissError(
+              `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found in assetsByHash. ` +
+                `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
+                `but the corresponding file was not included in the upload.`,
+            );
+          }
+          parts[index] = { hash, entry };
+        } catch (error) {
+          failure ??= { error };
+          // Stop the other reads now; this batch rejects once they settle.
+          stop(error);
+        } finally {
+          reads.release(held);
+        }
+      }
+    }
+    await Promise.all(
+      Array.from({ length: Math.min(source.concurrency, hashes.length) }, () => worker()),
     );
+    if (failure) {
+      throw failure.error;
+    }
+    return parts;
+  }
 
+  async function uploadBatch(
+    batch: Readonly<{ hashes: ReadonlyArray<string>; bytes: number; bucketIndex: number }>,
+  ): Promise<void> {
+    const { bucketIndex } = batch;
+    let held = 0;
+    try {
+      held = await bytes.acquire(batch.bytes, signal);
+      // Short-circuit: another bucket already got the JWT — upload is complete
+      if (completionJwt) {
+        return;
+      }
+      console.log(
+        `[assets] uploading bucket ${bucketIndex + 1}/${buckets.length}: ${batch.hashes.length} file(s)`,
+      );
+      await sendBatch(await loadBatch(batch.hashes, bucketIndex), bucketIndex);
+    } finally {
+      bytes.release(held);
+    }
+  }
+
+  async function sendBatch(
+    parts: ReadonlyArray<AssetUploadPart>,
+    bucketIndex: number,
+  ): Promise<void> {
     let attempts = 0;
     let bucketGatewayErrors = 0;
     let lastErr: unknown;
 
     while (true) {
-      // Short-circuit: another bucket already got the JWT — upload is complete
       if (completionJwt) {
         return;
       }
+      signal.throwIfAborted();
 
       await acquireSlot();
       try {
-        const parts = resolveAssetUploadParts(bucket, bucketIndex, assetsByHash);
         const { body, contentType } = createBase64MultipartBody(parts);
 
-        const result = await postAssetUpload(accountId, jwt, body, contentType);
+        const result = await postAssetUpload(accountId, jwt, body, contentType, signal);
         if (result) {
           completionJwt = result;
         }
         return;
       } catch (err) {
-        if (err instanceof AssetHashMissError) {
-          throw err;
-        } // non-retriable
+        signal.throwIfAborted();
         lastErr = err;
         if (attempts >= MAX_UPLOAD_RETRIES) {
           break;
@@ -290,9 +451,7 @@ export async function uploadAssetBuckets(
         lastErr instanceof Error ? lastErr.message : lastErr,
       );
 
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.pow(2, attempts) * retryDelayMs);
-      });
+      await sleep(Math.pow(2, attempts) * retryDelayMs, signal);
 
       if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
         // Gateway error — throttle concurrency + additional backoff
@@ -301,9 +460,7 @@ export async function uploadAssetBuckets(
           waiters.shift()?.();
         }
 
-        await new Promise((resolve) => {
-          setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
-        });
+        await sleep(Math.pow(2, bucketGatewayErrors) * gatewayDelayMs, signal);
         bucketGatewayErrors++;
         console.warn(
           `[assets] bucket ${bucketIndex + 1} gateway error (524), ` +
@@ -327,20 +484,18 @@ export async function uploadAssetBuckets(
     throw lastErr;
   }
 
-  const tasks: Array<Promise<void>> = [];
-  for (let i = 0; i < buckets.length; i++) {
-    if (buckets[i].length === 0) {
-      continue;
-    }
-    const bucketIndex = i;
-    tasks.push(uploadBucket(buckets[bucketIndex], bucketIndex));
-  }
+  // Batches wait for the byte budget in order, so they are read and sent in
+  // the order Cloudflare listed them.
   // Use allSettled so a late bucket failure doesn't abort the deploy when the
   // completion JWT was already received (CF confirmed all hashes are present).
-  const results = await Promise.allSettled(tasks);
+  const results = await Promise.allSettled(batches.map((batch) => uploadBatch(batch)));
 
   if (completionJwt) {
     return completionJwt;
+  }
+  outerSignal?.throwIfAborted();
+  if (stopped) {
+    throw stopped.error;
   }
 
   // No JWT — find the first bucket error to surface, or throw a generic message
@@ -355,6 +510,7 @@ async function postAssetUpload(
   jwt: string,
   body: BodyInit,
   contentType: string,
+  signal: AbortSignal,
 ): Promise<string | null> {
   const response = await fetch(
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/assets/upload?base64=true`,
@@ -365,6 +521,7 @@ async function postAssetUpload(
         'Content-Type': contentType,
       },
       body,
+      signal,
     },
   );
 
@@ -412,24 +569,6 @@ type AssetUploadPart = Readonly<{
   hash: string;
   entry: AssetEntry;
 }>;
-
-function resolveAssetUploadParts(
-  bucket: ReadonlyArray<string>,
-  bucketIndex: number,
-  assetsByHash: Map<string, AssetEntry>,
-): ReadonlyArray<AssetUploadPart> {
-  return bucket.map((hash) => {
-    const entry = assetsByHash.get(hash);
-    if (!entry) {
-      throw new AssetHashMissError(
-        `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found in assetsByHash. ` +
-          `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
-          `but the corresponding file was not included in the upload.`,
-      );
-    }
-    return { hash, entry };
-  });
-}
 
 type AssetUploadBody = {
   body: ReadableStream<Uint8Array>;

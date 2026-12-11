@@ -72,11 +72,13 @@ import {
   createTestProject,
   createOperatorToken,
   createTestUser,
+  limitAssetUploadBytes,
   mockCfApi,
   readAllEvents,
   setupEnv,
   skipOrphanSweepDelay,
   teardownEnv,
+  trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv, MockCfApiHandle } from './helpers.ts';
 
@@ -3106,6 +3108,38 @@ describe('managed native Durable Objects', () => {
     // The deploy cache buster is read too.
     expect([...read]).toEqual(expect.arrayContaining(keys));
     expect(peak).toBe(R2_CONCURRENCY);
+  });
+
+  it('holds no more of a restored host’s asset bytes than the upload budget', async () => {
+    const assetSize = 16 * 1024;
+    const budget = 48 * 1024;
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    for (let index = 0; index < 10; index++) {
+      const hash = (0xa5_00 + index).toString(16).padStart(32, '0');
+      await env.STATIC_ASSETS_R2.put(
+        `assets/${project.id}/${hash}`,
+        new Uint8Array(assetSize).fill(index),
+      );
+      assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: assetSize };
+    }
+    const first = await deploy('one', [binding], {}, assetManifest);
+    expect(first.id).toBeDefined();
+    await deploy('two', [binding], {}, assetManifest);
+
+    limitAssetUploadBytes(budget);
+    const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id);
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      await stored(first.id!),
+    );
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(held.read).toBeGreaterThanOrEqual(10 * assetSize);
+    expect(held.held).toBe(0);
+    expect(held.peak).toBeLessThanOrEqual(budget);
   });
 
   it('ends a restored host’s asset reads at the release deadline', async () => {

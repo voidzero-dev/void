@@ -6,6 +6,8 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
+// oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload byte budget.
+import * as assets from '../../src/assets.ts';
 import { signJwt } from '../../src/auth/jwt.ts';
 import {
   beginRead,
@@ -2088,4 +2090,65 @@ export async function readAllEvents(res: Response): Promise<Array<unknown>> {
     .split('\n')
     .filter((line) => line.trim())
     .map((line): unknown => JSON.parse(line));
+}
+
+/**
+ * Measures the asset bytes a deploy or Durable Object host restore holds at
+ * once: each asset counts from the R2 read that returns it until Cloudflare
+ * answers the upload request that carries it. Cloudflare returns the
+ * completion token only once every requested hash has arrived.
+ */
+export function trackHeldAssetBytes(r2: R2Bucket, projectId: string) {
+  const stats = { held: 0, peak: 0, read: 0, uploads: 0 };
+  const sizes = new Map<string, number>();
+  const uploaded = new Set<string>();
+  let requested: ReadonlySet<string> | undefined;
+  const get = r2.get.bind(r2);
+  vi.spyOn(r2, 'get').mockImplementation(async (key: string, options?: R2GetOptions) => {
+    const object = await get(key, options);
+    const asset =
+      key.startsWith(`assets/${projectId}/`) ||
+      (key.startsWith(`worker-bundles/${projectId}/`) && key.includes('/durable/assets/'));
+    if (object && asset) {
+      const hash = key.slice(key.lastIndexOf('/') + 1);
+      sizes.set(hash, (sizes.get(hash) ?? 0) + object.size);
+      stats.read += object.size;
+      stats.held += object.size;
+      stats.peak = Math.max(stats.peak, stats.held);
+    }
+    return object;
+  });
+  const outer = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/assets-upload-session')) {
+      const response = await outer(input, init);
+      const body = await response.clone().json<{ result?: { buckets?: Array<Array<string>> } }>();
+      requested = new Set(body.result?.buckets?.flat() ?? []);
+      uploaded.clear();
+      return response;
+    }
+    if (init?.method !== 'POST' || !url.includes('/workers/assets/upload')) {
+      return outer(input, init);
+    }
+    const text = await new Response(init.body).text();
+    stats.uploads++;
+    for (const [, hash] of text.matchAll(/; name="([^"]+)"/g)) {
+      uploaded.add(hash);
+      stats.held -= sizes.get(hash) ?? 0;
+      sizes.delete(hash);
+    }
+    const complete = requested !== undefined && [...requested].every((hash) => uploaded.has(hash));
+    return cfSuccess(complete ? { jwt: 'test-completion-jwt' } : {});
+  });
+  return stats;
+}
+
+/** Runs every Cloudflare asset upload with `byteBudget` instead of the default. */
+export function limitAssetUploadBytes(byteBudget: number) {
+  const upload = assets.uploadAssetBuckets;
+  vi.spyOn(assets, 'uploadAssetBuckets').mockImplementation(
+    (accountId, jwt, buckets, source, options) =>
+      upload(accountId, jwt, buckets, source, { ...options, byteBudget }),
+  );
 }

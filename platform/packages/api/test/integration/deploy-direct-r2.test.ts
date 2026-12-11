@@ -32,9 +32,11 @@ import {
   createTestUser,
   createTestProject,
   createTestDeployment,
+  limitAssetUploadBytes,
   mockCfApi,
   cfSuccess,
   readAllEvents,
+  trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -1130,6 +1132,62 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       ).toBe(liveId);
     },
   );
+
+  it('holds no more asset bytes than the upload budget while sending them to Cloudflare', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'bounded-assets');
+    mockCfApi();
+    const assetSize = 16 * 1024;
+    const budget = 48 * 1024;
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    for (let index = 0; index < 10; index++) {
+      const hash = HASH(0xa5_00 + index);
+      await stageAssetInR2(
+        env.STATIC_ASSETS_R2,
+        project.id,
+        hash,
+        new Uint8Array(assetSize).fill(index),
+      );
+      assetManifest[`/static/asset-${index}.js`] = {
+        blake3: hash,
+        md5: MD5(index),
+        size: assetSize,
+      };
+    }
+    limitAssetUploadBytes(budget);
+    const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id);
+    const originalDispatch = env.DISPATCH;
+    env.DISPATCH = {
+      get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+    } as unknown as DispatchNamespace;
+    try {
+      const res = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            manifest: v2Manifest({ type: 'void' }),
+            assetManifest,
+            source: null,
+            commit: null,
+            preflight: null,
+            workerFiles: {
+              'index.js': btoa("export default { fetch() { return new Response('ok'); } }"),
+            },
+          }),
+        }),
+        env,
+      );
+      expect(res.status).toBe(200);
+      const events = await readAllEvents(res);
+      expect(events.find((e) => isEvent(e, 'done'))).toBeDefined();
+    } finally {
+      env.DISPATCH = originalDispatch;
+    }
+    expect(held.read).toBe(10 * assetSize);
+    expect(held.held).toBe(0);
+    expect(held.peak).toBeLessThanOrEqual(budget);
+  });
 
   it('dedupe short-circuit fires when manifest matches the live deploy', async () => {
     const user = await createTestUser(env.db);

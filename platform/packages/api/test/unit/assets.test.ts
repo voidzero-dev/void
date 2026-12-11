@@ -692,6 +692,107 @@ describe('uploadAssetBuckets', () => {
       uploadAssetBuckets('acct', validJwt, [['hash1']], singleAssetMap, opts),
     ).rejects.toThrow('asset upload failed (500)');
   });
+
+  it('sends a bucket larger than the byte budget in parts, reading each part when it starts', async () => {
+    const hashes = ['a', 'b', 'c', 'd', 'e', 'f'];
+    let held = 0;
+    let peak = 0;
+    const requests: Array<Array<string>> = [];
+    const uploaded = new Set<string>();
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const names = [...(await new Response(init.body).text()).matchAll(/; name="(\w)"/g)].map(
+        ([, name]) => name,
+      );
+      requests.push(names);
+      for (const name of names) {
+        uploaded.add(name);
+      }
+      held -= names.length * 10;
+      return Response.json({ result: uploaded.size === hashes.length ? { jwt: 'done' } : {} });
+    });
+
+    const completionJwt = await uploadAssetBuckets(
+      'acct',
+      'session-jwt',
+      [hashes],
+      {
+        size: () => 10,
+        concurrency: 2,
+        load: async (hash) => {
+          held += 10;
+          peak = Math.max(peak, held);
+          return entry(hash.repeat(10), 'text/plain');
+        },
+      },
+      { ...opts, byteBudget: 40 },
+    );
+
+    expect(completionJwt).toBe('done');
+    expect(requests).toEqual([
+      ['a', 'b'],
+      ['c', 'd'],
+      ['e', 'f'],
+    ]);
+    expect(peak).toBeLessThanOrEqual(40);
+  });
+
+  it('stops every read when one fails and rejects once the others settle', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const started: Array<string> = [];
+    const settled: Array<string> = [];
+    const upload = uploadAssetBuckets(
+      'acct',
+      'session-jwt',
+      [['a', 'b', 'c', 'd']],
+      {
+        size: () => 1,
+        concurrency: 3,
+        load: async (hash, signal) => {
+          started.push(hash);
+          if (hash === 'b') {
+            throw new Error('read failed');
+          }
+          // The other reads finish only once the upload stops them.
+          await new Promise((resolve) => {
+            signal.addEventListener('abort', resolve, { once: true });
+          });
+          await new Promise((resolve) => {
+            setTimeout(resolve, 5);
+          });
+          settled.push(hash);
+          throw signal.reason;
+        },
+      },
+      opts,
+    );
+
+    await expect(upload).rejects.toThrow('read failed');
+    expect(started).toEqual(['a', 'b', 'c']);
+    expect(settled.sort()).toEqual(['a', 'c']);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('cancels the upload request when its signal aborts', async () => {
+    const controller = new AbortController();
+    vi.stubGlobal(
+      'fetch',
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason), {
+            once: true,
+          });
+          controller.abort(new Error('deadline'));
+        }),
+    );
+
+    await expect(
+      uploadAssetBuckets('acct', 'session-jwt', [['hash1']], singleAssetMap, {
+        ...opts,
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow('deadline');
+  });
 });
 
 describe('createAssetUploadSession', () => {
