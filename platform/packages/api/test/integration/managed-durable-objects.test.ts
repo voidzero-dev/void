@@ -17,6 +17,7 @@ import { getDeployment, getProjectResources } from '../../src/db.ts';
 import { getDeploymentOperation, processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
 import {
   DURABLE_SNAPSHOT_COPY_CONCURRENCY,
   durableObjectWorkerName,
@@ -30,6 +31,12 @@ import {
 } from '../../src/proxy-token-rotation.ts';
 import { projects } from '../../src/schema.ts';
 import type { DeployManifest } from '../../src/types.ts';
+import {
+  WORKER_MODULE_PROTECTION_MS,
+  collectWorkerModules,
+  sweepOrphanWorkerModuleStores,
+  writeWorkerModuleIndex,
+} from '../../src/worker-modules.ts';
 import {
   DURABLE_SNAPSHOT_BUDGET_MS,
   WORKER_UPLOAD_BUDGET_MS,
@@ -392,6 +399,87 @@ describe('managed native Durable Objects', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('restores a release snapshot whose modules are in the shared store', async () => {
+    const first = await deploy('one', [binding], {}, {}, chunks(1));
+    await deploy('two');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    const r2 = env.STATIC_ASSETS_R2;
+    const key = `worker-bundles/${project.id}/${first.id}/durable/snapshot.json`;
+    const snapshot = JSON.parse(
+      await decryptPlatformCredential(
+        bindings,
+        project.id,
+        `durable:${first.id}`,
+        JSON.parse(await (await r2.get(key))!.text()),
+      ),
+    ) as {
+      metadata: unknown;
+      files: Array<{ name: string; contentType: string; sha256: string; key?: string }>;
+    };
+    // Save the release in the version 2 layout, whichever layout was written.
+    const legacyPrefix = `worker-bundles/${project.id}/${first.id}/durable/modules/`;
+    const files: Array<Record<string, unknown>> = [];
+    for (const file of snapshot.files) {
+      const bytes = await (await r2.get(file.key ?? `${legacyPrefix}${file.name}`))!.arrayBuffer();
+      const target = `worker-modules/${project.id}/${file.sha256}`;
+      await r2.put(target, bytes);
+      files.push({ ...file, key: target, size: bytes.byteLength });
+    }
+    for (const object of (await r2.list({ prefix: legacyPrefix })).objects) {
+      await r2.delete(object.key);
+    }
+    await r2.put(
+      key,
+      JSON.stringify(
+        await encryptPlatformCredential(
+          bindings,
+          project.id,
+          `durable:${first.id}`,
+          JSON.stringify({ version: 2, metadata: snapshot.metadata, files }),
+        ),
+      ),
+    );
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    expect((await rollback(first.id!)).status).toBe(200);
+    expect(currentRelease(worker)).toBe(first.id);
+    expect(writes.filter((write) => write.name === worker).at(-1)!.modules['chunk-0.js']).toBe(
+      'export const chunk0 = 0;',
+    );
+  });
+
+  it('collects store modules that nothing references', async () => {
+    const live = await deploy();
+    expect(live.id).toBeDefined();
+    const r2 = env.STATIC_ASSETS_R2;
+    const kept = `worker-modules/${project.id}/${'b'.repeat(64)}`;
+    const unreferenced = `worker-modules/${project.id}/${'c'.repeat(64)}`;
+    await r2.put(kept, 'kept');
+    await r2.put(unreferenced, 'unreferenced');
+    await writeWorkerModuleIndex(r2, project.id, live.id!, ['b'.repeat(64)]);
+    // Recent uploads may still await admission.
+    expect(await collectWorkerModules(env.db, r2, project.id)).toBe(0);
+    await collectWorkerModules(
+      env.db,
+      r2,
+      project.id,
+      Date.now() + WORKER_MODULE_PROTECTION_MS + 1,
+    );
+    expect(await r2.head(unreferenced)).toBeNull();
+    expect(await r2.head(kept)).not.toBeNull();
+  });
+
+  it('sweeps the module stores of projects that no longer exist', async () => {
+    const gone = `worker-modules/prj_deleted/${'a'.repeat(64)}`;
+    const kept = `worker-modules/${project.id}/${'a'.repeat(64)}`;
+    await env.STATIC_ASSETS_R2.put(gone, 'late upload');
+    await env.STATIC_ASSETS_R2.put(kept, 'stored');
+    const removed = await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, env.db);
+    // Earlier tests leave stores of projects whose rows are gone, too.
+    expect(removed).toBeGreaterThanOrEqual(1);
+    expect(await env.STATIC_ASSETS_R2.head(gone)).toBeNull();
+    expect(await env.STATIC_ASSETS_R2.head(kept)).not.toBeNull();
   });
 
   it('refuses to replace an existing Worker whose bindings are empty', async () => {
@@ -804,6 +892,7 @@ describe('managed native Durable Objects', () => {
   it('cleans up project-owned namespaces through the project deletion workflow', async () => {
     skipOrphanSweepDelay();
     await deploy();
+    await env.STATIC_ASSETS_R2.put(`worker-modules/${project.id}/${'d'.repeat(64)}`, 'stored');
     const worker = await durableObjectWorkerName(project.id, binding.className);
     const response = await app.fetch(
       new Request(`http://localhost/projects/${project.id}`, {
@@ -816,6 +905,9 @@ describe('managed native Durable Objects', () => {
     expect(response.status).toBe(200);
     expect(provider.state.hostScripts.has(worker)).toBe(false);
     expect(await getProjectResources(env.db, project.id)).toHaveLength(0);
+    expect(
+      (await env.STATIC_ASSETS_R2.list({ prefix: `worker-modules/${project.id}/` })).objects,
+    ).toEqual([]);
   });
 
   it('refreshes script-scoped assets when publishing and rolling back class code', async () => {

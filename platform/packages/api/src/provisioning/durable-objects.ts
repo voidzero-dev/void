@@ -18,6 +18,7 @@ import { generateId } from '../id.ts';
 import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
+import { workerModuleKeyHash } from '../worker-modules.ts';
 import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_RESPONSE_MS,
@@ -41,9 +42,15 @@ import {
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
 type Binding = Record<string, unknown> & { type: string; name: string };
+/**
+ * Version 1 files live under the deployment's snapshot prefix by name.
+ * Version 2 files name their content-addressed store `key` and `size`
+ * (design doc 0097); version 1 readers ignore both fields.
+ */
 type Snapshot = {
+  version?: 2;
   metadata: Record<string, unknown> & { bindings: Array<Binding> };
-  files: Array<{ name: string; contentType: string; sha256: string }>;
+  files: Array<{ name: string; contentType: string; sha256: string; key?: string; size?: number }>;
 };
 type Credential = Awaited<ReturnType<typeof encryptPlatformCredential>>;
 const OWNER = '__VOID_DURABLE_OWNER';
@@ -576,32 +583,38 @@ async function loadSnapshot(
   const snapshot = JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
-  // One listing gives every module's size, which the streamed upload
-  // declares before it starts. Bytes are checked against the recorded
-  // digest as they stream.
-  const prefix = snapshotModulePrefix(projectId, deploymentId);
-  const stored = await listR2Objects(env.STATIC_ASSETS_R2, prefix);
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
     changed: 'Custom Durable Object release module changed.',
   };
-  const modules = snapshot.files.map((file) => {
-    const module = stored.get(`${prefix}${file.name}`);
-    if (!module) {
-      throw new Error(errors.missing);
+  // A version 1 release keeps its modules under its own prefix, and one
+  // listing gives every module's size, which the streamed upload declares
+  // before it starts. Version 2 records the store key and size. Bytes are
+  // checked against the recorded digest as they stream.
+  const prefix = snapshotModulePrefix(projectId, deploymentId);
+  let legacy: Awaited<ReturnType<typeof listR2Objects>> | undefined;
+  const modules: Array<WorkerModule> = [];
+  for (const file of snapshot.files) {
+    let key = file.key;
+    let size = file.size;
+    if (key === undefined || size === undefined) {
+      legacy ??= await listR2Objects(env.STATIC_ASSETS_R2, prefix);
+      key = `${prefix}${file.name}`;
+      size = legacy.get(key)?.size;
+      if (size === undefined) {
+        throw new Error(errors.missing);
+      }
+    } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
+      throw new Error(errors.changed);
     }
-    return r2WorkerModule(
-      env.STATIC_ASSETS_R2,
-      {
-        name: file.name,
-        key: `${prefix}${file.name}`,
-        type: file.contentType,
-        size: module.size,
-        sha256: file.sha256,
-      },
-      errors,
+    modules.push(
+      r2WorkerModule(
+        env.STATIC_ASSETS_R2,
+        { name: file.name, key, type: file.contentType, size, sha256: file.sha256 },
+        errors,
+      ),
     );
-  });
+  }
   return { snapshot, modules };
 }
 

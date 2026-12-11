@@ -31,6 +31,7 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
+import { isWorkerModuleStoreKey, listStoredWorkerModules } from '../worker-modules.ts';
 import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
@@ -603,18 +604,32 @@ export async function executeQueuedDeployment(
   }
   // One listing confirms every staged module and its size before execution
   // touches provider state, and supplies sizes for inputs staged before they
-  // were recorded. Bytes stream from R2 during the Cloudflare upload and are
-  // checked against their digests there.
+  // were recorded. Modules in the content-addressed store (design doc 0097)
+  // are confirmed by one listing of the store. Bytes stream from R2 during
+  // the Cloudflare upload and are checked against their digests there.
   const workerFiles: Array<WorkerModule> = [];
-  const staged = operation.payload.modules.length
+  const modules = operation.payload.modules;
+  const fromStore = modules.some((module) => isWorkerModuleStoreKey(module.key));
+  const staged = modules.some((module) => !isWorkerModuleStoreKey(module.key))
     ? await listR2Objects(env.STATIC_ASSETS_R2, operation.input_prefix)
     : new Map<string, { size: number }>();
-  for (const module of operation.payload.modules) {
-    const object = staged.get(module.key);
+  const stored = fromStore
+    ? new Map(
+        [
+          ...(await listStoredWorkerModules(env.STATIC_ASSETS_R2, operation.project_id)).values(),
+        ].map((object) => [object.key, object]),
+      )
+    : new Map<string, { size: number }>();
+  for (const module of modules) {
+    const object = (isWorkerModuleStoreKey(module.key) ? stored : staged).get(module.key);
     if (!object) {
       throw new Error('Durable deployment input is missing');
     }
     if (module.size !== undefined && module.size !== object.size) {
+      // A stored module of the wrong size would fail every later deploy.
+      if (isWorkerModuleStoreKey(module.key)) {
+        await env.STATIC_ASSETS_R2.delete(module.key);
+      }
       throw new Error('Durable deployment input digest mismatch');
     }
     workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, object.size));

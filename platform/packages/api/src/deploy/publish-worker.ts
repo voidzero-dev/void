@@ -48,6 +48,7 @@ import type {
   Project,
   DeploymentStatus,
 } from '../types.ts';
+import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
@@ -633,14 +634,14 @@ export async function publishWorkerDeployment(input: {
             });
           }
         }
-        if (old.bundle_stored) {
-          try {
-            await evictStoredWorkerBundle(old.id);
-          } catch (e) {
-            input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
-              evictedDeploymentId: old.id,
-            });
-          }
+        // Every Worker deployment may hold a module index (design doc 0097), so
+        // remove the bundle prefix even when no release snapshot was stored.
+        try {
+          await evictStoredWorkerBundle(old.id);
+        } catch (e) {
+          input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
+            evictedDeploymentId: old.id,
+          });
         }
         isrEvictions.push(old.id);
       } catch (e) {
@@ -655,20 +656,18 @@ export async function publishWorkerDeployment(input: {
     // Routing no longer reaches an evicted deployment, and presigned uploads
     // without a finalized manifest become orphans. Clean both after the
     // terminal event so neither delays a successful deploy. The project fence
-    // still protects live hashes.
-    if (assetCleanupSafe || isrEvictions.length > 0) {
-      input.orphanSweepAfterResponse = async () => {
-        const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
-        for (const evictedDeploymentId of isrEvictions) {
-          await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
-            input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
-              evictedDeploymentId,
-            }),
-          );
-        }
-        if (!assetCleanupSafe) {
-          return;
-        }
+    // still protects live hashes. Shared Worker modules that no deployment
+    // references any more go too.
+    input.orphanSweepAfterResponse = async () => {
+      const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
+      for (const evictedDeploymentId of isrEvictions) {
+        await clearIsrCache(isrStore, projectId, evictedDeploymentId).catch((e: unknown) =>
+          input.logger.error('retention_cleanup', 'evicted_isr_cache_clear_failed', e, {
+            evictedDeploymentId,
+          }),
+        );
+      }
+      if (assetCleanupSafe) {
         try {
           const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
           if (orphans > 0) {
@@ -679,8 +678,22 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         }
-      };
-    }
+      }
+      try {
+        const collected = await collectWorkerModules(
+          context.get('db'),
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+        );
+        if (collected > 0) {
+          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+        }
+      } catch (e) {
+        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
+    };
   }
 
   const urls = projectPublicUrls(context.env, project, projectDomains);

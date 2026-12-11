@@ -18,6 +18,7 @@ import {
 import { securityScanHoldsInput, securityScanHoldsInputSql } from './security/enqueue.ts';
 import { isAdminSuspended } from './suspension.ts';
 import type { DeployEvent, DeployManifest } from './types.ts';
+import { isWorkerModuleStoreKey } from './worker-modules.ts';
 import { listR2Objects, r2WorkerModule } from './worker-upload.ts';
 import type { WorkerModule } from './worker-upload.ts';
 export type { DeploymentInput, DeploymentOperation } from './deployment-operation-types.ts';
@@ -135,6 +136,8 @@ export function deploymentInputModule(
       missing: 'Durable deployment input is missing',
       changed: 'Durable deployment input digest mismatch',
     },
+    // A stored module with the wrong bytes would fail every later deploy.
+    isWorkerModuleStoreKey(module.key) ? r2 : undefined,
   );
 }
 
