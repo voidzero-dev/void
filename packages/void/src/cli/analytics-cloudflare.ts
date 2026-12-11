@@ -7,7 +7,7 @@
 import { isRecord } from '@void/deploy-core';
 import { parseUserAgent, VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitBotGroup, VisitRangeId } from '@void/edge/visit-analytics';
-import type { VisitTraffic } from './analytics-api-types.ts';
+import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { runWranglerAuthToken } from './deploy-cloudflare-auth.ts';
 import {
@@ -81,6 +81,22 @@ export type CloudflareAnalyticsBody = {
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
+};
+
+/** The JSON body `--by` prints for a direct Cloudflare deploy. */
+export type CloudflareBreakdownBody = Omit<
+  CloudflareAnalyticsBody,
+  'bucketSeconds' | 'totals' | 'series' | 'bots' | 'topPages' | 'countries' | 'devices' | 'browsers'
+> & {
+  by: Array<AnalyticsBreakdownColumn>;
+  limit: number;
+  /** Most page loads first; only the `by` columns are set. */
+  rows: Array<{ path?: string; userAgent?: string; views: number }>;
+  /**
+   * Set when several zones were merged and one of them filled its top list: a row outside one
+   * zone's top list can be missing or undercounted.
+   */
+  partial?: true;
 };
 
 export interface CloudflareAnalyticsInput {
@@ -164,6 +180,11 @@ export type ZoneQuery = {
   variables: { zone: string; filter: AdaptiveFilter; lists: AdaptiveFilter };
 };
 
+export type ZoneBreakdownQuery = {
+  query: string;
+  variables: { zone: string; lists: AdaptiveFilter };
+};
+
 function topPart(name: string, field: string, limit: number): string {
   return `${name}: httpRequestsAdaptiveGroups(limit: ${limit}, orderBy: [count_DESC], filter: $lists) { count dimensions { ${field} } }`;
 }
@@ -178,6 +199,61 @@ function topPart(name: string, field: string, limit: number): string {
 export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
   const dimension = seriesDimension(input.range);
   const top = input.topLimit ?? TOP_LIMIT;
+  const { filter, lists } = zoneFilters(input);
+  const query = [
+    `query VoidVisitAnalytics($zone: string!, $filter: ${FILTER_TYPE}!, $lists: ${FILTER_TYPE}!) {`,
+    '  viewer {',
+    '    zones(filter: { zoneTag: $zone }) {',
+    `      series: httpRequestsAdaptiveGroups(limit: ${SERIES_LIMIT}, orderBy: [${dimension}_ASC], filter: $filter) { count dimensions { ${dimension} } }`,
+    `      ${topPart('pages', 'clientRequestPath', top)}`,
+    `      ${topPart('countries', 'clientCountryName', top)}`,
+    `      ${topPart('devices', 'clientDeviceType', top)}`,
+    `      ${topPart('browsers', 'userAgentBrowser', top)}`,
+    `      categories: httpRequestsAdaptiveGroups(limit: ${CATEGORY_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { verifiedBotCategory } }`,
+    `      agents: httpRequestsAdaptiveGroups(limit: ${AGENT_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { userAgent verifiedBotCategory } }`,
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  return { query, variables: { zone: input.zoneTag, filter, lists } };
+}
+
+/** Zone dimension of each `--by` column. */
+const BREAKDOWN_FIELDS: Readonly<Record<AnalyticsBreakdownColumn, string>> = {
+  path: 'clientRequestPath',
+  userAgent: 'userAgent',
+};
+
+/**
+ * Page loads grouped on the `--by` columns, with the same page-load filter, `--path` and
+ * `--traffic` as the top lists. The query text is built from fixed parts only.
+ */
+export function buildZoneBreakdownQuery(
+  input: Pick<ZoneQueryInput, 'zoneTag' | 'window' | 'hosts' | 'path' | 'traffic'> & {
+    by: ReadonlyArray<AnalyticsBreakdownColumn>;
+    limit: number;
+  },
+): ZoneBreakdownQuery {
+  const { lists } = zoneFilters(input);
+  const fields = input.by.map((column) => BREAKDOWN_FIELDS[column]).join(' ');
+  const query = [
+    `query VoidVisitBreakdown($zone: string!, $lists: ${FILTER_TYPE}!) {`,
+    '  viewer {',
+    '    zones(filter: { zoneTag: $zone }) {',
+    `      ${topPart('breakdown', fields, input.limit)}`,
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  return { query, variables: { zone: input.zoneTag, lists } };
+}
+
+/** `filter` counts every page load; `lists` also applies `--traffic`. */
+type ZoneFilters = { filter: AdaptiveFilter; lists: AdaptiveFilter };
+
+function zoneFilters(
+  input: Pick<ZoneQueryInput, 'window' | 'hosts' | 'path' | 'traffic'>,
+): ZoneFilters {
   const filter: AdaptiveFilter = {
     datetime_geq: isoSeconds(input.window.from),
     datetime_lt: isoSeconds(input.window.to),
@@ -198,22 +274,7 @@ export function buildZoneQuery(input: ZoneQueryInput): ZoneQuery {
   } else if (input.traffic === 'bots') {
     lists.verifiedBotCategory_neq = '';
   }
-  const query = [
-    `query VoidVisitAnalytics($zone: string!, $filter: ${FILTER_TYPE}!, $lists: ${FILTER_TYPE}!) {`,
-    '  viewer {',
-    '    zones(filter: { zoneTag: $zone }) {',
-    `      series: httpRequestsAdaptiveGroups(limit: ${SERIES_LIMIT}, orderBy: [${dimension}_ASC], filter: $filter) { count dimensions { ${dimension} } }`,
-    `      ${topPart('pages', 'clientRequestPath', top)}`,
-    `      ${topPart('countries', 'clientCountryName', top)}`,
-    `      ${topPart('devices', 'clientDeviceType', top)}`,
-    `      ${topPart('browsers', 'userAgentBrowser', top)}`,
-    `      categories: httpRequestsAdaptiveGroups(limit: ${CATEGORY_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { verifiedBotCategory } }`,
-    `      agents: httpRequestsAdaptiveGroups(limit: ${AGENT_LIMIT}, orderBy: [count_DESC], filter: $filter) { count dimensions { userAgent verifiedBotCategory } }`,
-    '    }',
-    '  }',
-    '}',
-  ].join('\n');
-  return { query, variables: { zone: input.zoneTag, filter, lists } };
+  return { filter, lists };
 }
 
 function isoSeconds(date: Date): string {
@@ -250,12 +311,13 @@ function isAuthzError(error: unknown): boolean {
  * POST one query to `{apiBaseUrl}/graphql` and read the zone's rows. The bearer goes only into
  * the header; every error text is scrubbed of it before it is thrown.
  */
-export async function postCloudflareGraphql(
+export async function postCloudflareGraphql<T>(
   fetchImpl: EmailFetch,
   bearer: string,
   apiBaseUrl: string,
-  body: ZoneQuery,
-): Promise<ZoneRows> {
+  body: ZoneQuery | ZoneBreakdownQuery,
+  read: (data: unknown) => T,
+): Promise<T> {
   const scrub = (value: string): string => value.split(bearer).join('[redacted]');
   let response: Response;
   try {
@@ -292,7 +354,7 @@ export async function postCloudflareGraphql(
       ),
     );
   }
-  return readZoneRows(record.data);
+  return read(record.data);
 }
 
 // ── Reply parsing ──────────────────────────────────────────────────────────────
@@ -310,13 +372,31 @@ export type ZoneRows = {
 };
 
 function readZoneRows(data: unknown): ZoneRows {
+  const read = zonePartReader(data);
+  return {
+    series: read('series'),
+    pages: read('pages'),
+    countries: read('countries'),
+    devices: read('devices'),
+    browsers: read('browsers'),
+    categories: read('categories'),
+    agents: read('agents'),
+  };
+}
+
+function readBreakdownRows(data: unknown): Array<Row> {
+  return zonePartReader(data)('breakdown');
+}
+
+/** Reads one named part of the zone reply, checking every row. */
+function zonePartReader(data: unknown): (part: string) => Array<Row> {
   const viewer = isRecord(data) ? data.viewer : null;
   const zones = isRecord(viewer) ? viewer.zones : null;
   const zone: unknown = Array.isArray(zones) ? zones[0] : null;
   if (!isRecord(zone)) {
     throw new Error('Cloudflare returned no analytics for the zone.');
   }
-  const read = (part: keyof ZoneRows): Array<Row> => {
+  return (part: string): Array<Row> => {
     const value = zone[part];
     if (!Array.isArray(value)) {
       throw new Error('Cloudflare returned an unexpected analytics reply.');
@@ -332,15 +412,6 @@ function readZoneRows(data: unknown): ZoneRows {
       }
       return { count: row.count, dimensions: row.dimensions };
     });
-  };
-  return {
-    series: read('series'),
-    pages: read('pages'),
-    countries: read('countries'),
-    devices: read('devices'),
-    browsers: read('browsers'),
-    categories: read('categories'),
-    agents: read('agents'),
   };
 }
 
@@ -505,10 +576,182 @@ function foldTop(
 
 type ZoneTarget = { id: string; name: string; hosts: Array<string> };
 
+/** The zones that serve the app's hosts, the hosts left out, and the session to read them with. */
+type ZoneScope = {
+  zones: Array<ZoneTarget>;
+  skipped: CloudflareAnalyticsBody['skipped'];
+  bearer: string;
+  session: 'oauth' | 'api-token';
+};
+
 /** Read the zone analytics for the app's hosts and shape them into one body. */
 export async function readCloudflareAnalytics(
   input: CloudflareAnalyticsInput,
 ): Promise<CloudflareAnalyticsBody> {
+  const scope = await readZoneScope(input);
+  const { zones, skipped } = scope;
+  const window = cloudflareWindow(input.range, input.now);
+  const rows: Array<ZoneRows> = [];
+  for (const zone of zones) {
+    const body = buildZoneQuery({
+      zoneTag: zone.id,
+      range: input.range,
+      window,
+      hosts: zone.hosts,
+      path: input.path,
+      traffic: input.traffic,
+      topLimit: zones.length > 1 ? MERGE_TOP_LIMIT : TOP_LIMIT,
+    });
+    rows.push(await queryZone(input, scope, zone, body, readZoneRows));
+  }
+
+  const series = foldSeries(rows, window);
+  const views = series.reduce((sum, point) => sum + point.views, 0);
+  const bots = foldAgents(rows);
+  const botViews = Math.min(views, Math.round(bots.botViews));
+  return {
+    source: 'cloudflare',
+    workerName: input.workerName,
+    range: input.range,
+    from: isoSeconds(window.from),
+    to: isoSeconds(window.to),
+    bucketSeconds: window.bucketSeconds,
+    estimated: true,
+    pageLoadsOnly: true,
+    hosts: zones.flatMap((zone) => zone.hosts),
+    zones,
+    skipped,
+    filter: {
+      host: input.host ? normalizeHost(input.host) : null,
+      path: input.path || null,
+      traffic: input.traffic,
+    },
+    totals: { views, humanViews: views - botViews, botViews },
+    series,
+    bots: { labels: bots.labels, uncheckedViews: Math.min(views - botViews, bots.uncheckedViews) },
+    topPages: foldTop(rows, 'pages', 'clientRequestPath').map(({ value, views: count }) => ({
+      path: value,
+      views: count,
+    })),
+    countries: foldTop(rows, 'countries', 'clientCountryName').map(({ value, views: count }) => ({
+      code: value,
+      views: count,
+    })),
+    devices: foldTop(rows, 'devices', 'clientDeviceType').map(({ value, views: count }) => ({
+      device: value,
+      views: count,
+    })),
+    browsers: foldTop(rows, 'browsers', 'userAgentBrowser').map(({ value, views: count }) => ({
+      browser: value,
+      views: count,
+    })),
+  };
+}
+
+/**
+ * `--by` for a direct Cloudflare deploy: page loads grouped on path, user agent, or both,
+ * merged across zones, most page loads first.
+ */
+export async function readCloudflareBreakdown(
+  input: CloudflareAnalyticsInput & { by: ReadonlyArray<AnalyticsBreakdownColumn>; limit: number },
+): Promise<CloudflareBreakdownBody> {
+  const scope = await readZoneScope(input);
+  const { zones, skipped } = scope;
+  const window = cloudflareWindow(input.range, input.now);
+  const totals = new Map<string, { path: string; userAgent: string; views: number }>();
+  const zoneLimit = zones.length > 1 ? MERGE_TOP_LIMIT : input.limit;
+  let partial = false;
+  for (const zone of zones) {
+    const body = buildZoneBreakdownQuery({
+      zoneTag: zone.id,
+      window,
+      hosts: zone.hosts,
+      path: input.path,
+      traffic: input.traffic,
+      by: input.by,
+      // As for the top lists, a row just below the cut in every zone can still lead the merge.
+      limit: zoneLimit,
+    });
+    const zoneRows = await queryZone(input, scope, zone, body, readBreakdownRows);
+    // A merge only adds up what each zone listed; a zone that filled its list may hold more.
+    if (zones.length > 1 && zoneRows.length >= zoneLimit) {
+      partial = true;
+    }
+    for (const row of zoneRows) {
+      const path = text(row.dimensions.clientRequestPath);
+      const userAgent = text(row.dimensions.userAgent);
+      const key = `${path}\n${userAgent}`;
+      const entry = totals.get(key) ?? { path, userAgent, views: 0 };
+      entry.views += row.count;
+      totals.set(key, entry);
+    }
+  }
+  const byPath = input.by.includes('path');
+  const byAgent = input.by.includes('userAgent');
+  const rows = [...totals.values()]
+    .map((entry) => ({ ...entry, views: Math.round(entry.views) }))
+    .sort(
+      (a, b) =>
+        b.views - a.views || compareText(a.path, b.path) || compareText(a.userAgent, b.userAgent),
+    )
+    .slice(0, input.limit)
+    .map((entry) => ({
+      ...(byPath ? { path: entry.path } : {}),
+      ...(byAgent ? { userAgent: entry.userAgent } : {}),
+      views: entry.views,
+    }));
+  return {
+    source: 'cloudflare',
+    workerName: input.workerName,
+    range: input.range,
+    from: isoSeconds(window.from),
+    to: isoSeconds(window.to),
+    estimated: true,
+    pageLoadsOnly: true,
+    hosts: zones.flatMap((zone) => zone.hosts),
+    zones,
+    skipped,
+    filter: {
+      host: input.host ? normalizeHost(input.host) : null,
+      path: input.path || null,
+      traffic: input.traffic,
+    },
+    by: [...input.by],
+    limit: input.limit,
+    rows,
+    ...(partial ? { partial: true as const } : {}),
+  };
+}
+
+function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Post one zone's query; errors name the zone and, for a refusal, the permission to add. */
+async function queryZone<T>(
+  input: CloudflareAnalyticsInput,
+  scope: ZoneScope,
+  zone: ZoneTarget,
+  body: ZoneQuery | ZoneBreakdownQuery,
+  read: (data: unknown) => T,
+): Promise<T> {
+  const scrub = (value: string): string => value.split(scope.bearer).join('[redacted]');
+  try {
+    return await postCloudflareGraphql(input.fetchImpl, scope.bearer, input.apiBaseUrl, body, read);
+  } catch (error) {
+    const message = scrub(error instanceof Error ? error.message : String(error));
+    if (error instanceof CloudflareAnalyticsAuthError) {
+      const next = scope.session === 'api-token' ? TOKEN_PERMISSION : RELOGIN;
+      // oxlint-disable-next-line preserve-caught-error -- The message is already scrubbed of the token; the cause is not.
+      throw new Error(`project: ${message} for zone ${zone.name}. To read analytics, ${next}.`);
+    }
+    // oxlint-disable-next-line preserve-caught-error -- The message is already scrubbed of the token; the cause is not.
+    throw new Error(`project: ${message} (zone ${zone.name}).`);
+  }
+}
+
+/** Check the app's hosts and session, then find the zone of every host. */
+async function readZoneScope(input: CloudflareAnalyticsInput): Promise<ZoneScope> {
   const skipped: CloudflareAnalyticsBody['skipped'] = (input.wildcardRoutes ?? []).map(
     (pattern) => ({ host: pattern, reason: 'a wildcard route names no single host' }),
   );
@@ -579,75 +822,7 @@ export async function readCloudflareAnalytics(
     );
   }
 
-  const window = cloudflareWindow(input.range, input.now);
-  const rows: Array<ZoneRows> = [];
-  for (const zone of zones) {
-    const body = buildZoneQuery({
-      zoneTag: zone.id,
-      range: input.range,
-      window,
-      hosts: zone.hosts,
-      path: input.path,
-      traffic: input.traffic,
-      topLimit: zones.length > 1 ? MERGE_TOP_LIMIT : TOP_LIMIT,
-    });
-    let zoneRows: ZoneRows;
-    try {
-      zoneRows = await postCloudflareGraphql(input.fetchImpl, bearer, input.apiBaseUrl, body);
-    } catch (error) {
-      const message = scrub(error instanceof Error ? error.message : String(error));
-      if (error instanceof CloudflareAnalyticsAuthError) {
-        const next = session === 'api-token' ? TOKEN_PERMISSION : RELOGIN;
-        // oxlint-disable-next-line preserve-caught-error -- The message is already scrubbed of the token; the cause is not.
-        throw new Error(`project: ${message} for zone ${zone.name}. To read analytics, ${next}.`);
-      }
-      // oxlint-disable-next-line preserve-caught-error -- The message is already scrubbed of the token; the cause is not.
-      throw new Error(`project: ${message} (zone ${zone.name}).`);
-    }
-    rows.push(zoneRows);
-  }
-
-  const series = foldSeries(rows, window);
-  const views = series.reduce((sum, point) => sum + point.views, 0);
-  const bots = foldAgents(rows);
-  const botViews = Math.min(views, Math.round(bots.botViews));
-  return {
-    source: 'cloudflare',
-    workerName: input.workerName,
-    range: input.range,
-    from: isoSeconds(window.from),
-    to: isoSeconds(window.to),
-    bucketSeconds: window.bucketSeconds,
-    estimated: true,
-    pageLoadsOnly: true,
-    hosts: zones.flatMap((zone) => zone.hosts),
-    zones,
-    skipped,
-    filter: {
-      host: input.host ? normalizeHost(input.host) : null,
-      path: input.path || null,
-      traffic: input.traffic,
-    },
-    totals: { views, humanViews: views - botViews, botViews },
-    series,
-    bots: { labels: bots.labels, uncheckedViews: Math.min(views - botViews, bots.uncheckedViews) },
-    topPages: foldTop(rows, 'pages', 'clientRequestPath').map(({ value, views: count }) => ({
-      path: value,
-      views: count,
-    })),
-    countries: foldTop(rows, 'countries', 'clientCountryName').map(({ value, views: count }) => ({
-      code: value,
-      views: count,
-    })),
-    devices: foldTop(rows, 'devices', 'clientDeviceType').map(({ value, views: count }) => ({
-      device: value,
-      views: count,
-    })),
-    browsers: foldTop(rows, 'browsers', 'userAgentBrowser').map(({ value, views: count }) => ({
-      browser: value,
-      views: count,
-    })),
-  };
+  return { zones, skipped, bearer, session };
 }
 
 /**

@@ -196,6 +196,50 @@ describe('SPA app — no user fallbacks (zero-overhead common case)', () => {
       expect(writes[0].doubles[4]).toBe(1);
     },
   );
+
+  it('records the deep path the visitor opened on a row that is not a view', async () => {
+    clearAnalyticsSettingCache();
+    const routing: StaticRoutingEntry = {
+      staticDeploymentId: 'dep_1',
+      projectId: 'proj_spa_detail',
+      type: 'spa',
+      assetConfig: { not_found_handling: 'none', html_handling: 'none' },
+      fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+    };
+    const manifest = { '/index.html': 'h_index' };
+    const { env } = createStaticEnv({
+      routing,
+      manifest,
+      assetBodies: { '/index.html': '<html>spa</html>' },
+    });
+    const writes: Array<{ blobs: Array<string>; doubles: Array<number> }> = [];
+    Object.assign(env, {
+      ROUTING: {
+        get: async (key: string) =>
+          key.startsWith('project-analytics-off:')
+            ? '1'
+            : JSON.stringify(key.startsWith('manifest:') ? manifest : routing),
+      },
+      ANALYTICS: { writeDataPoint: (row: (typeof writes)[number]) => writes.push(row) },
+    });
+
+    const ctx = createCtx();
+    const res = await app.fetch(
+      new Request('https://test.void.app/app/settings', {
+        headers: { 'User-Agent': 'curl/8.7.1' },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+    clearAnalyticsSettingCache();
+
+    expect(res.status).toBe(200);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].blobs.slice(6, 15)).toEqual(Array(9).fill(''));
+    expect(writes[0].blobs.slice(15)).toEqual(['curl/8.7.1', '/app/settings', 'test.void.app']);
+    expect(writes[0].doubles.slice(4)).toEqual([0, 1]);
+  });
 });
 
 describe('SPA app — user fallbacks with not_found_handling: none', () => {

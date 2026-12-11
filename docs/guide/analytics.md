@@ -39,11 +39,33 @@ void project analytics --traffic bots
 
 The totals and trend still include everyone. The **AI & bots** breakdown names recognized crawlers such as GPTBot and Googlebot. A crawler that identifies itself as an ordinary browser can appear under human traffic. [CLI options](/reference/cli/project#void-project-analytics)
 
+## Views per page and user agent
+
+To see which pages were read the most this week and by which clients, list views by path and user agent.
+
+```sh
+void project analytics --by path,ua --traffic all
+```
+
+```text
+Views by path and user agent (7d, all hosts)
+The table below counts humans and AI & bots.
+ Views  Path         User agent
+≈4,210  /docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 …
+≈1,904  /            curl/8.7.1
+```
+
+Use `--by path` or `--by ua` to group on one of them. The list shows the top 100 rows; set `--limit` for up to 1,000. Views with no stored user agent, such as views from before your platform kept them, show `(not recorded)`.
+
+To see single requests with their path and user agent, including assets and API calls, run `void project requests`.
+
 ## What counts as a page view
 
 Opening `/blog/hello` and reloading it counts as two views. Void counts successful HTML requests, including a browser revalidation that returns `304`. In a [Pages app](/guide/pages-routing/overview), following a link also counts when the browser requests the next page's data.
 
-Void counts views on the server without a tracking script or cookie. It records the path without its query string, host, referring site, country, device, browser, and recognized bot name. It does not store IP addresses or full user agents. The `≈` symbol marks estimates from sampled traffic. One reader can account for several views.
+Void counts views on the server without a tracking script or cookie. It records the path without its query string, host, referring site, country, device, browser, recognized bot name, and the raw user agent up to 512 bytes. It does not store IP addresses or count unique visitors. The `≈` symbol marks estimates from sampled traffic. One reader can account for several views.
+
+The platform also keeps a row for each request your app serves, whether or not analytics is on. Each row holds the host, the path without its query string, and the raw user agent up to 512 bytes for about 90 days. `void project requests` shows them.
 
 ## What is not counted
 
@@ -61,7 +83,7 @@ As the owner or a project administrator, run `void project analytics off` to sto
 
 ## Platforms that record no paths
 
-If your platform uses [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths and referrers, so there is no **Top pages** list or `--path` filter.
+If your platform uses [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Request rows keep no path or user agent either.
 
 ## Direct Cloudflare deploys
 
@@ -71,7 +93,7 @@ If you deploy to your own Cloudflare account, the same command reads Cloudflare'
 void project analytics --host blog.example.com --range 24h
 ```
 
-The report says **Cloudflare zone data, page loads only**. It counts HTML loads across the whole host, including pages served by another Worker. Browser prefetches can count. Client-side navigations are omitted. Zone analytics are always on, including on Workers Free. You can request `24h`, `7d`, or `30d` of data. Referrers are unavailable.
+The report says **Cloudflare zone data, page loads only**. It counts HTML loads across the whole host, including pages served by another Worker. Browser prefetches can count. Client-side navigations are omitted. Zone analytics are always on, including on Workers Free. You can request `24h`, `7d`, or `30d` of data. Referrers are unavailable. `--by` groups page loads by the zone's path and user agent.
 
 - **Which deploy target?** The CLI uses the project's saved target. Choose Cloudflare during `void init` or save it with `void connect --platform cloudflare`. A one-off `void deploy --platform cloudflare` keeps your previously saved target.
 - **Which hosts?** Use a custom domain or a whole-host route in your Wrangler config, such as `example.com/*` or `https://example.com/*`. A path-specific route, a bare route pattern such as `example.com`, or an HTTP-only route does not qualify. An app served only on `workers.dev` needs a [custom domain](/reference/cli/domains#void-domain-add) to see zone analytics. If a [rollback](/reference/cli/project#void-project-rollback-deployid) restores different routes, run `void deploy` to bring the configured hosts back into sync.

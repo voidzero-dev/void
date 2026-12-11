@@ -507,6 +507,8 @@ type ScanDetail = {
   input: { full: boolean; files: Array<string>; total: number } | null;
   /** Raw output parts the API could not read from R2: `null` above, but maybe stored. */
   unreadable?: Array<'runner' | 'input'>;
+  /** How long the scanner container took to start (missing on an older API). */
+  containerStart?: { ms: number; starts: number } | null;
   /** The API has no detail route yet (an older Worker during a rollout). */
   older?: true;
   /** How the detail read failed (`HTTP 500`, `a network error`): the operator list row only. */
@@ -791,6 +793,8 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     );
   } else if (limit && !sessionCause) {
     causes.push(limit);
+  } else if (scan.status === 'failed' && START_CAUSES.has(scan.errorClass ?? '')) {
+    causes.push(`${START_CAUSES.get(scan.errorClass ?? '')} (${scan.errorClass}).`);
   } else if (scan.status === 'failed' && reason === 'infrastructure') {
     const message = runner?.message ? `: ${clean(runner.message)}` : '';
     causes.push(
@@ -815,6 +819,12 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
   }
   return causes;
 }
+
+/** The controller's error classes for a scanner container that did not start. */
+const START_CAUSES = new Map([
+  ['container_start_timeout', 'The scanner container did not start within 120 s'],
+  ['container_start_failed', 'The scanner container stopped while starting'],
+]);
 
 /** Diagnosis lines for one scan. */
 function diagnosisLines(
@@ -842,6 +852,12 @@ function diagnosisLines(
     `  model calls: ${scan.modelCalls ?? 'unknown'}, tokens ${scan.tokensIn ?? '?'} in / ${scan.tokensOut ?? '?'} out, cost $${scan.meteredUsd ?? 'unknown'}`,
     `  coverage notes: ${notes === undefined ? 'unknown' : notes.length > 0 ? notes.map((note) => clean(note)).join(', ') : 'none'}`,
   ];
+  const start = detail.containerStart;
+  if (start) {
+    lines.push(
+      `  container start: ${Math.round(start.ms / 100) / 10} s, ${start.starts} start${start.starts === 1 ? '' : 's'}`,
+    );
+  }
   if (runner?.message) {
     lines.push(`  runner message: ${clean(runner.message)}`);
   }

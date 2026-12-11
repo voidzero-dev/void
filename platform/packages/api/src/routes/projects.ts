@@ -2854,7 +2854,16 @@ const app = new Hono<ApiEnv>()
     const dataset = getRequestsDataset(context.env);
 
     // void_requests columns (see dispatch recordRequest): blob2 type, blob3
-    // method, blob4 status, blob5 slug; double2 responseBytes, double3 durationMs.
+    // method, blob4 status, blob16 user agent, blob17 path, blob18 host;
+    // double2 responseBytes, double3 durationMs. Older rows read '' for
+    // blob16-18. Minimal runtime logs record no path or user agent, so neither
+    // is read, not even from rows written before the switch.
+    const minimal = context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
+    const detail = minimal
+      ? 'blob18 as host,'
+      : `blob18 as host,
+        blob17 as path,
+        blob16 as userAgent,`;
     const query = `
       SELECT
         blob2 as type,
@@ -2862,6 +2871,7 @@ const app = new Hono<ApiEnv>()
         blob4 as status,
         double2 as bytes,
         double3 as durationMs,
+        ${detail}
         timestamp
       FROM ${dataset}
       WHERE blob1 = '${project.id}'
@@ -2899,6 +2909,9 @@ const app = new Hono<ApiEnv>()
         status: string;
         bytes: number;
         durationMs: number;
+        host?: unknown;
+        path?: unknown;
+        userAgent?: unknown;
         timestamp: string;
       }>;
     };
@@ -2926,9 +2939,13 @@ const app = new Hono<ApiEnv>()
       status: row.status,
       bytes: row.bytes,
       durationMs: row.durationMs,
+      // '' when not recorded: an older row, minimal runtime logs or no header.
+      host: typeof row.host === 'string' ? row.host : '',
+      path: typeof row.path === 'string' ? row.path : '',
+      userAgent: typeof row.userAgent === 'string' ? row.userAgent : '',
     }));
 
-    return context.json({ data });
+    return context.json({ data, ...runtimeLogsField(context.env) });
   })
 
   // List recent builds for a project.

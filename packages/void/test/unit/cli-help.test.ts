@@ -167,11 +167,22 @@ describe('rendered help advertises the flags the parser honours', () => {
       '--host <host>',
       '--path <path>',
       '--traffic <kind>',
+      '--by <columns>',
+      'path|ua|path,ua',
+      '--limit <n>',
       '--project <name>',
       '--json',
     ]) {
       expect(page).toContain(flag);
     }
+  });
+
+  it('lists the `project requests` flags', () => {
+    const page = render(['project', 'requests']);
+    for (const flag of ['--status <filter>', '--range <range>', '--limit <n>', '--json']) {
+      expect(page).toContain(flag);
+    }
+    expect(page).toContain('user agent');
   });
 
   it('states plain limits for remote studio and purge-cache', () => {

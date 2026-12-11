@@ -26,7 +26,7 @@ function fixture(
     heartbeat: vi.fn(async () => ({ ok: true as const, leaseUntil: '2099-01-01T00:00:00.000Z' })),
     input: vi.fn(async () => new Blob(['TAR-BYTES']).stream()),
     model: vi.fn(async () => new Response('model answer')),
-    result: vi.fn(async () => ({ ok: true })),
+    result: vi.fn(async (_scanId: string, _attempt: number, _report: unknown) => ({ ok: true })),
   };
   const ctx = {
     container: fake.container,
@@ -58,6 +58,19 @@ async function startedScan(options: Parameters<typeof createFakeContainer>[0] = 
   await setup.controller.alarm();
   return setup;
 }
+
+/** The start record every report carries: the wait from the first start, and the starts. */
+function containerStart(starts = 1, ms: unknown = expect.any(Number)) {
+  return { ms, starts };
+}
+
+const EGRESS_THEN_START = [
+  `interceptOutboundHttp:${MODEL_HOST}`,
+  `interceptOutboundHttp:${COPY_HOST}`,
+  'interceptAllOutboundHttp',
+  'interceptOutboundHttps:*',
+  'start',
+];
 
 function patchState(data: Map<string, unknown>, patch: Partial<State>) {
   data.set('state', { ...(data.get('state') as State), ...patch });
@@ -122,7 +135,7 @@ describe('ScannerController scan attempt', () => {
     fake.files.set(FINDINGS_PATH, '{"schema_version":1}');
     await controller.alarm();
     expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
-      status: { status: 'succeeded', reason: null },
+      status: { status: 'succeeded', reason: null, container_start: containerStart() },
       findings: '{"schema_version":1}',
     });
     expect(fake.container.running).toBe(false);
@@ -133,7 +146,12 @@ describe('ScannerController scan attempt', () => {
     linked.fake.files.set(STATUS_PATH, 'SECRET FROM /proc/1/environ');
     await linked.controller.alarm();
     expect(linked.control.result).toHaveBeenCalledWith('ss_abc', 2, {
-      status: { status: 'failed', reason: 'bad_output', error_class: 'status_unreadable' },
+      status: {
+        status: 'failed',
+        reason: 'bad_output',
+        error_class: 'status_unreadable',
+        container_start: containerStart(),
+      },
       findings: null,
     });
   });
@@ -150,7 +168,7 @@ describe('ScannerController scan attempt', () => {
     patchState(data, { stopDeadline: Date.now() - 1 });
     await controller.alarm();
     expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
-      status: { status: 'timed_out', reason: 'wall_clock' },
+      status: { status: 'timed_out', reason: 'wall_clock', container_start: containerStart() },
       findings: null,
     });
     expect(fake.container.running).toBe(false);
@@ -163,6 +181,249 @@ describe('ScannerController scan attempt', () => {
     await controller.alarm();
     expect(control.result).not.toHaveBeenCalled();
     expect(fake.container.running).toBe(false);
+  });
+});
+
+// #966: a container start that fails or never answers is its own error class, a failed
+// start gets one more start inside the same 120 s, and every attempt reports its start.
+describe('ScannerController container start', () => {
+  const READY_MS = 120_000;
+  const startCount = (fake: FakeContainer) => fake.calls.filter((call) => call === 'start').length;
+
+  it('records the start on the attempt and in a succeeded report', async () => {
+    const { fake, control, controller, data } = await startedScan();
+    expect((data.get('state') as { containerStart?: unknown }).containerStart).toEqual(
+      containerStart(1),
+    );
+    fake.files.set(STATUS_PATH, JSON.stringify({ status: 'succeeded', reason: null }));
+    await controller.alarm();
+    expect(control.result.mock.calls[0]?.[2]).toMatchObject({
+      status: { status: 'succeeded', container_start: containerStart(1) },
+    });
+  });
+
+  it('starts again after a failed start, with the egress lock set again first', async () => {
+    for (const first of ['fail', 'throw', 'vanish'] as const) {
+      const { fake, control, controller, data } = await startedScan({ starts: [first] });
+      const order = fake.calls.filter((call) => !call.startsWith('exec:'));
+      expect(order.slice(0, 10)).toEqual([...EGRESS_THEN_START, ...EGRESS_THEN_START]);
+      expect(startCount(fake)).toBe(2);
+      expect(control.input).toHaveBeenCalledOnce();
+      expect(data.get('state')).toMatchObject({
+        phase: 'running',
+        containerStart: containerStart(2),
+      });
+      fake.files.set(STATUS_PATH, JSON.stringify({ status: 'succeeded', reason: null }));
+      await controller.alarm();
+      expect(control.result.mock.calls[0]?.[2]).toMatchObject({
+        status: { status: 'succeeded', container_start: containerStart(2) },
+      });
+    }
+  });
+
+  it('ends with container_start_failed when the second start fails too', async () => {
+    const { fake, control, data } = await startedScan({ starts: ['fail', 'fail'] });
+    expect(startCount(fake)).toBe(2);
+    expect(control.input).not.toHaveBeenCalled();
+    expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'container_start_failed',
+        container_start: containerStart(2),
+      },
+      findings: null,
+    });
+    expect((data.get('state') as State).phase).toBe('done');
+  });
+
+  it('ends with container_start_timeout when the container never answers, at 120 s', async () => {
+    vi.useFakeTimers();
+    const { fake, control, controller } = fixture({ starts: ['hang'] });
+    await controller.start(START);
+    let done = false;
+    const alarm = controller.alarm().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(READY_MS - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await alarm;
+    expect(startCount(fake)).toBe(1);
+    expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'container_start_timeout',
+        container_start: containerStart(1, READY_MS),
+      },
+      findings: null,
+    });
+    expect(fake.container.running).toBe(false);
+  });
+
+  it('keeps a restart inside the 120 s counted from the first start', async () => {
+    vi.useFakeTimers();
+    const { fake, control, controller } = fixture({ starts: [{ failAfterMs: 100_000 }, 'hang'] });
+    await controller.start(START);
+    let done = false;
+    const alarm = controller.alarm().then(() => {
+      done = true;
+    });
+    await vi.advanceTimersByTimeAsync(READY_MS - 1);
+    expect(startCount(fake)).toBe(2);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await alarm;
+    expect(control.result.mock.calls[0]?.[2]).toEqual({
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'container_start_timeout',
+        container_start: containerStart(2, READY_MS),
+      },
+      findings: null,
+    });
+  });
+
+  it('never starts again, reports or saves over done when the attempt is canceled while starting', async () => {
+    vi.useFakeTimers();
+    const { fake, control, controller, data } = fixture({ starts: ['hang', 'ok'] });
+    await controller.start(START);
+    const alarm = controller.alarm();
+    await vi.advanceTimersByTimeAsync(5000);
+    await controller.cancel();
+    await vi.advanceTimersByTimeAsync(READY_MS);
+    await alarm;
+    expect(startCount(fake)).toBe(1);
+    expect(control.input).not.toHaveBeenCalled();
+    expect(control.result).not.toHaveBeenCalled();
+    expect((data.get('state') as State).phase).toBe('done');
+    expect(fake.container.running).toBe(false);
+  });
+
+  it('starts again when a container is already running at the first start', async () => {
+    const setup = fixture();
+    setup.fake.container.running = true;
+    await setup.controller.start(START);
+    await setup.controller.alarm();
+    const order = setup.fake.calls.filter((call) => !call.startsWith('exec:'));
+    expect(order.slice(0, 11)).toEqual([...EGRESS_THEN_START, 'destroy', ...EGRESS_THEN_START]);
+    expect(setup.control.input).toHaveBeenCalledOnce();
+    expect(setup.data.get('state')).toMatchObject({
+      phase: 'running',
+      containerStart: containerStart(2),
+    });
+  });
+
+  it('keeps the start record when locking egress for a restart throws', async () => {
+    const { fake, control, controller } = fixture({ starts: ['fail'] });
+    const lock = fake.container.interceptOutboundHttp;
+    let locks = 0;
+    fake.container.interceptOutboundHttp = async (addr, binding) => {
+      // Two hosts per lock: the third call is the restart's lock.
+      if (++locks === 3) {
+        throw new Error('intercept refused');
+      }
+      return lock(addr, binding);
+    };
+    await controller.start(START);
+    await controller.alarm();
+    expect(startCount(fake)).toBe(1);
+    expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'controller_error',
+        container_start: containerStart(1),
+      },
+      findings: null,
+    });
+  });
+
+  /** Holds the restart's egress lock (the third host intercept) until `release()`. */
+  function pauseRestartLock(fake: FakeContainer) {
+    const lock = fake.container.interceptOutboundHttp;
+    let locks = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.container.interceptOutboundHttp = async (addr, binding) => {
+      if (++locks === 3) {
+        await held;
+      }
+      return lock(addr, binding);
+    };
+    return { release: () => release(), held: () => locks >= 3 };
+  }
+
+  it('starts nothing more when the 120 s pass while the restart locks egress', async () => {
+    vi.useFakeTimers();
+    const { fake, control, controller } = fixture({ starts: [{ failAfterMs: 100_000 }, 'ok'] });
+    const lock = pauseRestartLock(fake);
+    await controller.start(START);
+    const alarm = controller.alarm();
+    await vi.advanceTimersByTimeAsync(READY_MS + 1000);
+    expect(lock.held()).toBe(true);
+    lock.release();
+    await alarm;
+    expect(startCount(fake)).toBe(1);
+    expect(control.input).not.toHaveBeenCalled();
+    expect(control.result.mock.calls[0]?.[2]).toEqual({
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'container_start_failed',
+        container_start: containerStart(1),
+      },
+      findings: null,
+    });
+  });
+
+  it('starts nothing more when the attempt is canceled while the restart locks egress', async () => {
+    const { fake, control, controller, data } = fixture({ starts: ['fail', 'ok'] });
+    const lock = pauseRestartLock(fake);
+    await controller.start(START);
+    const alarm = controller.alarm();
+    await vi.waitFor(() => {
+      expect(lock.held()).toBe(true);
+    });
+    await controller.cancel();
+    lock.release();
+    await alarm;
+    expect(startCount(fake)).toBe(1);
+    expect(control.input).not.toHaveBeenCalled();
+    expect(control.result).not.toHaveBeenCalled();
+    expect((data.get('state') as State).phase).toBe('done');
+  });
+
+  it('keeps controller_error for a later failure, with the start it had', async () => {
+    const { control } = await startedScan({
+      exec: (call) => (call.argv[1] === '-e' ? { exitCode: 1 } : undefined),
+    });
+    expect(control.result).toHaveBeenCalledWith('ss_abc', 2, {
+      status: {
+        status: 'failed',
+        reason: 'infrastructure',
+        error_class: 'controller_error',
+        container_start: containerStart(1),
+      },
+      findings: null,
+    });
+  });
+
+  it('keeps the probe on one lite start and a number for its cold start', async () => {
+    const ok = fixture();
+    const result = await ok.controller.selfTest('pr_1');
+    expect(ok.fake.started()).toMatchObject({ instance: 'lite' });
+    expect(result).toMatchObject({ started: true, coldStartMs: expect.any(Number) });
+
+    const failed = fixture({ starts: ['fail'] });
+    const refused = await failed.controller.selfTest('pr_2');
+    expect(startCount(failed.fake)).toBe(1);
+    expect(refused).toMatchObject({ started: false, coldStartMs: null });
+    expect(refused.error).toContain('The scanner container did not start');
   });
 });
 
