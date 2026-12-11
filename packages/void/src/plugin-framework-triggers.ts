@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'pathslash';
 import { normalizePath } from 'vite';
-import type { Plugin } from 'vite';
+import type { Plugin, ViteDevServer } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { scanJobsSync } from './crons/scan.ts';
@@ -287,6 +287,37 @@ function removeGitignoreLines(root: string, lines: ReadonlyArray<string>): void 
   }
 }
 
+const DEV_FILE_CLAIMS: unique symbol = Symbol.for('void.devTriggerFiles.v1');
+
+/**
+ * Removes `paths` when the last dev server in this process that wrote them closes. Vite sets up
+ * the new server before it closes the old one on a restart, so the files must outlive the old one.
+ * Kept on `globalThis` so a new copy of this module sees the same counts.
+ */
+function holdDevFiles(server: ViteDevServer, paths: ReadonlyArray<string>): void {
+  const store = globalThis as typeof globalThis & { [DEV_FILE_CLAIMS]?: Map<string, number> };
+  const claims = (store[DEV_FILE_CLAIMS] ??= new Map<string, number>());
+  for (const path of paths) {
+    claims.set(path, (claims.get(path) ?? 0) + 1);
+  }
+  const release = () => {
+    process.off('exit', release);
+    server.httpServer?.off('close', release);
+    for (const path of paths) {
+      const servers = (claims.get(path) ?? 1) - 1;
+      if (servers > 0) {
+        claims.set(path, servers);
+      } else {
+        claims.delete(path);
+        rmSync(path, { force: true });
+      }
+    }
+  };
+  server.httpServer?.once('close', release);
+  // Also on process exit: Vite's close hook only fires on graceful shutdown.
+  process.once('exit', release);
+}
+
 const NITRO_MIDDLEWARE_FILENAME = '__void-dev-trigger.ts';
 
 function nitroMiddlewareSource(dispatchPath: string): string {
@@ -352,20 +383,13 @@ export function nitroDevTriggerInjectPlugin(
     writeFileSync(middlewarePath, nitroMiddlewareSource(dispatchPath));
   };
 
-  const cleanup = () => {
-    rmSync(middlewarePath, { force: true });
-  };
-
   return {
     name: 'void:nitro-dev-trigger-inject',
     apply: 'serve',
     configureServer(server) {
       ensureFile();
       ensureGitignoreLines(root, [middlewareRelative]);
-      server.httpServer?.once('close', cleanup);
-      // Also clean up on process exit (Vite's close hook only fires on
-      // graceful shutdown, not on Ctrl-C in some shells).
-      process.once('exit', cleanup);
+      holdDevFiles(server, [middlewarePath]);
     },
   };
 }
@@ -449,12 +473,6 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
     }
   };
 
-  const cleanup = () => {
-    for (const { path } of routePaths) {
-      rmSync(path, { force: true });
-    }
-  };
-
   return {
     name: 'void:analog-dev-trigger-inject',
     apply: 'serve',
@@ -527,8 +545,10 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
       };
       server.middlewares.use(proxy);
 
-      server.httpServer?.once('close', cleanup);
-      process.once('exit', cleanup);
+      holdDevFiles(
+        server,
+        routePaths.map(({ path }) => path),
+      );
     },
   };
 }
@@ -698,6 +718,7 @@ export function astroDevTriggerInjectPlugin(root: string): Plugin {
       const cleanup = () => {
         if (held) {
           held = false;
+          process.off('exit', cleanup);
           release();
         }
       };

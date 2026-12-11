@@ -835,3 +835,51 @@ describe('analogDevTriggerInjectPlugin', () => {
     expect(next).toHaveBeenCalledWith();
   });
 });
+
+// A restart sets up the new dev server before it closes the old one.
+describe('Nitro and Analog dev trigger files', () => {
+  it.each([
+    [
+      'analog',
+      analogDevTriggerInjectPlugin,
+      ['cron-trigger.ts', 'queue-trigger.ts'].map((file) =>
+        join('src', 'server', 'routes', 'api', '__void', file),
+      ),
+    ],
+    [
+      'nitro',
+      (root: string) => nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
+      [join('server', 'middleware', '__void-dev-trigger.ts')],
+    ],
+  ])(
+    'keeps the %s trigger files for the dev server that replaces it on a restart',
+    (_name, plugin, files) => {
+      const root = createTempRoot();
+      const exitListeners = process.listenerCount('exit');
+      const closeServer: Array<() => void> = [];
+      const startServer = () =>
+        callConfigureServer(plugin(root), {
+          httpServer: {
+            off() {},
+            once(_event: string, cb: () => void) {
+              closeServer.push(cb);
+            },
+          },
+        });
+
+      startServer();
+      startServer();
+      closeServer[0]();
+      for (const file of files) {
+        expect(existsSync(join(root, file))).toBe(true);
+      }
+      expect(process.listenerCount('exit')).toBe(exitListeners + 1);
+
+      closeServer[1]();
+      for (const file of files) {
+        expect(existsSync(join(root, file))).toBe(false);
+      }
+      expect(process.listenerCount('exit')).toBe(exitListeners);
+    },
+  );
+});
