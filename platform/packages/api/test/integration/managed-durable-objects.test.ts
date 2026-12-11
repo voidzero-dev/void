@@ -1299,6 +1299,35 @@ describe('managed native Durable Objects', () => {
       expect(reads.of(packKey(first.id!))).toBe(0);
     });
 
+    it('logs the modules the previous release pack served, and why it served none', async () => {
+      const first = await deployFromStore('one', chunks(6));
+      await env.STATIC_ASSETS_R2.delete(packKey(first.id!));
+      const spies = [
+        vi.spyOn(console, 'log').mockImplementation(() => {}),
+        vi.spyOn(console, 'warn').mockImplementation(() => {}),
+      ];
+      const second = await deployFromStore('one', changedChunks);
+      expect((await getDeployment(env.db, second.id!))?.status).toBe('live');
+      const records = spies.flatMap((spy) =>
+        spy.mock.calls.flatMap(([line]) => {
+          try {
+            const record = JSON.parse(String(line)) as Record<string, unknown>;
+            return record.phase === 'worker_upload' ? [record] : [];
+          } catch {
+            return [];
+          }
+        }),
+      );
+      // Six modules matched the base, but it was gone, so the store served them.
+      expect(records.find((record) => record.msg === 'attempt_done')).toMatchObject({
+        baseModules: 0,
+      });
+      expect(records.find((record) => record.msg === 'base_pack_unused')).toMatchObject({
+        baseDeploymentId: first.id,
+        reason: 'missing',
+      });
+    });
+
     it('deploys when the pack cannot be stored', async () => {
       const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
       vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {

@@ -117,8 +117,11 @@ export class ReleasePackError extends Error {
   }
 }
 
+/** Why a pack read fell back to the store. */
+export type PackFallback = 'missing' | 'size' | 'unreadable';
+
 type PackState =
-  | Readonly<{ kind: 'store' }>
+  | Readonly<{ kind: 'store'; reason: PackFallback }>
   | {
       kind: 'pack';
       reader: ReadableStreamDefaultReader<Uint8Array>;
@@ -153,17 +156,17 @@ function openPack(
   return track(bucket.get(key)).then(
     (object): PackState => {
       if (!object) {
-        return { kind: 'store' };
+        return { kind: 'store', reason: 'missing' };
       }
       const body = object.body as ReadableStream<Uint8Array>;
       if (object.size !== total) {
         body.cancel().catch(noop);
-        return { kind: 'store' };
+        return { kind: 'store', reason: 'size' };
       }
       return { kind: 'pack', reader: body.getReader(), sizes, rest: undefined, next: 0 };
     },
     // A pack that cannot be read is not needed.
-    (): PackState => ({ kind: 'store' }),
+    (): PackState => ({ kind: 'store', reason: 'unreadable' }),
   );
 }
 
@@ -266,8 +269,22 @@ export function matchReleasePackEntries(
   return matches;
 }
 
-/** The modules an upload body reads, and how many come from the base pack. */
-export type BasePackReading = Readonly<{ modules: ReadonlyArray<WorkerModule>; reused: number }>;
+/**
+ * The modules an upload body reads, and how many match the base pack.
+ * `served` counts the modules the pack gave so far, and `fallback` says why
+ * the matched modules read the store instead, once the pack was opened.
+ */
+export type BasePackReading = Readonly<{
+  modules: ReadonlyArray<WorkerModule>;
+  reused: number;
+  served(): number;
+  fallback(): PackFallback | undefined;
+}>;
+
+/** A reading without a base pack. */
+export function storeReading(modules: ReadonlyArray<WorkerModule>): BasePackReading {
+  return { modules, reused: 0, served: () => 0, fallback: () => undefined };
+}
 
 /**
  * Modules of a new release, those also in a previous release read from its
@@ -291,7 +308,7 @@ export function basePackModules(
     last--;
   }
   if (last < 0) {
-    return { modules, reused: 0 };
+    return storeReading(modules);
   }
   const track = packReads(progress);
   let state: Promise<PackState> | undefined;
@@ -303,6 +320,8 @@ export function basePackModules(
       track,
     ));
   let reused = 0;
+  let served = 0;
+  let fallback: PackFallback | undefined;
   let from = 0;
   const wrapped = modules.map((module, index): WorkerModule => {
     const at = matches[index];
@@ -321,13 +340,16 @@ export function basePackModules(
       ...(module.key === undefined ? {} : { key: module.key }),
       async open() {
         const pack = await load();
-        return pack.kind === 'store'
-          ? module.open()
-          : slice(pack, start, at, sha256, track, index === last);
+        if (pack.kind === 'store') {
+          fallback = pack.reason;
+          return module.open();
+        }
+        served++;
+        return slice(pack, start, at, sha256, track, index === last);
       },
     };
   });
-  return { modules: wrapped, reused };
+  return { modules: wrapped, reused, served: () => served, fallback: () => fallback };
 }
 
 /** Read and drop `length` bytes of the pack. */

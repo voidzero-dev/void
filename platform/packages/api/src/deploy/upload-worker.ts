@@ -32,6 +32,7 @@ import {
   ReleasePackError,
   basePackModules,
   releasePackKey,
+  storeReading,
   writeReleasePack,
 } from '../provisioning/release-pack.ts';
 import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
@@ -700,7 +701,7 @@ export async function uploadDeploymentWorker(input: {
           workerFiles,
           baseProgress,
         )
-      : { modules: workerFiles, reused: 0 };
+      : storeReading(workerFiles);
     const upload = workerUploadBody(metadata, reading.modules, WORKER_UPLOAD_READ_AHEAD, pack);
     const watchdog = uploadWatchdog(upload.progress, {
       idleMs: WORKER_UPLOAD_IDLE_MS,
@@ -798,6 +799,16 @@ export async function uploadDeploymentWorker(input: {
     } finally {
       // Frees the storage reads of a failed attempt before the backoff.
       upload.release();
+      const fallback = reading.fallback();
+      if (base && fallback) {
+        // The matched modules read the store: the base pack is gone, has
+        // another size than its snapshot lists, or could not be opened.
+        logger.warn('worker_upload', 'base_pack_unused', {
+          attempt,
+          baseDeploymentId: base.deploymentId,
+          reason: fallback,
+        });
+      }
       // A body that ended stored the pack, whatever Cloudflare answered.
       // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
       // the body ended, or the deadline.
@@ -864,7 +875,8 @@ export async function uploadDeploymentWorker(input: {
       sourceWaitMs: progress.sourceWaitMs,
       responseMs: progress.doneAt === undefined ? null : Date.now() - progress.doneAt,
       ...(writesPack ? { packStored } : {}),
-      ...(base ? { baseModules: reading.reused } : {}),
+      // Modules the base pack gave; the others read the store.
+      ...(base ? { baseModules: reading.served() } : {}),
     });
     return true;
   };

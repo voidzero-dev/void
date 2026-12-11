@@ -206,6 +206,8 @@ describe('base packs', () => {
     expect(sent).not.toContain('gone');
     expect(state.gets).toBe(1);
     expect(reads).toEqual(['new.js']);
+    expect(reading.served()).toBe(2);
+    expect(reading.fallback()).toBeUndefined();
   });
 
   it('copies the same bytes it sends', async () => {
@@ -228,13 +230,20 @@ describe('base packs', () => {
     expect(stored).toBe('b;x;');
   });
 
-  it('reads the store when the base is missing or has another size', async () => {
-    for (const bytes of [null, encoder.encode('short')]) {
+  it('reads the store when the base is missing or has another size, and says so', async () => {
+    for (const [bytes, reason] of [
+      [null, 'missing'],
+      [encoder.encode('short'), 'size'],
+    ] as const) {
       const reads: Array<string> = [];
       const modules = [storeModule('a.js', base['a.js'], reads)];
       const reading = basePackModules(packBucket(bytes).bucket, KEY, entries, modules);
       await text(workerUploadBody({}, reading.modules).stream);
       expect(reads).toEqual(['a.js']);
+      // The module matched the base, but the base served none.
+      expect(reading.reused).toBe(1);
+      expect(reading.served()).toBe(0);
+      expect(reading.fallback()).toBe(reason);
     }
   });
 
