@@ -192,7 +192,9 @@ export function registerSharedClientTests({
     }
   });
 
-  it('tells loaders a document load, a client navigation and a prefetch apart', async () => {
+  it('tells loaders a document load, a client navigation and a prefetch apart', async ({
+    expect,
+  }) => {
     const page = await newPage();
     const pageDataRequests: Array<string> = [];
     page.on('request', (request) => {
