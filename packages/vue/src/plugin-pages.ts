@@ -1,13 +1,7 @@
 import { readdirSync, statSync } from 'node:fs';
-import { dirname } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
-import {
-  createPagesPlugin,
-  generateComponentManifest,
-  prefetchContextLoader,
-  resolvePrefetchConfig,
-} from 'void/pages';
+import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
 import type {
   ClientRoutingRule,
   PageScanResult,
@@ -263,10 +257,11 @@ export function pagesPlugin(
       name: 'void-vue:pages',
       root: options?.root,
       deployRecovery: options?.deployRecovery,
+      prefetchContext: options?.prefetch?.context,
       generateRenderer(scan) {
         return generateRendererModule(scan, pagesDir, appSetup);
       },
-      generateClient(scan, staticPageData, routingRules) {
+      generateClient(scan, staticPageData, routingRules, prefetchContext) {
         return generateClientEntry(
           scan,
           pagesDir,
@@ -276,7 +271,7 @@ export function pagesPlugin(
           staticPageData,
           options?.scrollRestoration,
           routingRules,
-          prefetchContextLoader(options?.prefetch, options?.root ?? dirname(pagesDir)),
+          prefetchContext,
         );
       },
       config({ isDev }): UserConfig | undefined {

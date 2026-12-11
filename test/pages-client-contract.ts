@@ -29,7 +29,7 @@ async function readJsonText(locator: Locator): Promise<unknown> {
 
 type TestWindow = Window & {
   __SPA_MARKER?: boolean;
-  __userPrefetches?: Array<{ id: string; path: string; appName: string }>;
+  __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
   /** The path whose next page prefetch rejects. */
   __failUserPrefetch?: string;
   __linkOnClick?: boolean;
@@ -265,12 +265,16 @@ export function registerSharedClientTests({
 
   describe("a page's client prefetch", () => {
     // The /users/[id] links on the page prefetch when visible; count only the rewritten link.
-    // `context` is the default export of the playground's prefetch.context module.
+    // `context` merges the playground's integration context and its own prefetch.context.
     const userPrefetches = (page: Page) =>
       page.evaluate(() =>
         ((window as TestWindow).__userPrefetches ?? [])
           .filter((call) => call.path === '/~1')
-          .map(({ id, path, appName }) => ({ id, path, context: appName.endsWith(' Pages Demo') })),
+          .map(({ id, path, appName, dataClient }) => ({
+            id,
+            path,
+            context: appName.endsWith(' Pages Demo') && dataClient === 'playground-data',
+          })),
       );
     const waitForPrefetches = (page: Page, count: number) =>
       page.waitForFunction(

@@ -6,7 +6,6 @@ import {
   createPagesPlugin,
   generateComponentManifest,
   resolveEffectiveLayoutChain,
-  prefetchContextLoader,
   resolvePrefetchConfig,
 } from 'void/pages';
 import type {
@@ -48,10 +47,11 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     name: 'void-react:pages',
     root,
     deployRecovery: options?.deployRecovery,
+    prefetchContext: options?.prefetch?.context,
     generateRenderer(scan, isDev) {
       return generateRendererModule(scan, pagesDir, isDev);
     },
-    generateClient(scan, staticPageData, routingRules) {
+    generateClient(scan, staticPageData, routingRules, prefetchContext) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -60,7 +60,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         staticPageData,
         options?.scrollRestoration,
         routingRules,
-        prefetchContextLoader(options?.prefetch, root),
+        prefetchContext,
       );
     },
     async config({ isDev, scan }) {

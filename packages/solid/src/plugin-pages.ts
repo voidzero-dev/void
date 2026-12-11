@@ -1,11 +1,5 @@
-import { dirname } from 'pathslash';
 import type { Plugin } from 'vite';
-import {
-  createPagesPlugin,
-  generateComponentManifest,
-  prefetchContextLoader,
-  resolvePrefetchConfig,
-} from 'void/pages';
+import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
 import type {
   ClientRoutingRule,
   PageScanResult,
@@ -23,10 +17,11 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     name: 'void-solid:pages',
     root: options?.root,
     deployRecovery: options?.deployRecovery,
+    prefetchContext: options?.prefetch?.context,
     generateRenderer(scan) {
       return generateRendererModule(scan, pagesDir);
     },
-    generateClient(scan, staticPageData, routingRules) {
+    generateClient(scan, staticPageData, routingRules, prefetchContext) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -35,7 +30,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         staticPageData,
         options?.scrollRestoration,
         routingRules,
-        prefetchContextLoader(options?.prefetch, options?.root ?? dirname(pagesDir)),
+        prefetchContext,
       );
     },
     async config({ isDev, scan }) {

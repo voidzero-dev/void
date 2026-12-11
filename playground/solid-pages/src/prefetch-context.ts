@@ -1,8 +1,10 @@
-// The `context` each page's `prefetch` receives. An app would export its data client here.
+// Builds the `context` each page's `prefetch` receives. An app would return its data client here.
 declare module 'void/routes' {
   interface PagePrefetchContext {
     appName: string;
   }
 }
 
-export default { appName: 'Solid Pages Demo' };
+export default function prefetchContext() {
+  return { appName: 'Solid Pages Demo' };
+}

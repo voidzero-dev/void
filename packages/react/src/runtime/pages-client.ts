@@ -67,8 +67,8 @@ export type ReactPagesConfig = Readonly<{
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
   matchRouteParams?(path: string): { id: string; params: Record<string, string> } | null;
-  /** Loads the module whose default export is the `context` of each page's `prefetch`. */
-  prefetchContext?(): Promise<{ default?: unknown }>;
+  /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
+  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
   routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;

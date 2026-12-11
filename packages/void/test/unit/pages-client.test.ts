@@ -4313,9 +4313,11 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
   });
 
-  it('loads the app context once, on the first call', async () => {
+  it('builds the context once, on the first call, from each factory in order', async () => {
     const client = { name: 'data client' };
-    const prefetchContext = vi.fn(async () => ({ default: { client } }));
+    const integration = vi.fn(() => ({ client, source: 'integration' }));
+    const app = vi.fn(async () => ({ source: 'app' }));
+    const prefetchContext = vi.fn(async () => [{ default: integration }, { default: app }]);
     const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
       prefetchContext,
     });
@@ -4326,8 +4328,48 @@ describe('page client prefetch', () => {
     await settle();
 
     expect(prefetchContext).toHaveBeenCalledOnce();
+    expect(integration).toHaveBeenCalledOnce();
+    expect(app).toHaveBeenCalledOnce();
     expect(pagePrefetch.mock.calls.map(([args]) => (args as { context: unknown }).context)).toEqual(
-      [{ client }, { client }],
+      [
+        { client, source: 'app' },
+        { client, source: 'app' },
+      ],
+    );
+  });
+
+  it.each([
+    ['an import', () => Promise.reject(new Error('chunk failed'))],
+    [
+      'a factory',
+      async () => [
+        {
+          default: () => {
+            throw new Error('not ready');
+          },
+        },
+      ],
+    ],
+    ['a module without a factory', async () => [{ default: { client: {} } }]],
+  ])('retries the context after %s fails, without counting the call', async (_case, failure) => {
+    const prefetchContext = vi
+      .fn<() => Promise<ReadonlyArray<{ default?: unknown }>>>()
+      .mockImplementationOnce(failure)
+      .mockImplementation(async () => [{ default: () => ({ ready: true }) }]);
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      prefetchContext,
+    });
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).not.toHaveBeenCalled();
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(prefetchContext).toHaveBeenCalledTimes(2);
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(pagePrefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { ready: true } }),
     );
   });
 
@@ -4339,7 +4381,7 @@ describe('page client prefetch', () => {
         pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
       ),
     );
-    const prefetchContext = vi.fn(async () => ({ default: {} }));
+    const prefetchContext = vi.fn(async () => [{ default: () => ({}) }]);
     const { router } = await createTestRouter({
       components: { home: loadComponent, 'people/[username]': loadComponent },
       ...manifest,

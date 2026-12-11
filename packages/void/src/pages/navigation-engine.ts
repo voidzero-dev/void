@@ -121,8 +121,11 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the params the server reads. Without it, pages prefetch with no params. */
   matchRouteParams?(path: string): PageRouteMatch | null;
-  /** Loads the module whose default export is the `context` a page's `prefetch` receives. */
-  prefetchContext?(): Promise<{ default?: unknown }>;
+  /**
+   * Loads the prefetch context modules, integrations first and the app's last. Each default
+   * export is a factory; their results merge, in order, into the `context` a page's `prefetch` receives.
+   */
+  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
   /** Static `routing` rules the server applies before it routes, in its order. */
   routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData?: boolean;
@@ -495,13 +498,24 @@ export async function createPageNavigationEngine<Component>(
     if (!config.prefetchContext) {
       return Promise.resolve({});
     }
-    _pagePrefetchContext ??= config.prefetchContext().then(
-      (module) => module.default ?? {},
-      (error: unknown) => {
-        _pagePrefetchContext = null;
-        throw error;
-      },
-    );
+    const load = config.prefetchContext;
+    // A failed import or factory isn't kept: the next prefetch tries again.
+    _pagePrefetchContext ??= (async () => {
+      const context = {};
+      for (const module of await load()) {
+        const factory = module.default;
+        if (typeof factory !== 'function') {
+          throw new TypeError(
+            'pages: A prefetch context module must default-export a function that returns the context.',
+          );
+        }
+        Object.assign(context, await (factory as () => unknown)());
+      }
+      return context;
+    })().catch((error: unknown) => {
+      _pagePrefetchContext = null;
+      throw error;
+    });
     return _pagePrefetchContext;
   }
 

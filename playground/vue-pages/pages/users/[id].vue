@@ -5,13 +5,14 @@ import type { PagePrefetch } from '@void/vue';
 // An app would start this page's requests in its data client here.
 export const prefetch: PagePrefetch<'/users/[id]'> = ({ params, url, context }) => {
   const test = window as Window & {
-    __userPrefetches?: Array<{ id: string; path: string; appName: string }>;
+    __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
     __failUserPrefetch?: string;
   };
   (test.__userPrefetches ??= []).push({
     id: params.id,
     path: url.pathname,
     appName: context.appName,
+    dataClient: context.dataClient,
   });
   if (test.__failUserPrefetch === url.pathname) {
     test.__failUserPrefetch = undefined;
