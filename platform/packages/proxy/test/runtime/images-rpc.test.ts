@@ -102,6 +102,9 @@ const app = `
     if (pathname === '/info') {
       return Response.json(await images.info(body));
     }
+    if (pathname === '/hosted') {
+      await images.hosted.list();
+    }
     if (pathname === '/draw') {
       const overlay = new Response(new Uint8Array([0])).body;
       await images.input(body).draw(overlay).output({ format: 'image/png' });
@@ -256,6 +259,18 @@ describe('Images proxy entrypoint over RPC', () => {
     const response = await post('/response', new TextEncoder().encode('not an image'));
     expect(response.status).toBe(500);
     expect(await response.text()).toMatch(/Cloudflare Images error \d+:/);
+  });
+
+  it('keeps the Cloudflare Images error code from info()', async () => {
+    const response = await post('/info', new TextEncoder().encode('not an image'));
+    expect(response.status).toBe(500);
+    expect(await response.text()).toMatch(/Cloudflare Images error \d+:/);
+  });
+
+  it('refuses Hosted Images', async () => {
+    const response = await post('/hosted');
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain('hosted is not available on Void platform deploys');
   });
 
   it('refuses info() while the project is over its monthly limit', async () => {

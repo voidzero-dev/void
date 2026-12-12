@@ -194,4 +194,9 @@ export class Images extends WorkerEntrypoint<Env, ImagesProps> {
   text(): never {
     throw new Error(imagesUnavailable('text()'));
   }
+
+  /** Hosted Images would be an unmetered path into the platform account's storage. */
+  get hosted(): never {
+    throw new Error(imagesUnavailable('hosted'));
+  }
 }
