@@ -387,6 +387,8 @@ export async function uploadDeploymentWorker(input: {
     );
     logger.info('asset_upload', 'session_created', {
       manifestEntries: Object.keys(assetManifest).length,
+      manifestBytes: Object.values(assetManifest).reduce((sum, entry) => sum + entry.size, 0),
+      requestedHashes: session.buckets.flat().length,
       buckets: session.buckets.length,
       blobsAvailable: assetsByHash.size,
     });

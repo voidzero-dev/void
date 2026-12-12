@@ -445,6 +445,34 @@ describe('uploadAssetBuckets', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('logs each bucket and the whole upload for deploy timing', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ result: { jwt: 'completion-jwt' } })),
+    );
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const load = loadFrom(
+      new Map([
+        ['hash1', entry('hello', 'text/plain')],
+        ['hash2', entry('world!', 'text/plain')],
+      ]),
+    );
+
+    await uploadAssetBuckets('acct', 'session-jwt', [['hash1'], ['hash2']], load, opts);
+
+    const logged = (line: string): Array<unknown> =>
+      info.mock.calls.filter(([message]) => message === line).map(([, fields]): unknown => fields);
+    expect(logged('[assets] bucket uploaded')).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ bucket: 1, buckets: 2, files: 1, bytes: 5, attempts: 1 }),
+        expect.objectContaining({ bucket: 2, buckets: 2, files: 1, bytes: 6, attempts: 1 }),
+      ]),
+    );
+    expect(logged('[assets] upload done')).toEqual([
+      expect.objectContaining({ buckets: 2, files: 2, bytes: 11, reads: 2 }),
+    ]);
+  });
+
   it('streams base64 multipart asset bodies with correct headers and encoded content', async () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       expect(init?.headers).toMatchObject({
