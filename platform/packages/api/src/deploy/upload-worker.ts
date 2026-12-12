@@ -476,6 +476,8 @@ export async function uploadDeploymentWorker(input: {
         packFallback: read && 'fallback' in read ? read.fallback : null,
         packWritten: pack !== undefined,
       });
+      // Drop the base pack before the Worker upload.
+      base = undefined;
     }
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so

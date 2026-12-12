@@ -51,7 +51,9 @@ order, holding entries that arrive early until the gap before them fills. A buck
 reads its files again, and the writer ignores the second copy. If the asset step ends with entries
 missing, for example because a read failed, the writer aborts and nothing is stored. The deploy
 does not wait for the PUT. It ends shortly after the last bucket's reads, and one that never lands
-only costs the next deploy its base.
+only costs the next deploy its base. The PUT holds one of the six connections while the asset
+step runs, so a deploy without a base reads the store about a sixth slower. With a base, matched
+assets need no connection.
 
 ### Index placement
 
