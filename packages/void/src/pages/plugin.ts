@@ -7,6 +7,8 @@ import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
+import { escapeRegex } from './manifest.ts';
+import { hotPageModuleCode } from './page-hot.ts';
 import { assertLinkPrefetchValue } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
@@ -255,6 +257,26 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   const root = options.root ?? dirname(pagesDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   let pendingRescan: Promise<void> | null = null;
+  // Component ids of the pages that run in the browser, by normalized file path.
+  let hotPageIds: { scan: PageScanResult; ids: Map<string, string> } | null = null;
+  function hotPageId(file: string): string | undefined {
+    if (!pageScan) {
+      return undefined;
+    }
+    if (hotPageIds?.scan !== pageScan) {
+      const pages = pageScan.pages.filter((page) => !page.island);
+      hotPageIds = {
+        scan: pageScan,
+        ids: new Map(
+          pages.map((page) => [
+            normalizePath(resolve(pagesDir, page.componentPath)),
+            page.componentId,
+          ]),
+        ),
+      };
+    }
+    return hotPageIds.ids.get(file);
+  }
   async function rescanPages(): Promise<void> {
     pageScan = existsSync(pagesDir)
       ? await scanPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
@@ -320,6 +342,21 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
             routingRules,
           );
         }
+      },
+    },
+
+    // Each adapter compiles its pages in an earlier plugin. No hook `order`: a 'post' transform
+    // would run after Vite's import analysis, which must see the acceptExports call.
+    transform: {
+      filter: { id: new RegExp('^' + escapeRegex(normalizedPagesDir) + '/') },
+      handler(code, id) {
+        if (!isDev || this.environment.config.consumer !== 'client') {
+          return undefined;
+        }
+        const componentId = hotPageId(id);
+        return componentId === undefined
+          ? undefined
+          : { code: code + hotPageModuleCode(id, componentId), map: null };
       },
     },
 

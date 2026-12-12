@@ -403,7 +403,7 @@ import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, re
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
 import { PageErrorBoundary } from "@void/vue/pages-boundary";
-import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -448,7 +448,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         return nextTick();
       },
     },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
     prefetchContext: ${prefetchContext},
     routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},

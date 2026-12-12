@@ -4675,6 +4675,26 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledOnce();
     expect(router.isPrefetched('/~ada')).toBe(false);
   });
+
+  it('calls the newest prefetch after a hot update, even within cacheFor', async () => {
+    const hot: { module?: { default: unknown; prefetch: unknown } } = {};
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      hotPageModule: (id) => (id === 'people/[username]' ? hot.module : undefined),
+    });
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const edited = vi.fn(() => Promise.resolve());
+    hot.module = { default: {}, prefetch: edited };
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(edited).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
 });
 
 describe('router.isPrefetched()', () => {
