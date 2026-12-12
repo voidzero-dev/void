@@ -16,7 +16,7 @@ import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { applySqliteAuthMigrations } from '../runtime/auth/migrations.ts';
 import { runD1LegacyMigrations } from '../runtime/db/migrations/d1-handler.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
-import { withRuntimeEnv } from '../runtime/env/runtime.ts';
+import { withRuntimeRequest } from '../runtime/env/runtime.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 
 export type TestEnvOptions = {
@@ -36,9 +36,16 @@ export type TestRunOptions = {
 export type TestEnv = {
   /** The app's D1, KV and R2 bindings under their binding names, plus `vars`. */
   readonly env: Record<string, unknown>;
-  /** Run `fn` in its own request scope, as one route or room callback would run. */
+  /**
+   * Run `fn` in its own request scope, as one route or room callback would run. A nested
+   * `run()` starts a new scope too.
+   */
   run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
-  /** Empty every binding and apply migrations again. The binding objects stay the same. */
+  /**
+   * Empty every binding and apply migrations again. The binding objects stay the same. Await
+   * binding work, such as a multipart upload, before resetting: work still in flight can
+   * write after the reset.
+   */
   reset(): Promise<void>;
   dispose(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
@@ -220,7 +227,9 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       assertOpen();
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
-      return withRuntimeEnv(env, () => authContext.run({ user, state: session }, async () => fn()));
+      return withRuntimeRequest(env, () =>
+        authContext.run({ user, state: session }, async () => fn()),
+      );
     },
     async reset() {
       assertOpen();
