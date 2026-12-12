@@ -25,6 +25,8 @@ export type ReactPagesServerConfig = Readonly<{
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string;
   preambleScript?: string;
+  /** React's `progressiveChunkSize`. Defaults to keeping every finished boundary inline. */
+  progressiveChunkSize?: number;
 }>;
 
 function createPendingDeferred(): Promise<never> {
@@ -59,6 +61,7 @@ export async function renderReactPage({
   layoutTree,
   requestUrl,
   preambleScript = '',
+  progressiveChunkSize = Number.POSITIVE_INFINITY,
 }: ReactPagesServerConfig): Promise<ReadableStream<Uint8Array>> {
   const PageComponent = (await components[pageObj.component]()).default;
   const layoutIds = layoutTree[pageObj.component] || [];
@@ -104,9 +107,9 @@ export async function renderReactPage({
   const deferredAbort = pageObj.deferredKeys ? new AbortController() : undefined;
   const appStream = await renderToReadableStream(element, {
     // React outlines finished boundaries once the flushed HTML passes this size and reveals
-    // them with $RC after a paint plus ~300ms. Keep them inline so only boundaries that are
-    // still pending when the shell flushes stream later.
-    progressiveChunkSize: Number.POSITIVE_INFINITY,
+    // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
+    // that are still pending when the shell flushes stream later.
+    progressiveChunkSize,
     signal: deferredAbort?.signal,
     onError(error) {
       if (error === DEFERRED_SHELL_CANCEL_REASON) {

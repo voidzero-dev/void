@@ -25,6 +25,8 @@ import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './sus
 import { getCurrentBillingPeriodStart, getPlanLimits, isWithinLimit } from './tiers.ts';
 import type { PlanLimits } from './tiers.ts';
 import { SANDBOX_USAGE_RETENTION_MS } from './usage-auth.ts';
+import { METERED_USAGE, METERED_USAGE_KINDS } from './usage-metered.ts';
+import type { MeteredUsageKind } from './usage-metered.ts';
 
 // --- Exported types ---
 
@@ -82,8 +84,8 @@ async function sandboxWatermarkKey(leaseId: string, from: number): Promise<strin
  * pruning removes them after the usage retention window. The value is the
  * receipt time; a redelivered call within retention is never billed twice.
  */
-async function browserReceiptKey(callId: string): Promise<string> {
-  return usageReceiptKey(['browser', callId]);
+async function meteredReceiptKey(kind: MeteredUsageKind, callId: string): Promise<string> {
+  return usageReceiptKey([kind, callId]);
 }
 
 async function usageReceiptKey(parts: ReadonlyArray<unknown>): Promise<string> {
@@ -155,12 +157,31 @@ export function evaluateSandboxRuntimeLimit(
   );
 }
 
+export function evaluateMeteredLimit(
+  kind: MeteredUsageKind,
+  state: CounterState,
+  limits: PlanLimits = getPlanLimits(state.plan),
+): boolean {
+  const metered = METERED_USAGE[kind];
+  return !isWithinLimit(limits[metered.limitKey] * metered.limitScale, state[metered.total]);
+}
+
 /** Returns true if totalBrowserMs reaches the plan's browserRuntimeSecondsPerMonth limit. */
 export function evaluateBrowserRuntimeLimit(
   state: CounterState,
   limits: PlanLimits = getPlanLimits(state.plan),
 ): boolean {
-  return !isWithinLimit(limits.browserRuntimeSecondsPerMonth * 1000, state.totalBrowserMs);
+  return evaluateMeteredLimit('browser', state, limits);
+}
+
+function meteredBlocks(state: CounterState): Record<MeteredUsageKind, boolean> {
+  return Object.fromEntries(
+    METERED_USAGE_KINDS.map((kind) => [kind, state[METERED_USAGE[kind].suspended]]),
+  ) as Record<MeteredUsageKind, boolean>;
+}
+
+function anyMeteredSuspended(state: CounterState): boolean {
+  return METERED_USAGE_KINDS.some((kind) => state[METERED_USAGE[kind].suspended]);
 }
 
 // --- Default state ---
@@ -400,25 +421,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     }
     state.totalSandboxSeconds += incomingSandboxSeconds;
 
-    // Each Quick Action is billed once. Its receipt commits with the totals.
-    for (const event of body.events) {
-      const callId = event.browserCallId;
-      const ms = event.browserMs;
-      if (
-        !callId ||
-        typeof ms !== 'number' ||
-        !Number.isSafeInteger(ms) ||
-        ms <= 0 ||
-        !inCurrentPeriod(event)
-      ) {
-        continue;
+    // Each metered call is billed once. Its receipt commits with the totals.
+    for (const kind of METERED_USAGE_KINDS) {
+      const metered = METERED_USAGE[kind];
+      for (const event of body.events) {
+        const callId = metered.callId(event);
+        const amount = metered.amount(event);
+        if (callId === null || amount === null || !inCurrentPeriod(event)) {
+          continue;
+        }
+        const key = await meteredReceiptKey(kind, callId);
+        if (watermarks.has(key) || (await this.ctx.storage.get<number>(key)) !== undefined) {
+          continue;
+        }
+        watermarks.set(key, receivedAt);
+        state[metered.total] += amount;
       }
-      const key = await browserReceiptKey(callId);
-      if (watermarks.has(key) || (await this.ctx.storage.get<number>(key)) !== undefined) {
-        continue;
-      }
-      watermarks.set(key, receivedAt);
-      state.totalBrowserMs += ms;
     }
 
     // Only the current owner may keep a project in the active enforcement set.
@@ -490,20 +508,23 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.sandboxRuntimeSuspended = true;
     }
 
-    if (state.browserSuspended) {
-      await settleWrites(
-        [...approvedAttachments].map((id) =>
-          setProjectUsageBlock(this.env.ROUTING, getDb(), 'browser', id, body.userId, true),
-        ),
-      );
-    } else if (evaluateBrowserRuntimeLimit(state, limits)) {
-      const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
-      await settleWrites(
-        ownedProjects.map((project) =>
-          setProjectUsageBlock(this.env.ROUTING, getDb(), 'browser', project.id, body.userId, true),
-        ),
-      );
-      state.browserSuspended = true;
+    for (const kind of METERED_USAGE_KINDS) {
+      const { suspended } = METERED_USAGE[kind];
+      if (state[suspended]) {
+        await settleWrites(
+          [...approvedAttachments].map((id) =>
+            setProjectUsageBlock(this.env.ROUTING, getDb(), kind, id, body.userId, true),
+          ),
+        );
+      } else if (evaluateMeteredLimit(kind, state, limits)) {
+        const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
+        await settleWrites(
+          ownedProjects.map((project) =>
+            setProjectUsageBlock(this.env.ROUTING, getDb(), kind, project.id, body.userId, true),
+          ),
+        );
+        state[suspended] = true;
+      }
     }
 
     await this.ensureAiAlarm();
@@ -626,8 +647,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
           projectId,
           state.ownerUserId,
           {
-            aiBlocked: state.aiSuspended,
-            browserBlocked: state.browserSuspended,
+            blocked: { ai: state.aiSuspended, ...meteredBlocks(state) },
             planRate: browserRate,
           },
         );
@@ -642,7 +662,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     await this.saveState(state, {
       scheduleAiAlarm:
         state.aiSuspended ||
-        state.browserSuspended ||
+        anyMeteredSuspended(state) ||
         Object.keys(state.historicalAiWindows).length > 0,
     });
     return Response.json({ ok: true });
@@ -707,14 +727,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         state.ownerUserId,
         state.aiSuspended,
       )) ||
-      !(await setProjectUsageBlock(
-        this.env.ROUTING,
-        db,
-        'browser',
-        body.projectId,
-        state.ownerUserId,
-        state.browserSuspended,
-      )) ||
+      !(await this.setMeteredBlocks(db, state, body.projectId, state.ownerUserId)) ||
       !(await this.publishBrowserRate(
         db,
         state,
@@ -814,7 +827,9 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const requestsSuspended = evaluateRequestLimit(state, 0, limits);
     const sandboxRuntimeSuspended = evaluateSandboxRuntimeLimit(state, 0, limits);
     const aiSuspended = evaluateAiLimit(state, limits);
-    const browserSuspended = evaluateBrowserRuntimeLimit(state, limits);
+    const meteredSuspended = Object.fromEntries(
+      METERED_USAGE_KINDS.map((kind) => [kind, evaluateMeteredLimit(kind, state, limits)]),
+    ) as Record<MeteredUsageKind, boolean>;
     const ownedProjects = await this.ownedProjects(db, state.projectSlugs, userId);
 
     await settleWrites([
@@ -844,8 +859,17 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       ...ownedProjects.map((project) =>
         setProjectAiBlock(this.env.ROUTING, db, project.id, userId, aiSuspended),
       ),
-      ...ownedProjects.map((project) =>
-        setProjectUsageBlock(this.env.ROUTING, db, 'browser', project.id, userId, browserSuspended),
+      ...METERED_USAGE_KINDS.flatMap((kind) =>
+        ownedProjects.map((project) =>
+          setProjectUsageBlock(
+            this.env.ROUTING,
+            db,
+            kind,
+            project.id,
+            userId,
+            meteredSuspended[kind],
+          ),
+        ),
       ),
       ...ownedProjects.map((project) =>
         this.publishBrowserRate(db, state, project.id, userId, limits.browserRequestsPer10Seconds),
@@ -854,7 +878,9 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.requestsSuspended = requestsSuspended;
     state.sandboxRuntimeSuspended = sandboxRuntimeSuspended;
     state.aiSuspended = aiSuspended;
-    state.browserSuspended = browserSuspended;
+    for (const kind of METERED_USAGE_KINDS) {
+      state[METERED_USAGE[kind].suspended] = meteredSuspended[kind];
+    }
     await this.saveState(state);
     await this.ensureAiAlarm();
     return Response.json({
@@ -862,7 +888,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       requestsSuspended,
       sandboxRuntimeSuspended,
       aiSuspended,
-      browserSuspended,
+      browserSuspended: meteredSuspended.browser,
     });
   }
 
@@ -892,22 +918,26 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       }
       state.aiSuspended = false;
     }
-    if (state.browserSuspended) {
-      // Browser Run has no alarm; the next record re-evaluates against the new plan.
+    for (const kind of METERED_USAGE_KINDS) {
+      const { suspended } = METERED_USAGE[kind];
+      if (!state[suspended]) {
+        continue;
+      }
+      // Metered usage has no alarm; the next record re-evaluates against the new plan.
       const db = createDb(this.env.HYPERDRIVE.connectionString);
       if (state.ownerUserId) {
         for (const projectId of Object.keys(state.projectSlugs)) {
           await setProjectUsageBlock(
             this.env.ROUTING,
             db,
-            'browser',
+            kind,
             projectId,
             state.ownerUserId,
             false,
           );
         }
       }
-      state.browserSuspended = false;
+      state[suspended] = false;
     }
     await this.saveState(state);
     return Response.json({ ok: true });
@@ -977,7 +1007,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     if (
       Object.keys(state.historicalAiWindows).length > 0 ||
       state.aiSuspended ||
-      state.browserSuspended
+      anyMeteredSuspended(state)
     ) {
       if (!owner) {
         await this.ctx.storage.deleteAlarm();
@@ -1011,7 +1041,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       (limits.aiNeuronsPerMonth === 0 || projectIds.length === 0)
     ) {
       const hasWatermarks = await this.saveState(state);
-      if (hasWatermarks || state.aiSuspended || state.browserSuspended) {
+      if (hasWatermarks || state.aiSuspended || anyMeteredSuspended(state)) {
         await this.ctx.storage.setAlarm(Date.now() + AI_ALARM_INTERVAL_MS);
       }
       return;
@@ -1067,6 +1097,24 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
   }
 
   // --- Private helpers ---
+
+  /** Set a project's metered blocks from the latches; `false` when its owner changed. */
+  private async setMeteredBlocks(
+    db: Db,
+    state: CounterState,
+    projectId: string,
+    ownerUserId: string,
+  ): Promise<boolean> {
+    for (const kind of METERED_USAGE_KINDS) {
+      const blocked = state[METERED_USAGE[kind].suspended];
+      if (
+        !(await setProjectUsageBlock(this.env.ROUTING, db, kind, projectId, ownerUserId, blocked))
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   private async publishBrowserRate(
     db: Db,
@@ -1259,7 +1307,6 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const requests = state.requestsSuspended;
     const ai = state.aiSuspended;
     const sandbox = state.sandboxRuntimeSuspended;
-    const browser = state.browserSuspended;
     const db = createDb(this.env.HYPERDRIVE.connectionString);
 
     // Finish idempotent external cleanup before committing the new period.
@@ -1272,18 +1319,11 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         }
       }
     }
-    if (browser) {
+    for (const kind of METERED_USAGE_KINDS) {
       const ownerUserId = next.userId || state.ownerUserId;
-      if (ownerUserId) {
+      if (state[METERED_USAGE[kind].suspended] && ownerUserId) {
         for (const projectId of Object.keys(state.projectSlugs)) {
-          await setProjectUsageBlock(
-            this.env.ROUTING,
-            db,
-            'browser',
-            projectId,
-            ownerUserId,
-            false,
-          );
+          await setProjectUsageBlock(this.env.ROUTING, db, kind, projectId, ownerUserId, false);
         }
       }
     }
@@ -1311,7 +1351,6 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.totalRequests = 0;
     state.totalNeurons = 0;
     state.totalSandboxSeconds = 0;
-    state.totalBrowserMs = 0;
     state.historicalNeurons = 0;
     state.historicalAiWindows = {};
     state.projectNeurons = {};
@@ -1321,7 +1360,10 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.requestsSuspended = false;
     state.aiSuspended = false;
     state.sandboxRuntimeSuspended = false;
-    state.browserSuspended = false;
+    for (const kind of METERED_USAGE_KINDS) {
+      state[METERED_USAGE[kind].total] = 0;
+      state[METERED_USAGE[kind].suspended] = false;
+    }
 
     return { requests, ai };
   }

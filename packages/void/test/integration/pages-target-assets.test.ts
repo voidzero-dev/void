@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
@@ -104,10 +104,23 @@ export default function Home() {
         html.matchAll(/<link[^>]*rel="stylesheet"[^>]*href="([^"]+)"/g),
         (match) => match[1],
       );
+      const preloads = Array.from(
+        html.matchAll(/<link[^>]*rel="modulepreload"[^>]*href="([^"]+)"/g),
+        (match) => match[1],
+      );
       expect(scripts.length).toBeGreaterThan(0);
       expect(styles.length).toBeGreaterThan(0);
+      // The entry imports the route by dynamic import: its chunks must still load with the HTML.
+      const manifest = JSON.parse(
+        readFileSync(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
+      ) as Record<string, { file: string }>;
+      for (const key of ['pages/layout.tsx', 'pages/index.tsx']) {
+        expect(preloads, key).toContain('/' + manifest[key].file);
+      }
+      expect(preloads).not.toContain('/' + manifest['pages/about.tsx'].file);
       for (const [urls, mime] of [
         [scripts, /javascript/],
+        [preloads, /javascript/],
         [styles, /text\/css/],
       ] as const) {
         for (const url of urls) {

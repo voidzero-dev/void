@@ -45,6 +45,8 @@ import {
   writeSecurityPlanCaps,
 } from '../security/plan-caps.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
+import { METERED_USAGE, METERED_USAGE_KINDS } from '../usage-metered.ts';
+import type { MeteredUsageKind } from '../usage-metered.ts';
 import { dryRun, OperatorError } from './common.ts';
 import { reconcileOperatorUserPlan } from './tenant-service.ts';
 
@@ -605,14 +607,15 @@ async function previewQuotaOverages(
         if (!response.ok) {
           return null;
         }
-        const state = await response.json<{
-          ownerUserId?: unknown;
-          billingPeriodStart?: unknown;
-          totalRequests?: unknown;
-          totalNeurons?: unknown;
-          totalSandboxSeconds?: unknown;
-          totalBrowserMs?: unknown;
-        }>();
+        const state = await response.json<
+          {
+            ownerUserId?: unknown;
+            billingPeriodStart?: unknown;
+            totalRequests?: unknown;
+            totalNeurons?: unknown;
+            totalSandboxSeconds?: unknown;
+          } & Partial<Record<(typeof METERED_USAGE)[MeteredUsageKind]['total'], unknown>>
+        >();
         if (
           state.ownerUserId !== account.id ||
           typeof state.billingPeriodStart !== 'string' ||
@@ -625,10 +628,11 @@ async function previewQuotaOverages(
           ['requestsPerMonth', state.totalRequests],
           ['aiNeuronsPerMonth', state.totalNeurons],
           ['sandboxRuntimeSecondsPerMonth', state.totalSandboxSeconds],
-          [
-            'browserRuntimeSecondsPerMonth',
-            typeof state.totalBrowserMs === 'number' ? state.totalBrowserMs / 1000 : undefined,
-          ],
+          ...METERED_USAGE_KINDS.map((kind) => {
+            const { limitKey, limitScale, total } = METERED_USAGE[kind];
+            const value = state[total];
+            return [limitKey, typeof value === 'number' ? value / limitScale : undefined] as const;
+          }),
         ] as const;
         const reasons = quotas.flatMap(([key, total]) => {
           const limit = plan.limits[key];

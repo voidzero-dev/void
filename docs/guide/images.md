@@ -1,0 +1,59 @@
+---
+description: 'Resize, crop, and convert uploaded images with the Cloudflare Images binding.'
+outline: deep
+---
+
+# Image Transformations
+
+Use the [Cloudflare Images binding](https://developers.cloudflare.com/images/transform-images/bindings/) to resize, crop, and convert images in a route. Images can come from an upload, `void/storage`, or `fetch()`. They don't need a public URL.
+
+## Add the binding {#setup}
+
+Declare the binding in `void.config.ts`:
+
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  cloudflare: {
+    images: { binding: 'IMAGES' },
+  },
+});
+```
+
+Run `void prepare`, or start the dev server, to type `c.env.IMAGES` as `ImagesBinding`.
+
+## Resize an upload {#usage}
+
+This route turns an uploaded image into a 128 × 128 WebP:
+
+```ts
+// routes/api/emoji.ts
+import { defineHandler } from 'void';
+
+export const POST = defineHandler(async (c) => {
+  const body = await c.req.parseBody();
+  const file = body['image'];
+  if (!(file instanceof File) || file.size === 0) {
+    return c.json({ error: 'Upload an image.' }, 400);
+  }
+  const result = await c.env.IMAGES.input(file.stream())
+    .transform({ width: 128, height: 128, fit: 'cover' })
+    .output({ format: 'image/webp' });
+  return await result.response();
+});
+```
+
+`output()` requires a `format`. Chain `transform()` to set the order of operations, and use `draw()` for overlays. `c.env.IMAGES.info(stream)` reads the format, size, and dimensions without transforming. See the [binding reference](https://developers.cloudflare.com/images/transform-images/bindings/) for every option.
+
+Binding results are not cached. Each call decodes and re-encodes the image. Transform an upload once and store the result, or send a `Cache-Control` header with `result.response({ headers })`.
+
+## Development {#development}
+
+The dev server uses Cloudflare's local Images simulator, so local calls cost nothing. It supports `info()`, resizing, rotation, `fit`, `gravity`, `background`, and format conversion. Other options, such as `blur` and `draw()`, work only after you deploy.
+
+## Deployment {#deployment}
+
+`void deploy --platform cloudflare` adds the binding to your Worker. Every account starts on Images Free, which includes 5,000 unique transformations a month. Each pairing of a source image and its options counts once a month, however often it runs. Past the allowance, new transformations fail with error `9422`, and Cloudflare does not bill you. To keep transforming, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/).
+
+Void platform deploys ignore `cloudflare.images` and warn on deploy.

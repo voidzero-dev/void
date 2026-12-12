@@ -1083,6 +1083,25 @@ describe('createVoidRouter', () => {
     expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/destination#details');
   });
 
+  it('scrolls to the decoded ID of an encoded fragment on another page', async () => {
+    const documentStub = stubClientGlobals();
+    const scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/next', errors: null })),
+    );
+    const { router } = await createTestRouter();
+    vi.stubGlobal('document', {
+      ...documentStub,
+      getElementById: vi.fn((id: string) => (id === 'café' ? { scrollIntoView } : null)),
+    });
+
+    await router.visit('/next#café');
+
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/next#caf%C3%A9');
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, false])(
     'resets action scroll with override %s when leaving the page',
     async (preserveScroll) => {
@@ -1121,6 +1140,208 @@ describe('createVoidRouter', () => {
     await submitAction(router, '/editor?save', { method: 'POST', preserveScroll: false });
 
     expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
+  describe('late hash targets', () => {
+    function stubLateHashTarget(id: string) {
+      const documentStub = stubClientGlobals();
+      const observers: Array<{ callback: () => void; disconnected: boolean }> = [];
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          entry: { callback: () => void; disconnected: boolean };
+          constructor(callback: () => void) {
+            this.entry = { callback, disconnected: false };
+            observers.push(this.entry);
+          }
+          observe() {}
+          disconnect() {
+            this.entry.disconnected = true;
+          }
+        },
+      );
+      const listeners = new Map<string, EventListener>();
+      Object.assign(window, {
+        addEventListener: vi.fn(
+          (type: string, listener: EventListener, options?: AddEventListenerOptions) => {
+            listeners.set(type, listener);
+            options?.signal?.addEventListener('abort', () => {
+              if (listeners.get(type) === listener) {
+                listeners.delete(type);
+              }
+            });
+          },
+        ),
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          pageJson({ component: 'home', props: {}, url: url.split('#')[0], errors: null }),
+        ),
+      );
+      const scrollIntoView = vi.fn();
+      let rendered = false;
+      const getElementById = documentStub.getElementById;
+      documentStub.getElementById = vi.fn((elementId: string) =>
+        rendered && elementId === id ? { scrollIntoView } : getElementById(elementId),
+      ) as typeof getElementById;
+      return {
+        observers,
+        listeners,
+        cancelListeners: () =>
+          ['wheel', 'keydown', 'pointerdown'].filter((type) => listeners.has(type)),
+        scrollIntoView,
+        render() {
+          rendered = true;
+          for (const observer of observers) {
+            if (!observer.disconnected) {
+              observer.callback();
+            }
+          }
+        },
+      };
+    }
+
+    it('scrolls to a hash target that renders after the navigation commits', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+
+      // The target is not there yet, so the page starts at the top.
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+      expect(late.cancelListeners()).toEqual([]);
+    });
+
+    it('scrolls to the decoded ID of a late target with an encoded fragment', async () => {
+      const late = stubLateHashTarget('café');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#café');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+    });
+
+    it('scrolls to a late target of a same-page hash visit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('#details');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the hash visit in control when the previous page scroll frame runs', async () => {
+      const late = stubLateHashTarget('details');
+      const requestFrame = vi.fn<typeof requestAnimationFrame>();
+      vi.stubGlobal('requestAnimationFrame', requestFrame);
+      const { router } = await createTestRouter();
+
+      await router.visit('/next');
+      window.location.pathname = '/next';
+      await router.visit('#details');
+      vi.mocked(window.scrollTo).mockClear();
+
+      for (const [frame] of requestFrame.mock.calls) {
+        frame(0);
+      }
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it.each(['wheel', 'keydown', 'pointerdown'])(
+      'stops waiting for a late hash target after %s',
+      async (type) => {
+        const late = stubLateHashTarget('details');
+        const { router } = await createTestRouter();
+
+        await router.visit('/next#details');
+        late.listeners.get(type)!(new Event(type));
+        late.render();
+
+        expect(late.scrollIntoView).not.toHaveBeenCalled();
+        expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+        expect(late.cancelListeners()).toEqual([]);
+      },
+    );
+
+    it('stops waiting for a late hash target when another visit starts', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      await router.visit('/other');
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target while the next visit is still loading', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      const response = controlledPromise<Response>();
+      vi.mocked(fetch).mockImplementationOnce(() => response.promise);
+      const slow = router.visit('/slow');
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/slow', expect.anything()));
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      response.resolve(pageJson({ component: 'home', props: {}, url: '/slow', errors: null }));
+      await slow;
+    });
+
+    it('does not start waiting from a frame queued before a newer visit', async () => {
+      const late = stubLateHashTarget('details');
+      const frames: Array<FrameRequestCallback> = [];
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      const { router } = await createTestRouter();
+
+      await router.visit('/a#details');
+      const next = router.visit('/b', { preserveScroll: true });
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/b', expect.anything()));
+      // The first visit's scroll frame runs after the second visit has started.
+      for (const frame of frames.splice(0)) {
+        frame(0);
+      }
+      await next;
+      late.render();
+
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target after the time limit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await router.visit('/next#details');
+        vi.advanceTimersByTime(9999);
+        expect(late.observers.some((observer) => !observer.disconnected)).toBe(true);
+        vi.advanceTimersByTime(1);
+        late.render();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      expect(late.cancelListeners()).toEqual([]);
+    });
   });
 
   it('exposes the default prefetch strategy to Links', async () => {
@@ -4674,6 +4895,73 @@ describe('page client prefetch', () => {
     await settle();
     expect(pagePrefetch).toHaveBeenCalledOnce();
     expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('visits with the edited hook after a one-shot hover prefetch', async () => {
+    const edited = { default: {}, prefetch: vi.fn() };
+    const hot: { module?: typeof edited } = {};
+    const { router, pagePrefetch } = await createRouter(() => {}, {
+      hotPageModule: () => hot.module,
+    });
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    hot.module = edited;
+    await router.visit('/~ada');
+    expect(edited.prefetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'uses an edit while context loads (visit after edit: %s)',
+    async (visit) => {
+      const edited = { default: {}, prefetch: vi.fn() };
+      const hot: { module?: typeof edited } = {};
+      const context = controlledPromise<object>();
+      const loading = controlledPromise<void>();
+      const { router, pagePrefetch } = await createRouter(() => {}, {
+        hotPageModule: () => hot.module,
+        prefetchContext: async () => [
+          {
+            default: () => {
+              loading.resolve();
+              return context.promise;
+            },
+          },
+        ],
+      });
+      await router.prefetch('/~ada');
+      await loading.promise;
+      hot.module = edited;
+      if (visit) {
+        await router.visit('/~ada');
+      }
+      context.resolve({});
+      await settle();
+      expect(pagePrefetch).not.toHaveBeenCalled();
+      expect(edited.prefetch).toHaveBeenCalledOnce();
+      expect(router.isPrefetched('/~ada')).toBe(true);
+    },
+  );
+
+  it('calls the newest prefetch after a hot update, even within cacheFor', async () => {
+    const hot: { module?: { default: unknown; prefetch: unknown } } = {};
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      hotPageModule: (id) => (id === 'people/[username]' ? hot.module : undefined),
+    });
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const edited = vi.fn(() => Promise.resolve());
+    hot.module = { default: {}, prefetch: edited };
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(edited).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
   });
 });
 

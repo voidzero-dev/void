@@ -116,6 +116,11 @@ export type VoidRouterAdapter = {
 export type PageNavigationEngineConfig<Component = unknown> = {
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  /**
+   * Dev only: the newest version of a page module after a hot update. Client entries pass it
+   * only under `import.meta.env.DEV`, so builds leave it out.
+   */
+  hotPageModule?: (id: string) => PageComponentModule<Component> | undefined;
   adapter: VoidRouterAdapter;
   components: Record<string, () => Promise<PageComponentModule<Component>>>;
   layoutTree: Record<string, Array<string>>;
@@ -358,10 +363,11 @@ async function fetchPageResponse(
   }
 }
 
-function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement | null {
-  // Markdown headings can use the encoded fragment as their literal ID.
+function findHashTarget(fragment: string): HTMLElement | null {
+  // Markdown headings can use the encoded fragment as their literal ID. Otherwise the
+  // target uses the decoded ID, which a URL percent-encodes, as in `#caf%C3%A9`.
   const target = document.getElementById(fragment);
-  if (target || !decodeFragment || !fragment.includes('%')) {
+  if (target || !fragment.includes('%')) {
     return target;
   }
   try {
@@ -372,23 +378,75 @@ function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement 
   }
 }
 
+/**
+ * How long a navigation keeps looking for a #hash target that is not rendered yet,
+ * such as one inside Suspense or data fetched on the client.
+ */
+const HASH_TARGET_WAIT_MS = 10_000;
+/** Input that shows the reader has moved on, so a late target must not move the page. */
+const HASH_TARGET_WAIT_CANCEL_EVENTS = ['wheel', 'keydown', 'pointerdown'];
+let stopHashTargetWait: (() => void) | null = null;
+
+function cancelHashTargetWait(): void {
+  stopHashTargetWait?.();
+}
+
+function waitForHashTarget(fragment: string): void {
+  if (typeof MutationObserver === 'undefined' || !document.body) {
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    const target = findHashTarget(fragment);
+    if (target) {
+      stop();
+      target.scrollIntoView();
+    }
+  });
+  const listeners = new AbortController();
+  const timeout = setTimeout(stop, HASH_TARGET_WAIT_MS);
+  function stop(): void {
+    if (stopHashTargetWait !== stop) {
+      return;
+    }
+    stopHashTargetWait = null;
+    observer.disconnect();
+    clearTimeout(timeout);
+    listeners.abort();
+  }
+  stopHashTargetWait = stop;
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['id'],
+  });
+  for (const type of HASH_TARGET_WAIT_CANCEL_EVENTS) {
+    window.addEventListener(type, stop, { capture: true, passive: true, signal: listeners.signal });
+  }
+}
+
 function restoreScroll(
   scrollPosition: VisitOptions['_scrollPosition'],
   hash: string,
-  decodeFragment = false,
+  waitForTarget = true,
 ): void {
+  cancelHashTargetWait();
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = findHashTarget(hash.slice(1), decodeFragment);
+    const el = findHashTarget(hash.slice(1));
     if (el) {
       el.scrollIntoView();
       return;
     }
   }
   window.scrollTo(0, 0);
+  if (hash && waitForTarget) {
+    // The target may render after the page commits. Scroll to it once it appears.
+    waitForHashTarget(hash.slice(1));
+  }
 }
 
 /** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
@@ -424,6 +482,8 @@ type PagePrefetchEntry = {
   staleAt: number;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
+  /** Dev only: the hot-updated page module the call used. A newer one makes the entry stale. */
+  hotModule: unknown;
 };
 
 function pagePrefetchKey(match: PageRouteMatch, url: string): string {
@@ -519,6 +579,8 @@ export async function createPageNavigationEngine<Component>(
   // The newest visit whose URL is in the address bar: the last commit, or a back/forward
   // visit, which the browser has already moved to. An older visit must not commit over it.
   let _urlNavigationId = 0;
+  // Same-page hash visits also own scroll once they commit, even though they render no page.
+  let _scrollNavigationId = 0;
   let _pendingResource: PageNavigationResource<Component> | null = null;
   let _committedResource: PageNavigationResource<Component> | null = null;
   let _committedDeferredRegistry: DeferredRegistry | null = null;
@@ -528,6 +590,17 @@ export async function createPageNavigationEngine<Component>(
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
+
+  /**
+   * The module whose exports in `PAGE_HOT_EXPORTS` the router reads. In dev, a hot update
+   * delivers them in a newer module than the one `components` imports.
+   */
+  function newestPageModule(
+    id: string,
+    loaded: PageComponentModule<Component>,
+  ): PageComponentModule<Component> {
+    return config.hotPageModule?.(id) ?? loaded;
+  }
 
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
@@ -568,10 +641,12 @@ export async function createPageNavigationEngine<Component>(
   }
 
   /** Whether the page `prefetch` for `key` was called within its `cacheFor`. `router.isPrefetched()` reads the same answer. */
-  function isPagePrefetchCurrent(key: string): boolean {
+  function isPagePrefetchCurrent(match: PageRouteMatch, key: string): boolean {
     const entry = _pagePrefetches.get(key);
     return (
-      entry !== undefined && ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
+      entry !== undefined &&
+      entry.hotModule === config.hotPageModule?.(match.id) &&
+      ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
     );
   }
 
@@ -595,7 +670,9 @@ export async function createPageNavigationEngine<Component>(
     intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
   ): void {
     const key = pagePrefetchKey(match, url);
-    const current = _pagePrefetches.get(key);
+    const hotModule = config.hotPageModule?.(match.id);
+    const cached = _pagePrefetches.get(key);
+    const current = cached?.hotModule === hotModule ? cached : undefined;
     if (intent === 'visit' && current?.singleUse) {
       if (current.loading) {
         // The click consumes the pending hover. Run its hook once when ready.
@@ -605,7 +682,7 @@ export async function createPageNavigationEngine<Component>(
       }
       return;
     }
-    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(key))) {
+    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(match, key))) {
       return;
     }
     // Claim the destination before either import. A flush invalidates the pending call too.
@@ -614,18 +691,29 @@ export async function createPageNavigationEngine<Component>(
       // An earlier call remains fresh through the start of its refresh.
       staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
       singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
+      hotModule,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
-      const { prefetch } = await pageModule;
-      if (typeof prefetch !== 'function' || _pagePrefetches.get(key) !== entry) {
-        removePagePrefetch(key, entry);
-        return;
-      }
-      const context = await loadPagePrefetchContext();
+      const loaded = await pageModule;
       if (_pagePrefetches.get(key) !== entry) {
         return;
       }
+      const context =
+        typeof newestPageModule(match.id, loaded).prefetch === 'function'
+          ? await loadPagePrefetchContext()
+          : undefined;
+      if (_pagePrefetches.get(key) !== entry) {
+        return;
+      }
+      // An edit can replace or remove the hook while its context is loading.
+      const latest = config.hotPageModule?.(match.id);
+      const { prefetch } = latest ?? loaded;
+      if (!context || typeof prefetch !== 'function') {
+        removePagePrefetch(key, entry);
+        return;
+      }
+      entry.hotModule = latest;
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
         if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
@@ -1021,7 +1109,7 @@ export async function createPageNavigationEngine<Component>(
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
+    restoreScroll(options._scrollPosition, hash);
   }
 
   async function loadNavigationShell(
@@ -1533,13 +1621,15 @@ export async function createPageNavigationEngine<Component>(
       applyClientHead(result.pageData.head);
       _currentFetchUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
+      _scrollNavigationId = resourceId;
 
       requestAnimationFrame(() => {
-        if (!preserveScroll) {
+        if (!preserveScroll && _scrollNavigationId === resourceId) {
           restoreScroll(
             options._scrollPosition,
             commitTarget.hash,
-            !SCROLL_RESTORATION && options._popstate === true,
+            // A newer visit started before this frame. Its page must not take this target.
+            resourceId === _nextNavigationId,
           );
         }
       });
@@ -1599,6 +1689,8 @@ export async function createPageNavigationEngine<Component>(
     initialLayouts,
 
     prepareVisit(url, options = {}) {
+      // A late hash target of the page being left must not scroll the next one.
+      cancelHashTargetWait();
       if (!options._popstate) {
         // Capture the departing page before an adapter replaces or shrinks its DOM.
         scrollRestoration.save();
@@ -1627,6 +1719,7 @@ export async function createPageNavigationEngine<Component>(
         let shell: Promise<undefined> = Promise.resolve(undefined);
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
+          _scrollNavigationId = id;
         } catch (error) {
           shell = Promise.reject(error);
         }
@@ -1797,7 +1890,7 @@ export async function createPageNavigationEngine<Component>(
         return false;
       }
       const key = pagePrefetchKey(match, path);
-      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(key);
+      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(match, key);
     },
 
     setPopStateHandler(handler) {
@@ -1810,7 +1903,7 @@ export async function createPageNavigationEngine<Component>(
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, window.location.hash, saved === 'reset');
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
       }
     },
 
@@ -1842,7 +1935,7 @@ export async function createPageNavigationEngine<Component>(
             return;
           }
           if (scrollRestoration.ready) {
-            restoreScroll(null, window.location.hash, true);
+            restoreScroll(null, window.location.hash);
           } else {
             // The initial render has not committed, so its hash target may not exist yet.
             initialScroll = 'reset';
