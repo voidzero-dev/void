@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, posix } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, assert, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { renderVoidConfig } from '../packages/void/src/config-write.ts';
@@ -142,7 +142,7 @@ export function defineRouterPageContract(
     for (const page of PAGES) {
       const file = join(pagesDir, `${page}.${framework.extension}`);
       mkdirSync(join(file, '..'), { recursive: true });
-      const probeImport = relative(join(file, '..'), join(pagesDir, '_RouterProbe'));
+      const probeImport = posix.relative(posix.dirname(page), '_RouterProbe');
       writeFileSync(
         file,
         framework.page(probeImport.startsWith('.') ? probeImport : `./${probeImport}`),
