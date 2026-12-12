@@ -329,7 +329,13 @@ describe('Cloudflare Access provisioning', () => {
       ['bypass-api', 'api.example.com'],
       ['bypass-proxy', 'proxy.example.com'],
     ]) {
-      env.apps.set(id, { id, name: id, type: 'self_hosted', domain });
+      env.apps.set(id, {
+        id,
+        name: id,
+        type: 'self_hosted',
+        domain,
+        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+      });
     }
     env.failDelete('bypass-proxy', 500);
     let listings = 0;

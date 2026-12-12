@@ -477,6 +477,13 @@ describe('platform protection configuration', () => {
       ]),
     );
 
+    const beforeFirstDelete = env.calls.slice(
+      0,
+      env.calls.findIndex((call) => call.method === 'DELETE'),
+    );
+    for (const id of ['bypass-api', 'bypass-proxy']) {
+      expect(beforeFirstDelete).toContainEqual({ method: 'GET', path: `apps/${id}/policies` });
+    }
     const remaining = [...env.apps.values()];
     expect(remaining.map((app) => app.domain)).toEqual([
       `${manifest.deployment.resources.emailGatewayWorker}.account.workers.dev`,

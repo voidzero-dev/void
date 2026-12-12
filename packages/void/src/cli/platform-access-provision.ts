@@ -320,6 +320,49 @@ export function platformAccessPublicDestinations(application: ObjectValue): Arra
     }),
   ];
 }
+export async function verifyBypassApplication(
+  access: PlatformAccessClient,
+  app: Record<string, unknown>,
+  destination: string,
+  label: string,
+  policyLabel: string,
+): Promise<void> {
+  const destinations = platformAccessPublicDestinations(app);
+  if (
+    typeof app.id !== 'string' ||
+    !app.id ||
+    app.type !== 'self_hosted' ||
+    app.domain !== destination ||
+    !destinations.length ||
+    destinations.some((value) => value !== destination) ||
+    (app.destinations !== undefined &&
+      (!Array.isArray(app.destinations) ||
+        app.destinations.some(
+          (value: { type?: unknown; uri?: unknown }) =>
+            !value || value.type !== 'public' || value.uri !== destination,
+        ))) ||
+    (app.target_criteria !== null &&
+      app.target_criteria !== undefined &&
+      (!Array.isArray(app.target_criteria) || app.target_criteria.length > 0))
+  ) {
+    throw new Error(`platform: The Access ${label} must cover only ${destination}.`);
+  }
+  const policies = await access.list(`apps/${encodeURIComponent(app.id)}/policies`);
+  const policy = policies[0];
+  if (
+    policies.length !== 1 ||
+    policy?.decision !== 'bypass' ||
+    JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
+    (policy.require !== undefined &&
+      (!Array.isArray(policy.require) || policy.require.length > 0)) ||
+    (policy.exclude !== undefined && (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
+  ) {
+    throw new Error(
+      `platform: The Access policy for ${destination} does not match the ${policyLabel}.`,
+    );
+  }
+}
+
 function platformAccessOverlapsOrigin(destination: string, origin: string): boolean {
   const host = destination.split('/')[0];
   const pattern =
@@ -520,6 +563,20 @@ export async function provisionPlatformAccess(
         !others.length &&
         hostnames.has(destination)
       ) {
+        const live = object(
+          await client.get(`apps/${encodeURIComponent(recorded.id)}`),
+          'Access application',
+        );
+        if (live.id !== recorded.id || live.name !== recorded.name) {
+          throw new Error('platform: The recorded public Access application changed identity.');
+        }
+        await verifyBypassApplication(
+          client,
+          live,
+          destination,
+          'public application',
+          'single Bypass policy for Everyone that Void created',
+        );
         replacedPublicAccess.push({ ...recorded, destination });
         continue;
       }
