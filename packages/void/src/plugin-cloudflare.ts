@@ -143,8 +143,14 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
             }
             const text =
               typeof file.source === 'string' ? file.source : new TextDecoder().decode(file.source);
-            const map = JSON.parse(text) as Partial<WorkerOriginalSourceMap>;
-            if (!Array.isArray(map.sources) || !Array.isArray(map.sourcesContent)) {
+            let map: Partial<WorkerOriginalSourceMap> | null;
+            try {
+              map = JSON.parse(text) as Partial<WorkerOriginalSourceMap> | null;
+            } catch {
+              // A plugin's own `.map` file that is no source map stays as it is.
+              continue;
+            }
+            if (!Array.isArray(map?.sources) || !Array.isArray(map.sourcesContent)) {
               continue;
             }
             const { sources, sourcesContent, sourceRoot } = map;

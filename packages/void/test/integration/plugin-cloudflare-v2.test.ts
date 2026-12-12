@@ -480,6 +480,34 @@ INSERT INTO users VALUES ('${name}');`,
     },
   );
 
+  it('leaves a .map asset that is not JSON as a plugin emitted it', async () => {
+    const root = project();
+    writeFileSync(
+      join(root, 'worker.js'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    const builder = await createBuilder({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      plugins: [
+        {
+          name: 'test:binary-map',
+          applyToEnvironment: (environment) => environment.name === 'ssr',
+          generateBundle() {
+            this.emitFile({ type: 'asset', fileName: 'tiles.map', source: 'not json' });
+          },
+        },
+        ...cloudflare({
+          config: () => ({ name: 'binary-map', main: './worker.js' }),
+          viteEnvironment: { name: 'ssr' },
+        }),
+      ],
+    });
+    await builder.buildApp();
+    expect(readFileSync(join(root, 'dist/ssr/tiles.map'), 'utf8')).toBe('not json');
+  });
+
   it('emits no client source maps when the client resolves the workerd condition', async () => {
     const root = project();
     writeFileSync(
