@@ -205,8 +205,9 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     included. App files count by content, installed packages by size and mtime. A
     build writes to a temporary directory and renames it into place, so parallel test files
     never see half a build. Older builds are pruned after a minute. On the kitchen-sink
-    playground under heavy load, a cache hit took 3–90 ms, and the first env with rooms in a
-    fresh process took 1.7–1.9 s against 3.7–5.3 s with a cold build.
+    playground under heavy load, a cache hit took 22–170 ms, most of it loading the config,
+    and the first env with rooms in a fresh process took 0.9–1.9 s against 3.7–5.3 s with a
+    cold build.
   - Lazy start was considered and left out. `env` holds binding objects that Miniflare
     returns asynchronously, so a lazy env would need async access.
   - The generated entry imports the app's `env.ts` and prepares the env before connects and
