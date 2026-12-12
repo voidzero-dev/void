@@ -1,7 +1,7 @@
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { deleteDispatchScript } from '../cf-api.ts';
+import { deleteDispatchScript, retryWithBackoff } from '../cf-api.ts';
 import {
   getProject,
   getDeployment,
@@ -367,11 +367,24 @@ export async function recoverFailedDeployment(input: {
       await restoreTrackedCronState().catch((error: unknown) => compensationErrors.push(error));
     }
     const deleteCutoverMarkers = () =>
-      Promise.all([
-        context.env.ROUTING.delete(cutoverIntentKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverReadyKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverCompensatedKey(deployment.id)),
-      ]);
+      Promise.all(
+        [
+          cutoverIntentKey(deployment.id),
+          cutoverReadyKey(deployment.id),
+          cutoverCompensatedKey(deployment.id),
+        ].map((key) =>
+          retryWithBackoff(
+            () =>
+              context.env.ROUTING.delete(key).then(
+                () => true,
+                () => undefined,
+              ),
+            { maxRetries: 1, delayMs: 1000, errorMessage: `Failed to remove ${key}` },
+          ).catch((error: unknown) =>
+            logger.error('catch', 'cutover_marker_cleanup_failed', error),
+          ),
+        ),
+      );
     let failedInRestore = false;
     if (needsProtectedClaim) {
       // Moving a custom Durable Object host back replays every module of the
@@ -420,10 +433,6 @@ export async function recoverFailedDeployment(input: {
           // is stale. A recovery that already settled the row keeps its status.
           const claimed = await getDeployment(tx, deployment.id);
           if (claimed?.status === 'compensating') {
-            // A rolled-back transaction leaves a compensating row that recovery
-            // restores from the committed deployment, even without the intent.
-            // Finish deleting its markers before the row becomes terminal.
-            await deleteCutoverMarkers();
             await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
             if (context.get('deploymentExecution')) {
               // Keep the lease and retry private cleanup after eviction. A new
@@ -498,6 +507,9 @@ export async function recoverFailedDeployment(input: {
         throw error;
       }
       if (failedInRestore) {
+        // The restore has committed. A stale marker is private to this terminal
+        // deployment, so a KV failure must not block the next deployment.
+        await deleteCutoverMarkers();
         logger.info('status_transition', 'status_change', {
           deploymentId: deployment.id,
           from: input.currentStatus,
@@ -543,9 +555,7 @@ export async function recoverFailedDeployment(input: {
     if (!failedInRestore) {
       const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
       if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
-        await deleteCutoverMarkers().catch(() => {
-          // Terminal PostgreSQL state makes stale markers harmless.
-        });
+        await deleteCutoverMarkers();
       }
     }
     emitError();

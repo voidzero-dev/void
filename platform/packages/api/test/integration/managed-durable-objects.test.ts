@@ -3004,8 +3004,17 @@ describe('managed native Durable Objects', () => {
         }
         return put(key, value, options);
       });
-      // The first step after the locked restore commits is deleting the failed
-      // deployment's Worker. The isolate is evicted there: nothing after it runs.
+      // A transient KV error during cleanup must not hold the project's deployment lease.
+      const remove = env.ROUTING.delete.bind(env.ROUTING);
+      let failedMarker: string | undefined;
+      vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+        if (failed && !failedMarker && key.startsWith('cutover-intent:')) {
+          failedMarker = key;
+          throw new Error('temporary KV delete failure');
+        }
+        return remove(key);
+      });
+      // The isolate is evicted while deleting the failed Worker after the restore commits.
       let dead = false;
       let reachedCleanup!: () => void;
       const cleanupReached = new Promise<void>((resolve) => {
@@ -3066,7 +3075,12 @@ describe('managed native Durable Objects', () => {
         return { response, id: event && event.event === 'done' ? event.deployment : undefined };
       };
       const broken = deployInMode('two');
-      await cleanupReached;
+      await Promise.race([
+        cleanupReached,
+        broken.then(() => {
+          throw new Error('Failed deployment never reached candidate cleanup');
+        }),
+      ]);
       const [abandoned] = (
         await env.db.select().from(deployments).where(eq(deployments.project_id, project.id))
       ).filter(({ id }) => id !== first.id);
@@ -3075,6 +3089,7 @@ describe('managed native Durable Objects', () => {
       const next = await deployInMode('three');
       try {
         // Permanent eviction here must leave no cutover markers for the failed deployment.
+        expect(failedMarker).toBe(cutoverIntentKey(abandoned.id));
         expect(await env.ROUTING.get(cutoverIntentKey(abandoned.id))).toBeNull();
         expect(await env.ROUTING.get(cutoverReadyKey(abandoned.id))).toBeNull();
         if (mode === 'queued') {
