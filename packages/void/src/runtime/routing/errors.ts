@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
 import { nonceAttr } from '../../pages/head.ts';
-import { requestNonce } from '../../pages/protocol.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import { renderDefaultErrorPage } from './error-pages/index.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 

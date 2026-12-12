@@ -33,6 +33,7 @@ import {
   renderHtmlAttrs,
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
+import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import {
   hasDocumentProps,
@@ -156,11 +157,6 @@ type GetAssetTags = (
   componentId: string,
   nonce: string | undefined,
 ) => Promise<AssetTags>;
-
-/** Set by Hono's `secureHeaders` when the app's CSP lists its `NONCE`. */
-export function requestNonce(c: Context): string | undefined {
-  return c.get('secureHeadersNonce') as string | undefined;
-}
 
 function isPagesRequest(c: CloudContext): boolean {
   return c.req.header('x-voidpages') === 'true';

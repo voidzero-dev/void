@@ -161,7 +161,7 @@ Absolute URLs and other tags keep the values you provide. For prerendered pages,
 
 ## Content Security Policy
 
-To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to every inline script and style it renders: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
+To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
 
 ```ts
 // middleware/01.csp.ts
@@ -184,6 +184,12 @@ export default secureHeaders({
 ```
 
 Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
+
+The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
+
+```ts
+scriptSrc: ["'self'", NONCE, "'sha256-…'"],
+```
 
 The nonce changes on every request, so it doesn't suit [prerendered](../edge/prerendering.md) or [ISR](../edge/revalidation.md) pages, which replay stored HTML. Use hashes in the policy for those pages.
 

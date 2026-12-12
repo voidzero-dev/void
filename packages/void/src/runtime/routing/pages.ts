@@ -6,6 +6,7 @@ import {
   markActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import {
   handlesPageLoaderNotFound,
   ownsLoaderNotFoundBoundary,
@@ -14,7 +15,6 @@ import {
   handlePageGet,
   handlePageMutation,
   recoverPageHttpException,
-  requestNonce,
 } from '../../pages/protocol.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
