@@ -6,11 +6,8 @@
  * the app's rooms run as Durable Objects in the same Miniflare. The public types stay
  * free of Miniflare so another runtime could implement them.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { isRecord } from '@void/deploy-core';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import { join } from 'pathslash';
 import type { WebSocketRouteMap } from 'void/routes';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
@@ -25,7 +22,8 @@ import type { ActionHandle } from '../runtime/ws/room.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { clearRows, emptyD1, migrate, readBaseline } from './d1.ts';
 import type { D1Baseline } from './d1.ts';
-import { buildRoomWorker, createRoomDriver } from './rooms.ts';
+import { buildRoomWorker } from './room-build.ts';
+import { createRoomDriver } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
 export type { TestConnectOptions } from './rooms.ts';
@@ -167,7 +165,7 @@ const isPlainVar = (value: unknown): value is string | number | boolean =>
 
 async function createMiniflare(
   resources: ReturnType<typeof detectResources>,
-  roomsDir: string | undefined,
+  rooms: boolean,
   vars: Record<string, unknown> = {},
 ): Promise<Miniflare | undefined> {
   const options = {
@@ -176,8 +174,8 @@ async function createMiniflare(
     kvNamespaces: resources.kv,
     r2Buckets: resources.r2,
   };
-  if (roomsDir) {
-    const scriptPath = await buildRoomWorker(resources.app, roomsDir);
+  if (rooms) {
+    const { scriptPath, modulesRoot } = await buildRoomWorker(resources.app);
     const date = resources.worker
       .map((source) => (isRecord(source) ? source.compatibility_date : undefined))
       .find((value) => typeof value === 'string');
@@ -190,7 +188,7 @@ async function createMiniflare(
       convertV4MiniflareOptions({
         ...options,
         scriptPath,
-        modulesRoot: join(roomsDir, 'worker'),
+        modulesRoot,
         compatibilityDate: date ?? DEFAULT_WORKER_COMPAT_DATE,
         compatibilityFlags: [...new Set([...flags, 'nodejs_compat'])],
         bindings: Object.fromEntries(
@@ -233,17 +231,8 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     : undefined;
   const bindings: Bindings = { d1: new Map(), kv: [], r2: [] };
   const env: Record<string, unknown> = {};
-  const roomsDir = options.rooms ? mkdtempSync(join(tmpdir(), 'void-test-rooms-')) : undefined;
-  let miniflare: Miniflare | undefined;
-  try {
-    miniflare = await createMiniflare(resources, roomsDir, options.vars);
-  } catch (error) {
-    if (roomsDir) {
-      rmSync(roomsDir, { recursive: true, force: true });
-    }
-    throw error;
-  }
-  const rooms = miniflare && roomsDir ? await createRoomDriver(miniflare) : undefined;
+  const miniflare = await createMiniflare(resources, options.rooms === true, options.vars);
+  const rooms = miniflare && options.rooms ? await createRoomDriver(miniflare) : undefined;
   let baseline: D1Baseline | undefined;
   const migrateD1 = async (database: D1Database) => {
     await migrate(database, resources.migrations, authSchema);
@@ -272,9 +261,6 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       }
     } catch (error) {
       await miniflare.dispose();
-      if (roomsDir) {
-        rmSync(roomsDir, { recursive: true, force: true });
-      }
       throw error;
     }
   }
@@ -290,9 +276,6 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     if (!disposed) {
       disposed = true;
       await miniflare?.dispose();
-      if (roomsDir) {
-        rmSync(roomsDir, { recursive: true, force: true });
-      }
     }
   };
 

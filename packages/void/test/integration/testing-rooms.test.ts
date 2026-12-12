@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -109,9 +109,11 @@ let t: TestEnv;
 
 beforeAll(async () => {
   root = createPackageFixtureDir(packageRoot, 'testing-rooms-');
-  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'node_modules']) {
+  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'modules']) {
     mkdirSync(join(root, directory), { recursive: true });
   }
+  // A linked node_modules, as in some workspaces: the build cache lives behind the link.
+  symlinkSync(join(root, 'modules'), join(root, 'node_modules'), 'junction');
   symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
   writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
   writeFileSync(
@@ -237,4 +239,41 @@ describe('TestEnv.room()', () => {
       .actions as unknown as Record<string, () => Promise<unknown>>;
     await expect(actions.missing()).rejects.toThrow('ws: Unknown room action "missing".');
   });
+});
+
+describe('room build cache', () => {
+  const builds = () => {
+    const cache = join(root, 'node_modules/.cache/void/testing');
+    return readdirSync(cache).flatMap((key) =>
+      readdirSync(join(cache, key))
+        .filter((name) => name !== 'manifest.json')
+        .map((name) => join(cache, key, name, 'worker.mjs')),
+    );
+  };
+  const said = async (env: TestEnv) => {
+    const socket = await env.room('/testing/[room]', { params: { room: 'lobby' } }).connect();
+    await socket.send({ type: 'say', text: 'hi' });
+    return socket.received.map((message) => message.text);
+  };
+
+  it('reuses the build until a file it read changes', async () => {
+    const [built] = builds();
+    const { mtimeMs } = statSync(built);
+    await using cached = await createTestEnv({ root, rooms: true });
+    expect(builds()).toEqual([built]);
+    expect(statSync(built).mtimeMs).toBe(mtimeMs);
+    expect(await said(cached)).toEqual(['hi']);
+
+    const route = join(root, 'routes/testing/[room].ws.ts');
+    writeFileSync(route, room.replace('label(message.text)', "label(message.text) + '!'"));
+    await using edited = await createTestEnv({ root, rooms: true });
+    expect(await said(edited)).toEqual(['hi!']);
+
+    writeFileSync(
+      join(root, 'lib/label.ts'),
+      'export const label = (text: string) => text.toUpperCase();\n',
+    );
+    await using imported = await createTestEnv({ root, rooms: true });
+    expect(await said(imported)).toEqual(['HI!']);
+  }, 60_000);
 });

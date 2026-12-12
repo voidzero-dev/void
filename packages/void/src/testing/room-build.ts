@@ -1,0 +1,399 @@
+/**
+ * Builds the app's WebSocket routes into a Worker for `createTestEnv({ rooms: true })`, and
+ * caches the build under `node_modules/.cache/void/testing` so only the first test file after a
+ * change pays for it.
+ */
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'pathslash';
+import type { ApplicationAnalysis } from '../application-analysis.ts';
+import { getDatabaseCasing } from '../config.ts';
+import { bindingRuntimePlugin } from '../plugin-binding-runtime.ts';
+import { drizzlePlugin } from '../plugin-drizzle.ts';
+import { createBareVoidRedirectPlugin } from '../plugin-worker-environment.ts';
+
+export const CONNECTION_HEADER = 'x-void-test-connection';
+export const ROUTE_HEADER = 'x-void-test-route';
+export const AUTH_HEADER = 'x-void-test-auth';
+export const SETTLE_TIMEOUT_MS = 5000;
+
+const resolve = (specifier: string) =>
+  JSON.stringify(fileURLToPath(import.meta.resolve(specifier)));
+
+/** The generated Worker: the app's room classes, instrumented so tests can wait for them. */
+function compileRoomWorker(app: ApplicationAnalysis): string {
+  const routes = app.websockets;
+  const lines = [
+    "import { WorkerEntrypoint } from 'cloudflare:workers';",
+    `import { __getWebSocketRoute, __registerWebSocketRoutes, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
+    `import { getRoom } from ${resolve('void/ws/server')};`,
+    ...routes.map(
+      (route, index) =>
+        `import route${index} from ${JSON.stringify(join(app.paths.routesDir, route.filePath))};`,
+    ),
+    `
+const instances = new Map();
+// The test names each connection. The name rides in the attachment, which hibernation keeps.
+const tokenOf = (webSocket) => webSocket.deserializeAttachment()?.__voidTestToken;
+const reviveDates = (_key, value) =>
+  value && typeof value === 'object' && typeof value.$date === 'string' ? new Date(value.$date) : value;
+// Stands in for Better Auth: the test names the user and session.
+const resolveAuthState = async (request) => {
+  const value = request.headers.get(${JSON.stringify(AUTH_HEADER)});
+  return value ? JSON.parse(value, reviveDates) : null;
+};
+
+function instrument(Base, binding) {
+  return class extends Base {
+    #inFlight = 0;
+    #received = new Map();
+    #closed = new Map();
+    #errors = [];
+    constructor(state, env) {
+      super(state, env);
+      instances.set(state.id.toString(), { binding, id: state.id });
+    }
+    async fetch(request) {
+      const before = new Set(this.state.getWebSockets().map((webSocket) => webSocket.deserializeAttachment()?.id));
+      const response = await super.fetch(request);
+      const token = request.headers.get(${JSON.stringify(CONNECTION_HEADER)});
+      for (const webSocket of this.state.getWebSockets()) {
+        const attachment = webSocket.deserializeAttachment();
+        if (attachment && !before.has(attachment.id)) {
+          webSocket.serializeAttachment({ ...attachment, __voidTestToken: token });
+        }
+      }
+      return response;
+    }
+    async #track(fn) {
+      this.#inFlight++;
+      try {
+        return await fn();
+      } catch (error) {
+        this.#errors.push(error);
+        throw error;
+      } finally {
+        this.#inFlight--;
+      }
+    }
+    webSocketMessage(webSocket, message) {
+      const token = tokenOf(webSocket);
+      return this.#track(() => super.webSocketMessage(webSocket, message)).finally(() => {
+        this.#received.set(token, (this.#received.get(token) ?? 0) + 1);
+      });
+    }
+    webSocketClose(webSocket, code, reason, wasClean) {
+      const token = tokenOf(webSocket);
+      if (webSocket.deserializeAttachment()?.__voidTestReset) return;
+      return this.#track(() => super.webSocketClose(webSocket, code, reason, wasClean)).finally(() => {
+        this.#closed.set(token, { code, reason });
+      });
+    }
+    // Report whether the callbacks the test caused have finished. When they have, send each open
+    // test socket a marker, so the test knows every earlier message has reached it. The test polls:
+    // workerd holds back WebSocket events while a call to the object is running.
+    async __voidTestSettle(expected, marker) {
+      const ready =
+        this.#inFlight === 0 &&
+        Object.entries(expected.received).every(([token, count]) => (this.#received.get(token) ?? 0) >= count) &&
+        expected.closed.every((token) => this.#closed.has(token));
+      if (!ready) return { value: null };
+      const errors = this.#errors.splice(0);
+      if (errors.length > 0) throw errors[0];
+      // A socket the room closed waits for the client's answer before onClose runs.
+      const open = [];
+      const closing = [];
+      for (const webSocket of this.state.getWebSockets()) {
+        const token = tokenOf(webSocket);
+        if (!token || this.#closed.has(token)) continue;
+        try {
+          webSocket.send(JSON.stringify({ __voidTestSettled: marker }));
+          open.push(token);
+        } catch {
+          closing.push(token);
+        }
+      }
+      return { value: { open, closing, closed: Object.fromEntries(this.#closed) } };
+    }
+    async __voidTestReset() {
+      for (const webSocket of this.state.getWebSockets()) {
+        webSocket.serializeAttachment({ ...webSocket.deserializeAttachment(), __voidTestReset: true });
+        webSocket.close(1012, 'Test env reset');
+      }
+      this.#received.clear();
+      this.#closed.clear();
+      this.#errors = [];
+      await this.state.storage.deleteAlarm();
+      await this.state.storage.deleteAll();
+    }
+  };
+}
+`,
+    ...routes.map(
+      (route, index) =>
+        `export const ${route.className} = instrument(createWebSocketDurableObject(route${index}, ${JSON.stringify(
+          {
+            pattern: route.pattern,
+            params: route.params,
+            className: route.className,
+            bindingName: route.bindingName,
+            mode: route.mode,
+            ...(route.name !== undefined && { name: route.name }),
+          },
+        )}, {}, resolveAuthState), ${JSON.stringify(route.bindingName)});`,
+    ),
+    `const routes = [${routes
+      .map(
+        (route, index) =>
+          `{ ...${JSON.stringify({
+            pattern: route.pattern,
+            params: route.params,
+            className: route.className,
+            bindingName: route.bindingName,
+            mode: route.mode,
+          })}, key: route${index}.key }`,
+      )
+      .join(', ')}];
+__registerWebSocketRoutes(routes);
+
+function stubFor(env, path, params) {
+  const route = __getWebSocketRoute(path);
+  const namespace = env[route.bindingName];
+  return namespace.get(namespace.idFromName(buildWebSocketInstanceId(route, params)));
+}
+
+export default class extends WorkerEntrypoint {
+  fetch(request) {
+    return forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})));
+  }
+  async action(path, params, name, args) {
+    return { value: await getRoom(path, { params, env: this.env }).actions[name](...args) };
+  }
+  settle(path, params, expected, marker) {
+    return stubFor(this.env, path, params).__voidTestSettle(expected, marker);
+  }
+  async reset() {
+    await Promise.all([...instances.values()].map(({ binding, id }) => this.env[binding].get(id).__voidTestReset()));
+  }
+}
+`,
+  ];
+  return lines.join('\n');
+}
+
+// Bump when the generated Worker or the build options change in ways the key can't see.
+const CACHE_VERSION = 1;
+const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb'];
+
+const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
+function findLockfile(root: string): string | undefined {
+  for (let directory = root; ; directory = dirname(directory)) {
+    const lockfile = LOCKFILES.map((name) => join(directory, name)).find((path) =>
+      existsSync(path),
+    );
+    if (lockfile || dirname(directory) === directory) {
+      return lockfile;
+    }
+  }
+}
+
+/**
+ * App files count by content. Installed packages count by size and modification time, which
+ * changes when they are reinstalled or rebuilt, so a hit needn't read them.
+ */
+function fingerprint(files: Array<string>): string | undefined {
+  const parts: Array<string> = [];
+  for (const file of files) {
+    try {
+      parts.push(
+        file,
+        file.includes('/node_modules/')
+          ? `${statSync(file).size}:${statSync(file).mtimeMs}`
+          : hash(readFileSync(file)),
+      );
+    } catch {
+      return undefined;
+    }
+  }
+  return hash(parts.join('\n'));
+}
+
+/** Write through a temporary file, so a test file running in parallel never reads half of it. */
+function writeAtomically(path: string, contents: string): void {
+  const temporary = `${path}.${process.pid}.${crypto.randomUUID()}`;
+  writeFileSync(temporary, contents);
+  renameSync(temporary, path);
+}
+
+/**
+ * Remove older builds, so edits don't pile up Workers in the cache. Recently used ones stay: a
+ * test file running in parallel may still be starting Miniflare from one.
+ */
+function prune(directory: string, keep: string): void {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    // A build in progress gets longer, in case the machine is busy.
+    const age = name.startsWith('tmp-') ? 600_000 : 60_000;
+    try {
+      if (name !== keep && name !== 'manifest.json' && statSync(path).mtimeMs < Date.now() - age) {
+        rmSync(path, { recursive: true, force: true });
+      }
+    } catch {
+      // Another process removed it first.
+    }
+  }
+}
+
+export type RoomWorker = { scriptPath: string; modulesRoot: string };
+
+/**
+ * Build the app's WebSocket routes into a Worker with the app's Vite `resolve` and `define`
+ * settings and Void's server plugins. Other plugins, including framework plugins, are left out:
+ * rooms are server modules, and a framework plugin would set up a client build.
+ *
+ * The build is cached. The key covers the generated entry, Void's version and the lockfile; each
+ * entry lists the files the build read (sources and the Vite config), and a change to any of
+ * them builds again.
+ */
+export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWorker> {
+  const code = compileRoomWorker(app);
+  const lockfile = findLockfile(app.root);
+  const version = (
+    JSON.parse(
+      readFileSync(fileURLToPath(new URL('../../package.json', import.meta.url)), 'utf8'),
+    ) as {
+      version: string;
+    }
+  ).version;
+  const plugins = {
+    bindingNames: app.bindingNames,
+    dialect: app.dialect,
+    authEnabled: app.authEnabled,
+    casing: getDatabaseCasing(app.config),
+  };
+  const key = hash(
+    JSON.stringify([
+      CACHE_VERSION,
+      version,
+      code,
+      plugins,
+      lockfile && hash(readFileSync(lockfile)),
+    ]),
+  ).slice(0, 16);
+  const cacheRoot = join(app.root, 'node_modules', '.cache', 'void', 'testing');
+  const cacheDir = join(cacheRoot, key);
+  const manifestPath = join(cacheDir, 'manifest.json');
+  const cached = (files: Array<string>) => {
+    const id = fingerprint(files);
+    const modulesRoot = id && join(cacheDir, id);
+    if (!modulesRoot || !existsSync(join(modulesRoot, 'worker.mjs'))) {
+      return undefined;
+    }
+    const now = new Date();
+    utimesSync(modulesRoot, now, now);
+    return { scriptPath: join(modulesRoot, 'worker.mjs'), modulesRoot };
+  };
+  if (existsSync(manifestPath)) {
+    const hit = cached(JSON.parse(readFileSync(manifestPath, 'utf8')) as Array<string>);
+    if (hit) {
+      return hit;
+    }
+  }
+
+  const { build, loadConfigFromFile } = await import('vite');
+  const staging = join(cacheDir, `tmp-${process.pid}-${crypto.randomUUID()}`);
+  mkdirSync(staging, { recursive: true });
+  try {
+    const entry = join(staging, 'entry.mjs');
+    writeFileSync(entry, code);
+    const loaded = await loadConfigFromFile(
+      { command: 'build', mode: 'test' },
+      undefined,
+      app.root,
+      'silent',
+    );
+    const output = await build({
+      root: app.root,
+      configFile: false,
+      logLevel: 'silent',
+      mode: 'test',
+      resolve: loaded?.config.resolve,
+      define: loaded?.config.define,
+      plugins: [
+        createBareVoidRedirectPlugin(),
+        bindingRuntimePlugin(plugins.bindingNames),
+        drizzlePlugin(app.root, false, plugins.dialect, {
+          d1BindingName: plugins.bindingNames?.d1,
+          forceVirtualDb: plugins.authEnabled || plugins.bindingNames?.d1 !== undefined,
+          casing: plugins.casing,
+        }),
+      ],
+      ssr: {
+        noExternal: true,
+        target: 'webworker',
+        resolve: { conditions: ['workerd', 'worker', 'module', 'import'] },
+      },
+      build: {
+        outDir: join(staging, 'worker'),
+        ssr: entry,
+        target: 'esnext',
+        minify: false,
+        rollupOptions: {
+          external: [/^cloudflare:/, /^node:/],
+          output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+        },
+      },
+    });
+    // The build reports the entry by its real path when node_modules is a symlink.
+    const generated = new Set([entry, realpathSync(entry)]);
+    const files = [
+      ...new Set([
+        ...(loaded ? [loaded.path, ...loaded.dependencies] : []),
+        ...(Array.isArray(output) ? output : [output]).flatMap((result) =>
+          'output' in result
+            ? result.output.flatMap((chunk) => (chunk.type === 'chunk' ? chunk.moduleIds : []))
+            : [],
+        ),
+      ]),
+    ]
+      .flatMap((id) => {
+        const file = id.replaceAll('\\', '/');
+        // Virtual modules have ids that aren't paths.
+        const absolute = file.startsWith('/') || /^[A-Za-z]:\//.test(file);
+        return absolute && !generated.has(file) && existsSync(file) ? [file] : [];
+      })
+      .sort();
+    const id = fingerprint(files);
+    if (!id) {
+      throw new Error('testing: A file the room build read disappeared during the build.');
+    }
+    const modulesRoot = join(cacheDir, id);
+    try {
+      renameSync(join(staging, 'worker'), modulesRoot);
+    } catch (error) {
+      // Another test file built the same Worker first.
+      if (!existsSync(join(modulesRoot, 'worker.mjs'))) {
+        throw error;
+      }
+    }
+    writeAtomically(manifestPath, JSON.stringify(files));
+    prune(cacheDir, id);
+    prune(cacheRoot, key);
+    return { scriptPath: join(modulesRoot, 'worker.mjs'), modulesRoot };
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
+}
