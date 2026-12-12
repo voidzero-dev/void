@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -609,6 +610,30 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
       delete process.env.APP_REGION;
     }
   }, 30_000);
+
+  // Each process reads NODE_ENV once, as a test run does.
+  it('builds again when NODE_ENV switches between processes', () => {
+    writeAction('', 'String(import.meta.env.PROD)');
+    writeFileSync(
+      join(root, 'prod.mjs'),
+      `import { createTestEnv } from 'void/testing';
+const t = await createTestEnv({ root: process.cwd(), rooms: true });
+try {
+  console.log(await t.room('/testing/[room]', { params: { room: 'lobby' } }).actions.whoami());
+} finally {
+  await t.dispose();
+}
+`,
+    );
+    const prod = (nodeEnv: string) =>
+      execFileSync(process.execPath, ['prod.mjs'], {
+        cwd: root,
+        env: { ...process.env, NODE_ENV: nodeEnv },
+        encoding: 'utf8',
+      }).trim();
+
+    expect([prod('test'), prod('production'), prod('test')]).toEqual(['false', 'true', 'false']);
+  }, 90_000);
 
   it('builds again when a package.json imports alias changes', async () => {
     const manifest = (target: string) =>
