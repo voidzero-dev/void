@@ -440,13 +440,17 @@ describe('POST /projects/:id/deploy', () => {
                   subRequestsPerInvocation: 70,
                 },
               };
-              await writePlanCatalog(env.db, {
-                ...catalog,
-                revision: 1,
-                plans: changePlan
-                  ? [...catalog.plans, changed]
-                  : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
-              });
+              await writePlanCatalog(
+                env.db,
+                {
+                  ...catalog,
+                  revision: 1,
+                  plans: changePlan
+                    ? [...catalog.plans, changed]
+                    : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
+                },
+                { images: false },
+              );
               if (changePlan) {
                 await updateUserPlan(env.db, user.id, 'team');
               }

@@ -5,7 +5,7 @@ import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { PlanAiLoggingPublishProgress } from '../../ai-logging-plans.ts';
 import { isAiLoggingMode } from '../../ai-logging-policy.ts';
-import { securityAuditsEnabled } from '../../capabilities.ts';
+import { getPlatformCapabilities, securityAuditsEnabled } from '../../capabilities.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { OperatorError, readBody } from '../../operator/common.ts';
@@ -185,8 +185,12 @@ app.post('/preview', async (context) => {
     if (securityCap !== undefined) {
       body.securityCap = securityCap;
     }
+    // The form leaves the Images limit out while Images is off.
+    const images = getPlatformCapabilities(context.env).images === true;
     body.limits = Object.fromEntries(
-      PLAN_EDITABLE_LIMIT_KEYS.map((key) => {
+      PLAN_EDITABLE_LIMIT_KEYS.filter(
+        (key) => images || key !== 'imageTransformationsPerMonth',
+      ).map((key) => {
         const value = form[key];
         if (typeof value !== 'string' || !/^\d+$/.test(value)) {
           throw new OperatorError(400, 'Enter a nonnegative whole number for every limit.');

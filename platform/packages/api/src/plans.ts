@@ -100,12 +100,12 @@ export function parseSavedPlanCatalog(
  * the saved plans: a runtime from before Images requires exactly its own limit keys
  * and can still be a rollback target. Reads fill the limit back in from the
  * defaults. With Images on, the runtime's `images` flag blocks that rollback.
- * Callers outside tests pass the installation's `images` capability.
+ * `images` is the installation's `images` capability.
  */
 export async function writePlanCatalog(
   db: DbOrTx,
   catalog: PlatformPlanCatalog,
-  { images = false }: { images?: boolean } = {},
+  { images }: { images: boolean },
 ): Promise<void> {
   const parsed = parsePlatformPlanCatalog(catalog);
   const saved = images

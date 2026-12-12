@@ -263,12 +263,16 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
 
 export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
   usePlanConfirmation(path);
-  const { catalog, accounts, aiLogging, securityCaps, securityAudits, selectedPlanId } =
+  const { catalog, accounts, aiLogging, securityCaps, securityAudits, images, selectedPlanId } =
     usePlans(path);
   const plan = catalog.plans.find((p) => p.id === selectedPlanId);
   const securityCap = plan ? planSecurityCap(securityCaps, plan.id) : 'inherit';
   const pending = catalog.reconciliation && !catalog.reconciliation.complete;
   const count = accounts.find((a) => a.planId === plan?.id)?.count ?? 0;
+  // The Images limit is editable only while Images is on.
+  const shownFields = images
+    ? fields
+    : fields.filter((group) => !group.keys.includes('imageTransformationsPerMonth'));
   return (
     <Layout
       platformName={platformName}
@@ -321,7 +325,7 @@ export function PlanEditPage({ path, platformName, username }: AdminPageProps) {
                 <p>
                   0 means unlimited by the plan. Build timeouts always have a maximum of 60 minutes.
                 </p>
-                {fields.map((group) => (
+                {shownFields.map((group) => (
                   <SectionStack key={group.title}>
                     <h2>{group.title}</h2>
                     <div className="void-admin-plan-fields">

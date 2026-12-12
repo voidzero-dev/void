@@ -79,6 +79,39 @@ function catalogWriteOptions(context: Context<ApiEnv>) {
   return { images: getPlatformCapabilities(context.env).images === true };
 }
 
+/**
+ * While Images is off the saved catalog leaves the Images limit out, so an edit
+ * would be dropped and the next `--images` would apply the built-in default
+ * instead. Resending the current value, as the admin form does, is not an edit.
+ */
+function assertImagesLimitEditable(
+  context: Context<ApiEnv>,
+  previous: PlatformPlanCatalog,
+  id: string | undefined,
+  body: Record<string, unknown>,
+): void {
+  const limits = body.limits;
+  if (
+    catalogWriteOptions(context).images ||
+    !limits ||
+    typeof limits !== 'object' ||
+    !Object.hasOwn(limits, 'imageTransformationsPerMonth')
+  ) {
+    return;
+  }
+  const current = previous.plans.find((plan) => plan.id === id)?.limits;
+  if (
+    (limits as Record<string, unknown>).imageTransformationsPerMonth !==
+    current?.imageTransformationsPerMonth
+  ) {
+    throw new OperatorError(
+      400,
+      'Turn on Cloudflare Images with `void platform upgrade --images` before changing its plan limit.',
+      'images_disabled',
+    );
+  }
+}
+
 function invalidInput(error: unknown): never {
   throw new OperatorError(
     400,
@@ -403,6 +436,7 @@ export async function mutateOperatorPlanCatalog(
       initialPlanDefault(context),
     );
     revision(body, previous, preview);
+    assertImagesLimitEditable(context, previous, id, body);
     if (previous.reconciliation && !previous.reconciliation.complete) {
       throw new OperatorError(
         409,

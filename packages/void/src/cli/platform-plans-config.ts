@@ -42,6 +42,8 @@ type Listing = {
   aiLogging?: AiLoggingListing;
   /** Per-plan security scan caps (cents or `null`). Platforms before them do not send it. */
   securityCaps?: PlanSecurityCaps;
+  /** Limits operators may change; the Images limit only while Images is on. Older platforms may omit it. */
+  editableLimits?: ReadonlyArray<string>;
 };
 
 /** A plan's scan cap from an API answer, read leniently (bad entries read as `inherit`). */
@@ -373,10 +375,12 @@ async function changesInput(
       message: 'What would you like to change?',
       options: [
         { value: 'name', label: 'Plan name' },
-        ...planLimitKeys(plan).map((key) => ({
-          value: key,
-          label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
-        })),
+        ...planLimitKeys(plan)
+          .filter((key) => listing?.editableLimits?.includes(key) ?? true)
+          .map((key) => ({
+            value: key,
+            label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
+          })),
         { value: 'buildInstanceType', label: 'Build instance size' },
         ...(aiLogging
           ? [
@@ -720,7 +724,8 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         console.log(`${label(plan)}${result.default ? ' — default for new accounts' : ''}`);
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
-        for (const key of planLimitKeys(plan)) {
+        const editable = result.editableLimits as ReadonlyArray<string> | undefined;
+        for (const key of planLimitKeys(plan).filter((key) => editable?.includes(key) ?? true)) {
           console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {
