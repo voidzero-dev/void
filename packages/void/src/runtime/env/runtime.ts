@@ -72,6 +72,11 @@ export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T): T {
   return envContext.run(env, () => runtimeRequestContext.run(scope, fn));
 }
 
+export function withRuntimeBindings<T>(env: unknown, fn: () => T): T {
+  const bindings = asEnv(env);
+  return bindings ? envContext.run(bindings, fn) : fn();
+}
+
 /** Whether `name` is a framework binding hidden from user code; `rawEnv` is the unfiltered env. */
 export function isInternalBinding(name: string, rawEnv: RuntimeEnv): boolean {
   if (INTERNAL_BINDING_PREFIXES.some((p) => name.startsWith(p))) {

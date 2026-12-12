@@ -41,8 +41,6 @@ let cloudflareEnv: RuntimeEnv | undefined;
 // Synchronous detection: navigator.userAgent is "Cloudflare-Workers" in workerd
 // (default since compat date 2022-03-21). Only attempt the dynamic import when
 // we know we're in workerd — avoids silent .catch() on Node/Bun/Deno.
-// Built-in module imports resolve before the runtime dispatches its first request,
-// so cloudflareEnv is guaranteed to be set by the time any handler runs.
 const isWorkerd = typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers';
 
 if (isWorkerd) {
