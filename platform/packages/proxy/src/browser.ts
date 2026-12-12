@@ -1,9 +1,10 @@
 import { isRecord } from '@void/deploy-core';
+import { usageLimitResponse } from '@void/edge';
 import { isProjectId } from '@voidcloud/api/id';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { admitMetered, usageBlockKey } from './metered.ts';
 import type { MeteredCapability } from './metered.ts';
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
+import { isPlatformDisabled } from './platform-lifecycle.ts';
 import type { Env } from './types.ts';
 
 /**
@@ -163,12 +164,7 @@ export async function runBrowserQuickAction(
   if (new TextEncoder().encode(serializedOptions).byteLength > BROWSER_OPTIONS_MAX_BYTES) {
     return browserError(413, 'Browser Run Quick Action options must not exceed 8 MiB.');
   }
-  if (
-    env.PLATFORM_TRAFFIC_STATE === 'staging' ||
-    env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (env.PLATFORM_INSTALLATION_ID &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
-  ) {
+  if (await isPlatformDisabled(env)) {
     return browserError(503, 'Platform disabled');
   }
   if (!env.BROWSER) {
@@ -177,12 +173,20 @@ export async function runBrowserQuickAction(
   const admission = await admitMetered(env, BROWSER_METERING, projectId, { action });
   if (!admission.ok) {
     // Fail closed before spending browser time that could not be billed.
-    return admission.reason === 'metering_unavailable'
-      ? browserError(
-          503,
-          'Usage metering is not initialized. Check the platform API /health endpoint.',
-        )
-      : admission.response;
+    if (admission.reason === 'metering_unavailable') {
+      return browserError(
+        503,
+        'Usage metering is not initialized. Check the platform API /health endpoint.',
+      );
+    }
+    const { reason, message, retryAt } = admission;
+    return usageLimitResponse({
+      code: 'usage_limit',
+      resource: 'browser',
+      reason,
+      message,
+      ...(retryAt ? { retryAt } : {}),
+    });
   }
 
   const startedAt = Date.now();

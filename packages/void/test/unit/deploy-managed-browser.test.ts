@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
@@ -37,6 +38,7 @@ const imageRoute =
 const buildMarker = `node -e "require('node:fs').writeFileSync('built', '')"`;
 const requireBrowserRunSupport = vi.fn(async () => {});
 const requireFlagsSupport = vi.fn(async () => {});
+const requireImagesSupport = vi.fn(async () => {});
 const createPrerenderToken = vi.fn(async () => {
   throw new Error('Prerender started before the platform capability check');
 });
@@ -47,6 +49,7 @@ const client = {
   preflight,
   requireBrowserRunSupport,
   requireFlagsSupport,
+  requireImagesSupport,
   createPrerenderToken,
   getResources,
   provisionDatabase,
@@ -63,6 +66,7 @@ beforeEach(() => {
   upload.mockClear();
   requireBrowserRunSupport.mockReset();
   requireFlagsSupport.mockReset();
+  requireImagesSupport.mockReset();
   createPrerenderToken.mockClear();
   getResources.mockClear();
   provisionDatabase.mockClear();
@@ -262,5 +266,50 @@ describe.each(['void', 'framework'] as const)('managed deployment of a %s app', 
     expect(manifest.version).toBe(6);
     expect(manifest.bindings).toMatchObject({ browser: 'BROWSER', r2: ['STORAGE'] });
     expect(manifest.storage).toEqual({ locationHint: 'apac' });
+  });
+});
+
+// Images requires manifest v9, so platforms without the proxy entrypoint refuse the app.
+describe.each(['void', 'framework'] as const)('managed %s deployment with Images', (kind) => {
+  it('sends the configured binding in manifest v9', async () => {
+    const manifest = await deployedManifest(kind, {
+      cloudflare: { images: { binding: 'IMAGES' } },
+    });
+    expect(manifest).toMatchObject({ version: 9, bindings: { images: 'IMAGES' } });
+    expect(requireImagesSupport).toHaveBeenCalledOnce();
+  });
+
+  it('stops before building when the platform does not enable Images', async () => {
+    requireImagesSupport.mockRejectedValue(new Error('does not enable Cloudflare Images'));
+    await expect(
+      deployedManifest(
+        kind,
+        { cloudflare: { images: { binding: 'IMAGES' } }, inference: { build: buildMarker } },
+        undefined,
+        false,
+      ),
+    ).rejects.toThrow('does not enable Cloudflare Images');
+    expect(existsSync(join(root, 'built'))).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('keeps feature flags when an app that imports void/flags adds Images', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { cloudflare: { images: { binding: 'IMAGES' } } },
+      "import 'void/flags'; export const GET = () => 'ok';",
+    );
+    expect(manifest).toMatchObject({
+      version: 9,
+      bindings: { flagship: true, images: 'IMAGES' },
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(isWorkerManifestWithFlags(manifest)).toBe(true);
+  });
+
+  it('does not ask the platform about Images for an app without the binding', async () => {
+    const manifest = await deployedManifest(kind, browserConfig);
+    expect(manifest.bindings).not.toHaveProperty('images');
+    expect(requireImagesSupport).not.toHaveBeenCalled();
   });
 });

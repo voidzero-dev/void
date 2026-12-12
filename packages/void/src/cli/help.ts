@@ -585,6 +585,10 @@ const HELP_TREE = {
             description:
               'Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode',
           },
+          {
+            command: '--images',
+            description: 'Let projects bind Cloudflare Images, metered by plan',
+          },
           { command: '--control-plane-domain <domain>', description: 'Optional API hostname' },
           {
             command: '--no-control-plane-domain',
@@ -1733,7 +1737,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1760,6 +1764,10 @@ function lifecycleHelp(
               command: '--security-audits',
               description:
                 'Allow security audits (needs Containers and Workers AI); omission keeps the saved setting',
+            },
+            {
+              command: '--images',
+              description: 'Let projects bind Cloudflare Images; omission keeps the saved setting',
             },
           ]
         : []),

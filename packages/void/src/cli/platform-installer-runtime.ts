@@ -23,6 +23,9 @@ export function assertPlatformFlagsSupported(
   if (deployment.capabilities.flagship && runtime.flagship !== 1) {
     throw new Error('platform: Feature flags are enabled. Choose a runtime that supports them.');
   }
+  if (deployment.capabilities.images && runtime.images !== 1) {
+    throw new Error('platform: Cloudflare Images is enabled. Choose a runtime that supports it.');
+  }
 }
 
 export function verifyRuntimeArtifacts(
