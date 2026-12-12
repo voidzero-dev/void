@@ -59,7 +59,7 @@ function studioCatalog(): PlatformPlanCatalog {
 
 describe('dynamic plan enforcement', () => {
   it('assigns the configured default on hosted and self-hosted signup', async () => {
-    await writePlanCatalog(env.db, studioCatalog());
+    await writePlanCatalog(env.db, studioCatalog(), { images: false });
     const hosted = await createUser(env.db, 'github', 'one', 'one', null);
     const installed = await env.db.transaction((tx) =>
       createUserForPlatform(tx, 'github', 'two', 'two', null, 'installation-test', {
@@ -73,7 +73,7 @@ describe('dynamic plan enforcement', () => {
 
   it('shows effective limits without changing existing account plan IDs', async () => {
     const user = await createTestUser(env.db, 'studio-user', 'github', undefined, 'studio');
-    await writePlanCatalog(env.db, studioCatalog());
+    await writePlanCatalog(env.db, studioCatalog(), { images: false });
     const response = await app.fetch(
       new Request('http://localhost/me', {
         headers: { Authorization: `Bearer ${user.jwt}` },
@@ -88,7 +88,7 @@ describe('dynamic plan enforcement', () => {
   });
 
   it('renders configured plan choices and effective limits in the administrator user page', async () => {
-    await writePlanCatalog(env.db, studioCatalog());
+    await writePlanCatalog(env.db, studioCatalog(), { images: false });
     const admin = await createTestUser(
       env.db,
       'plan-admin',
@@ -118,10 +118,14 @@ describe('dynamic plan enforcement', () => {
     async (sourceId, status) => {
       const catalog = createDefaultPlanCatalog();
       const source = catalog.plans.find((plan) => plan.id === sourceId)!;
-      await writePlanCatalog(env.db, {
-        ...catalog,
-        plans: [...catalog.plans, { ...source, id: 'copied', name: 'Copied plan' }],
-      });
+      await writePlanCatalog(
+        env.db,
+        {
+          ...catalog,
+          plans: [...catalog.plans, { ...source, id: 'copied', name: 'Copied plan' }],
+        },
+        { images: false },
+      );
       const user = await createTestUser(env.db, 'copied-user', 'github', undefined, 'copied');
       const response = await app.fetch(
         new Request('http://localhost/projects', {
@@ -143,19 +147,23 @@ describe('dynamic plan enforcement', () => {
   it('rejects assigning an archived or absent plan', async () => {
     const user = await createTestUser(env.db);
     const catalog = studioCatalog();
-    await writePlanCatalog(env.db, {
-      ...catalog,
-      defaultPlanId: 'free',
-      plans: catalog.plans.map((plan) =>
-        plan.id === 'studio' ? { ...plan, archived: true } : plan,
-      ),
-    });
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        defaultPlanId: 'free',
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'studio' ? { ...plan, archived: true } : plan,
+        ),
+      },
+      { images: false },
+    );
     await expect(updateUserPlan(env.db, user.id, 'studio')).rejects.toThrow('archived');
     await expect(updateUserPlan(env.db, user.id, 'missing')).rejects.toThrow('Unknown plan');
   });
 
   it('keeps a running build prerender credential within its admitted deadline after a timeout reduction', async () => {
-    await writePlanCatalog(env.db, studioCatalog());
+    await writePlanCatalog(env.db, studioCatalog(), { images: false });
     const user = await createTestUser(env.db, 'running-builder', 'github', undefined, 'studio');
     const project = await createTestProject(env.db, user.id);
     const build = await createTestBuild(env.db, {
@@ -169,14 +177,18 @@ describe('dynamic plan enforcement', () => {
       { ttlSeconds: 50 * 60 },
     );
     const catalog = studioCatalog();
-    await writePlanCatalog(env.db, {
-      ...catalog,
-      plans: catalog.plans.map((plan) =>
-        plan.id === 'studio'
-          ? { ...plan, limits: { ...plan.limits, buildTimeoutMinutes: 1 } }
-          : plan,
-      ),
-    });
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'studio'
+            ? { ...plan, limits: { ...plan.limits, buildTimeoutMinutes: 1 } }
+            : plan,
+        ),
+      },
+      { images: false },
+    );
     const response = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/prerender-token`, {
         method: 'POST',
@@ -193,7 +205,7 @@ describe('dynamic plan enforcement', () => {
   });
 
   it('uses dynamic concurrency and captures admitted timeout while preserving running builds', async () => {
-    await writePlanCatalog(env.db, studioCatalog());
+    await writePlanCatalog(env.db, studioCatalog(), { images: false });
     const user = await createTestUser(env.db, 'builder', 'github', undefined, 'studio');
     const first = await createTestProject(env.db, user.id);
     const second = await createTestProject(env.db, user.id);
@@ -219,14 +231,18 @@ describe('dynamic plan enforcement', () => {
       }),
     ).toBeNull();
     const catalog = studioCatalog();
-    await writePlanCatalog(env.db, {
-      ...catalog,
-      plans: catalog.plans.map((plan) =>
-        plan.id === 'studio'
-          ? { ...plan, limits: { ...plan.limits, concurrentBuilds: 2, buildTimeoutMinutes: 3 } }
-          : plan,
-      ),
-    });
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: catalog.plans.map((plan) =>
+          plan.id === 'studio'
+            ? { ...plan, limits: { ...plan.limits, concurrentBuilds: 2, buildTimeoutMinutes: 3 } }
+            : plan,
+        ),
+      },
+      { images: false },
+    );
     const next = await claimBuildForStartWithinLimit(env.db, {
       buildId: 'build-two',
       userId: user.id,

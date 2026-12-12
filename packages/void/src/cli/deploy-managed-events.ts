@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import {
   createDeployArtifact,
   createDeployUploadPayload,
-  FLAGS_MANIFEST_VERSION,
   isWorkerManifestWithFlags,
   validateManifestShape,
 } from '@void/deploy-core';
@@ -624,10 +623,10 @@ export async function streamDirectR2Deploy({
   /** Times the upload and platform phases for the deploy's estimate. */
   progress?: DeployProgress;
 }): Promise<StreamDeployResult> {
-  if (manifest.version === FLAGS_MANIFEST_VERSION || manifest.bindings.flagship !== undefined) {
+  if (manifest.bindings.flagship !== undefined) {
     const invalid = validateManifestShape(manifest);
     if (invalid || !isWorkerManifestWithFlags(manifest)) {
-      throw new Error(invalid ?? 'Feature flags require a version 8 Worker manifest.');
+      throw new Error(invalid ?? 'Feature flags require a Worker manifest of version 8 or later.');
     }
     await client.requireFlagsSupport();
   }

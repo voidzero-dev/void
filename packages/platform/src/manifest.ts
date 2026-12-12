@@ -23,6 +23,8 @@ export type PlatformCapabilities = Readonly<{
   securityAudits: boolean;
   /** Missing means off. Enabling feature flags requires deployment schema version 8. */
   flagship?: boolean;
+  /** Missing means off. Enabling Cloudflare Images requires deployment schema version 9. */
+  images?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -88,8 +90,11 @@ export type PlatformDeploymentManifest = Readonly<{
   runtimeLogs?: PlatformRuntimeLogs;
   /** Requires schema version 6 so older CLIs cannot silently drop this setting. */
   storageLocationHint?: R2LocationHint;
-  /** Enabling security audits requires version 7 or later. Feature flags require version 8. */
-  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  /**
+   * Enabling security audits requires version 7 or later. Feature flags require version 8,
+   * and Cloudflare Images version 9.
+   */
+  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 }>;
 
 export type PlatformDeploymentManifestInput = Readonly<{
@@ -133,12 +138,14 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   sandbox: false,
   securityAudits: false,
   flagship: false,
+  images: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
 const OPTIONAL_CAPABILITIES = new Set<string>([
   'securityAudits',
   'flagship',
+  'images',
 ] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
@@ -424,21 +431,23 @@ export function createPlatformDeploymentManifest(
     resources,
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: capabilities.flagship
-      ? 8
-      : capabilities.securityAudits
-        ? 7
-        : input.storageLocationHint
-          ? 6
-          : input.runtimeLogs
-            ? 5
-            : input.appAccess !== undefined
-              ? 4
-              : configurable
-                ? 3
-                : workersDev
-                  ? 2
-                  : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+    schemaVersion: capabilities.images
+      ? 9
+      : capabilities.flagship
+        ? 8
+        : capabilities.securityAudits
+          ? 7
+          : input.storageLocationHint
+            ? 6
+            : input.runtimeLogs
+              ? 5
+              : input.appAccess !== undefined
+                ? 4
+                : configurable
+                  ? 3
+                  : workersDev
+                    ? 2
+                    : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -471,7 +480,8 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     value.schemaVersion !== 5 &&
     value.schemaVersion !== 6 &&
     value.schemaVersion !== 7 &&
-    value.schemaVersion !== 8
+    value.schemaVersion !== 8 &&
+    value.schemaVersion !== 9
   ) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
@@ -523,6 +533,12 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   }
   if (value.schemaVersion === 8 && !capabilities.flagship) {
     throw new Error('Deployment schema version 8 requires capabilities.flagship.');
+  }
+  if (capabilities.images && Number(value.schemaVersion) < 9) {
+    throw new Error('Cloudflare Images requires deployment schema version 9.');
+  }
+  if (value.schemaVersion === 9 && !capabilities.images) {
+    throw new Error('Deployment schema version 9 requires capabilities.images.');
   }
   const providers = authentication.providers;
   if (

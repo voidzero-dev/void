@@ -2,7 +2,7 @@ import { usageLimitResponse } from '@void/edge';
 import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import type { Env } from './types.ts';
 
-type UsageResource = 'ai' | 'browser';
+type UsageResource = 'ai' | 'browser' | 'images';
 type Fields = Readonly<Record<string, unknown>>;
 
 export function usageBlockKey(resource: UsageResource, projectId: string): string {
@@ -10,13 +10,21 @@ export function usageBlockKey(resource: UsageResource, projectId: string): strin
 }
 
 /** The API sets the block key while the project's owner is over the monthly limit. */
-export async function checkUsageBlock(
+export async function isUsageBlocked(
   env: Pick<Env, 'ROUTING'>,
   resource: UsageResource,
   projectId: string,
+): Promise<boolean> {
+  return !!(await env.ROUTING.get(usageBlockKey(resource, projectId), { cacheTtl: 60 }));
+}
+
+export async function checkUsageBlock(
+  env: Pick<Env, 'ROUTING'>,
+  resource: 'ai' | 'browser',
+  projectId: string,
   label: string,
 ): Promise<Response | null> {
-  if (!(await env.ROUTING.get(usageBlockKey(resource, projectId), { cacheTtl: 60 }))) {
+  if (!(await isUsageBlocked(env, resource, projectId))) {
     return null;
   }
   return usageLimitResponse({
@@ -28,8 +36,8 @@ export async function checkUsageBlock(
 }
 
 export type MeteredCapability = Readonly<{
-  resource: 'browser';
-  source: 'proxy-browser';
+  resource: 'browser' | 'images';
+  source: 'proxy-browser' | 'proxy-images';
   label: string;
   limitedEvent: string;
   /** `binding` picks the limiter for the rate the API published to `key`. */
@@ -58,31 +66,28 @@ export async function admitMetered(
         log: Fields,
       ): void;
     }
-  | { ok: false; reason: 'monthly_quota' | 'rate_limit'; response: Response }
+  | { ok: false; reason: 'monthly_quota' | 'rate_limit'; message: string; retryAt?: string }
   | { ok: false; reason: 'metering_unavailable' }
 > {
   const { resource, rate } = capability;
   const limited = (reason: string) =>
     console.log(JSON.stringify({ event: capability.limitedEvent, projectId, ...log, reason }));
-  const blocked = await checkUsageBlock(env, resource, projectId, capability.label);
-  if (blocked) {
+  if (await isUsageBlocked(env, resource, projectId)) {
     limited('monthly_quota');
-    return { ok: false, reason: 'monthly_quota', response: blocked };
+    return {
+      ok: false,
+      reason: 'monthly_quota',
+      message: `${capability.label} usage limit exceeded`,
+    };
   }
   const limiter = rate?.binding(env, await env.ROUTING.get(rate.key(projectId), { cacheTtl: 60 }));
   if (rate && limiter && !(await limiter.limit({ key: projectId })).success) {
     limited('rate_limit');
-    const retryAt = new Date(Date.now() + rate.periodSeconds * 1000).toISOString();
     return {
       ok: false,
       reason: 'rate_limit',
-      response: usageLimitResponse({
-        code: 'usage_limit',
-        resource,
-        reason: 'rate_limit',
-        message: `${capability.label} rate limit exceeded`,
-        retryAt,
-      }),
+      message: `${capability.label} rate limit exceeded`,
+      retryAt: new Date(Date.now() + rate.periodSeconds * 1000).toISOString(),
     };
   }
   const signingKey = await readUsageSigningKey(env.ROUTING);

@@ -39,6 +39,7 @@ export type CounterState = {
   /** Browser Run Quick Action time this billing period, across every project.
    * Enforcement only: usage pages read the requests dataset. */
   totalBrowserMs: number;
+  totalImageTransformations: number;
   plan: string;
   billingPeriodStart: string; // ISO date
   billingPeriodInitialized?: boolean;
@@ -47,6 +48,7 @@ export type CounterState = {
   sandboxRuntimeSuspended: boolean;
   /** Latch for the per-project `browser-block` keys the proxy checks. */
   browserSuspended: boolean;
+  imagesSuspended: boolean;
   projectSlugs: Record<string, string>; // projectId → slug
   /** Plan whose Browser Run rate was last published for each owned project. */
   publishedBrowserPlans: Record<string, string>;
@@ -119,6 +121,8 @@ export type UsageEvent = Readonly<{
   browserCallId?: string;
   /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
   browserMs?: number;
+  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
+  imagesCallId?: string;
   enqueuedAt?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
@@ -193,6 +197,7 @@ function defaultState(): CounterState {
     totalNeurons: 0,
     totalSandboxSeconds: 0,
     totalBrowserMs: 0,
+    totalImageTransformations: 0,
     plan: 'free',
     billingPeriodStart: new Date().toISOString(),
     billingPeriodInitialized: false,
@@ -200,6 +205,7 @@ function defaultState(): CounterState {
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
+    imagesSuspended: false,
     projectSlugs: {},
     publishedBrowserPlans: {},
     projectOwnershipStarts: {},
@@ -538,6 +544,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       sandboxRuntimeSuspended: state.sandboxRuntimeSuspended,
       totalBrowserMs: state.totalBrowserMs,
       browserSuspended: state.browserSuspended,
+      totalImageTransformations: state.totalImageTransformations,
+      imagesSuspended: state.imagesSuspended,
     });
   }
 
@@ -889,6 +897,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       sandboxRuntimeSuspended,
       aiSuspended,
       browserSuspended: meteredSuspended.browser,
+      imagesSuspended: meteredSuspended.images,
     });
   }
 

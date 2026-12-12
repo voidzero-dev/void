@@ -39,6 +39,17 @@ export const METERED_USAGE = {
     total: 'totalBrowserMs',
     suspended: 'browserSuspended',
   },
+  // Each output() counts once, so the total runs above Cloudflare's unique-transformation billing.
+  images: {
+    source: 'proxy-images',
+    fields: ['imagesCallId'],
+    callId: (event) => validCallId(event.imagesCallId),
+    amount: () => 1,
+    limitKey: 'imageTransformationsPerMonth',
+    limitScale: 1,
+    total: 'totalImageTransformations',
+    suspended: 'imagesSuspended',
+  },
 } as const satisfies Record<string, MeteredUsage>;
 
 export type MeteredUsageKind = keyof typeof METERED_USAGE;

@@ -35,6 +35,7 @@ import {
   buildFrameworkManifest,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
@@ -69,6 +70,9 @@ export async function runFrameworkDeploy(
   }).bindings;
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
+  }
+  if (resolveImagesBinding(voidConfig) !== undefined) {
+    await client.requireImagesSupport();
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -238,6 +242,7 @@ export async function runFrameworkDeploy(
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
     browser: browserBinding,
+    images: resolveImagesBinding(voidConfig),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,

@@ -22,6 +22,7 @@ Both targets use the same application APIs. A core platform adds shared access a
 | [Feature flags](./flags.md)                      | Configure a Flagship app         | Disabled on installer-managed platforms                                                           |
 | [Workflows](./workflows.md)                      | Supported                        | Supported, subject to project plan limits                                                         |
 | Browser Run for `void/image`                     | Your account's binding           | Platform account through the proxy; Quick Actions only, metered by plan                           |
+| [Image transformations](./images.md)             | Your account's binding           | Enable with `--images`; platform account through the proxy, metered by plan                       |
 | Runtime logs                                     | Live Cloudflare tail             | Retained platform logs                                                                            |
 | Application rollback                             | Worker versions                  | Retained platform deployments                                                                     |
 | Typed Durable State and native Durable Objects   | Supported                        | Supported                                                                                         |

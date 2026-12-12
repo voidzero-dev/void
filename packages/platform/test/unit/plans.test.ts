@@ -42,6 +42,7 @@ describe('installation plan contract', () => {
       workflowMaxConcurrentInstances: 5,
       browserRuntimeSecondsPerMonth: 3 * 3600,
       browserRequestsPer10Seconds: 1,
+      imageTransformationsPerMonth: 1000,
       concurrentBuilds: 1,
       buildTimeoutMinutes: 10,
     });
@@ -60,7 +61,8 @@ describe('installation plan contract', () => {
       requestsPerMonth: 0,
       buildTimeoutMinutes: 42,
     });
-    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(16);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(17);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('imageTransformationsPerMonth');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowsPerProject');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowSchedulesPerProject');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowMaxConcurrentInstances');
@@ -122,6 +124,23 @@ describe('installation plan contract', () => {
       team: 300,
     });
     expect(parsePlatformPlanCatalog(catalog)).toEqual(catalog);
+  });
+
+  test('fills the Images limit into saved catalogs without lifting a copied plan', () => {
+    const catalog = createDefaultPlanCatalog();
+    const withoutImages = ({ imageTransformationsPerMonth: _, ...limits }: PlanLimits) => limits;
+    const parsed = parsePlatformPlanCatalog({
+      ...catalog,
+      plans: [
+        ...catalog.plans.map((plan) => ({ ...plan, limits: withoutImages(plan.limits) })),
+        { ...catalog.plans[4], id: 'team', limits: withoutImages(catalog.plans[4].limits) },
+      ],
+    });
+    expect(
+      Object.fromEntries(
+        parsed.plans.map((plan) => [plan.id, plan.limits.imageTransformationsPerMonth]),
+      ),
+    ).toEqual({ free: 1000, solo: 10_000, pro: 50_000, sponsored: 0, custom: 0, team: 1000 });
   });
 
   test('accepts only the Browser Run request rates the proxy can enforce', () => {

@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:platform",
+    "@types/node": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",
     "vite-plus": "catalog:",

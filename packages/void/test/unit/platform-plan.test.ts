@@ -543,6 +543,26 @@ describe('platform installation planning', () => {
     );
   });
 
+  it('turns Images on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.images).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(client(), { ...input, images: true }, existing);
+    expect(enabled.deployment.capabilities.images).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(9);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.images).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(9);
+  });
+
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
     const configuredInput = {
       ...input,

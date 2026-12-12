@@ -376,9 +376,10 @@ cloudflare: {
 
 Void writes a generated Cloudflare config for its tooling and records provisioned resource IDs and append-only migration history in `void.lock.json`. Commit the lock when it changes. Root `wrangler.jsonc` and `wrangler.json` are migrated on `void init` or `void deploy`; Void keeps backup copies under `.void/config-migration/`.
 
-Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, and `browser` from `cloudflare`. The platform provides its own resources for what your app uses, so it ignores the IDs and other details in `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers`:
+Deploys to a Void platform read only `name`, `main`, `compatibility_date`, `compatibility_flags`, `workflows`, `exports`, `browser`, and `images` from `cloudflare`. The platform provides its own resources for what your app uses, so it ignores the IDs and other details in `d1_databases`, `kv_namespaces`, `r2_buckets`, `hyperdrive`, `ai`, `durable_objects`, `migrations`, and `containers`:
 
 - When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. The deploy warns about configured binding names missing from the app's deployment manifest.
+- `images` binds [Cloudflare Images](../guide/images.md#void-platform) when the platform enables it.
 - Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy. An authored `cloudflare.ai.binding` is available only on direct Cloudflare deploys.
 - It provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox. It drops other `durable_objects` bindings.
 

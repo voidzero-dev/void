@@ -1,7 +1,9 @@
 import { PLAN_EDITABLE_LIMIT_KEYS, parsePlatformPlanId } from '@void/platform/plans';
 import { planSecurityCap } from '@void/platform/security-policy';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { planAiLoggingMode } from '../ai-logging-plans.ts';
+import { getPlatformCapabilities } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
 import { OperatorError, readBody } from './common.ts';
 import {
@@ -13,10 +15,17 @@ import {
 
 export const planOperatorRoutes = new Hono<ApiEnv>();
 
+/** Limits an operator can change; the Images limit only while Images is on. */
+function editableLimits(context: Context<ApiEnv>) {
+  return getPlatformCapabilities(context.env).images === true
+    ? PLAN_EDITABLE_LIMIT_KEYS
+    : PLAN_EDITABLE_LIMIT_KEYS.filter((key) => key !== 'imageTransformationsPerMonth');
+}
+
 planOperatorRoutes.get('/config/plans', async (context) =>
   context.json({
     ...(await getOperatorPlanCatalog(context)),
-    editableLimits: PLAN_EDITABLE_LIMIT_KEYS,
+    editableLimits: editableLimits(context),
   }),
 );
 planOperatorRoutes.get('/config/plans/:id', async (context) => {
@@ -29,6 +38,7 @@ planOperatorRoutes.get('/config/plans/:id', async (context) => {
     catalogRevision: catalog.revision,
     default: catalog.defaultPlanId === plan.id,
     plan,
+    editableLimits: editableLimits(context),
     accounts: accounts.find((entry) => entry.planId === plan.id)?.count ?? 0,
     aiLogging: planAiLoggingMode(aiLogging, plan.id),
     aiLoggingPublish: aiLogging.publish

@@ -257,6 +257,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           args.dashboardUrl === undefined &&
           !args.customDomains &&
           !args.securityAudits &&
+          !args.images &&
           args.runtimeLogs === undefined &&
           args.storageLocation === undefined
             ? listSavedPlatformInstallPlans().filter(
@@ -807,6 +808,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
       ...(args.customDomains ? { customDomains: true } : {}),
       ...(args.securityAudits ? { securityAudits: true } : {}),
+      ...(args.images ? { images: true } : {}),
       dedicatedZone,
       displayName,
       ...(externalHyperdrive ? { externalHyperdrive } : {}),
@@ -847,6 +849,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
       ...(args.customDomains ? { customDomains: true } : {}),
       ...(args.securityAudits ? { securityAudits: true } : {}),
+      ...(args.images ? { images: true } : {}),
       dedicatedZone,
       workersDev,
       authConfig: args.authConfig,

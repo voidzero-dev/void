@@ -142,17 +142,21 @@ describe('BrowserRun Quick Actions', () => {
   });
 
   it('refuses a project over its rate limit before calling Browser Run', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-12-01T00:00:00.000Z'), toFake: ['Date'] });
     const { env, quickAction, send, limit } = createEnv({ rateLimited: true });
 
-    const response = await run(env);
+    const response = await run(env).finally(() => vi.useRealTimers());
 
     expect(limit).toHaveBeenCalledWith({ key: PROJECT_ID });
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('10');
-    expect(await response.json()).toMatchObject({
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
       code: 'usage_limit',
       resource: 'browser',
       reason: 'rate_limit',
+      message: 'Browser Run rate limit exceeded',
+      retryAt: '2026-12-01T00:00:10.000Z',
     });
     expect(quickAction).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
