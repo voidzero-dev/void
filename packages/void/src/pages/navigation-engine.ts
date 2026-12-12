@@ -615,7 +615,9 @@ export async function createPageNavigationEngine<Component>(
     intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
   ): void {
     const key = pagePrefetchKey(match, url);
-    const current = _pagePrefetches.get(key);
+    const hotModule = config.hotPageModule?.(match.id);
+    const cached = _pagePrefetches.get(key);
+    const current = cached?.hotModule === hotModule ? cached : undefined;
     if (intent === 'visit' && current?.singleUse) {
       if (current.loading) {
         // The click consumes the pending hover. Run its hook once when ready.
@@ -634,21 +636,29 @@ export async function createPageNavigationEngine<Component>(
       // An earlier call remains fresh through the start of its refresh.
       staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
       singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
-      hotModule: config.hotPageModule?.(match.id),
+      hotModule,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
-      const { prefetch } = newestPageModule(match.id, await pageModule);
-      if (typeof prefetch !== 'function' || _pagePrefetches.get(key) !== entry) {
-        removePagePrefetch(key, entry);
-        return;
-      }
-      // The module whose `prefetch` runs. A later hot update makes this call stale.
-      entry.hotModule = config.hotPageModule?.(match.id);
-      const context = await loadPagePrefetchContext();
+      const loaded = await pageModule;
       if (_pagePrefetches.get(key) !== entry) {
         return;
       }
+      const context =
+        typeof newestPageModule(match.id, loaded).prefetch === 'function'
+          ? await loadPagePrefetchContext()
+          : undefined;
+      if (_pagePrefetches.get(key) !== entry) {
+        return;
+      }
+      // An edit can replace or remove the hook while its context is loading.
+      const latest = config.hotPageModule?.(match.id);
+      const { prefetch } = latest ?? loaded;
+      if (!context || typeof prefetch !== 'function') {
+        removePagePrefetch(key, entry);
+        return;
+      }
+      entry.hotModule = latest;
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
         if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
