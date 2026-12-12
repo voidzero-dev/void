@@ -463,7 +463,7 @@ export async function uploadDeploymentWorker(input: {
       if (error instanceof AssetDigestError) {
         // Remove the bad copy, so the next deploy reads or uploads it again.
         const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
-        await context.env.STATIC_ASSETS_R2.delete([bad, packKey]);
+        await context.env.STATIC_ASSETS_R2.delete(bad);
         throw new Error(`${error.message} It was removed from storage. Deploy again.`, {
           cause: error,
         });

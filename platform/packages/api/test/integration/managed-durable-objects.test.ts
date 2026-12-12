@@ -15,7 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { computeAssetHash } from '../../src/assets.ts';
+import { AssetDigestError, computeAssetHash } from '../../src/assets.ts';
 import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
@@ -3427,6 +3427,32 @@ describe('managed native Durable Objects', () => {
       expect(held.peak).toBeLessThanOrEqual(budget);
     },
   );
+
+  it('fails a host restore on an asset that differs from its hash and keeps the object', async () => {
+    const hash = assetHash(new Uint8Array([1]), '/app.js');
+    const key = `assets/${project.id}/${hash}`;
+    await env.STATIC_ASSETS_R2.put(key, new Uint8Array([1]));
+    const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
+    const first = await deploy('one', [binding], {}, assetManifest);
+    await deploy('two', [binding], {}, assetManifest);
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    await env.STATIC_ASSETS_R2.put(key, new Uint8Array([2]));
+
+    await expect(
+      reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        await stored(first.id!),
+      ),
+    ).rejects.toThrow(new AssetDigestError(hash));
+    // A restore replays a saved release, so it fails closed without deleting.
+    expect([...new Uint8Array(await (await env.STATIC_ASSETS_R2.get(key))!.arrayBuffer())]).toEqual(
+      [2],
+    );
+    expect(currentRelease(worker)).not.toBe(first.id);
+  });
 
   it('ends a restored host’s asset reads at the release deadline', async () => {
     const hash = assetHash(new Uint8Array([1]), '/app.js');

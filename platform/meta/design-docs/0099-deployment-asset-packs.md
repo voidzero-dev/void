@@ -117,7 +117,8 @@ Platforms half of security finding M6. R2-served paths still need M6's PUT-side 
 
 Recommended: on a mismatch the deploy fails. If the part came from the base pack, the base pack is
 deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted. This deployment's own
-pack is deleted too. A live deployment that serves that hash from R2 through the dispatch fallback
+pack is left alone: a failed deployment never becomes a base, and the failed-bundle sweep removes
+it. Deleting it would also race its PUT, which can land after the delete. A live deployment that serves that hash from R2 through the dispatch fallback
 loses it until the next deploy uploads it again, but it was serving bytes that don't match their
 hash. The DO host restore fails closed without deleting, since it replays saved releases.
 
@@ -142,6 +143,9 @@ Proposed, not decided: **32 MiB**. What supports a value today:
 - No distribution of asset bytes per deploy across projects yet. The timing fields add total asset
   bytes and files per deploy; their p95 across hosted projects should set the cap.
 
+A base near the cap leaves the new pack little budget, so a site near the cap can alternate:
+one deploy reads a base and writes no pack, and the next reads the store and writes one.
+
 A wrong cap costs only speed: too low and large sites read the store; too high risks the isolate
 limit only for sites near it, which the measurements should show before raising it.
 
@@ -165,6 +169,15 @@ The pack lives under the deployment's `worker-bundles/` prefix, so retention evi
 teardown and the failed-bundle sweep remove it. Older platform code ignores it, so a platform
 rollback keeps working. The first deploy per project after this ships has no base. Static-only
 deploys have no asset session and are unaffected. Native Cloudflare deploys don't run this code.
+
+### Open questions for the owner
+
+Both go with the cap and change no behavior here:
+
+- Every live deployment is retained, so a project keeps up to its retained deployments times the
+  cap in pack bytes, which duplicate the asset store. Only the active deployment's pack is read.
+- Several deploys can share one 128 MB isolate: the deployment queue sets no `max_concurrency`,
+  and inline deploys run in request isolates. Each can hold up to the cap.
 
 ## Not in this design
 
