@@ -17,6 +17,8 @@ declare module 'void/routes' {
       // How the Vue, Svelte and Solid adapters type a deferred prop.
       likes: DeferredState<number>;
       followers?: Deferred<number>;
+      // Not deferred, though shaped like the adapters' deferred state.
+      status?: { loading: boolean; value: string; error: null };
     };
     '/client-props-static': Record<string, never>;
   }
@@ -57,6 +59,23 @@ export const stateDeferredValue: PageClientProps<'/client-props/[username]'> = (
   posts: Promise.resolve([]),
   // @ts-expect-error a deferred prop must be a promise, however the loader types it
   likes: 24,
+});
+
+export const plainStatus: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  status: { loading: false, value: 'ready', error: null },
+});
+
+export const promisedStatus: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  // @ts-expect-error a prop that isn't deferred keeps its type
+  status: Promise.resolve('ready'),
 });
 
 // Returning undefined runs the loader for this navigation.

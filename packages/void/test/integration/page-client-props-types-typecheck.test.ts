@@ -150,6 +150,30 @@ it('takes a promise for deferred props typed with void or any adapter, optional 
   expect(result.status).toBe(0);
 });
 
+it('keeps the type of a plain prop shaped like a deferred state', () => {
+  const result = typecheck(
+    {
+      '/status': [
+        "import { defineHandler } from 'void';",
+        '',
+        'declare const props: { status: { loading: boolean; value: string; error: null } };',
+        'export const loader = defineHandler(async () => props);',
+      ].join('\n'),
+    },
+    [
+      "export const status: PageClientProps<'/status'> = () => ({",
+      "  status: { loading: false, value: 'ready', error: null },",
+      '});',
+      "export const promised: PageClientProps<'/status'> = () => ({",
+      '  // @ts-expect-error the prop is not deferred',
+      "  status: Promise.resolve('ready'),",
+      '});',
+    ],
+  );
+  expect(result.output).toBe('');
+  expect(result.status).toBe(0);
+});
+
 it('reads the props of a loader not wrapped in defineHandler()', () => {
   const result = typecheck(
     {

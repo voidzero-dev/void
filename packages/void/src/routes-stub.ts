@@ -103,12 +103,11 @@ export type PageClientProp<T> = [Exclude<T, null | undefined>] extends [never]
   : [Exclude<T, null | undefined>] extends [PromiseLike<infer V>]
     ? PromiseLike<V> | Extract<T, null | undefined>
     : [Exclude<T, null | undefined>] extends [
-          { readonly loading: boolean; readonly value: unknown; readonly error: Error | null },
+          | { readonly loading: true; readonly value: null; readonly error: null }
+          | { readonly loading: false; readonly value: infer V; readonly error: null }
+          | { readonly loading: false; readonly value: null; readonly error: Error },
         ]
-      ? | PromiseLike<
-            Extract<Exclude<T, null | undefined>, { loading: false; error: null }>['value']
-          >
-        | Extract<T, null | undefined>
+      ? PromiseLike<V> | Extract<T, null | undefined>
       : T;
 
 /**
