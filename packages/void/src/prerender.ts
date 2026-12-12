@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import type { V4WorkerOptionsShape } from 'miniflare';
@@ -440,8 +441,9 @@ type NodeRunnerConfig =
   | { mode: 'collect-and-render'; ssrDir: string; clientDir: string };
 
 async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig): Promise<T> {
-  const runnerPath = join(root, '.void', 'prerender-runner.mjs');
-  const resultPath = join(root, '.void', 'prerender-result.json');
+  const runPath = join(root, '.void', `prerender-${randomUUID()}`);
+  const runnerPath = `${runPath}.mjs`;
+  const resultPath = `${runPath}.json`;
   mkdirSync(dirname(runnerPath), { recursive: true });
   writeFileSync(
     runnerPath,
@@ -507,7 +509,6 @@ if (mode === "collect") {
 `,
   );
 
-  rmSync(resultPath, { force: true });
   try {
     return await new Promise<T>((resolve, reject) => {
       const child = spawn(

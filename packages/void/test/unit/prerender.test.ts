@@ -226,6 +226,43 @@ export default {
     }
   });
 
+  it(
+    'keeps overlapping path collections in the same project independent',
+    { timeout: 20_000 },
+    async () => {
+      const first = nodeAppFixture(`
+      import { existsSync, writeFileSync } from 'node:fs';
+      // The first result is ready. Let the second runner finish reading and cleaning up.
+      process.on('exit', () => {
+        writeFileSync('first-exiting', '');
+        const until = Date.now() + 12_000;
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (!existsSync('release-first') && Date.now() < until) Atomics.wait(wait, 0, 0, 10);
+      });
+      ${pagesApp(['/first'], '')}
+    `);
+      const ssrDir = join(first.root, 'second');
+      mkdirSync(ssrDir);
+      writeFileSync(join(ssrDir, 'app.js'), pagesApp(['/second'], ''));
+      const pending = collectPrerenderPathsNode(first);
+      try {
+        await vi.waitFor(() => expect(existsSync(join(first.root, 'first-exiting'))).toBe(true), {
+          timeout: 10_000,
+        });
+        await expect(collectPrerenderPathsNode({ root: first.root, ssrDir })).resolves.toEqual([
+          '/second',
+        ]);
+      } finally {
+        writeFileSync(join(first.root, 'release-first'), '');
+        try {
+          expect(await pending).toEqual(['/first']);
+        } finally {
+          rmSync(first.root, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
   it('forwards app stderr written just before the runner exits', async () => {
     const options = nodeAppFixture(
       pagesApp(['/'], `process.stderr.write('e'.repeat(4 * 1024 * 1024) + 'stderr end marker');`),
