@@ -92,6 +92,7 @@ export async function runDeploymentPipeline(input: {
   readonly incomingAssetManifest: Record<string, AssetManifestEntry>;
   readonly currentLiveDeployment: Deployment | null;
   readonly incomingManifest: DeployManifest;
+  readonly isDeployArtifact: boolean;
   readonly hasWorkerFiles: boolean;
   readonly source: string | null;
   readonly commit: string | null;
@@ -1034,7 +1035,7 @@ export async function runDeploymentPipeline(input: {
           workerName,
           actor,
           deadline: execution?.deadline,
-          cliVersion,
+          cliVersion: input.isDeployArtifact ? null : cliVersion,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 

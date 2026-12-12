@@ -4163,6 +4163,47 @@ describe('POST /projects/:id/deploy', () => {
       },
     );
 
+    it.each(['unversioned', 'artifact'])(
+      'deploys a healthy %s framework Worker packaged with the legacy Void type',
+      async (kind) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'legacy-artifact');
+        mockCfApi();
+        mockSetTimeout();
+        const previous = env.DISPATCH;
+        const fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+        env.DISPATCH = { get: () => ({ fetch }) } as unknown as DispatchNamespace;
+        try {
+          const data = await buildDeployRequest(env, project.id, user.jwt, {
+            manifest: { version: 3, type: 'void', bindings: {} },
+            workers: {
+              'index.js':
+                'export default {fetch(req){return new URL(req.url).pathname === "/" ? new Response("home") : new Response("Not Found",{status:404})}}',
+            },
+          });
+          const request =
+            kind === 'artifact'
+              ? new Request(data.url, {
+                  method: 'POST',
+                  headers: data.headers,
+                  body: JSON.stringify({
+                    ...(await data.json<Record<string, unknown>>()),
+                    artifactVersion: 1,
+                  }),
+                })
+              : data;
+          if (kind === 'artifact') {
+            request.headers.set('x-void-cli-version', '0.20.0');
+          }
+          const events = parseDeployStream(await (await app.fetch(request, env)).text());
+          expect(events.at(-1)).toMatchObject({ event: 'done' });
+          expect(fetch).not.toHaveBeenCalled();
+        } finally {
+          env.DISPATCH = previous;
+        }
+      },
+    );
+
     it('does not cut over to a candidate without pending migrations that fails readiness', async () => {
       const user = await createTestUser(env.db);
       const project = await createTestProject(env.db, user.id, 'readiness-without-migrations');
@@ -4192,13 +4233,12 @@ describe('POST /projects/:id/deploy', () => {
         }),
       } as unknown as DispatchNamespace;
       try {
-        const res = await app.fetch(
-          await buildDeployRequest(env, project.id, user.jwt, {
-            manifest: { version: 3, bindings: {} },
-            workers: { 'index.js': 'export default {fetch(){throw new Error("STRIPE_KEY")}}' },
-          }),
-          env,
-        );
+        const request = await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: {} },
+          workers: { 'index.js': 'export default {fetch(){throw new Error("STRIPE_KEY")}}' },
+        });
+        request.headers.set('x-void-cli-version', '0.20.0');
+        const res = await app.fetch(request, env);
         expect(res.status).toBe(200);
         const events = parseDeployStream(await res.text());
         expect(requireEvent<DeployEvent>(events, 'worker_readiness')).toBeDefined();

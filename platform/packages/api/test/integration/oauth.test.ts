@@ -666,14 +666,21 @@ describe('registered OAuth applications', () => {
         Authorization: 'Bearer ' + issued.access_token,
         'Content-Type': 'application/json',
         'x-void-deploy-idempotency-key': issued.approval_id,
+        'x-void-cli-version': '0.20.0',
       },
-      body: JSON.stringify({ ...artifact, source: 'connected-app', commit: 'head' }),
+      body: JSON.stringify({
+        manifest: artifact.manifest,
+        assetManifest: artifact.assetManifest,
+        workerFiles: artifact.workerFiles,
+        source: 'connected-app',
+        commit: 'head',
+      }),
     };
     const deployed = await request('/projects/' + preview.project_id + '/deploy', init);
     expect(deployed.status, await deployed.clone().text()).toBe(200);
-    expect(await readAllEvents(deployed)).toContainEqual(
-      expect.objectContaining({ event: 'done' }),
-    );
+    const events = await readAllEvents(deployed);
+    expect(events).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(events).not.toContainEqual(expect.objectContaining({ event: 'worker_readiness' }));
     const [project] = await env.db
       .select()
       .from(projects)

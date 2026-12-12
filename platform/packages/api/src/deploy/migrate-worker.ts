@@ -36,6 +36,12 @@ const atLeast = (v: string | null, min: string) =>
  * cron jobs or migrations from 0.7.7, queues alone from 0.20.0.
  */
 export function candidateServesReadiness(manifest: DeployManifest, cliVersion: string | null) {
+  // The CLI version identifies the packaging path that generated the Worker.
+  // Prepared artifacts can contain a framework Worker marked as type "void"
+  // without the CLI wrapper, regardless of the version submitting the request.
+  if (cliVersion === null) {
+    return false;
+  }
   const config = manifest.assetConfig;
   if (
     config?.not_found_handling === 'single-page-application' &&

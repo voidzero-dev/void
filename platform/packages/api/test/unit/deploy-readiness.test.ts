@@ -10,8 +10,8 @@ describe('candidateServesReadiness', () => {
   });
   const cron = { schedules: [{ cron: '* * * * *' }] };
   it.each([
-    [{ type: 'void' }, null, true],
-    [{}, null, true],
+    [{ type: 'void' }, null, false],
+    [{}, null, false],
     [{ type: 'framework' }, null, false],
     [{ framework: 'astro' }, null, false],
     [{ type: 'framework', ...cron }, '0.7.7', true],
@@ -30,15 +30,15 @@ describe('candidateServesReadiness', () => {
     // CLIs before 0.10.5 left /__void/* out of the SPA worker-first list.
     [{ type: 'void', ...spa() }, '0.10.4', false],
     [{ type: 'void', ...spa(['/api', '/api/*']) }, '0.10.4', false],
-    [{ type: 'void', ...spa(['/api', '/api/*', '/__void', '/__void/*']) }, null, true],
-    [{ type: 'void', ...spa(['/*', '!/__void/*']) }, null, false],
-    [{ type: 'void', ...spa(true) }, null, true],
+    [{ type: 'void', ...spa(['/api', '/api/*', '/__void', '/__void/*']) }, '0.10.5', true],
+    [{ type: 'void', ...spa(['/*', '!/__void/*']) }, '0.10.5', false],
+    [{ type: 'void', ...spa(true) }, '0.10.5', true],
     [
       { type: 'void', assetConfig: { not_found_handling: 'none', run_worker_first: ['/**'] } },
-      null,
+      '0.10.5',
       true,
     ],
-    [{ type: 'void', assetConfig: { not_found_handling: '404-page' } }, null, true],
+    [{ type: 'void', assetConfig: { not_found_handling: '404-page' } }, '0.10.5', true],
   ])('%j from CLI %s -> %s', (manifest, cliVersion, expected) => {
     expect(
       candidateServesReadiness(
