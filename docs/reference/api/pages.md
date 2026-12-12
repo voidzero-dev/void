@@ -256,7 +256,13 @@ export default defineConfig({
 });
 ```
 
-`VoidReactOptions` accepts the [shared plugin options](#shared-plugin-options) and `react` for the included `@vitejs/plugin-react` plugin.
+`VoidReactOptions` accepts the [shared plugin options](#shared-plugin-options), `react` for the included `@vitejs/plugin-react` plugin, and `progressiveChunkSize`.
+
+By default, a `<Suspense>` boundary that finished during server rendering is sent in place, so its content appears with the rest of the page. Only boundaries still waiting on data stream in later. Set `progressiveChunkSize` to a number of bytes to use React's progressive streaming instead. Once the page passes that size, React sends each finished boundary over 500 bytes after the rest of the page. It shows them about 300ms after the first paint, together with any others that have arrived. This helps when a large boundary comes before content that matters more, at the cost of showing the boundary later.
+
+```ts
+voidReact({ progressiveChunkSize: 50_000 });
+```
 
 ### React Runtime {#react-runtime}
 

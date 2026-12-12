@@ -40,7 +40,16 @@ export const REACT_REFRESH_PREAMBLE = `
   window.__vite_plugin_react_preamble_installed__ = true
 </script>`;
 
-export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
+export type ReactPagesPluginOptions = PagesPluginOptions & {
+  /**
+   * React's `progressiveChunkSize`: once the page passes this many bytes, finished
+   * `<Suspense>` boundaries over 500 bytes stream after the shell instead of inline.
+   * Defaults to `Infinity`, so only boundaries still waiting on data stream later.
+   */
+  progressiveChunkSize?: number;
+};
+
+export function pagesPlugin(pagesDir: string, options?: ReactPagesPluginOptions): Plugin {
   const root = options?.root ?? dirname(pagesDir);
   const pagesOptimizeEntries = `${relative(root, pagesDir)}/**/*.{js,jsx,ts,tsx}`;
   return createPagesPlugin(pagesDir, {
@@ -48,7 +57,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     root,
     deployRecovery: options?.deployRecovery,
     generateRenderer(scan, isDev) {
-      return generateRendererModule(scan, pagesDir, isDev);
+      return generateRendererModule(scan, pagesDir, isDev, options?.progressiveChunkSize);
     },
     generateClient(scan, staticPageData, routingRules) {
       return generateClientEntry(
@@ -194,8 +203,18 @@ function clientOptimizeEntries(
   );
 }
 
-function generateRendererModule(scan: PageScanResult, pagesDir: string, isDev: boolean): string {
+function generateRendererModule(
+  scan: PageScanResult,
+  pagesDir: string,
+  isDev: boolean,
+  progressiveChunkSize?: number,
+): string {
   const preambleScript = isDev ? REACT_REFRESH_PREAMBLE : '';
+  // String(), not JSON: JSON writes Infinity as null.
+  const chunkSizeOption =
+    progressiveChunkSize === undefined
+      ? ''
+      : `\n\t    progressiveChunkSize: ${String(progressiveChunkSize)},`;
 
   return `
 import { renderReactPage } from "@void/react/pages-server";
@@ -211,7 +230,7 @@ ${generateComponentManifest(scan, pagesDir)}
 	    components,
 	    layoutTree,
 	    requestUrl,
-	    preambleScript: PREAMBLE_SCRIPT,
+	    preambleScript: PREAMBLE_SCRIPT,${chunkSizeOption}
 	  });
 }
 renderPage.preambleScript = PREAMBLE_SCRIPT;
