@@ -258,13 +258,13 @@ describe('Images proxy entrypoint over RPC', () => {
   it('keeps the Cloudflare Images error code across RPC', async () => {
     const response = await post('/response', new TextEncoder().encode('not an image'));
     expect(response.status).toBe(500);
-    expect(await response.text()).toMatch(/Cloudflare Images error \d+:/);
+    expect(await response.text()).toMatch(/^Cloudflare Images error 9523: /);
   });
 
   it('keeps the Cloudflare Images error code from info()', async () => {
     const response = await post('/info', new TextEncoder().encode('not an image'));
     expect(response.status).toBe(500);
-    expect(await response.text()).toMatch(/Cloudflare Images error \d+:/);
+    expect(await response.text()).toMatch(/^Cloudflare Images error 9523: /);
   });
 
   it('refuses Hosted Images', async () => {

@@ -21,7 +21,7 @@ export default defineConfig({
 });
 ```
 
-Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` are typed as promises so the same code runs on a [Void platform](#void-platform). Await them; awaiting also works on Cloudflare.
+Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` are typed as promises so the same code runs on a [Void platform](#void-platform). Await them; awaiting also works on Cloudflare. Code that uses them without `await` needs it added, and a helper that takes the binding can type it as `VoidImagesBinding`.
 
 ## Resize an upload {#usage}
 
@@ -60,7 +60,7 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
 
-The binding goes through the platform, so these calls return promises: `info()`, `output()`, and the result's `response()`, `image()` and `contentType()`. `input()` and `transform()` chain without `await`. The generated type reports a missing `await` as an error on every target:
+The binding goes through the platform, so these calls return promises: `info()`, `output()`, and the result's `response()`, `image()` and `contentType()`. `input()` and `transform()` chain without `await`. The generated type usually flags a missing `await`, but not where a promise is also accepted, such as in a template string. Await each one:
 
 ```ts
 const result = await c.env.IMAGES.input(file.stream())
