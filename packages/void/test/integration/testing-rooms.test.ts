@@ -382,6 +382,60 @@ describe('room build cache', () => {
     await using imported = await createTestEnv({ root, rooms: true });
     expect(await said(imported)).toEqual(['HI!']);
   }, 60_000);
+
+  // A room that reads a ?raw import, an env file through import.meta.env, and a define that
+  // the Vite config takes from process.env.
+  const writeInputs = (inputs: { greeting: string; suffix: string }) => {
+    writeFileSync(join(root, 'lib/greeting.txt'), inputs.greeting);
+    writeFileSync(join(root, '.env.test'), `VITE_SUFFIX=${inputs.suffix}\n`);
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      `export default {
+  resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } },
+  define: { __STAMP__: JSON.stringify(process.env.VOID_TEST_STAMP ?? 'a') },
+};
+`,
+    );
+    writeFileSync(
+      join(root, 'routes/testing/[room].ws.ts'),
+      `import greeting from '~lib/greeting.txt?raw';
+${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, __STAMP__].join(" ")')}`,
+    );
+  };
+
+  it('builds again when an env file changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    writeInputs({ greeting: 'hello', suffix: 'two' });
+    await using after = await createTestEnv({ root, rooms: true });
+    expect(await said(after)).toEqual(['hello two a']);
+  }, 30_000);
+
+  it('builds again when a define value changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    process.env.VOID_TEST_STAMP = 'b';
+    try {
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await said(after)).toEqual(['hello one b']);
+    } finally {
+      delete process.env.VOID_TEST_STAMP;
+    }
+  }, 30_000);
+
+  it('builds again when a ?raw import changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    writeInputs({ greeting: 'howdy', suffix: 'one' });
+    await using after = await createTestEnv({ root, rooms: true });
+    expect(await said(after)).toEqual(['howdy one a']);
+  }, 30_000);
 });
 
 describe('rooms in an app without auth', () => {

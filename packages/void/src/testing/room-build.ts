@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'pathslash';
+import { dirname, join, resolve as resolvePath } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { findEnvFileForPaths } from '../codegen/env-types.ts';
 import { getDatabaseCasing } from '../config.ts';
@@ -298,6 +298,15 @@ function prune(directory: string, keep: string): void {
   }
 }
 
+// Vite reads these from `envDir` in test mode.
+const ENV_FILES = ['.env', '.env.local', '.env.test', '.env.test.local'];
+
+/** JSON for the key: aliases can hold regular expressions and functions. */
+const settingsJson = (value: unknown) =>
+  JSON.stringify(value, (_key, entry: unknown) =>
+    entry instanceof RegExp || typeof entry === 'function' ? String(entry) : entry,
+  );
+
 export type RoomWorker = { scriptPath: string; modulesRoot: string };
 
 /**
@@ -305,12 +314,38 @@ export type RoomWorker = { scriptPath: string; modulesRoot: string };
  * settings and Void's server plugins. Other plugins, including framework plugins, are left out:
  * rooms are server modules, and a framework plugin would set up a client build.
  *
- * The build is cached. The key covers the generated entry, Void's version and the lockfile; each
- * entry lists the files the build read (sources and the Vite config), and a change to any of
- * them builds again.
+ * The build is cached. The key covers the generated entry, Void's version, the lockfile, the
+ * resolved Vite settings (so a `define` that reads `process.env` counts) and the env files Vite
+ * loads. Each entry lists the files the build read, including `?raw` imports, and a change to
+ * any of them builds again.
  */
 export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWorker> {
   const code = compileRoomWorker(app);
+  // Loading the config is part of every lookup: its settings can depend on the environment.
+  const { build, loadConfigFromFile } = await import('vite');
+  const loaded = await loadConfigFromFile(
+    { command: 'build', mode: 'test' },
+    undefined,
+    app.root,
+    'silent',
+  );
+  const config = loaded?.config ?? {};
+  const settings = {
+    mode: 'test',
+    resolve: config.resolve,
+    define: config.define,
+    envDir: config.envDir,
+    envPrefix: config.envPrefix,
+  };
+  const envDir =
+    typeof config.envDir === 'string' ? resolvePath(app.root, config.envDir) : app.root;
+  const envFiles =
+    config.envDir === false
+      ? []
+      : ENV_FILES.map((name) => {
+          const path = join(envDir, name);
+          return existsSync(path) ? hash(readFileSync(path)) : null;
+        });
   const lockfile = findLockfile(app.root);
   const version = (
     JSON.parse(
@@ -331,6 +366,8 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       version,
       code,
       plugins,
+      settingsJson(settings),
+      envFiles,
       lockfile && hash(readFileSync(lockfile)),
     ]),
   ).slice(0, 16);
@@ -354,25 +391,16 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
     }
   }
 
-  const { build, loadConfigFromFile } = await import('vite');
   const staging = join(cacheDir, `tmp-${process.pid}-${crypto.randomUUID()}`);
   mkdirSync(staging, { recursive: true });
   try {
     const entry = join(staging, 'entry.mjs');
     writeFileSync(entry, code);
-    const loaded = await loadConfigFromFile(
-      { command: 'build', mode: 'test' },
-      undefined,
-      app.root,
-      'silent',
-    );
     const output = await build({
       root: app.root,
       configFile: false,
       logLevel: 'silent',
-      mode: 'test',
-      resolve: loaded?.config.resolve,
-      define: loaded?.config.define,
+      ...settings,
       plugins: [
         createBareVoidRedirectPlugin(),
         bindingRuntimePlugin(plugins.bindingNames),
@@ -411,7 +439,8 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       ]),
     ]
       .flatMap((id) => {
-        const file = id.replaceAll('\\', '/');
+        // `?raw` and `?url` imports read the file without the query.
+        const file = id.replaceAll('\\', '/').replace(/\?.*$/, '');
         // Virtual modules have ids that aren't paths.
         const absolute = file.startsWith('/') || /^[A-Za-z]:\//.test(file);
         return absolute && !generated.has(file) && existsSync(file) ? [file] : [];
