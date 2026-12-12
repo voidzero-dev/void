@@ -135,6 +135,7 @@ export async function processUsageEventBatch(
         ? {
             event,
             at: message.timestamp instanceof Date ? message.timestamp.getTime() : Date.now(),
+            message,
           }
         : null;
     }),
@@ -169,7 +170,7 @@ export async function processUsageEventBatch(
   for (const period of ownershipSnapshot.ownershipPeriods) {
     ownershipPeriodsByProject.get(period.project_id)?.push(period);
   }
-  const records = authenticatedRecords.flatMap(({ event, at }) => {
+  const records = authenticatedRecords.flatMap(({ event, at, message }) => {
     const project = projectsById.get(event.projectId);
     if (!project) {
       return [];
@@ -202,15 +203,16 @@ export async function processUsageEventBatch(
           ownershipStartedAt: ownershipPeriod?.starts_at ?? project.created_at,
         },
         at,
+        message,
       },
     ];
   });
   const events = records.map((record) => record.event);
 
-  const grouped = groupEventsByUser(events);
+  const grouped = [...groupEventsByUser(events).entries()];
 
   const results = await Promise.allSettled(
-    [...grouped.entries()].map(async ([userId, userEvents]) => {
+    grouped.map(async ([userId, userEvents]) => {
       // Resolve every account so request and sandbox accounting share the same ledger.
       const user = await getUser(db, userId);
       if (!user) {
@@ -239,18 +241,20 @@ export async function processUsageEventBatch(
     }),
   );
 
-  // If any UsageCounter DO calls failed, retry the whole batch
-  // Route 5xx events only on the ack path to avoid double-counting on redelivery
-  const failures = results.filter((result) => result.status === 'rejected');
-  if (failures.length > 0) {
-    batch.retryAll();
-  } else {
+  // Request counts are not deduplicated, so retry only the messages of users
+  // whose UsageCounter call failed and acknowledge everything else. Route 5xx
+  // events only for recorded users to avoid double-counting on redelivery.
+  const failedUsers = new Set(
+    grouped.flatMap(([userId], index) => (results[index].status === 'rejected' ? [userId] : [])),
+  );
+  if (failedUsers.size < grouped.length) {
     // Best-effort: route project 5xx events to ErrorAlertMonitor (failures
     // don't block ack). Platform-owned static storage failures remain billed
     // and visible in request analytics, but do not tell users that their
     // application returned an error.
     const errorRecords = records.filter(
       ({ event }) =>
+        !failedUsers.has(event.userId) &&
         event.status !== undefined &&
         event.status >= 500 &&
         !(event.failureKind !== undefined && PLATFORM_STATIC_ASSET_FAILURES.has(event.failureKind)),
@@ -298,7 +302,16 @@ export async function processUsageEventBatch(
         ),
       );
     }
+  }
 
-    batch.ackAll();
+  const retried = new Set(
+    records.flatMap(({ event, message }) => (failedUsers.has(event.userId) ? [message] : [])),
+  );
+  for (const message of batch.messages) {
+    if (retried.has(message)) {
+      message.retry();
+    } else {
+      message.ack();
+    }
   }
 }
