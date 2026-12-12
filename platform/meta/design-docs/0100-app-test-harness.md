@@ -166,9 +166,10 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   `_void_migrations` the way a deployed Worker does. When auth is enabled, the Better Auth
   tables follow from the same schema as `vp dev` (`resolveLocalVoidAuthMigration()`). Only
   Void's own D1 binding gets migrations.
-- **Scope.** `run()` calls `withRuntimeEnv` with a fresh request scope, then
-  `authContext.run`. Two `run()` calls never share a D1 session or a cached client, just
-  as two requests don't.
+- **Scope.** `run()` enters a new request scope with its env, then `authContext.run`. Two
+  `run()` calls never share a D1 session or a cached client, just as two requests don't.
+  That holds for a nested `run()`, even on another env: `withRuntimeEnv` would reuse the
+  outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
 - **Reset.** `reset()` empties the bindings in place and deletes every KV key and R2
   object. A captured binding keeps working. Restarting workerd took about 430 ms.
   - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`.
@@ -179,6 +180,10 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     the recorded one, when migrations inserted rows, or when the database has virtual
     tables, whose data lives in shadow tables a `DELETE` doesn't keep consistent.
   - Other D1 bindings have no migrations and are dropped.
+  - A reset expects no binding work in flight. A multipart R2 upload started before it can
+    still complete after it and bring the object back. The R2 binding can't list open
+    uploads, so invalidating them would mean wrapping the bucket. The guide tells tests to
+    await uploads before resetting instead.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
 - **Rooms.** With `rooms: true`, the env builds the app's WebSocket routes into a Worker
   and runs it in the same Miniflare as D1, KV and R2, so room callbacks and `run()`

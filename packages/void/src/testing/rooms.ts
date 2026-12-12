@@ -10,6 +10,9 @@ import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
 import { AUTH_HEADER, CONNECTION_HEADER, ROUTE_HEADER, SETTLE_TIMEOUT_MS } from './room-build.ts';
 
+/** @internal The Miniflare behind each test env, so tests can evict a room. */
+export const testEnvMiniflare: WeakMap<object, Miniflare> = new WeakMap();
+
 export type TestConnectOptions = {
   /** The signed-in user that `getUser()` returns in the room. */
   user?: AuthUser | null;
@@ -39,14 +42,19 @@ type Connection = {
   seen: Set<number>;
 };
 
-/** Encode Dates so the user and session keep them through the request header. */
+/**
+ * Encode Dates so the user and session keep them, and percent-encode the JSON: header values
+ * can't carry characters outside Latin-1, such as many display names.
+ */
 function encodeAuth(value: AuthState): string {
-  return JSON.stringify(
-    value,
-    function replacer(this: Record<string, unknown>, key: string, entry: unknown) {
-      const raw = this[key];
-      return raw instanceof Date ? { $date: raw.toISOString() } : entry;
-    },
+  return encodeURIComponent(
+    JSON.stringify(
+      value,
+      function replacer(this: Record<string, unknown>, key: string, entry: unknown) {
+        const raw = this[key];
+        return raw instanceof Date ? { $date: raw.toISOString() } : entry;
+      },
+    ),
   );
 }
 
@@ -63,6 +71,8 @@ type SettleReport = {
 
 /** The default export of the generated Worker, as Miniflare exposes it to Node. */
 type RoomWorker = {
+  /** The Durable Object a path and params reach, after the route's `key`. */
+  room(path: string, params: Record<string, string>): Promise<string>;
   action(...args: Array<unknown>): Promise<{ value: unknown }>;
   settle(...args: Array<unknown>): Promise<{ value: SettleReport | null }>;
   reset(): Promise<void>;
@@ -106,8 +116,18 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
   const fetcher: unknown = await miniflare.getWorker();
   const worker = fetcher as RoomWorker;
 
+  // Group connections by the Durable Object they reach. A route's `key` can send two paths to
+  // one instance, and a close or broadcast there reaches both.
+  const rooms = new Map<string, string>();
+  async function roomOf(path: string, params: Record<string, string>): Promise<string> {
+    const request = JSON.stringify([path, params]);
+    const room = rooms.get(request) ?? (await worker.room(publicRoutePattern(path), params));
+    rooms.set(request, room);
+    return room;
+  }
+
   async function settle(path: string, params: Record<string, string>): Promise<void> {
-    const connections = groups.get(JSON.stringify([path, params])) ?? [];
+    const connections = groups.get(await roomOf(path, params)) ?? [];
     const closing = new Set<string>();
     // A room-side close reaches `onClose` only after the client answers, so settle again.
     for (let round = 0; round < 10; round++) {
@@ -207,8 +227,8 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
         }
       });
       socket.accept();
-      const key = JSON.stringify([path, params]);
-      groups.set(key, [...(groups.get(key) ?? []), connection]);
+      const room = await roomOf(path, params);
+      groups.set(room, [...(groups.get(room) ?? []), connection]);
       await settle(path, params);
       return {
         received: connection.received,

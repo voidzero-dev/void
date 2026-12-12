@@ -145,6 +145,25 @@ export const GET = () => Response.json({ db, kv, storage });
     expect(() => setSession('first-primary')).toThrow(/requires Void's request scope/);
   });
 
+  it('gives a nested run() its own request scope and env', async () => {
+    const outer = await start(project(NOTES_MIGRATIONS));
+    const inner = await start(project(NOTES_MIGRATIONS));
+    await inner.run(() => db.run(sql`update notes set text = 'inner'`));
+
+    const result = await outer.run(async () => {
+      setSession('first-primary');
+      await db.all(sql`select text from notes`);
+      const nested = await inner.run(async () => ({
+        bookmark: getBookmark(),
+        notes: await db.all(sql`select text from notes`),
+      }));
+      return { nested, notes: await db.all(sql`select text from notes`) };
+    });
+
+    expect(result.nested).toEqual({ bookmark: null, notes: [{ text: 'inner' }] });
+    expect(result.notes).toEqual([{ text: 'first' }]);
+  }, 20_000);
+
   it('sets the user and session only inside run()', async () => {
     const t = await start(project({}));
     const state = { user, session: { id: 's1', userId: 'u1' } } as unknown as AuthState;

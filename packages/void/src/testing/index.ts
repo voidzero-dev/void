@@ -17,13 +17,13 @@ import { readConfig } from '../config.ts';
 import { authContext } from '../runtime/auth/index.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
-import { withRuntimeEnv } from '../runtime/env/runtime.ts';
+import { withRuntimeRequest } from '../runtime/env/runtime.ts';
 import type { ActionHandle } from '../runtime/ws/room.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { clearRows, emptyD1, migrate, readBaseline } from './d1.ts';
 import type { D1Baseline } from './d1.ts';
 import { buildRoomWorker } from './room-build.ts';
-import { createRoomDriver } from './rooms.ts';
+import { createRoomDriver, testEnvMiniflare } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
 export type { TestConnectOptions } from './rooms.ts';
@@ -91,13 +91,18 @@ export type TestRunOptions = {
 export type TestEnv = {
   /** The app's D1, KV and R2 bindings under their binding names, plus `vars`. */
   readonly env: Record<string, unknown>;
-  /** Run `fn` in its own request scope, as one route or room callback would run. */
+  /**
+   * Run `fn` in its own request scope, as one route or room callback would run. A nested
+   * `run()` starts a new scope too.
+   */
   run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
   /** A room from `routes/`, running as it does in `vp dev`. Needs `createTestEnv({ rooms: true })`. */
   room<P extends TestRoomPath>(path: P, options?: TestRoomOptions<P>): TestRoom<P>;
   /**
    * Empty every binding and room, and apply migrations again. Open room connections are
    * closed with code 1012 without running `onClose`. The binding objects stay the same.
+   * Await binding work, such as a multipart upload, before resetting: work still in flight
+   * can write after the reset.
    */
   reset(): Promise<void>;
   dispose(): Promise<void>;
@@ -279,13 +284,15 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     }
   };
 
-  return {
+  const testEnv: TestEnv = {
     env,
     async run(fn, runOptions = {}) {
       assertOpen();
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
-      return withRuntimeEnv(env, () => authContext.run({ user, state: session }, async () => fn()));
+      return withRuntimeRequest(env, () =>
+        authContext.run({ user, state: session }, async () => fn()),
+      );
     },
     room(path, roomOptions = {}) {
       assertOpen();
@@ -340,4 +347,8 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     dispose,
     [Symbol.asyncDispose]: dispose,
   };
+  if (miniflare) {
+    testEnvMiniflare.set(testEnv, miniflare);
+  }
+  return testEnv;
 }
