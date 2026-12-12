@@ -6,8 +6,8 @@ created: 2026-12-12
 
 # Cross-project Access token replay
 
-Background: [project Zero Trust](./0083-project-zero-trust.md). This record proposes a fix and
-asks for decisions. No code has changed.
+Background: [project Zero Trust](./0083-project-zero-trust.md). This record decides the fix: option (b)
+below. The work is parked and the risk is accepted for now. No code has changed.
 
 ## Problem
 
@@ -174,14 +174,17 @@ platform keyring, its rotation, and published verification keys.
   host claim. A dispatch-side map of identities to projects would not help either: under
   installation-wide policies, the replayed visitor really is allowed into the other project.
 
-## Recommendation
+## Decision
 
 **(b), with `HttpOnly` on Void's applications and plain `Void-Access-*` headers set by
 dispatch.** It closes the practical leak for every installation without spending the Access
 application budget, migrating Access applications, or adding a signing key, and it is about half
-the work of (a). Add the signed header only when an app needs to forward the identity. Revisit (a)
-as an installation option if the residual risks above matter, or once Cloudflare raises the limit
-by default.
+the work of (a). A signed header is added only when an app needs to forward the identity.
+
+(a) is a later installation option, not part of this fix. It costs one Access application per
+project against the 500-application default limit and needs a large migration. It becomes worth
+offering if the residual risks of (b) matter to an installation, or once Cloudflare raises the
+limit by default.
 
 ## `__VOID_PROXY_TOKEN` as `plain_text`
 
@@ -215,12 +218,13 @@ the token from KV queue entries, and then switches the binding to `secret_text` 
 Until then, document that Workers read access on the platform account amounts to acting as any
 project at the proxy.
 
-## Decisions needed
+## Details for implementation
 
-1. Option: (b) as recommended, (a), or the hybrid.
-2. For (b): accept breaking apps that verify the raw Access token themselves (Gravity moves to the
-   SDK helper), and whether to offer an administrator-only override.
-3. For (b): keep the `Cf-Access-Jwt-Assertion` placeholder for Workers built with older SDKs, and
-   for how long.
-4. Whether to add the binding cookie as well, at the cost of `cloudflared` clients.
-5. Whether to schedule the `__VOID_PROXY_TOKEN` storage change, or only document the exposure.
+- Apps that verify the raw Access token themselves (Gravity) move to `getAccessIdentity`. There is
+  no per-project exemption, because it would put the risk back on that project's visitors.
+- Dispatch sends the `Cf-Access-Jwt-Assertion` placeholder until every live deployment of a
+  protected project was built with an SDK that knows the `Void-Access-*` headers.
+- The binding cookie is not part of this fix. It breaks `cloudflared` clients, and it is
+  unverified for tokens sent in `cf-access-token`.
+- For `__VOID_PROXY_TOKEN`, the operator docs state the exposure now. Moving per-deployment tokens
+  into PostgreSQL and switching to `secret_text` is separate work.
