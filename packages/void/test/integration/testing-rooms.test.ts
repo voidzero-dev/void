@@ -6,11 +6,19 @@ import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readConfig } from '../../src/config.ts';
 import type { RoomActionContext } from '../../src/runtime/ws/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
-import type { TestEnv } from '../../src/testing/index.ts';
+import type { TestEnv, TestRoomPath } from '../../src/testing/index.ts';
 import { testEnvMiniflare } from '../../src/testing/rooms.ts';
 
 declare module 'void/routes' {
   interface WebSocketRouteMap {
+    '/testing-plain': {
+      params: Record<never, never>;
+      client: { type: 'ping' };
+      server: { type: 'pong' };
+      actions: {
+        limit: (context: RoomActionContext) => number;
+      };
+    };
     '/testing/[room]': {
       params: { room: string };
       client: { type: 'say'; text: string };
@@ -19,6 +27,8 @@ declare module 'void/routes' {
         kick: (context: RoomActionContext, userId: string) => { closed: number };
         whoami: (context: RoomActionContext) => string | null;
         names: (context: RoomActionContext) => Array<string | null>;
+        limit: (context: RoomActionContext) => number;
+        sawTestHeaders: (context: RoomActionContext) => boolean;
         stats: (context: RoomActionContext) => Promise<{
           id: string;
           joins?: number;
@@ -26,6 +36,7 @@ declare module 'void/routes' {
           closes?: number;
           notes: Array<string>;
           bookmark: string | null;
+          connections: number;
           at: Date;
         }>;
       };
@@ -38,6 +49,7 @@ const packageRoot = join(import.meta.dirname, '../..');
 // The room runs in workerd from the built package, as it does in an app.
 const room = `import { literal, nullable, object, string } from 'valibot';
 import { getUser } from 'void/auth';
+import { env } from 'void/env';
 import { db, getBookmark, setSession, sql } from 'void/db';
 import { defineRoom } from 'void/ws';
 import { label } from '~lib/label';
@@ -55,7 +67,14 @@ export default defineRoom({
     }
   },
   async onConnect(ctx) {
-    ctx.connection.setState({ userId: ctx.user?.id ?? null, name: ctx.user?.name ?? null });
+    if (new URL(ctx.request.url).searchParams.has('explode')) {
+      throw new Error('The room failed to connect');
+    }
+    ctx.connection.setState({
+      userId: ctx.user?.id ?? null,
+      name: ctx.user?.name ?? null,
+      seen: [...ctx.request.headers.keys()].some((name) => name.startsWith('x-void-test-')),
+    });
     await ctx.storage.put('joins', ((await ctx.storage.get('joins')) ?? 0) + 1);
   },
   async onMessage(ctx, message) {
@@ -84,6 +103,12 @@ export default defineRoom({
     whoami() {
       return getUser()?.id ?? null;
     },
+    limit() {
+      return env.LIMIT;
+    },
+    sawTestHeaders(ctx) {
+      return ctx.room.getConnections().some((connection) => connection.state?.seen);
+    },
     names(ctx) {
       return ctx.room.getConnections().map((connection) => connection.state?.name);
     },
@@ -96,6 +121,7 @@ export default defineRoom({
         closes: await ctx.storage.get('closes'),
         notes: rows.map((row) => row.text),
         bookmark: getBookmark(),
+        connections: ctx.room.getConnections().length,
         at: new Date(0),
       };
     },
@@ -126,6 +152,11 @@ beforeAll(async () => {
   writeFileSync(
     join(root, 'vite.config.ts'),
     `export default { resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } } };\n`,
+  );
+  writeFileSync(join(root, 'void.config.ts'), 'export default { auth: {} };\n');
+  writeFileSync(
+    join(root, 'env.ts'),
+    "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
   );
   writeFileSync(join(root, 'lib/label.ts'), 'export const label = (text: string) => text;\n');
   writeFileSync(
@@ -228,7 +259,11 @@ describe('TestEnv.room()', () => {
     expect(await other.actions.stats()).toMatchObject({ joins: undefined, notes: [] });
 
     await t.reset();
-    expect(await first.actions.stats()).toMatchObject({ joins: undefined, notes: [] });
+    expect(await first.actions.stats()).toMatchObject({
+      joins: undefined,
+      notes: [],
+      connections: 0,
+    });
     expect(stale.closed).toEqual({ code: 1012, reason: 'Test env reset' });
   });
 
@@ -275,9 +310,86 @@ describe('TestEnv.room()', () => {
     expect(upper.closed).toEqual({ code: 4001, reason: 'kicked' });
   });
 
+  it('rejects connect() when the room throws', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+
+    await expect(
+      lobby.connect({ request: new Request('https://example.com/?explode') }),
+    ).rejects.toThrow('The room failed to connect');
+  });
+
+  it('types params as required for a route that has them', () => {
+    // @ts-expect-error -- '/testing/[room]' has a 'room' parameter.
+    expect(() => t.room('/testing/[room]')).not.toThrow();
+  });
+
+  it('throws for a path with no room', () => {
+    const path: string = '/testing/[nope]';
+    expect(() => t.room(path as TestRoomPath)).toThrow(
+      'testing: No room matches "/testing/[nope]". The app\'s rooms are /testing/[room].',
+    );
+  });
+
+  it("loads env.ts and hides the test's headers from the room", async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    await lobby.connect({ user: ada });
+
+    expect(await lobby.actions.limit()).toBe(10);
+    expect(await lobby.actions.sawTestHeaders()).toBe(false);
+  });
+
   it('rejects unknown actions', async () => {
     const actions = t.room('/testing/[room]', { params: { room: 'lobby' } })
       .actions as unknown as Record<string, () => Promise<unknown>>;
     await expect(actions.missing()).rejects.toThrow('ws: Unknown room action "missing".');
+  });
+});
+
+describe('rooms in an app without auth', () => {
+  let plainRoot: string;
+  let plain: TestEnv;
+
+  beforeAll(async () => {
+    plainRoot = createPackageFixtureDir(packageRoot, 'testing-rooms-plain-');
+    mkdirSync(join(plainRoot, 'routes'), { recursive: true });
+    mkdirSync(join(plainRoot, 'node_modules'), { recursive: true });
+    symlinkSync(packageRoot, join(plainRoot, 'node_modules/void'), 'junction');
+    writeFileSync(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
+    writeFileSync(
+      join(plainRoot, 'env.ts'),
+      "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
+    );
+    writeFileSync(
+      join(plainRoot, 'routes/testing-plain.ws.ts'),
+      `import { literal, object } from 'valibot';
+import { env } from 'void/env';
+import { defineRoom } from 'void/ws';
+
+export default defineRoom({
+  messages: { client: object({ type: literal('ping') }), server: object({ type: literal('pong') }) },
+  actions: {
+    limit: () => env.LIMIT,
+  },
+});
+`,
+    );
+    plain = await createTestEnv({ root: plainRoot, rooms: true, vars: { LIMIT: '7' } });
+  }, 60_000);
+  afterAll(async () => {
+    await plain?.dispose();
+    rmSync(plainRoot, { recursive: true, force: true });
+  });
+
+  it('converts vars through env.ts', async () => {
+    expect(await plain.room('/testing-plain').actions.limit()).toBe(7);
+  });
+
+  it('refuses a user, which the room could never see', async () => {
+    const room = plain.room('/testing-plain');
+
+    await expect(room.connect({ user: ada })).rejects.toThrow(
+      'testing: This app has no auth, so a room connection has no user or session.',
+    );
+    expect((await room.connect()).response).toBeNull();
   });
 });
