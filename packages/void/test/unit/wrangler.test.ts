@@ -434,6 +434,37 @@ describe('ensureWranglerNodejsAlsFlag', () => {
   });
 });
 
+describe('unparseable project Wrangler config', () => {
+  const counter = {
+    filePath: join(tmpDir, 'durable-objects', 'counter.ts'),
+    bindingName: 'COUNTER',
+    className: 'CounterDurableObject',
+    migrationTag: 'void-durable-counter-v1',
+  };
+  const writers: Array<[string, () => unknown]> = [
+    ['syncWranglerDurableObjects', () => syncWranglerDurableObjects(tmpDir, [counter])],
+    ['syncWranglerBindings', () => syncWranglerBindings(tmpDir, { ...noBindings, needsD1: true })],
+    [
+      'ensureWranglerCompatibilityDate',
+      () => ensureWranglerCompatibilityDate(tmpDir, '2026-02-24'),
+    ],
+    ['ensureWranglerNodejsAlsFlag', () => ensureWranglerNodejsAlsFlag(tmpDir)],
+  ];
+
+  for (const content of [
+    '{\n  // app\n  "name": "my-app"\n  "vars": { "A": "1" }\n}\n', // missing comma
+    '',
+  ]) {
+    for (const [name, write] of writers) {
+      it(`${name} throws without writing ${content ? 'a malformed' : 'an empty'} wrangler.jsonc`, () => {
+        setup('wrangler.jsonc', content);
+        expect(write).toThrow(/wrangler\.jsonc.*not valid JSON\/JSONC/);
+        expect(readFileSync(join(tmpDir, 'wrangler.jsonc'), 'utf8')).toBe(content);
+      });
+    }
+  }
+});
+
 describe('syncWranglerBindings', () => {
   it('creates wrangler.jsonc when no wrangler config exists', () => {
     rmSync(tmpDir, { recursive: true, force: true });

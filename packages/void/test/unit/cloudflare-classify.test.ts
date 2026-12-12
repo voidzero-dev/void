@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -105,6 +105,21 @@ describe('classifyCloudflareDeployApp', () => {
         'or add a supported build tool so Void can locate the generated static assets.',
       ].join('\n'),
     });
+  });
+
+  it('rejects an unparseable wrangler.jsonc without overwriting it', () => {
+    const root = project();
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+    mkdirSync(join(root, 'durable-objects'));
+    writeFileSync(join(root, 'durable-objects/counter.ts'), 'export default class Counter {}');
+    const malformed = '{\n  // app\n  "name": "my-app"\n  "vars": { "A": "1" }\n}\n';
+    writeFileSync(join(root, 'wrangler.jsonc'), malformed);
+
+    const result = classify(root, {});
+    expect(result.supported).toBe(false);
+    expect(result.supported === false && result.reason).toMatch(/wrangler\.jsonc/);
+    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(malformed);
   });
 
   it('preserves a file collision error from the Worker settings sync', () => {
