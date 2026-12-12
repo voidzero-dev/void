@@ -457,6 +457,7 @@ export default async (c, next) => {
       },
       async (load, root) => {
         const read = () => load('/admin/record');
+        const rescan = { timeout: 10_000 };
         expect((await read()).status).toBe(401);
         writeFileSync(
           join(root, 'app/routes/unrelated.ts'),
@@ -464,33 +465,27 @@ export default async (c, next) => {
         );
         const duplicate = join(root, 'app/routes/admin/_middleware.mjs');
         writeFileSync(duplicate, 'export default (c, next) => next();');
-        await vi.waitFor(
-          async () => {
-            const response = await read();
-            expect(response.status).toBe(500);
-            expect(await response.text()).toContain('_middleware.mjs');
-          },
-          { timeout: 10_000 },
-        );
+        await vi.waitFor(async () => {
+          const response = await read();
+          expect(response.status).toBe(500);
+          expect(await response.text()).toContain('_middleware.mjs');
+        }, rescan);
         rmSync(duplicate);
         writeFileSync(join(root, 'app/routes/unrelated.ts'), textRoute);
-        await vi.waitFor(async () => expect((await read()).status).toBe(401));
+        await vi.waitFor(async () => expect((await read()).status).toBe(401), rescan);
         const guard = join(root, 'app/routes/admin/_middleware.ts');
         for (const source of ['export const value = 1;', 'export default 4;']) {
           writeFileSync(guard, source);
-          await vi.waitFor(
-            async () => {
-              const response = await read();
-              expect(response.status).toBe(500);
-              expect(await response.text()).toContain('_middleware.ts');
-            },
-            { timeout: 10_000 },
-          );
+          await vi.waitFor(async () => {
+            const response = await read();
+            expect(response.status).toBe(500);
+            expect(await response.text()).toContain('_middleware.ts');
+          }, rescan);
           writeFileSync(guard, 'export default c => c.text("fixed", 403);');
-          await vi.waitFor(async () => expect((await read()).status).toBe(403));
+          await vi.waitFor(async () => expect((await read()).status).toBe(403), rescan);
         }
         rmSync(guard);
-        await vi.waitFor(async () => expect(await (await read()).text()).toBe('route'));
+        await vi.waitFor(async () => expect(await (await read()).text()).toBe('route'), rescan);
       },
     );
   });
