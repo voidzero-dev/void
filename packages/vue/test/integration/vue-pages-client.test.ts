@@ -213,6 +213,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
 
 describe('vue-pages client (dev)', () => {
   let child: ChildProcess | undefined;
+  let devServerOutput = () => '';
 
   beforeAll(
     async () => {
@@ -222,6 +223,7 @@ describe('vue-pages client (dev)', () => {
         serverTimeout,
       );
       DEV_BASE = server.base;
+      devServerOutput = server.output;
     },
     process.platform === 'win32' ? 60_000 : 30_000,
   );
@@ -391,7 +393,17 @@ describe('vue-pages client (dev)', () => {
         await expectLabels('plain-1 setup-1');
         expect(await page.evaluate(() => window.__hmr_marker === true)).toBe(true);
       } catch (error) {
-        console.error(diagnostics());
+        // Tell a change the server never saw from a hot update the page never applied.
+        const ssr = await (await fetch(`${DEV_BASE}/users/1`)).text();
+        console.error(
+          [
+            diagnostics(),
+            `Page #app: ${(await page.evaluate(() => document.querySelector('#app')?.innerHTML ?? '')).slice(0, 2000)}`,
+            `SSR labels: ${/<p id="labels">[^<]*<\/p>/.exec(ssr)?.[0] ?? ssr.slice(0, 2000)}`,
+            `File on disk:\n${readFileSync(pageFile, 'utf8')}`,
+            devServerOutput().slice(-6000),
+          ].join('\n\n'),
+        );
         throw error;
       }
     } finally {
