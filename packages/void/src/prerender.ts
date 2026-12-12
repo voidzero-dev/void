@@ -493,7 +493,7 @@ async function renderPaths(paths) {
 const { writeFileSync } = await import("node:fs");
 function writeResult(result) {
   writeFileSync(config.resultPath, JSON.stringify(result));
-  process.stderr.write("", () => process.stdout.write("", () => process.exit(0)));
+  process.stderr.write("", () => process.stdout.write("", () => process.exit()));
 }
 
 if (mode === "collect") {

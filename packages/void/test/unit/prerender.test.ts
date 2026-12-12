@@ -217,6 +217,15 @@ export default {
     expect(stdout.text()).toContain('render log /');
   });
 
+  it('reports a nonzero exit code set by the app', async () => {
+    const options = nodeAppFixture('process.exitCode = 7;\n' + pagesApp(['/'], ''));
+    try {
+      await expect(collectPrerenderPathsNode(options)).rejects.toThrow('exit code 7');
+    } finally {
+      rmSync(options.root, { recursive: true, force: true });
+    }
+  });
+
   it('forwards app stderr written just before the runner exits', async () => {
     const options = nodeAppFixture(
       pagesApp(['/'], `process.stderr.write('e'.repeat(4 * 1024 * 1024) + 'stderr end marker');`),
