@@ -124,11 +124,17 @@ deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted, afte
 preflight and admission skip the store check for what it lists. They now leave out the marked
 hashes, so preflight asks the CLI for the asset again and admission rejects a deploy without it.
 The marker stays until teardown, so a rollback to an older deployment that lists the hash is
-checked too. Once the asset is uploaded again, the marker costs one store lookup per preflight. This deployment's own
-pack is left alone: a failed deployment never becomes a base, and the failed-bundle sweep removes
-it. Deleting it would also race its PUT, which can land after the delete. A live deployment that serves that hash from R2 through the dispatch fallback
-loses it until the next deploy uploads it again, but it was serving bytes that don't match their
-hash. The DO host restore fails closed without deleting, since it replays saved releases.
+checked too. When the project has a live deployment, every preflight and admission lists the
+markers, one R2 list call per 1,000 markers. A marked hash the deploy declares is also checked in
+the store at each preflight and admission, even after it is uploaded again. If removing the bad
+copy fails, the deploy still reports the mismatch, and the next deploy finds the same bytes and
+tries again.
+
+This deployment's own pack is left alone: a failed deployment never becomes a base, and the
+failed-bundle sweep removes it. Deleting it would also race its PUT, which can land after the
+delete. A live deployment that serves that hash from R2 through the dispatch fallback loses it
+until the next deploy uploads it again, but it was serving bytes that don't match their hash. The
+DO host restore fails closed without deleting, since it replays saved releases.
 
 ## The cap
 

@@ -57,8 +57,17 @@ export async function liveR2AssetSizes(
 ): Promise<Map<string, number>> {
   const sizes = persistedR2AssetSizes(assetHashes);
   const prefix = revokedAssetsPrefix(projectId);
-  for (const object of sizes.size > 0 ? (await r2.list({ prefix })).objects : []) {
-    sizes.delete(object.key.slice(prefix.length));
+  // Markers are never cleared, so read every page.
+  let cursor: string | undefined;
+  while (sizes.size > 0) {
+    const listed = await r2.list({ prefix, cursor });
+    for (const object of listed.objects) {
+      sizes.delete(object.key.slice(prefix.length));
+    }
+    if (!listed.truncated) {
+      break;
+    }
+    cursor = listed.cursor;
   }
   return sizes;
 }

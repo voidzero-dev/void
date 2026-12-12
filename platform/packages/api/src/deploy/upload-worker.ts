@@ -471,13 +471,20 @@ export async function uploadDeploymentWorker(input: {
         // A store object is marked first: the live deployment may still list
         // it, and preflight must ask for it again.
         const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
-        if (bad !== baseKey) {
-          await context.env.STATIC_ASSETS_R2.put(
-            `${revokedAssetsPrefix(projectId)}${error.hash}`,
-            '',
-          );
+        try {
+          if (bad !== baseKey) {
+            await context.env.STATIC_ASSETS_R2.put(
+              `${revokedAssetsPrefix(projectId)}${error.hash}`,
+              '',
+            );
+          }
+          await context.env.STATIC_ASSETS_R2.delete(bad);
+        } catch (removal) {
+          // The next deploy finds the same bytes and removes them again.
+          throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {
+            cause: removal,
+          });
         }
-        await context.env.STATIC_ASSETS_R2.delete(bad);
         throw new Error(`${error.message} It was removed from storage. Deploy again.`, {
           cause: error,
         });

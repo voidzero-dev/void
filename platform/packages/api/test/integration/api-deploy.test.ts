@@ -7921,6 +7921,29 @@ describe('asset packs (design doc 0099)', () => {
     expect((await getProject(env.db, project.id))!.active_deployment_id).toBeNull();
   });
 
+  it('keeps the digest error and the object when removing it fails', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'asset-pack-removal-fails');
+    recordAssetUploads();
+    const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    const hash = hashOf('index.html', site['index.html']);
+    const key = `assets/${project.id}/${hash}`;
+    await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
+    const r2Error = new Error('R2 delete failed');
+    vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockRejectedValue(r2Error);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const events = await readAllEvents(await app.fetch(request, env));
+
+    expect(events.at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining('differs from its hash. Removing it from storage failed.'),
+    });
+    // The marker is written before the delete, so preflight already asks for it.
+    expect(await env.STATIC_ASSETS_R2.head(`revoked-assets/${project.id}/${hash}`)).not.toBeNull();
+    expect(await env.STATIC_ASSETS_R2.head(key)).not.toBeNull();
+  });
+
   it('asks for a removed asset again although the live deployment lists it', async () => {
     const { user, project, base } = await firstDeploy('asset-pack-removed-preflight');
     await env.STATIC_ASSETS_R2.delete(packKey(project.id, base));
