@@ -19,6 +19,8 @@ declare module 'void/routes' {
       followers?: Deferred<number>;
       // Not deferred, though shaped like the adapters' deferred state.
       status?: { loading: boolean; value: string; error: null };
+      updated?: { loading: false; value: number; error: null; updatedAt: string };
+      either?: number | Deferred<number>;
     };
     '/client-props-static': Record<string, never>;
   }
@@ -76,6 +78,26 @@ export const promisedStatus: PageClientProps<'/client-props/[username]'> = () =>
   likes: Promise.resolve(24),
   // @ts-expect-error a prop that isn't deferred keeps its type
   status: Promise.resolve('ready'),
+});
+
+export const plainUpdated: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  updated: { loading: false, value: 24, error: null, updatedAt: 'now' },
+  either: 24,
+});
+
+export const promisedUpdated: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  // @ts-expect-error only the Deferred brand makes a prop deferred, not its shape
+  updated: Promise.resolve(24),
+  // Each member of a union maps on its own.
+  either: Promise.resolve(24),
 });
 
 // Returning undefined runs the loader for this navigation.

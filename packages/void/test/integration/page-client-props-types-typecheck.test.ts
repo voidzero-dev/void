@@ -99,40 +99,71 @@ function typecheck(servers: Record<string, string>, check: Array<string>) {
   return { output: result.stdout + result.stderr, status: result.status };
 }
 
-/** A loader whose deferred props use `source`'s `Deferred` type, one of them optional. */
+/**
+ * A loader whose deferred props use `source`'s `Deferred` type: required, optional and in
+ * a union. `status` is a plain prop with the members of a deferred state and more.
+ */
 const deferredLoader = (source: string) => `
 import { defineHandler } from 'void';
 import type { Deferred } from '${source}';
 
-declare const props: { count: Deferred<number>; extra?: Deferred<number> };
+declare const props: {
+  count: Deferred<number>;
+  extra?: Deferred<number>;
+  either: number | Deferred<number>;
+  status: { loading: false; value: number; error: null; updatedAt: string };
+};
 export const loader = defineHandler(async () => props);
 `;
 
 const deferredChecks = (path: string) => {
-  const name = path.slice(1).replaceAll('-', '_');
+  const name = path.slice(1);
+  const page = `PageClientProps<'${path}'>`;
+  const rest = [
+    '  either: 24,',
+    "  status: { loading: false, value: 24, error: null, updatedAt: 'now' },",
+  ];
   return [
-    `export const ${name}: PageClientProps<'${path}'> = () => ({ count: Promise.resolve(24) });`,
-    `export const ${name}_optional: PageClientProps<'${path}'> = () => ({`,
+    `export const ${name}: ${page} = () => ({`,
+    '  count: Promise.resolve(24),',
+    ...rest,
+    '});',
+    `export const ${name}_optional: ${page} = () => ({`,
     '  count: Promise.resolve(24),',
     '  extra: Promise.resolve(24),',
+    ...rest,
     '});',
-    `export const ${name}_value: PageClientProps<'${path}'> = () => ({`,
+    `export const ${name}_either: ${page} = () => ({`,
+    '  count: Promise.resolve(24),',
+    '  either: Promise.resolve(24),',
+    rest[1],
+    '});',
+    `export const ${name}_value: ${page} = () => ({`,
     '  // @ts-expect-error a deferred prop must be a promise',
     '  count: 24,',
+    ...rest,
     '});',
-    `export const ${name}_wrong: PageClientProps<'${path}'> = () => ({`,
+    `export const ${name}_wrong: ${page} = () => ({`,
     '  // @ts-expect-error a promise of another value',
     "  count: Promise.resolve('24'),",
+    ...rest,
     '});',
-    `export const ${name}_optional_value: PageClientProps<'${path}'> = () => ({`,
+    `export const ${name}_optional_value: ${page} = () => ({`,
     '  count: Promise.resolve(24),',
     '  // @ts-expect-error an optional deferred prop must be a promise too',
     '  extra: 24,',
+    ...rest,
+    '});',
+    `export const ${name}_status: ${page} = () => ({`,
+    '  count: Promise.resolve(24),',
+    rest[0],
+    '  // @ts-expect-error a plain prop shaped like a deferred state is not deferred',
+    '  status: Promise.resolve(24),',
     '});',
   ];
 };
 
-it('takes a promise for deferred props typed with void or any adapter, optional or not', () => {
+it('takes a promise for deferred props typed with void or any adapter, and only for those', () => {
   const sources = {
     '/core': 'void',
     '/react': '@void/react',

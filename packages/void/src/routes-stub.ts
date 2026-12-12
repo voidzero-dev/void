@@ -95,20 +95,17 @@ export interface PagePropsMap {}
 /**
  * A loader prop as `clientProps` returns it. A deferred prop must be a promise of its
  * value, such as `Promise.resolve(cached)`, whether the loader types it as a promise
- * (`void`, `@void/react`) or as `{ loading, value, error }` (`@void/vue`,
- * `@void/svelte`, `@void/solid`). An optional or nullable prop stays so.
+ * (`void`, `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte`
+ * and `@void/solid`, which carries a type-only `~deferred` brand. Each member of a
+ * union maps on its own, so other members, `null` and `undefined` keep their type.
  */
-export type PageClientProp<T> = [Exclude<T, null | undefined>] extends [never]
-  ? T
-  : [Exclude<T, null | undefined>] extends [PromiseLike<infer V>]
-    ? PromiseLike<V> | Extract<T, null | undefined>
-    : [Exclude<T, null | undefined>] extends [
-          | { readonly loading: true; readonly value: null; readonly error: null }
-          | { readonly loading: false; readonly value: infer V; readonly error: null }
-          | { readonly loading: false; readonly value: null; readonly error: Error },
-        ]
-      ? PromiseLike<V> | Extract<T, null | undefined>
-      : T;
+export type PageClientProp<T> = T extends unknown
+  ? '~deferred' extends keyof T
+    ? PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>
+    : T extends PromiseLike<infer V>
+      ? PromiseLike<V>
+      : T
+  : never;
 
 /**
  * Loader props as `clientProps` returns them. A page without a loader takes no props.

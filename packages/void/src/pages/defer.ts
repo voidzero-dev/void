@@ -8,11 +8,16 @@ export type DeferredSentinel = {
   resolver: (c: CloudContext) => Promise<unknown>;
 };
 
-/** Reactive wrapper for a deferred prop on non-React clients. */
-export type DeferredState<T> =
+/**
+ * Reactive wrapper for a deferred prop on non-React clients. `~deferred` exists in the
+ * type only: it lets `PageClientProps` tell a deferred prop from a plain object of the
+ * same shape. It is never set.
+ */
+export type DeferredState<T> = (
   | { readonly loading: true; readonly value: null; readonly error: null }
   | { readonly loading: false; readonly value: T; readonly error: null }
-  | { readonly loading: false; readonly value: null; readonly error: Error };
+  | { readonly loading: false; readonly value: null; readonly error: Error }
+) & { readonly '~deferred'?: readonly [T] };
 
 /**
  * Deferred props are represented as framework-native resources on the client.

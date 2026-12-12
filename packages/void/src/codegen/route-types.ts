@@ -468,16 +468,14 @@ export function generateRouteTypes(
     '  };',
     '  export interface PagePropsMap {}',
     // A deferred prop must be a promise of its value. It is typed as a promise (`void`,
-    // `@void/react`) or as `{ loading, value, error }` (`@void/vue`, `@void/svelte`,
-    // `@void/solid`), and may be optional or nullable.
-    '  export type PageClientProp<T> = [Exclude<T, null | undefined>] extends [never] ? T',
-    '    : [Exclude<T, null | undefined>] extends [PromiseLike<infer V>] ? PromiseLike<V> | Extract<T, null | undefined>',
-    '    : [Exclude<T, null | undefined>] extends [',
-    '        | { readonly loading: true; readonly value: null; readonly error: null }',
-    '        | { readonly loading: false; readonly value: infer V; readonly error: null }',
-    '        | { readonly loading: false; readonly value: null; readonly error: Error }',
-    '      ] ? PromiseLike<V> | Extract<T, null | undefined>',
-    '    : T;',
+    // `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte` and
+    // `@void/solid`, recognized by its type-only `~deferred` brand (not its shape). Each
+    // union member maps on its own.
+    '  export type PageClientProp<T> = T extends unknown',
+    "    ? '~deferred' extends keyof T",
+    "      ? PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>",
+    '      : T extends PromiseLike<infer V> ? PromiseLike<V> : T',
+    '    : never;',
     '  export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };',
     '  export type PageClientProps<P extends PagePath | void = void> = (',
     '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
