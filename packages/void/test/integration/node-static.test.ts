@@ -237,6 +237,16 @@ describe('playground/node-static build (target: node, output: static)', () => {
     expect(legacyData.url).toBe('/legacy');
   });
 
+  it('keeps relative social preview URLs in prerendered head as written', () => {
+    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+    expect(html).toContain('<meta property="og:image" content="/og.jpg"');
+    expect(html).not.toContain('http://localhost/og.jpg');
+    const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
+      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+    );
+    expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
+  });
+
   it('prerenders the document and the page data a loader tells apart', () => {
     const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
     expect(html).toContain('>document</p>');

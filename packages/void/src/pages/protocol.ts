@@ -15,6 +15,7 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import { isPrerender } from '../runtime/routing/prerender-context.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
 import { pagesBuildId } from './build-id.ts';
@@ -979,7 +980,7 @@ function resolveRequestHead(
 ): HeadConfig | undefined {
   const head = absolutizeHead(
     resolveHead(configHead, middlewareHead, pageHead),
-    c.env?.__VOID_PRERENDER === '1' ? undefined : (c.originalUrl?.()?.href ?? c.req.url),
+    isPrerender() ? undefined : (c.originalUrl?.()?.href ?? c.req.url),
   );
   const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, pageHead);
   return titleTemplate ? { ...head, titleTemplate } : head;

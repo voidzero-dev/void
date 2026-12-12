@@ -448,18 +448,21 @@ async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig)
     `
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404 } from ${JSON.stringify(prerenderRenderUrl)};
+import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404, withPrerender } from ${JSON.stringify(prerenderRenderUrl)};
 
 const config = JSON.parse(process.argv[2]);
 const { mode, ssrDir, clientDir } = config;
 
 const appUrl = pathToFileURL(join(ssrDir, "app.js")).href;
 const app = await import(appUrl);
-const fetch = app.default?.fetch;
-if (!fetch) {
+const appFetch = app.default?.fetch;
+if (!appFetch) {
   console.error("[void] No default export with fetch() found in app.js");
   process.exit(1);
 }
+// Every request runs in the prerender scope that render code reads through
+// isPrerender(), as the Cloudflare worker entry does for its runner binding.
+const fetch = (request, env) => withPrerender(() => appFetch(request, env));
 
 // The second argument is the Hono env. Its marker is what lets the built app
 // answer path discovery; HTTP servers never pass it.
