@@ -9,10 +9,10 @@ created: 2026-12-12
 The [testing guide](../../../docs/guide/testing.md) tells apps to `vi.mock()` every binding.
 That is enough for a KV counter. It doesn't work for code that relies on real SQL, on applied
 migrations, or on Void's request scope. Apps that want real bindings have found their own
-way: Bastion builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
+way: Test App B builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
 handlers inside `withRuntimeEnv({ DB }, fn)` from `void/_env`. That is a private export, and
-Bastion's setup is the only way to run `void/db` code the way rooms and resolvers run it.
-Bastion asked for a supported `void/test`.
+Test App B's setup is the only way to run `void/db` code the way rooms and resolvers run it.
+Test App B asked for a supported `void/test`.
 
 Void now ships `void/testing`, a small Node-side harness built on Miniflare, and a
 regression test for `void/db` inside a room.
@@ -46,7 +46,7 @@ regression test for `void/db` inside a room.
   guides.
 - `miniflare` is already a runtime dependency of `void`. Version 5 replaced the v4 options
   shape: Void's own tests wrap every config in `convertV4MiniflareOptions`. An app that
-  copies Bastion's setup also inherits that churn.
+  copies Test App B's setup also inherits that churn.
 - Void's tests never use `@cloudflare/vitest-pool-workers`. Unit tests such as
   `db-session.test.ts` and `auth-d1-database.test.ts` get bindings from Node-side Miniflare
   (`getD1Database`) and call `withRuntimeEnv` directly. Integration tests such as
@@ -170,10 +170,19 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   `run()` calls never share a D1 session or a cached client, just as two requests don't.
   That holds for a nested `run()`, even on another env: `withRuntimeEnv` would reuse the
   outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
-- **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
-  drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
-  object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
-  workerd took about 430 ms.
+- **Reset.** `reset()` empties the bindings in place and deletes every KV key and R2
+  object. A captured binding keeps working. Restarting workerd took about 430 ms.
+  - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`
+    and `sqlite_sequence`. A reset deletes the rows of every app and auth table in one
+    batch with foreign keys deferred, and restores `sqlite_sequence`, so AUTOINCREMENT IDs
+    continue as after a fresh migrate. It keeps Void's migration tables and `d1_migrations`
+    by name, and tables with the `sqlite_` and `_cf_` prefixes, which SQLite and D1
+    reserve. An app table such as `_void_events` is emptied.
+  - A reset rebuilds instead (drop everything, migrate again) when the schema differs from
+    the recorded one, when migrations inserted rows, when the schema has triggers, whose
+    `DELETE` side effects can write rows, or when the database has virtual tables, whose
+    data lives in shadow tables a `DELETE` doesn't keep consistent.
+  - Other D1 bindings have no migrations and are dropped.
   - A reset expects no binding work in flight. A multipart R2 upload started before it can
     still complete after it and bring the object back. The R2 binding can't list open
     uploads, so invalidating them would mean wrapping the bucket. The guide tells tests to
@@ -186,8 +195,26 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
     including framework plugins, are left out: rooms are server modules, and a framework
     plugin would set up a client build. A room that needs a user plugin to compile won't
-    build. On the websockets playground the env took 752 ms to create cold and 274 ms warm,
-    against 103 ms without rooms.
+    build.
+  - The build is cached in `node_modules/.cache/void/testing`. The key covers the
+    generated entry, Void's version, the lockfile, the plugin options, the env values Vite's
+    `loadEnv()` returns in test mode, and the resolved Vite settings (`mode`, `resolve`,
+    `define`, `envDir`, `envPrefix`). Keying on the loaded values rather than the env files
+    covers prefixed shell variables and `${VAR}` references that expand from the shell. The
+    config loads on every lookup, so a `define` that reads `process.env` counts. Each key
+    keeps a manifest of the files the build read: the Vite config and its imports, every
+    module in the output, `?raw` and `?url` imports included, and the nearest
+    `package.json` of each app file, whose `imports` and `exports` decide what it resolves
+    to. App files count by content, installed packages by size and mtime. A
+    build writes to a temporary directory and renames it into place, so parallel test files
+    never see half a build. Older builds are pruned after a minute. On the kitchen-sink
+    playground under heavy load, a cache hit took 22–170 ms, most of it loading the config,
+    and the first env with rooms in a fresh process took 0.9–1.9 s against 3.7–5.3 s with a
+    cold build.
+  - The manifest can't see a new file that an `import.meta.glob()` pattern would match, or a
+    `tsconfig.json` change. The guide says to delete the cache after those.
+  - Lazy start was considered and left out. `env` holds binding objects that Miniflare
+    returns asynchronously, so a lazy env would need async access.
   - The generated entry imports the app's `env.ts` and prepares the env before connects and
     actions with `_prepareEnv`, as a framework Worker does, so defaults and conversions
     apply. Unlike the app Worker's boot validation, a value the test left out fails only the
@@ -235,11 +262,14 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - scope isolation between `run()` calls;
   - the user and session stubs;
   - binding detection and configured names;
-  - `vars`, `reset()`, migration failures and `dispose()`.
+  - `vars`, `reset()`, migration failures and `dispose()`;
+  - a reset restarting AUTOINCREMENT IDs, keeping foreign keys and the migration records,
+    emptying auth tables, and rebuilding a schema a test changed.
 - `test/integration/testing-rooms.test.ts` builds a fixture app's room from the built
   package and covers connect, broadcast, `void/db` shared with `run()`, actions without the
   caller's user, closes from either side running `onClose`, rejected connections, hook
-  errors, one instance per id and `reset()`.
+  errors, one instance per id and `reset()`. It also checks that a cached build is reused
+  and that editing the room or a file it imports builds again.
 - `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
   against the built package. That covers the export, the schema-aware `void/db` and
   `reset()`. Another case drives the websockets playground's chat room.

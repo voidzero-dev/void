@@ -50,6 +50,39 @@ CREATE INDEX notes_text ON notes (text);
   'db/migrations/0002_seed_note.sql': "INSERT INTO notes (text) VALUES ('first');\n",
 };
 
+const AUTHORS_PROJECT = {
+  'void.config.ts': 'export default { auth: {} };\n',
+  'db/migrations/0001_authors.sql': `CREATE TABLE authors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+--> statement-breakpoint
+CREATE TABLE posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  author_id INTEGER NOT NULL REFERENCES authors (id)
+);
+`,
+};
+
+async function counts(database: D1Database, tables: Array<string>): Promise<Array<unknown>> {
+  return Promise.all(
+    tables.map(
+      async (table) => (await database.prepare(`select count(*) as n from "${table}"`).first())?.n,
+    ),
+  );
+}
+
+/** Insert a row with a value for every required column, whatever the auth schema names them. */
+async function insertRow(database: D1Database, table: string): Promise<void> {
+  const { results } = await database
+    .prepare(`pragma table_info("${table}")`)
+    .all<{ name: string; notnull: number; dflt_value: unknown }>();
+  const required = results.filter((column) => column.notnull === 1 && column.dflt_value === null);
+  await database
+    .prepare(
+      `insert into "${table}" (${required.map((column) => `"${column.name}"`).join(', ')}) values (${required.map(() => '?').join(', ')})`,
+    )
+    .bind(...required.map(() => '1'))
+    .run();
+}
+
 const user = {
   id: 'u1',
   name: 'Ada',
@@ -209,6 +242,121 @@ export const GET = () => [kv, storage];
     // A captured binding still works after a reset.
     await database.prepare('insert into tags (note_id) values (1)').run();
     expect((await database.prepare('select id from tags').all()).results).toEqual([{ id: 1 }]);
+  });
+
+  it('reset() deletes rows, restarts IDs and keeps the migrated schema', async () => {
+    const t = await start(project(AUTHORS_PROJECT));
+    const database = t.env.DB as D1Database;
+    // A rebuilt schema would lose this row along with the migration records.
+    await database
+      .prepare("insert into _void_migrations (name, applied_at) values ('kept', 0)")
+      .run();
+    await database.batch([
+      database.prepare("insert into authors (name) values ('a'), ('b')"),
+      database.prepare('insert into posts (author_id) values (2)'),
+    ]);
+    await insertRow(database, 'user');
+    // D1 adds its own _cf_METADATA table on the first session, which is no schema change.
+    await database.withSession('first-primary').prepare('select 1').first();
+    expect(
+      await database.prepare("select name from sqlite_master where name = '_cf_METADATA'").first(),
+    ).toEqual({ name: '_cf_METADATA' });
+
+    await t.reset();
+
+    expect(await counts(database, ['authors', 'posts', 'user'])).toEqual([0, 0, 0]);
+    expect(
+      await database.prepare("select name from _void_migrations where name = 'kept'").first(),
+    ).toEqual({ name: 'kept' });
+    // IDs restart as they do after a fresh migrate, and foreign keys still hold.
+    await database.prepare("insert into authors (name) values ('c')").run();
+    await database.prepare('insert into posts (author_id) values (1)').run();
+    expect((await database.prepare('select id from posts').all()).results).toEqual([{ id: 1 }]);
+    await expect(
+      database.prepare('insert into posts (author_id) values (9)').run(),
+    ).rejects.toThrow(/FOREIGN KEY/);
+  });
+
+  it('reset() rebuilds the schema when a test changed it', async () => {
+    const t = await start(project(AUTHORS_PROJECT));
+    const database = t.env.DB as D1Database;
+    await database
+      .prepare("insert into _void_migrations (name, applied_at) values ('dropped', 0)")
+      .run();
+    await database.batch([
+      database.prepare('create table scratch (id integer)'),
+      database.prepare('alter table authors add column bio text'),
+      database.prepare("insert into authors (name) values ('a')"),
+    ]);
+
+    await t.reset();
+
+    const columns = await database.prepare('pragma table_info(authors)').all<{ name: string }>();
+    expect(columns.results.map((column) => column.name)).toEqual(['id', 'name']);
+    expect(
+      await database.prepare("select name from sqlite_master where name = 'scratch'").first(),
+    ).toBeNull();
+    expect(
+      await database.prepare("select name from _void_migrations where name = 'dropped'").first(),
+    ).toBeNull();
+    expect(await counts(database, ['authors', 'user'])).toEqual([0, 0]);
+  });
+
+  it('reset() rebuilds a schema with triggers', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_invoices.sql': `CREATE TABLE invoices (id INTEGER PRIMARY KEY);
+--> statement-breakpoint
+CREATE TABLE audit (invoice_id INTEGER NOT NULL);
+--> statement-breakpoint
+CREATE TRIGGER invoices_deleted AFTER DELETE ON invoices BEGIN
+  INSERT INTO audit (invoice_id) VALUES (old.id);
+END;
+`,
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    await database.prepare('insert into invoices (id) values (1)').run();
+
+    await t.reset();
+
+    // Deleting rows would run the trigger and leave an audit row behind.
+    expect(await counts(database, ['invoices', 'audit'])).toEqual([0, 0]);
+  });
+
+  it('reset() restores AUTOINCREMENT counters to where the migrations left them', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_tickets.sql': `CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT);
+--> statement-breakpoint
+INSERT INTO tickets (id, title) VALUES (1024, 'reserved');
+--> statement-breakpoint
+DELETE FROM tickets;
+`,
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    const next = async () =>
+      (await database.prepare("insert into tickets (title) values ('x') returning id").first())?.id;
+    expect(await next()).toBe(1025);
+
+    await t.reset();
+
+    expect(await next()).toBe(1025);
+  });
+
+  it('reset() empties app tables whose names look internal', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_events.sql': 'CREATE TABLE _void_events (id INTEGER PRIMARY KEY);\n',
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    await database.prepare('insert into _void_events (id) values (1)').run();
+
+    await t.reset();
+
+    expect(await counts(database, ['_void_events'])).toEqual([0]);
   });
 
   it('creates bindings declared in a Wrangler config', async () => {

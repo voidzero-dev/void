@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -155,9 +155,11 @@ let t: TestEnv;
 
 beforeAll(async () => {
   root = createPackageFixtureDir(packageRoot, 'testing-rooms-');
-  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'node_modules']) {
+  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'modules']) {
     mkdirSync(join(root, directory), { recursive: true });
   }
+  // A linked node_modules, as in some workspaces: the build cache lives behind the link.
+  symlinkSync(join(root, 'modules'), join(root, 'node_modules'), 'junction');
   symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
   writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
   writeFileSync(
@@ -424,6 +426,159 @@ describe('TestEnv.room()', () => {
       .actions as unknown as Record<string, () => Promise<unknown>>;
     await expect(actions.missing()).rejects.toThrow('ws: Unknown room action "missing".');
   });
+});
+
+describe('room build cache', () => {
+  const builds = () => {
+    const cache = join(root, 'node_modules/.cache/void/testing');
+    return readdirSync(cache).flatMap((key) =>
+      readdirSync(join(cache, key))
+        .filter((name) => name !== 'manifest.json')
+        .map((name) => join(cache, key, name, 'worker.mjs')),
+    );
+  };
+  const said = async (env: TestEnv) => {
+    const socket = await env.room('/testing/[room]', { params: { room: 'lobby' } }).connect();
+    await socket.send({ type: 'say', text: 'hi' });
+    return socket.received.map((message) => message.text);
+  };
+
+  it('reuses the build until a file it read changes', async () => {
+    const [built] = builds();
+    const { mtimeMs } = statSync(built);
+    await using cached = await createTestEnv({ root, rooms: true });
+    expect(builds()).toEqual([built]);
+    expect(statSync(built).mtimeMs).toBe(mtimeMs);
+    expect(await said(cached)).toEqual(['hi']);
+
+    const route = join(root, 'routes/testing/[room].ws.ts');
+    writeFileSync(route, room.replace('label(message.text)', "label(message.text) + '!'"));
+    await using edited = await createTestEnv({ root, rooms: true });
+    expect(await said(edited)).toEqual(['hi!']);
+
+    writeFileSync(
+      join(root, 'lib/label.ts'),
+      'export const label = (text: string) => text.toUpperCase();\n',
+    );
+    await using imported = await createTestEnv({ root, rooms: true });
+    expect(await said(imported)).toEqual(['HI!']);
+  }, 60_000);
+
+  // A room that reads a ?raw import, an env file through import.meta.env, and a define that
+  // the Vite config takes from process.env.
+  const writeInputs = (inputs: { greeting: string; suffix: string }) => {
+    writeFileSync(join(root, 'lib/greeting.txt'), inputs.greeting);
+    writeFileSync(join(root, '.env.test'), `VITE_SUFFIX=${inputs.suffix}\n`);
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      `export default {
+  resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } },
+  define: { __STAMP__: JSON.stringify(process.env.VOID_TEST_STAMP ?? 'a') },
+};
+`,
+    );
+    writeFileSync(
+      join(root, 'routes/testing/[room].ws.ts'),
+      `import greeting from '~lib/greeting.txt?raw';
+${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, __STAMP__].join(" ")')}`,
+    );
+  };
+
+  it('builds again when an env file changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    writeInputs({ greeting: 'hello', suffix: 'two' });
+    await using after = await createTestEnv({ root, rooms: true });
+    expect(await said(after)).toEqual(['hello two a']);
+  }, 30_000);
+
+  it('builds again when a define value changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    process.env.VOID_TEST_STAMP = 'b';
+    try {
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await said(after)).toEqual(['hello one b']);
+    } finally {
+      delete process.env.VOID_TEST_STAMP;
+    }
+  }, 30_000);
+
+  it('builds again when a VITE_ variable in the shell changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    // Vite lets the shell override env files for variables with its prefix.
+    process.env.VITE_SUFFIX = 'shell';
+    try {
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await said(after)).toEqual(['hello shell a']);
+    } finally {
+      delete process.env.VITE_SUFFIX;
+    }
+  }, 30_000);
+
+  it('builds again when a ?raw import changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    writeInputs({ greeting: 'howdy', suffix: 'one' });
+    await using after = await createTestEnv({ root, rooms: true });
+    expect(await said(after)).toEqual(['howdy one a']);
+  }, 30_000);
+
+  // A room whose `whoami` action returns `value`.
+  const writeAction = (imports: string, value: string) =>
+    writeFileSync(
+      join(root, 'routes/testing/[room].ws.ts'),
+      `${imports}\n${room.replace('return getUser()?.id ?? null;', `return ${value};`)}`,
+    );
+  const whoami = (env: TestEnv) =>
+    env.room('/testing/[room]', { params: { room: 'lobby' } }).actions.whoami();
+
+  it('builds again when a shell variable an env file expands changes', async () => {
+    writeFileSync(join(root, '.env.test'), 'VITE_ROOM_LABEL=${APP_REGION}\n');
+    writeAction('', 'import.meta.env.VITE_ROOM_LABEL');
+    try {
+      process.env.APP_REGION = 'tokyo';
+      await using before = await createTestEnv({ root, rooms: true });
+      expect(await whoami(before)).toBe('tokyo');
+
+      process.env.APP_REGION = 'london';
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await whoami(after)).toBe('london');
+    } finally {
+      delete process.env.APP_REGION;
+    }
+  }, 30_000);
+
+  it('builds again when a package.json imports alias changes', async () => {
+    const manifest = (target: string) =>
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'fixture', type: 'module', imports: { '#config': target } }),
+      );
+    writeFileSync(join(root, 'lib/config-a.ts'), "export const config = 'a';\n");
+    writeFileSync(join(root, 'lib/config-b.ts'), "export const config = 'b';\n");
+    writeAction("import { config } from '#config';", 'config');
+    try {
+      manifest('./lib/config-a.ts');
+      await using before = await createTestEnv({ root, rooms: true });
+      expect(await whoami(before)).toBe('a');
+
+      manifest('./lib/config-b.ts');
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await whoami(after)).toBe('b');
+    } finally {
+      writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
+    }
+  }, 30_000);
 });
 
 describe('rooms in an app without auth', () => {
