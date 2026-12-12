@@ -103,6 +103,10 @@ export async function renderReactPage({
   let shellSent = false;
   const deferredAbort = pageObj.deferredKeys ? new AbortController() : undefined;
   const appStream = await renderToReadableStream(element, {
+    // React outlines finished boundaries once the flushed HTML passes this size and reveals
+    // them with $RC after a paint plus ~300ms. Keep them inline so only boundaries that are
+    // still pending when the shell flushes stream later.
+    progressiveChunkSize: Number.POSITIVE_INFINITY,
     signal: deferredAbort?.signal,
     onError(error) {
       if (error === DEFERRED_SHELL_CANCEL_REASON) {

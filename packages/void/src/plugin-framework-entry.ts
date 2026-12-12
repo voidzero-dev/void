@@ -260,6 +260,10 @@ export default async function handleRequest(request, status, headers, context) {
   const body = await renderToReadableStream(
     createElement(ServerRouter, { context, url: request.url }),
     {
+      // React outlines finished boundaries once the flushed HTML passes this size and reveals
+      // them with $RC after a paint plus ~300ms. Keep them inline so only boundaries that are
+      // still pending when the shell flushes stream later.
+      progressiveChunkSize: Number.POSITIVE_INFINITY,
       signal: AbortSignal.timeout(streamTimeout + 1000),
       onError(error) {
         status = 500;
