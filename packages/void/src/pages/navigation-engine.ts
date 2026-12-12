@@ -612,7 +612,7 @@ export async function createPageNavigationEngine<Component>(
     // Claim the destination before either import. A flush invalidates the pending call too.
     const entry: PagePrefetchEntry = {
       staleAt: null,
-      singleUse: intent !== 'visit' && ttl.stale === 0 && ttl.expires === 0,
+      singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
