@@ -448,7 +448,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         return nextTick();
       },
     },
-    components, layoutTree, routeMeta, matchRoute, matchRouteParams, boundaryManifest, dev: import.meta.env.DEV,
+    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
     prefetchContext: ${prefetchContext},
     routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},

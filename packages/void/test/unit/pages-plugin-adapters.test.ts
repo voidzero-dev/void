@@ -215,7 +215,6 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     const client = await loadClient({ prefetch: { context } });
 
     expect(client).toContain(expected.replace('$root', root!.replaceAll('\\', '/')));
-    expect(client).toContain('matchRouteParams');
   });
 
   it('loads integration contexts in plugin order, each once, with the app context last', async () => {

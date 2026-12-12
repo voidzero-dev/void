@@ -21,6 +21,7 @@ import type { BoundaryManifest } from './boundary-plans.ts';
 import { pagesBuildId } from './build-id.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
+import { matchRouterPage } from './match.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
 import type { PageObject } from './protocol.ts';
@@ -121,8 +122,6 @@ export type PageNavigationEngineConfig<Component = unknown> = {
   routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
-  /** Like `matchRoute`, with the params the server reads. Without it, pages prefetch with no params. */
-  matchRouteParams?(path: string): PageRouteMatch | null;
   /**
    * Loads the prefetch context modules, integrations first and the app's last. Each default
    * export is a factory; their results merge, in order, into the `context` a page's `prefetch` receives.
@@ -453,16 +452,14 @@ export async function createPageNavigationEngine<Component>(
   const matchPathname = (pathname: string | null) =>
     pathname === null ? null : config.matchRoute(decodePagePath(pathname));
   const matchRoute = (url: string) => matchPathname(resolvePathname(url));
+  // The registered page matcher decodes params as the server does. Without one, as in
+  // tests that build an engine directly, a page still matches, with no params.
   const matchRouteParams = (url: string): PageRouteMatch | null => {
-    const pathname = resolvePathname(url);
-    if (pathname === null) {
-      return null;
+    const page = matchRouterPage(new URL(url, window.location.origin));
+    if (page) {
+      return { id: page.id, params: page.params };
     }
-    const path = decodePagePath(pathname);
-    if (config.matchRouteParams) {
-      return config.matchRouteParams(path);
-    }
-    const id = config.matchRoute(path);
+    const id = matchRoute(url);
     return id === null ? null : { id, params: {} };
   };
 

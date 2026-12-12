@@ -244,7 +244,6 @@ function generateClientEntry(
   boundaryManifest,
   dev: import.meta.env.DEV,
 	  matchRoute,
-	  matchRouteParams,
 	  prefetchContext: ${prefetchContext},
 	  routingRules: ${JSON.stringify(routingRules)},
 	  staticPageData: ${!!staticPageData?.enabled},

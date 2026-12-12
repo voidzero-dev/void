@@ -66,7 +66,6 @@ export type ReactPagesConfig = Readonly<{
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
-  matchRouteParams?(path: string): { id: string; params: Record<string, string> } | null;
   /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
   prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
   routingRules?: ReadonlyArray<ClientRoutingRule>;
@@ -888,7 +887,6 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     layoutTree: config.layoutTree,
     routeMeta: config.routeMeta,
     matchRoute: config.matchRoute,
-    matchRouteParams: config.matchRouteParams,
     prefetchContext: config.prefetchContext,
     routingRules: config.routingRules,
     staticPageData: config.staticPageData,
