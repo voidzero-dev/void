@@ -138,7 +138,8 @@ export async function createRoomDriver(
   }
 
   async function settle(path: string, params: Record<string, string>): Promise<void> {
-    const connections = groups.get(await roomOf(path, params)) ?? [];
+    const room = await roomOf(path, params);
+    const connections = groups.get(room) ?? [];
     const closing = new Set<string>();
     // A room-side close reaches `onClose` only after the client answers, so settle again.
     for (let round = 0; round < 10; round++) {
@@ -158,6 +159,12 @@ export async function createRoomDriver(
       for (const connection of connections) {
         connection.closed ??= report.closed[connection.token] ?? null;
       }
+      // Stop waiting on connections the room has finished closing: their counts live only in
+      // the object's memory, which hibernation clears.
+      groups.set(
+        room,
+        (groups.get(room) ?? []).filter((connection) => !report.closed[connection.token]),
+      );
       const open = new Set(report.open);
       await Promise.all(
         connections

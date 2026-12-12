@@ -279,20 +279,72 @@ describe('TestEnv.room()', () => {
     expect(socket.received).toEqual([{ type: 'said', text: 'still here', userId: null }]);
   });
 
-  it('keeps settling after the room hibernates', async () => {
-    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
-    const socket = await lobby.connect();
-    await socket.send({ type: 'say', text: 'before' });
+  describe('after the room hibernates', () => {
+    const hibernate = async () => {
+      const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets;
+      await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
+        name: 'room=lobby',
+        webSockets: 'hibernate',
+      });
+    };
+    const lobby = () => t.room('/testing/[room]', { params: { room: 'lobby' } });
 
-    const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets;
-    await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
-      name: 'room=lobby',
-      webSockets: 'hibernate',
-    });
-    await socket.send({ type: 'say', text: 'after' });
+    it('keeps settling', async () => {
+      const socket = await lobby().connect();
+      await socket.send({ type: 'say', text: 'before' });
 
-    expect(socket.received.map((message) => message.text)).toEqual(['before', 'after']);
-  }, 15_000);
+      await hibernate();
+      await socket.send({ type: 'say', text: 'after' });
+
+      expect(socket.received.map((message) => message.text)).toEqual(['before', 'after']);
+    }, 15_000);
+
+    // The room forgets closed sockets when it hibernates, so the test must stop waiting on them.
+    it('keeps settling after a connection sent and closed', async () => {
+      const leaving = await lobby().connect();
+      const staying = await lobby().connect();
+      await leaving.send({ type: 'say', text: 'bye' });
+      await leaving.close();
+
+      await hibernate();
+      await staying.send({ type: 'say', text: 'still here' });
+
+      expect(staying.received.map((message) => message.text)).toEqual(['bye', 'still here']);
+    }, 15_000);
+
+    it('keeps settling after a client close', async () => {
+      const leaving = await lobby().connect();
+      const staying = await lobby().connect();
+      await leaving.close();
+
+      await hibernate();
+      await staying.send({ type: 'say', text: 'still here' });
+
+      expect(staying.received.map((message) => message.text)).toEqual(['still here']);
+    }, 15_000);
+
+    it('keeps settling after the room kicks a connection that sent', async () => {
+      const kicked = await lobby().connect({ user: ada });
+      const staying = await lobby().connect();
+      await kicked.send({ type: 'say', text: 'hi' });
+      await lobby().actions.kick('u1');
+
+      await hibernate();
+      await staying.send({ type: 'say', text: 'still here' });
+
+      expect(kicked.closed).toEqual({ code: 4001, reason: 'kicked' });
+      expect(staying.received.map((message) => message.text)).toEqual(['hi', 'still here']);
+    }, 15_000);
+
+    it('runs actions after a close', async () => {
+      const leaving = await lobby().connect();
+      await leaving.close();
+
+      await hibernate();
+
+      expect(await lobby().actions.stats()).toMatchObject({ closes: 1 });
+    }, 15_000);
+  });
 
   it('passes a user with any name to the room', async () => {
     const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
