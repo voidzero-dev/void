@@ -1,5 +1,10 @@
+import { walk } from 'estree-walker';
 import MagicString from 'magic-string';
 import { parseSync } from 'vite';
+import { bindingNames, bindingResolver } from '../shared/ast-bindings.ts';
+import { isIdentifier, isMemberExpression, moduleExportName } from '../shared/ast.ts';
+import type { AstNode } from '../shared/ast.ts';
+import { staticLiteral } from '../shared/static-exports.ts';
 import { configObject, lineIndent, nodeValue, unwrap } from './vite-config-patch.ts';
 import type { Node } from './vite-config-patch.ts';
 
@@ -17,37 +22,28 @@ export type ConfigPatchResult =
 
 type Comment = { value: string; start: number; end: number };
 
-function isCallTo(node: Node | null | undefined, name: string): boolean {
+/** A named import or a static property of a namespace import. */
+function referenceName(node: Node | undefined): string | undefined {
+  if (isIdentifier(node)) {
+    return node.name;
+  }
+  if (isMemberExpression(node) && isIdentifier(node.object)) {
+    const key = node.computed ? staticLiteral(node.property) : moduleExportName(node.property);
+    if (typeof key === 'string') {
+      return `${node.object.name}.${key}`;
+    }
+  }
+  return undefined;
+}
+
+function callName(node: Node | null | undefined): string | undefined {
   const call = unwrap(node ?? undefined);
-  return (
-    call?.type === 'CallExpression' &&
-    call.callee?.type === 'Identifier' &&
-    call.callee.name === name
-  );
+  return call?.type === 'CallExpression' ? referenceName(unwrap(call.callee)) : undefined;
 }
 
 /** Whether an object entry sets a name that the source does not show. */
 function setsAnyName(entry: Node): boolean {
   return entry.type === 'SpreadElement' || entry.computed === true;
-}
-
-function collectIdentifiers(value: unknown, names: Set<string>): void {
-  if (Array.isArray(value)) {
-    for (const item of value as Array<unknown>) {
-      collectIdentifiers(item, names);
-    }
-    return;
-  }
-  if (value === null || typeof value !== 'object' || typeof (value as Node).type !== 'string') {
-    return;
-  }
-  const node = value as Node;
-  if (node.type === 'Identifier' && node.name !== undefined) {
-    names.add(node.name);
-  }
-  for (const child of Object.values(node)) {
-    collectIdentifiers(child, names);
-  }
 }
 
 /** The first indentation step that the source uses, or two spaces. */
@@ -58,11 +54,6 @@ function indentUnit(code: string): string {
     return '  ';
   }
   return indent.startsWith('\t') ? '\t' : indent;
-}
-
-function nextLineStart(code: string, index: number): number {
-  const newline = code.indexOf('\n', index);
-  return newline === -1 ? code.length : newline + 1;
 }
 
 /**
@@ -157,14 +148,21 @@ class ConfigEdit {
     )?.local?.name;
   }
 
-  /** The local name that `source` exports `name` under. */
-  namedImport(source: string, name: string): string | undefined {
-    return this.importSpecifiers(source).find(
-      (specifier) =>
-        specifier.type === 'ImportSpecifier' &&
-        specifier.importKind !== 'type' &&
-        specifier.imported?.name === name,
-    )?.local?.name;
+  /** All the ways this config imports a value, including namespace imports. */
+  namedImports(source: string, name: string): Map<AstNode, string> {
+    const imports = new Map<AstNode, string>();
+    for (const specifier of this.importSpecifiers(source)) {
+      const local = specifier.local?.name;
+      if (!local || specifier.importKind === 'type') {
+        continue;
+      }
+      if (specifier.type === 'ImportNamespaceSpecifier') {
+        imports.set(specifier, `${local}.${name}`);
+      } else if (moduleExportName(specifier.imported) === name) {
+        imports.set(specifier, local);
+      }
+    }
+    return imports;
   }
 
   /**
@@ -172,22 +170,18 @@ class ConfigEdit {
    * false when the module already declares that name.
    */
   addImport(clause: string, name: string, source: string): boolean {
-    const declared = new Set<string>();
     for (const statement of this.program.body ?? []) {
       const declaration = statement.type.startsWith('Export')
         ? (statement.declaration ?? statement)
         : statement;
-      collectIdentifiers(declaration.id, declared);
-      for (const specifier of declaration.specifiers ?? []) {
-        collectIdentifiers(specifier.local, declared);
+      if (
+        bindingNames(declaration.id).includes(name) ||
+        declaration.specifiers?.some((specifier) => specifier.local?.name === name) ||
+        declaration.declarations?.some((declarator) => bindingNames(declarator.id).includes(name))
+      ) {
+        this.conflict(`The name \`${name}\` is already in use.`);
+        return false;
       }
-      for (const declarator of declaration.declarations ?? []) {
-        collectIdentifiers(declarator.id, declared);
-      }
-    }
-    if (declared.has(name)) {
-      this.conflict(`The name \`${name}\` is already in use.`);
-      return false;
     }
     this.newImports.push(`import ${clause} from ${this.string(source)}${this.semicolon}`);
     return true;
@@ -271,12 +265,27 @@ class ConfigEdit {
     }
     const { code, eol } = this;
     const lastImport = this.imports.at(-1);
-    const position = lastImport ? nextLineStart(code, lastImport.end) : this.headerEnd();
+    let position = lastImport?.end ?? this.headerEnd();
+    // Keep trailing comments with the import. The next newline can be inside a
+    // block comment or inside a statement that starts on the same line.
+    if (position > 0) {
+      for (const comment of this.comments) {
+        if (comment.start < position) {
+          continue;
+        }
+        if (!/^[ \t]*$/.test(code.slice(position, comment.start))) {
+          break;
+        }
+        position = comment.end;
+      }
+    }
+    const gap = position > 0 ? (/^[ \t]*(?:\r?\n)?/.exec(code.slice(position))?.[0] ?? '') : '';
     const lines = this.newImports.map((statement) => `${statement}${eol}`).join('');
-    const before = position > 0 && code[position - 1] !== '\n' ? eol : '';
+    const before = position > 0 ? eol : '';
     // Without earlier imports, keep a blank line between the new ones and the code.
-    const rest = code.slice(position);
+    const rest = code.slice(position + gap.length);
     const after = lastImport || rest === '' || /^\r?\n/.test(rest) ? '' : eol;
+    source.remove(position, position + gap.length);
     source.appendLeft(position, `${before}${lines}${after}`);
   }
 
@@ -288,13 +297,11 @@ class ConfigEdit {
       .filter(
         (comment) =>
           comment.end <= firstStatement &&
-          /^\s*@ts-(?:no)?check\b|^\/\s*<reference\b/.test(comment.value),
+          ((comment.start === 0 && code.startsWith('#!')) ||
+            /^\s*@ts-(?:no)?check\b|^\/\s*<reference\b/.test(comment.value)),
       )
       .at(-1);
-    if (pragma) {
-      return nextLineStart(code, pragma.end);
-    }
-    return code.startsWith('#!') ? nextLineStart(code, 0) : 0;
+    return pragma?.end ?? 0;
   }
 }
 
@@ -330,7 +337,7 @@ function addAstroAdapter(edit: ConfigEdit, config: Node): void {
   }
 
   const call = unwrap(nodeValue(adapter));
-  if (!imported || !call || !isCallTo(call, imported)) {
+  if (!imported || !call || callName(call) !== imported) {
     edit.conflict('`adapter` is set to something other than the Cloudflare adapter.');
     return;
   }
@@ -361,12 +368,47 @@ function addAstroAdapter(edit: ConfigEdit, config: Node): void {
   }
 }
 
+/** Check the whole module for indirect registrations, including mutations and integration hooks. */
+function referencesPluginImport(program: Node, imports: ReadonlyMap<AstNode, string>): boolean {
+  if (imports.size === 0) {
+    return false;
+  }
+  const resolve = bindingResolver(program);
+  let found = false;
+  walk(program as Parameters<typeof walk>[0], {
+    enter(raw, parent, key) {
+      const node = raw as AstNode;
+      if (found || node.type === 'ImportDeclaration') {
+        this.skip();
+        return;
+      }
+      if (!isIdentifier(node)) {
+        return;
+      }
+      if ((key === 'key' || key === 'property') && !(parent as AstNode).computed) {
+        return;
+      }
+      const binding = resolve(node, node.name);
+      if (binding && imports.has(binding)) {
+        found = true;
+      }
+    },
+  });
+  return found;
+}
+
 /** Add `voidPlugin()` to the `vite.plugins` array of a framework config. */
 function addVitePlugin(edit: ConfigEdit, config: Node): void {
-  const imported = edit.namedImport('void', 'voidPlugin');
-  const name = imported ?? 'voidPlugin';
+  const imports = edit.namedImports('void', 'voidPlugin');
+  const names = [...imports.values()];
+  const name = names[0] ?? 'voidPlugin';
   const add = (container: Node, entry: string): void => {
-    if (imported || edit.addImport('{ voidPlugin }', name, 'void')) {
+    // An unconditional call could duplicate or override a conditional registration.
+    if (referencesPluginImport(edit.program, imports)) {
+      edit.conflict('`vite.plugins` may already include `voidPlugin()`.');
+      return;
+    }
+    if (imports.size > 0 || edit.addImport('{ voidPlugin }', name, 'void')) {
       edit.prepend(container, entry);
       edit.added.push('voidPlugin()');
     }
@@ -400,12 +442,13 @@ function addVitePlugin(edit: ConfigEdit, config: Node): void {
     edit.conflict('`vite.plugins` is not an array literal.');
     return;
   }
-  const present = (list.elements ?? []).some((element) =>
-    isCallTo(element?.type === 'SpreadElement' ? element.argument : element, name),
-  );
-  if (!present) {
-    add(list, `${name}()`);
+  for (const element of list.elements ?? []) {
+    const callee = callName(element?.type === 'SpreadElement' ? element.argument : element);
+    if (callee && names.includes(callee)) {
+      return;
+    }
   }
+  add(list, `${name}()`);
 }
 
 /**

@@ -76,6 +76,33 @@ export default defineConfig({ adapter: cloudflare({ configPath: './.void-wrangle
 `);
   });
 
+  it.each([
+    ['a multiline comment', ' /*\n  Keep the site static\n*/', '\n'],
+    ['a line comment', ' // Astro configuration', '\r\n'],
+    ['the export on the same line', '', ' '],
+  ])('inserts imports at a statement boundary with %s', (_, comment, separator) => {
+    const declaration = `import { defineConfig } from 'astro/config';${comment}`;
+    const source = `${declaration}${separator}export default defineConfig({
+  site: 'https://example.com',
+});
+`;
+    const eol = separator === '\r\n' ? separator : '\n';
+    expect(patched(source)).toContain(
+      [
+        declaration,
+        "import cloudflare from '@astrojs/cloudflare';",
+        "import { voidPlugin } from 'void';",
+        'export default defineConfig({',
+      ].join(eol),
+    );
+  });
+
+  it('keeps imports outside an export that starts on the same line as a pragma', () => {
+    expect(
+      patched('/* @ts-check */ export default {\n  site: "https://example.com",\n};'),
+    ).toContain("/* @ts-check */\nimport cloudflare from '@astrojs/cloudflare';");
+  });
+
   it('keeps a leading @ts-check comment first in a config without imports', () => {
     const source = `// @ts-check
 
@@ -202,6 +229,91 @@ export default defineConfig({
 });
 `;
     expect(patchAstroConfig('astro.config.ts', source)).toEqual({ code: source, added: [] });
+  });
+
+  it.each(['Void.voidPlugin()', '...Void.voidPlugin()', "Void['voidPlugin']()"])(
+    'recognizes the namespace import in %s',
+    (plugin) => {
+      const source = `import cloudflare from '@astrojs/cloudflare';
+import * as Void from 'void';
+export default {
+  adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),
+  vite: { plugins: [${plugin}] },
+};`;
+      expect(patched(source)).toBe(source);
+    },
+  );
+
+  it.each([
+    ['', 'tailwindcss(), ...(process.env.ANALYZE ? [visualizer()] : [])'],
+    ['const base = [tailwind()];', '...base'],
+    ['import { plugins } from "./shared.js";', '...plugins'],
+    ['import { plugins } from "./shared.js";', 'plugins'],
+    ['import { makePlugins } from "./shared.js";', 'makePlugins()'],
+  ])('adds Void alongside unrelated plugins: %s [%s]', (setup, plugins) => {
+    const source = `${setup}\nexport default { vite: { plugins: [${plugins}] } };`;
+    expect(patched(source)).toContain(`plugins: [voidPlugin(), ${plugins}]`);
+  });
+
+  it.each([
+    ['import { voidPlugin } from "void";', 'enabled && voidPlugin()'],
+    ['import { voidPlugin as plugin } from "void";', 'enabled ? plugin() : false'],
+    ['import * as Void from "void";', 'enabled && Void.voidPlugin()'],
+    ['import { voidPlugin } from "void"; const plugins = [voidPlugin()];', '...plugins'],
+    ['import { voidPlugin } from "void"; const plugins = voidPlugin();', 'plugins'],
+    ['import { voidPlugin } from "void"; const plugin = voidPlugin();', 'enabled && plugin'],
+    ['import { voidPlugin } from "void"; const alias = voidPlugin;', 'alias()'],
+    ['import { voidPlugin } from "void";', 'wrap(voidPlugin())'],
+  ])('leaves an indirect plugin registration for manual setup: %s [%s]', (imports, plugin) => {
+    const source = `${imports}\nexport default { vite: { plugins: [${plugin}] } };`;
+    expect(conflicts(source)).toEqual(['`vite.plugins` may already include `voidPlugin()`.']);
+  });
+
+  it.each([
+    ['let extra; if (enabled) extra = voidPlugin();', 'extra'],
+    ['const extra = []; if (enabled) extra.push(voidPlugin());', 'extra'],
+    ['class Options { static plugins = [voidPlugin()]; }', 'Options.plugins'],
+    ['function plugins(extra = voidPlugin()) { return extra; }', 'plugins()'],
+    ['const options = {}; options.plugins = [voidPlugin()];', 'options.plugins'],
+  ])('detects indirect plugin registration through %s', (setup, plugin) => {
+    const source = `import { voidPlugin } from 'void';
+${setup}
+export default { vite: { plugins: [${plugin}] } };`;
+    expect(conflicts(source)).toEqual(['`vite.plugins` may already include `voidPlugin()`.']);
+  });
+
+  it.each(['', 'vite: {},', 'vite: { plugins: [] },'])(
+    'respects plugins registered by an Astro integration with %s',
+    (vite) => {
+      const source = `import { voidPlugin } from 'void';
+export default {
+  ${vite}
+  integrations: [{
+    name: 'local',
+    hooks: {
+      'astro:config:setup'({ updateConfig }) {
+        updateConfig({ vite: { plugins: [voidPlugin()] } });
+      },
+    },
+  }],
+};`;
+      expect(conflicts(source)).toEqual(['`vite.plugins` may already include `voidPlugin()`.']);
+    },
+  );
+
+  it('does not mistake a different function for the plugin from void', () => {
+    const source = `const voidPlugin = () => ({ name: 'other' });
+export default { vite: { plugins: [voidPlugin()] } };`;
+    expect(conflicts(source)).toEqual(['The name `voidPlugin` is already in use.']);
+  });
+
+  it('still adds Void alongside unrelated plugins and plugin options', () => {
+    const source = `import { voidPlugin } from 'void';
+import tailwind from '@tailwindcss/vite';
+function other(voidPlugin) { return voidPlugin(); }
+const custom = { name: 'custom' };
+export default { vite: { plugins: [custom, enabled && tailwind({ voidPlugin: false })] } };`;
+    expect(patched(source)).toContain('plugins: [voidPlugin(), custom, enabled && tailwind(');
   });
 
   it('ignores config text in comments and strings', () => {

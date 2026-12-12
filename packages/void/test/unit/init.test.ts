@@ -3657,6 +3657,61 @@ export default defineConfig({
     });
   });
 
+  it.each([
+    `export default { vite: { plugins: [process.env.ENABLE_VOID === '1' && voidPlugin()] } };`,
+    `const extra = [];
+if (process.env.ENABLE_VOID === '1') extra.push(voidPlugin());
+export default { vite: { plugins: [extra] } };`,
+  ])(
+    'preserves a conditional voidPlugin() without adding the adapter or its packages: %s',
+    async (body) => {
+      await withTempDirAsync(async (root) => {
+        const config = `import { voidPlugin } from 'void';\n${body}\n`;
+        writeAstroApp(root, { config, devDependencies: { void: '*' } });
+
+        await runInitWithoutExtras(root);
+
+        expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(config);
+        expect(
+          JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies,
+        ).toEqual({
+          void: '*',
+        });
+        expect(astroNotes()[0]).toContain('`vite.plugins` may already include `voidPlugin()`.');
+      });
+    },
+  );
+
+  it.each([
+    ['astro', `${SUPPORTED_ASTRO}-beta.1`],
+    ['wrangler', `${SUPPORTED_WRANGLER}-rc.1+build`],
+  ])('does not install the adapter against a prerelease of %s', async (name, version) => {
+    await withTempDirAsync(async (root) => {
+      const devDependencies = name === 'wrangler' ? { wrangler: version } : undefined;
+      writeAstroApp(root, { config: NEW_ASTRO_CONFIG, devDependencies });
+      writeInstalledPackage(root, name, version);
+
+      await runInitWithoutExtras(root);
+
+      expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(NEW_ASTRO_CONFIG);
+      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
+        ...devDependencies,
+        void: expect.any(String),
+      });
+      expect(astroNotes()[0]).toContain(version);
+      expect(astroNotes()[0]).toContain('stable release');
+    });
+  });
+
+  it('accepts a stable Astro release with build metadata', async () => {
+    await withTempDirAsync(async (root) => {
+      writeAstroApp(root, { installed: `${SUPPORTED_ASTRO}+build-1` });
+      await runInitWithoutExtras(root);
+      expect(astroNotes()).toEqual([]);
+      expect(existsSync(join(root, 'astro.config.mjs'))).toBe(true);
+    });
+  });
+
   it('asks for a newer Astro before it adds the Cloudflare adapter', async () => {
     await withTempDirAsync(async (root) => {
       writeAstroApp(root, { astro: '^1.0.0', installed: '1.0.0', config: NEW_ASTRO_CONFIG });
