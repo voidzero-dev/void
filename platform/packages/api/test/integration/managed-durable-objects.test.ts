@@ -3074,6 +3074,9 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(first.id);
       const next = await deployInMode('three');
       try {
+        // Permanent eviction here must leave no cutover markers for the failed deployment.
+        expect(await env.ROUTING.get(cutoverIntentKey(abandoned.id))).toBeNull();
+        expect(await env.ROUTING.get(cutoverReadyKey(abandoned.id))).toBeNull();
         if (mode === 'queued') {
           expect((await getDeploymentOperation(env.db, abandoned.id))?.status).toBe('cleaning');
           // Redelivery after eviction must still clean this candidate's Worker.

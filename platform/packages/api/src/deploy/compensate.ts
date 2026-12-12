@@ -366,6 +366,13 @@ export async function recoverFailedDeployment(input: {
       await restoreTrackedRouting().catch((error: unknown) => compensationErrors.push(error));
       await restoreTrackedCronState().catch((error: unknown) => compensationErrors.push(error));
     }
+    const deleteCutoverMarkers = () =>
+      Promise.all([
+        context.env.ROUTING.delete(cutoverIntentKey(deployment.id)),
+        context.env.ROUTING.delete(cutoverReadyKey(deployment.id)),
+        context.env.ROUTING.delete(cutoverCompensatedKey(deployment.id)),
+      ]);
+    let failedInRestore = false;
     if (needsProtectedClaim) {
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
@@ -374,7 +381,6 @@ export async function recoverFailedDeployment(input: {
       // keeps other deploys out until `hostMoveDeadline`. The reconcile under
       // the lock then finds them on the committed release.
       const db = context.get('db');
-      let failedInRestore = false;
       try {
         try {
           const unlockedProject = await getProject(db, projectId);
@@ -414,6 +420,10 @@ export async function recoverFailedDeployment(input: {
           // is stale. A recovery that already settled the row keeps its status.
           const claimed = await getDeployment(tx, deployment.id);
           if (claimed?.status === 'compensating') {
+            // A rolled-back transaction leaves a compensating row that recovery
+            // restores from the committed deployment, even without the intent.
+            // Finish deleting its markers before the row becomes terminal.
+            await deleteCutoverMarkers();
             await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
             if (context.get('deploymentExecution')) {
               // Keep the lease and retry private cleanup after eviction. A new
@@ -530,15 +540,13 @@ export async function recoverFailedDeployment(input: {
       wasCanceled ? { force: true } : undefined,
     ).catch(() => {});
     input.currentStatus = wasCanceled ? 'canceled' : 'failed';
-    const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
-    if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
-      await Promise.all([
-        context.env.ROUTING.delete(cutoverIntentKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverReadyKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverCompensatedKey(deployment.id)),
-      ]).catch(() => {
-        // Terminal PostgreSQL state makes stale markers harmless.
-      });
+    if (!failedInRestore) {
+      const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
+      if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
+        await deleteCutoverMarkers().catch(() => {
+          // Terminal PostgreSQL state makes stale markers harmless.
+        });
+      }
     }
     emitError();
   } else if (preserveAmbiguousCutover) {
