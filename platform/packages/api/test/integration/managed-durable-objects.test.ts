@@ -2575,6 +2575,54 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(winner.id);
   });
 
+  it('keeps a returning class active when a deploy removes it during a takeover', async () => {
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const first = await deploy();
+    expect(first.id).toBeDefined();
+    const locks = trackProjectLocks();
+    let entered!: (locks: number) => void;
+    const started = new Promise<number>((resolve) => {
+      entered = resolve;
+    });
+    let release!: () => void;
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let hold = true;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (hold && init?.method === 'PUT' && url.endsWith('/scripts/' + worker)) {
+        hold = false;
+        entered(locks.held);
+        await resume;
+      }
+      return stubbed(input, init);
+    });
+    const dropping = deploy('drop-class', []);
+    const locked = await started;
+    // An idle upload outside the fence can land after the winner is live.
+    // Inside the fence, admission can only take the lock after it finishes.
+    let winner: Awaited<ReturnType<typeof deploy>>;
+    try {
+      if (locked) {
+        release();
+        await dropping;
+      } else {
+        await env.db
+          .update(deployments)
+          .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
+          .where(eq(deployments.status, 'cutover'));
+      }
+      winner = await deploy('returning-class');
+      expect(winner.id).toBeDefined();
+    } finally {
+      release();
+      await dropping;
+    }
+    expect(currentRelease(worker)).toBe(winner.id);
+  });
+
   it('moves back the hosts on a release even when a host it skips no longer matches the target', async () => {
     const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
     const first = await deploy('one', [binding, counter]);
