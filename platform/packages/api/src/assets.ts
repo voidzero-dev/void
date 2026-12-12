@@ -2,7 +2,7 @@ import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -228,6 +228,7 @@ export async function uploadAssetBuckets(
   }
 
   let completionJwt = '';
+  const reads = new AbortController();
 
   // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
   let concurrency = UPLOAD_CONCURRENCY;
@@ -269,7 +270,11 @@ export async function uploadAssetBuckets(
 
       await acquireSlot();
       try {
-        parts ??= await resolveAssetUploadParts(bucket, bucketIndex, load);
+        reads.signal.throwIfAborted();
+        parts ??= await abortable(
+          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
+          reads.signal,
+        );
         const { body, contentType } = createBase64MultipartBody(parts);
 
         const result = await postAssetUpload(accountId, jwt, body, contentType);
@@ -279,7 +284,10 @@ export async function uploadAssetBuckets(
         return;
       } catch (err) {
         // A missing hash or a failed load is not retried.
-        if (err instanceof AssetHashMissError || !parts) {
+        if (!parts) {
+          // A failed source read cannot be retried as an HTTP upload. Prevent
+          // other buckets from opening new reads while their siblings finish.
+          reads.abort(err);
           throw err;
         }
         lastErr = err;
@@ -426,19 +434,25 @@ async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
   load: (hash: string) => Promise<AssetEntry | undefined>,
+  signal: AbortSignal,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
-  await uploadPool(bucket, R2_CONCURRENCY, async (hash, index) => {
-    const entry = await load(hash);
-    if (!entry) {
-      throw new AssetHashMissError(
-        `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
-          `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
-          `but the corresponding file was not included in the upload.`,
-      );
-    }
-    parts[index] = { hash, entry };
-  });
+  await uploadPool(
+    bucket,
+    R2_CONCURRENCY,
+    async (hash, index) => {
+      const entry = await load(hash);
+      if (!entry) {
+        throw new AssetHashMissError(
+          `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
+            `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
+            `but the corresponding file was not included in the upload.`,
+        );
+      }
+      parts[index] = { hash, entry };
+    },
+    signal,
+  );
   return parts;
 }
 

@@ -472,6 +472,30 @@ describe('uploadAssetBuckets', () => {
     expect(completionJwt).toBe('completion-jwt');
   });
 
+  it('stops opening buckets after an asset read fails with sibling reads still in flight', async () => {
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const buckets = Array.from({ length: 12 }, (_, i) => [`fail-${i}`, `slow-${i}`]);
+    const load = vi.fn(async (hash: string) => {
+      if (hash.startsWith('fail-')) {
+        throw new Error('asset body read failed');
+      }
+      await held;
+      return entry('bytes', 'text/plain');
+    });
+    try {
+      await expect(uploadAssetBuckets('acct', 'session', buckets, load, opts)).rejects.toThrow(
+        'asset body read failed',
+      );
+      // Three bucket slots can have started, each with two reads already issued.
+      expect(load).toHaveBeenCalledTimes(6);
+    } finally {
+      resume();
+    }
+  });
+
   it('retries on 5xx errors and succeeds', async () => {
     let calls = 0;
     const fetchMock = vi.fn(async () => {
