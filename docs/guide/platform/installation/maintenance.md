@@ -82,11 +82,18 @@ applications remain.
 
 #### Resume interrupted protection setup
 
-If setup stops during creation, inspect the applications in Cloudflare Zero Trust.
-If Void's protection application exists, verify its destinations and policies,
-then rerun the original enable command. Void can reconcile a pending creation
-when exactly one application has its recorded name. If no matching application
-exists, finish with a company-managed application as described below.
+If Cloudflare rejected the create request and Void restored the public applications,
+correct the reported error and rerun the original enable command.
+
+If the create request was interrupted and its outcome is uncertain, check Cloudflare
+Zero Trust for the protection application. When exactly one application has the
+recorded name, verify its destinations and policies, then rerun the original enable
+command. Void resumes using that application. If no application matches, finish
+with a company-managed application as described below.
+
+The command's `replacedPublicAccessHostnames` output lists the hostnames it
+replaced during that run. An empty list on a retry can mean an earlier attempt
+already replaced the public applications.
 
 Before running Void against a protected API, sign in through company Access on
 the installing workstation. Set `VOID_ACCESS_ORIGIN` to the API origin and

@@ -572,10 +572,14 @@ describe('platform protection configuration', () => {
     await expect(enableProtection()).rejects.toThrow(/overlap.*bypass-api.*bypass-proxy/);
   });
 
-  it('restores the public Access applications when Cloudflare rejects the protection application', async () => {
+  it('restores public Access applications and can retry the original command after a definite rejection', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    vi.stubEnv(
+      'VOID_ACCESS_CREDENTIALS',
+      JSON.stringify({ [origins[0]]: { CF_ACCESS_TOKEN: 'human-access-token' } }),
+    );
     const env = platformAccessFixture();
     seedPublicAccess(env);
     const before = new Map([...env.apps.values()].map((app) => [app.domain, app.name]));
@@ -606,6 +610,11 @@ describe('platform protection configuration', () => {
       new Set(restored.map((app) => app.id)),
     );
     expect(state.events.some((event) => event.startsWith('post:'))).toBe(false);
+
+    Object.assign(state.recovery, vi.mocked(writePendingInstallationSecrets).mock.lastCall![1]);
+    state.expectedProtection = expect.objectContaining({ teamDomain: protection.teamDomain });
+    await enableProtection();
+    expect(state.events).toContain(`post:${state.currentLifecycleVersion}:apply`);
   });
   it('restores the removed public Access application when a later removal fails', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
