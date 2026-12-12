@@ -18,8 +18,9 @@ import { authContext } from '../runtime/auth/index.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 import { withRuntimeRequest } from '../runtime/env/runtime.ts';
-import type { ActionHandle } from '../runtime/ws/room.ts';
+import type { ActionHandle } from '../runtime/ws/action-handle.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
+import { publicRoutePattern } from '../shared/route-segment.ts';
 import { clearRows, emptyD1, migrate, readBaseline } from './d1.ts';
 import type { D1Baseline } from './d1.ts';
 import { buildRoomWorker } from './room-build.ts';
@@ -34,8 +35,8 @@ export type TestEnvOptions = {
   /** Plain values or bindings to add to the env. They replace detected bindings of the same name. */
   vars?: Record<string, unknown>;
   /**
-   * Build the app's rooms so `room()` can connect to them. Off by default because the build
-   * adds about a second to each test file.
+   * Build the app's rooms so `room()` can connect to them. Off by default because the first
+   * test file after a change to the rooms waits for the build, up to a second.
    */
   rooms?: boolean;
 };
@@ -54,10 +55,21 @@ type UntypedRoute = {
 };
 type RouteOf<P> = P extends keyof WebSocketRouteMap ? WebSocketRouteMap[P] : UntypedRoute;
 
-export type TestRoomOptions<P extends TestRoomPath> = {
-  /** Route parameters. They pick the room instance, as in `getRoom()`. */
-  params?: RouteOf<P> extends { params: infer T } ? T : never;
-};
+type ParamsOf<P> = RouteOf<P> extends { params: infer T } ? T : Record<never, never>;
+// A typed route with parameters needs them, as `getRoom()` does.
+type NeedsParams<P> = P extends keyof WebSocketRouteMap
+  ? [keyof ParamsOf<P>] extends [never]
+    ? false
+    : true
+  : false;
+
+export type TestRoomOptions<P extends TestRoomPath> =
+  NeedsParams<P> extends true
+    ? {
+        /** Route parameters. They pick the room instance, as in `getRoom()`. */
+        params: ParamsOf<P>;
+      }
+    : { params?: P extends keyof WebSocketRouteMap ? never : Record<string, string> };
 
 export type TestConnection<P extends TestRoomPath> = {
   /** Events the room sent to this connection, including broadcasts, in order. */
@@ -97,7 +109,10 @@ export type TestEnv = {
    */
   run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
   /** A room from `routes/`, running as it does in `vp dev`. Needs `createTestEnv({ rooms: true })`. */
-  room<P extends TestRoomPath>(path: P, options?: TestRoomOptions<P>): TestRoom<P>;
+  room<P extends TestRoomPath>(
+    path: P,
+    ...options: NeedsParams<P> extends true ? [TestRoomOptions<P>] : [TestRoomOptions<P>?]
+  ): TestRoom<P>;
   /**
    * Empty every binding and room, and apply migrations again. Open room connections are
    * closed with code 1012 without running `onClose`. The binding objects stay the same.
@@ -237,7 +252,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
   const bindings: Bindings = { d1: new Map(), kv: [], r2: [] };
   const env: Record<string, unknown> = {};
   const miniflare = await createMiniflare(resources, options.rooms === true, options.vars);
-  const rooms = miniflare && options.rooms ? await createRoomDriver(miniflare) : undefined;
+  let rooms: Awaited<ReturnType<typeof createRoomDriver>> | undefined;
   let baseline: D1Baseline | undefined;
   const migrateD1 = async (database: D1Database) => {
     await migrate(database, resources.migrations, authSchema);
@@ -245,6 +260,9 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
   };
   if (miniflare) {
     try {
+      if (options.rooms) {
+        rooms = await createRoomDriver(miniflare, { auth: resources.app.authEnabled });
+      }
       for (const name of resources.d1) {
         const database = await miniflare.getD1Database(name);
         bindings.d1.set(name, database);
@@ -280,6 +298,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
   const dispose = async () => {
     if (!disposed) {
       disposed = true;
+      rooms?.dispose();
       await miniflare?.dispose();
     }
   };
@@ -294,12 +313,21 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
         authContext.run({ user, state: session }, async () => fn()),
       );
     },
-    room(path, roomOptions = {}) {
+    room(path, ...[roomOptions]) {
       assertOpen();
       if (!rooms) {
         throw new Error('testing: Pass { rooms: true } to createTestEnv() to use room().');
       }
-      const params = (roomOptions.params ?? {}) as Record<string, string>;
+      const driver = rooms;
+      const patterns = resources.app.websockets.map((route) => publicRoutePattern(route.pattern));
+      if (!patterns.includes(publicRoutePattern(path))) {
+        throw new Error(
+          patterns.length === 0
+            ? `testing: No room matches "${path}". This app has no rooms in routes/.`
+            : `testing: No room matches "${path}". The app's rooms are ${patterns.join(', ')}.`,
+        );
+      }
+      const params = (roomOptions?.params ?? {}) as Record<string, string>;
       const actions = new Proxy(
         {},
         {
@@ -308,13 +336,13 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
             if (typeof name !== 'string' || name === 'then') {
               return undefined;
             }
-            return (...args: Array<unknown>) => rooms.action(path, params, name, args);
+            return (...args: Array<unknown>) => driver.action(path, params, name, args);
           },
         },
       );
       return {
         actions: actions as TestRoom<typeof path>['actions'],
-        connect: async (connectOptions = {}) => await rooms.connect(path, params, connectOptions),
+        connect: async (connectOptions = {}) => await driver.connect(path, params, connectOptions),
       };
     },
     async reset() {

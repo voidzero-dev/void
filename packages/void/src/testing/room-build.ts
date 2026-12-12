@@ -19,6 +19,7 @@ import {
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
+import { findEnvFileForPaths } from '../codegen/env-types.ts';
 import { getDatabaseCasing } from '../config.ts';
 import { bindingRuntimePlugin } from '../plugin-binding-runtime.ts';
 import { drizzlePlugin } from '../plugin-drizzle.ts';
@@ -27,6 +28,7 @@ import { createBareVoidRedirectPlugin } from '../plugin-worker-environment.ts';
 export const CONNECTION_HEADER = 'x-void-test-connection';
 export const ROUTE_HEADER = 'x-void-test-route';
 export const AUTH_HEADER = 'x-void-test-auth';
+export const ERROR_HEADER = 'x-void-test-error';
 export const SETTLE_TIMEOUT_MS = 5000;
 
 const resolve = (specifier: string) =>
@@ -35,7 +37,15 @@ const resolve = (specifier: string) =>
 /** The generated Worker: the app's room classes, instrumented so tests can wait for them. */
 function compileRoomWorker(app: ApplicationAnalysis): string {
   const routes = app.websockets;
+  const envFile = findEnvFileForPaths(app.root, app.paths);
   const lines = [
+    // As in the app's Worker: importing env.ts registers the schema, and requests validate it.
+    ...(envFile
+      ? [
+          `import ${JSON.stringify(envFile)};`,
+          `import { _validateEnvOnce as validateEnv } from ${resolve('#self/env')};`,
+        ]
+      : ['const validateEnv = async () => {};']),
     "import { WorkerEntrypoint } from 'cloudflare:workers';",
     `import { __getWebSocketRoute, __registerWebSocketRoutes, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
     `import { getRoom } from ${resolve('void/ws/server')};`,
@@ -49,11 +59,10 @@ const instances = new Map();
 const tokenOf = (webSocket) => webSocket.deserializeAttachment()?.__voidTestToken;
 const reviveDates = (_key, value) =>
   value && typeof value === 'object' && typeof value.$date === 'string' ? new Date(value.$date) : value;
-// Stands in for Better Auth: the test names the user and session.
-const resolveAuthState = async (request) => {
-  const value = request.headers.get(${JSON.stringify(AUTH_HEADER)});
-  return value ? JSON.parse(decodeURIComponent(value), reviveDates) : null;
-};
+// Stands in for Better Auth: the test names the user and session. The room never sees the
+// test's headers, so the user travels beside the request.
+const authOf = new WeakMap();
+const resolveAuthState = async (request) => authOf.get(request) ?? null;
 
 function instrument(Base, binding) {
   return class extends Base {
@@ -66,9 +75,16 @@ function instrument(Base, binding) {
       instances.set(state.id.toString(), { binding, id: state.id });
     }
     async fetch(request) {
-      const before = new Set(this.state.getWebSockets().map((webSocket) => webSocket.deserializeAttachment()?.id));
-      const response = await super.fetch(request);
       const token = request.headers.get(${JSON.stringify(CONNECTION_HEADER)});
+      const auth = request.headers.get(${JSON.stringify(AUTH_HEADER)});
+      const headers = new Headers(request.headers);
+      for (const name of [...headers.keys()]) {
+        if (name.startsWith('x-void-test-')) headers.delete(name);
+      }
+      const forwarded = new Request(request, { headers });
+      if (auth) authOf.set(forwarded, JSON.parse(decodeURIComponent(auth), reviveDates));
+      const before = new Set(this.state.getWebSockets().map((webSocket) => webSocket.deserializeAttachment()?.id));
+      const response = await super.fetch(forwarded);
       for (const webSocket of this.state.getWebSockets()) {
         const attachment = webSocket.deserializeAttachment();
         if (attachment && !before.has(attachment.id)) {
@@ -165,7 +181,7 @@ function instrument(Base, binding) {
             mode: route.mode,
             ...(route.name !== undefined && { name: route.name }),
           },
-        )}, {}, resolveAuthState), ${JSON.stringify(route.bindingName)});`,
+        )}, ${app.authEnabled ? '{}, resolveAuthState' : 'undefined, undefined'}), ${JSON.stringify(route.bindingName)});`,
     ),
     `const routes = [${routes
       .map(
@@ -188,10 +204,18 @@ function stubFor(env, path, params) {
 }
 
 export default class extends WorkerEntrypoint {
-  fetch(request) {
-    return forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})));
+  async fetch(request) {
+    try {
+      await validateEnv(this.env);
+      return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})));
+    } catch (error) {
+      // Tell the test the room threw, rather than turned the connection away.
+      const message = error instanceof Error ? error.message : String(error);
+      return new Response(null, { status: 500, headers: { ${JSON.stringify(ERROR_HEADER)}: encodeURIComponent(message) } });
+    }
   }
   async action(path, params, name, args) {
+    await validateEnv(this.env);
     return { value: await getRoom(path, { params, env: this.env }).actions[name](...args) };
   }
   room(path, params) {

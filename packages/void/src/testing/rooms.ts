@@ -8,7 +8,13 @@ import type { Miniflare } from 'miniflare';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
 import { publicRoutePattern } from '../shared/route-segment.ts';
-import { AUTH_HEADER, CONNECTION_HEADER, ROUTE_HEADER, SETTLE_TIMEOUT_MS } from './room-build.ts';
+import {
+  AUTH_HEADER,
+  CONNECTION_HEADER,
+  ERROR_HEADER,
+  ROUTE_HEADER,
+  SETTLE_TIMEOUT_MS,
+} from './room-build.ts';
 
 /** @internal The Miniflare behind each test env, so tests can evict a room. */
 export const testEnvMiniflare: WeakMap<object, Miniflare> = new WeakMap();
@@ -96,7 +102,10 @@ async function poll(ask: () => Promise<{ value: SettleReport | null }>): Promise
 }
 
 /** @internal Drive the rooms of a Worker built by `buildRoomWorker()`. */
-export async function createRoomDriver(miniflare: Miniflare): Promise<{
+export async function createRoomDriver(
+  miniflare: Miniflare,
+  options: { auth: boolean },
+): Promise<{
   connect(
     path: string,
     params: Record<string, string>,
@@ -110,6 +119,8 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
     // oxlint-disable-next-line quality/no-unknown-returns -- `TestRoom` types the result from the app's routes.
   ): Promise<unknown>;
   reset(): Promise<void>;
+  /** Mark open connections closed when the env goes away. */
+  dispose(): void;
 }> {
   const groups = new Map<string, Array<Connection>>();
   let marker = 0;
@@ -173,24 +184,37 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
   }
 
   return {
-    async connect(path, params, options) {
+    async connect(path, params, connectOptions) {
       const pattern = publicRoutePattern(path);
       const token = crypto.randomUUID();
       const url = new URL(interpolateRouteParams(pattern, params, true), 'https://void.test');
-      const headers = new Headers(options.request ? [...options.request.headers] : []);
-      if (options.request) {
-        url.search = new URL(options.request.url).search;
+      const headers = new Headers(
+        connectOptions.request ? [...connectOptions.request.headers] : [],
+      );
+      if (connectOptions.request) {
+        url.search = new URL(connectOptions.request.url).search;
       }
       headers.set('upgrade', 'websocket');
       headers.set(ROUTE_HEADER, pattern);
       headers.set(CONNECTION_HEADER, token);
-      const session = options.session ?? null;
-      const user = options.user === undefined ? (session?.user ?? null) : options.user;
+      const session = connectOptions.session ?? null;
+      const user =
+        connectOptions.user === undefined ? (session?.user ?? null) : connectOptions.user;
+      if ((user || session) && !options.auth) {
+        // Without auth, a room never has a user, so a test that passes one would pass wrongly.
+        throw new Error(
+          'testing: This app has no auth, so a room connection has no user or session.',
+        );
+      }
       if (user || session) {
         headers.set(AUTH_HEADER, encodeAuth({ ...session, user } as AuthState));
       }
       const response = await miniflare.dispatchFetch(url, { headers: Object.fromEntries(headers) });
       const socket = response.webSocket;
+      const error = response.headers.get(ERROR_HEADER);
+      if (error !== null) {
+        throw new Error(decodeURIComponent(error));
+      }
       if (!socket) {
         const body = await response.arrayBuffer();
         return {
@@ -266,6 +290,11 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
         connection.closed ??= { code: 1012, reason: 'Test env reset' };
       }
       groups.clear();
+    },
+    dispose() {
+      for (const connection of [...groups.values()].flat()) {
+        connection.closed ??= { code: 1001, reason: 'Test env disposed' };
+      }
     },
   };
 }

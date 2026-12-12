@@ -191,22 +191,36 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - The build uses Vite with the app's `resolve` and `define` settings and Void's server
     plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
     including framework plugins, are left out: rooms are server modules, and a framework
-    plugin would set up a client build.
+    plugin would set up a client build. A room that needs a user plugin to compile won't
+    build.
   - The build is cached in `node_modules/.cache/void/testing`. The key covers the
     generated entry, Void's version, the lockfile and the plugin options. Each key keeps a
     manifest of the files the build read: the Vite config and its imports, and every module
     in the output. App files count by content, installed packages by size and mtime. A
     build writes to a temporary directory and renames it into place, so parallel test files
-    never see half a build. Older builds are pruned after a minute.
+    never see half a build. Older builds are pruned after a minute. On the kitchen-sink
+    playground under heavy load, a cache hit took 3–90 ms, and the first env with rooms in a
+    fresh process took 1.7–1.9 s against 3.7–5.3 s with a cold build.
   - Lazy start was considered and left out. `env` holds binding objects that Miniflare
     returns asynchronously, so a lazy env would need async access.
-  - The generated Worker exports each room class wrapped in a test-only subclass. Its
-    `resolveAuthState` reads the user and session the test passes, in place of Better
-    Auth. Actions go through `getRoom()` from the Worker's default entrypoint, called over
-    RPC from Node.
-  - `room()` takes the route pattern, as `getRoom()` does. The test's copy of a room
-    definition is not the one running in workerd, so it can't identify the room.
-  - The subclass counts the messages and closes each test connection caused. After
+  - The generated entry imports the app's `env.ts` and validates the env before connects
+    and actions, as the app's Worker does before forwarding to a room. Rooms get D1, KV,
+    R2 and plain `vars`; other bindings, such as queues, aren't created.
+  - The generated Worker exports each room class wrapped in a test-only subclass. With
+    auth, its `resolveAuthState` reads the user and session the test passes, in place of
+    Better Auth; without auth, rooms get no auth runtime, as in production, and
+    `connect()` rejects a user. The subclass removes the harness's `x-void-test-*`
+    headers before the room sees the request. Actions go through `getRoom()` from the
+    Worker's default entrypoint, called over RPC from Node.
+  - `room()` takes the route pattern, as `getRoom()` does, and throws for a pattern with no
+    room. The test's copy of a room definition is not the one running in workerd, so it
+    can't identify the room. When a hook throws during `connect()`, the Worker returns the
+    error in a test-only header and `connect()` rejects with it, so a crash isn't mistaken
+    for `onBeforeConnect` turning the connection away.
+  - Node groups connections by the binding and instance key the Worker resolves, so two
+    paths that a route's `key` sends to one instance settle together.
+  - The subclass counts the messages and closes each test connection caused. The message
+    count is kept on the socket's attachment as well, which survives hibernation. After
     `send()`, `close()`, `connect()` and actions, Node polls the room until those
     callbacks finish, then waits for a marker message on each open socket, so every
     earlier message has arrived. Node polls because workerd holds back WebSocket events
