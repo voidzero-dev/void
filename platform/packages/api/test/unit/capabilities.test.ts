@@ -14,6 +14,7 @@ describe('platform capabilities', () => {
       sandbox: true,
       securityAudits: true,
       flagship: false,
+      images: false,
     });
   });
 

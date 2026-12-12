@@ -83,8 +83,8 @@ let send: ReturnType<typeof vi.fn>;
 let queuedEnv: ApiEnv['Bindings'];
 let user: Awaited<ReturnType<typeof createTestUser>>;
 let project: Awaited<ReturnType<typeof createTestProject>>;
-const hash = 'a'.repeat(32);
 const bytes = new TextEncoder().encode('<h1>durable</h1>');
+const hash = computeAssetHash(bytes.slice().buffer, '/index.html');
 
 beforeAll(async () => {
   env = await setupEnv();

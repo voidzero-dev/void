@@ -469,6 +469,51 @@ describe('generateRouteTypes', () => {
     expect(dts.match(/export type RouteUrlArgs/g)).toHaveLength(1);
   });
 
+  it('generates PagePropsMap from page loaders for PageClientProps', () => {
+    const page = {
+      ...pageRenderingDefaults,
+      params: [],
+      catchAll: false,
+      methods: ['loader'],
+    };
+    const scan = makeScan({
+      pages: [
+        {
+          ...page,
+          pattern: '/people/:username',
+          params: ['username'],
+          componentPath: 'people/[username].tsx',
+          serverPath: 'people/[username].server.ts',
+          componentId: 'people/[username]',
+          clientProps: true,
+        },
+        {
+          ...page,
+          pattern: '/about',
+          componentPath: 'about.tsx',
+          serverPath: null,
+          methods: [],
+          componentId: 'about',
+        },
+      ],
+    });
+
+    const { dts } = generateRouteTypes(scan, '/project/routes', '/project/.void', '/project/pages');
+
+    expect(dts).toContain(
+      [
+        '  export interface PagePropsMap {',
+        '    "/people/[username]": PageLoaderProps<typeof import("../pages/people/[username].server.ts")>;',
+        '    /** @deprecated Use "/people/[username]" instead. */',
+        '    "/people/:username": PagePropsMap["/people/[username]"];',
+        '    "/about": Record<string, never>;',
+        '  }',
+      ].join('\n'),
+    );
+    expect(dts).toContain('  export type PageClientProps<P extends PagePath | void = void> = (');
+    expect(dts.match(/export type PageClientProps</g)).toHaveLength(1);
+  });
+
   it('leaves pages without a loader out of PageQueryMap', () => {
     const scan = makeScan({
       pages: [

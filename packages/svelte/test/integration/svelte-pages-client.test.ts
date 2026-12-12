@@ -21,6 +21,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
@@ -167,6 +168,12 @@ describe('svelte-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.svelte'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.svelte'),
     hmrKeepsState: false,
+  });
+
+  defineSharedClientPropsDevTests({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/client-props/[name].svelte'),
   });
 
   defineSharedPagePrefetchHmrTest({

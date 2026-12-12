@@ -90,11 +90,11 @@ function rewriteSourceUrl(source: string): string | undefined {
  * A `.dev` + `.prod` pair accepts inputs valid in both environments and can
  * return either environment's output.
  */
-function pageQueryEntry(importPath: string) {
+function pageQueryEntry(importPath: string, clientProps = false) {
   const module = `typeof import(${JSON.stringify(importPath)})`;
   return {
     input: `PageQueryInputOf<PageQuerySchema<${module}>>`,
-    output: `PageQueryOutputForPage<${module}>`,
+    output: `PageQueryOutputForPage<${module}>${clientProps ? ' | Partial<RawPageQuery>' : ''}`,
   };
 }
 
@@ -123,7 +123,7 @@ function pageQueryLines(
     // A side of a `.dev` + `.prod` pair without a loader validates nothing.
     const entry =
       page.serverPath !== null && page.methods.includes('loader')
-        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`))
+        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`), page.clientProps)
         : { input: 'unknown', output: 'RawPageQuery' };
     const entries = entriesByPattern.get(page.pattern);
     if (entries) {
@@ -145,6 +145,49 @@ function pageQueryLines(
       '    };',
     );
     legacyRouteAlias(lines, 'PageQueryMap', pattern);
+  }
+  lines.push('  }');
+  return lines;
+}
+
+/**
+ * `PagePropsMap`: each page pattern's loader props, which `PageClientProps<P>` must
+ * return. Every page is listed, so the type holds before a scan sees a new
+ * `clientProps` export. A pattern served by a `.dev` + `.prod` pair takes either
+ * page's props.
+ */
+function pagePropsLines(
+  pages: Array<PageDefinition>,
+  pagesDir: string | undefined,
+  outDir: string,
+): Array<string> {
+  if (!pagesDir || pages.length === 0) {
+    return [];
+  }
+  const propsByPattern = new Map<string, Array<string>>();
+  for (const page of pages) {
+    const props =
+      page.serverPath !== null && page.methods.includes('loader')
+        ? `PageLoaderProps<typeof import(${JSON.stringify(relative(outDir, `${pagesDir}/${page.serverPath}`))})>`
+        : 'Record<string, never>';
+    const entries = propsByPattern.get(page.pattern);
+    if (entries) {
+      entries.push(props);
+    } else {
+      propsByPattern.set(page.pattern, [props]);
+    }
+  }
+  const lines: Array<string> = [
+    // A loader that isn't wrapped in defineHandler() renders with what it returns.
+    '  type PageLoaderProps<M> = M extends { loader: infer L }',
+    '    ? L extends { __output: infer R } ? R',
+    '      : L extends (...args: never) => infer R ? Exclude<Awaited<R>, Response> : Record<string, never>',
+    '    : Record<string, never>;',
+    '  export interface PagePropsMap {',
+  ];
+  for (const [pattern, entries] of propsByPattern) {
+    lines.push(`    ${JSON.stringify(publicRoutePattern(pattern))}: ${entries.join(' | ')};`);
+    legacyRouteAlias(lines, 'PagePropsMap', pattern);
   }
   lines.push('  }');
   return lines;
@@ -418,6 +461,28 @@ export function generateRouteTypes(
     '    args: PagePrefetchArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
     '  ) => void | Promise<unknown>;',
     '',
+    '  export type PageClientPropsArgs<Params = Record<string, string>> = {',
+    '    params: Params;',
+    '    query: Record<string, string | Array<string>>;',
+    '    url: URL;',
+    '  };',
+    '  export interface PagePropsMap {}',
+    // A deferred prop must be a promise of its value. It is typed as a promise (`void`,
+    // `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte` and
+    // `@void/solid`, recognized by its type-only `~deferred` brand (not its shape). Each
+    // union member maps on its own. `any` and index signatures, whose keys include the
+    // brand's, keep their type.
+    '  export type PageClientProp<T> = 0 extends 1 & T ? T',
+    '    : T extends unknown',
+    "      ? '~deferred' extends keyof T",
+    "        ? string extends keyof T ? T : PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>",
+    '        : T extends PromiseLike<infer V> ? PromiseLike<V> : T',
+    '      : never;',
+    '  export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };',
+    '  export type PageClientProps<P extends PagePath | void = void> = (',
+    '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
+    '  ) => ([P] extends [keyof PagePropsMap] ? PageClientPropsResult<PagePropsMap[P & keyof PagePropsMap]> : Record<string, unknown>) | undefined;',
+    '',
     '  export interface PageQueryMap {}',
     '  export type PageQueryInput<P> = P extends keyof PageQueryMap',
     "    ? PageQueryMap[P]['input']",
@@ -429,6 +494,7 @@ export function generateRouteTypes(
     '    : Record<string, string | Array<string>>;',
     '',
     ...pageQueryLines(scan.pages.pages, pagesDir, outDir),
+    ...pagePropsLines(scan.pages.pages, pagesDir, outDir),
     '',
     // `routeUrl()` returns `/caf%C3%A9%20menu` for `/café menu`, so accept that spelling too.
     '  export interface EncodedRoutePathMap {',

@@ -133,6 +133,7 @@ export default defineConfig({
       'src/runtime/image/index.ts',
       'src/runtime/flags/index.ts',
       'src/runtime/email/testing.ts',
+      'src/testing/index.ts',
       'src/runtime/sandbox/index.ts',
       'src/runtime/sandbox/container.ts',
       'src/runtime/remote/index.ts',

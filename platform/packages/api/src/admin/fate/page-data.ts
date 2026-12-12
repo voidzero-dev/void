@@ -522,9 +522,11 @@ export async function loadPlansPage(context: AdminContext, path: string) {
   ]);
   // The scan cap column and field show only while security audits are on (M27).
   const securityAudits = securityAuditsEnabled(context.env);
+  // The Images limit is editable only while Images is on; the API refuses other edits.
+  const images = getPlatformCapabilities(context.env).images === true;
   const selectedPlanId = match?.[1] ?? null;
   if (selectedPlanId && !data.catalog.plans.some((plan) => plan.id === selectedPlanId)) {
     throw new OperatorError(404, 'Plan not found.');
   }
-  return { id: path, ...data, aiLogging, securityCaps, securityAudits, selectedPlanId };
+  return { id: path, ...data, aiLogging, securityCaps, securityAudits, images, selectedPlanId };
 }

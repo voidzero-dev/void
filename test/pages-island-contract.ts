@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { assert, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { waitForIslandsHydrated } from './browser-helpers.ts';
@@ -339,6 +340,116 @@ export function defineSharedPagePrefetchHmrTest({
       await page.context().close();
       writeFileSync(pageFile, original);
       await waitForServer(`${base}/users/1`, 10_000, { expectBody: 'Email:' });
+    }
+  });
+}
+
+export function defineSharedClientPropsDevTests({
+  getBase,
+  getBrowser,
+  pageFile: getPageFile,
+  prepareHmr,
+  waitForHmr,
+}: {
+  getBase: () => string;
+  getBrowser: () => Browser;
+  /** The `client-props/[name]` page. Its `clientProps` imports `_helper.ts` beside it. */
+  pageFile: () => string;
+  prepareHmr?: (page: Page) => Promise<void>;
+  waitForHmr?: (page: Page) => Promise<void>;
+}): void {
+  async function open(path: string) {
+    const context = await getBrowser().newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    await prepareHmr?.(page);
+    await page.goto(`${getBase()}${path}`);
+    await page.waitForSelector('#app[data-hydrated="true"]');
+    await waitForHmr?.(page);
+    await page.evaluate(() => {
+      (window as HmrWindow).__hmr_marker = true;
+    });
+    return page;
+  }
+
+  async function restore(original: string) {
+    writeFileSync(getPageFile(), original);
+    await waitForServer(`${getBase()}/client-props/ada`, 10_000, { expectBody: 'Refresh' });
+  }
+
+  it(
+    'uses the newest clientProps and its imports after a hot update, without a reload',
+    { retry: 2 },
+    async () => {
+      const pageFile = getPageFile();
+      const helperFile = join(dirname(pageFile), '_helper.ts');
+      const original = readFileSync(pageFile, 'utf8');
+      const helper = readFileSync(helperFile, 'utf8');
+      const edited = original.replace(/source: (["'])client\1/, 'source: $1client-edited$1');
+      assert(edited !== original, 'clientProps returns source "client".');
+      assert(helper.includes('clientVisits = 2'), 'The helper sets clientVisits = 2.');
+      const page = await open('/client-props/ada');
+      const source = () => page.getByTestId('client-props-source').textContent();
+      const visits = () => page.getByTestId('client-props-visits').textContent();
+      const hotUpdated = () =>
+        page.waitForEvent('console', {
+          predicate: (message) => message.text().includes('[vite] hot updated'),
+          timeout: 15_000,
+        });
+      try {
+        let update = hotUpdated();
+        writeFileSync(pageFile, edited);
+        await update;
+        await page.click('a[href="/client-props/bob"]');
+        await page.getByRole('heading', { name: 'Profile bob', exact: true }).waitFor();
+        expect(await source()).toBe('client-edited');
+
+        update = hotUpdated();
+        writeFileSync(helperFile, helper.replace('clientVisits = 2', 'clientVisits = 3'));
+        await update;
+        await page.goBack();
+        await page.getByRole('heading', { name: 'Profile ada', exact: true }).waitFor();
+        await expect.poll(visits).toBe('Visits: 3');
+        expect(await source()).toBe('client-edited');
+        expect(await page.evaluate(() => (window as HmrWindow).__hmr_marker === true)).toBe(true);
+      } finally {
+        await page.context().close();
+        writeFileSync(helperFile, helper);
+        await restore(original);
+      }
+    },
+  );
+
+  it('reloads open tabs when a page adds or removes clientProps', { retry: 2 }, async () => {
+    const pageFile = getPageFile();
+    const original = readFileSync(pageFile, 'utf8');
+    assert(original.includes('export const clientProps'), 'The page exports clientProps.');
+    const page = await open('/client-props');
+    const source = () => page.getByTestId('client-props-source').textContent();
+    const reloaded = () =>
+      page.waitForFunction(() => (window as HmrWindow).__hmr_marker !== true, undefined, {
+        timeout: 15_000,
+      });
+    try {
+      writeFileSync(pageFile, original.replace('export const clientProps', 'const clientProps'));
+      await reloaded();
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.click('a[href="/client-props/ada"]');
+      await page.getByRole('heading', { name: 'Profile ada', exact: true }).waitFor();
+      expect(await source()).toBe('loader');
+
+      await page.evaluate(() => {
+        (window as HmrWindow).__hmr_marker = true;
+      });
+      writeFileSync(pageFile, original);
+      await reloaded();
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.click('a[href="/client-props/bob"]');
+      await page.getByRole('heading', { name: 'Profile bob', exact: true }).waitFor();
+      expect(await source()).toBe('client');
+    } finally {
+      await page.context().close();
+      await restore(original);
     }
   });
 }

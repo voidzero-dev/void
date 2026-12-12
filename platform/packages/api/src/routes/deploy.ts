@@ -1,7 +1,7 @@
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { findMissingR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
+import { findMissingR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
@@ -938,7 +938,7 @@ app.post('/:id/deploy/preflight', async (context) => {
     : null;
   const activeR2Sizes =
     active?.status === 'live' && active.project_id === projectId
-      ? persistedR2AssetSizes(active.asset_hashes)
+      ? await liveR2AssetSizes(context.env.STATIC_ASSETS_R2, projectId, active.asset_hashes)
       : new Map<string, number>();
   const unverified = Object.fromEntries(
     Object.entries(assetManifest).filter(

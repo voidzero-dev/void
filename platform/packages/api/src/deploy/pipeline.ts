@@ -1,7 +1,7 @@
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { and, eq, or, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { findR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
+import { findR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import {
   computeAssetHash,
   deleteWorkerBundle,
@@ -593,7 +593,11 @@ export async function runDeploymentPipeline(input: {
       // legacy entries still require the existing object-store verification.
       const activeR2Sizes =
         currentLiveDeployment?.status === 'live' && currentLiveDeployment.project_id === projectId
-          ? persistedR2AssetSizes(currentLiveDeployment.asset_hashes)
+          ? await liveR2AssetSizes(
+              context.env.STATIC_ASSETS_R2,
+              projectId,
+              currentLiveDeployment.asset_hashes,
+            )
           : new Map<string, number>();
       const declaredSizeByHash = new Map<string, number | null>();
       for (const entry of Object.values(incomingAssetManifest)) {
@@ -855,6 +859,7 @@ export async function runDeploymentPipeline(input: {
           assetsByHash.set(bustHash, {
             bytes: bustBytes,
             contentType: 'text/plain; charset=utf-8',
+            extension: 'txt',
           });
         }
 
