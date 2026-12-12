@@ -237,6 +237,11 @@ export const GET = () => [kv, storage];
       database.prepare('insert into posts (author_id) values (2)'),
     ]);
     await insertRow(database, 'user');
+    // D1 adds its own _cf_METADATA table on the first session, which is no schema change.
+    await database.withSession('first-primary').prepare('select 1').first();
+    expect(
+      await database.prepare("select name from sqlite_master where name = '_cf_METADATA'").first(),
+    ).toEqual({ name: '_cf_METADATA' });
 
     await t.reset();
 

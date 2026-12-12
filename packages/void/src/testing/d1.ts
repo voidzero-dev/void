@@ -50,6 +50,10 @@ async function readSchema(database: D1Database): Promise<Array<SchemaRow>> {
   return results;
 }
 
+// SQLite and D1 add their own tables as they go (D1's _cf_METADATA on the first session).
+const appSchema = (rows: Array<SchemaRow>) =>
+  JSON.stringify(rows.filter((row) => !/^(?:sqlite_|_cf_)/.test(row.name)));
+
 /** Record the schema right after migrating, for later resets. */
 export async function readBaseline(database: D1Database): Promise<D1Baseline> {
   const rows = await readSchema(database);
@@ -72,7 +76,7 @@ export async function readBaseline(database: D1Database): Promise<D1Baseline> {
     seeded = results.some((result) => result.results[0]?.rows === 1);
   }
   return {
-    schema: JSON.stringify(rows),
+    schema: appSchema(rows),
     tables,
     sequence: rows.some((row) => row.name === 'sqlite_sequence'),
     rebuild: seeded || virtual.length > 0,
@@ -85,7 +89,7 @@ export async function readBaseline(database: D1Database): Promise<D1Baseline> {
  * the baseline, so the caller rebuilds it.
  */
 export async function clearRows(database: D1Database, baseline: D1Baseline): Promise<boolean> {
-  if (baseline.rebuild || JSON.stringify(await readSchema(database)) !== baseline.schema) {
+  if (baseline.rebuild || appSchema(await readSchema(database)) !== baseline.schema) {
     return false;
   }
   await database.batch([
