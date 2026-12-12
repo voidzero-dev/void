@@ -68,16 +68,21 @@ export function terminalPageErrorDetail(
   if (!dev || error === undefined || error === null) {
     return null;
   }
-  if (!(error instanceof Error)) {
-    return { message: String(error) };
+  try {
+    if (!(error instanceof Error)) {
+      return { message: String(error) };
+    }
+    const message = error.message ? `${error.name}: ${error.message}` : error.name;
+    // V8 starts the stack with the message, which the screen already shows.
+    const stack =
+      typeof error.stack === 'string' && error.stack.startsWith(message)
+        ? error.stack.slice(message.length).replace(/^\n/, '')
+        : error.stack;
+    return typeof stack === 'string' && stack ? { message, stack } : { message };
+  } catch {
+    // Diagnostics must not prevent the terminal recovery links from rendering.
+    return null;
   }
-  const message = error.message ? `${error.name}: ${error.message}` : error.name;
-  // V8 starts the stack with the message, which the screen already shows.
-  const stack =
-    typeof error.stack === 'string' && error.stack.startsWith(message)
-      ? error.stack.slice(message.length).replace(/^\n/, '')
-      : error.stack;
-  return typeof stack === 'string' && stack ? { message, stack } : { message };
 }
 
 /** Terminal recovery cannot depend on the failed adapter, imports, or component tree. */

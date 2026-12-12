@@ -108,6 +108,17 @@ describe('showTerminalPageError', () => {
     ]);
   });
 
+  it('keeps recovery links usable for thrown values without a string representation', () => {
+    const body = stubTerminalGlobals();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    showTerminalPageError('/users', { error: Object.create(null), dev: true });
+    expect(
+      renderedScreen(body)
+        .children.filter((child) => child.tagName === 'a')
+        .map((child) => child.href),
+    ).toEqual(['http://localhost/users', '/']);
+  });
+
   it('logs the failure but keeps it off the page in production', () => {
     const body = stubTerminalGlobals();
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
