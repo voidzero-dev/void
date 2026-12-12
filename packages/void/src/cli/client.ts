@@ -880,6 +880,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
 type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
 
 export class PlatformClient {
+  private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -950,16 +951,30 @@ export class PlatformClient {
     return probe.kind === 'version' && probe.workerModuleStore;
   }
 
+  /**
+   * The platform's `/capabilities`, fetched once per client so a deploy's checks share one
+   * request; `null` from a platform that predates the route.
+   */
+  private capabilities(): Promise<Record<string, unknown> | null> {
+    this.capabilitiesRequest ??= (async () => {
+      const response = await this.request(`${this.baseUrl}/capabilities`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return null;
+      }
+      if (!response.ok) {
+        await throwPlatformApiError('Failed to check platform capabilities', response, 'deploy');
+      }
+      return await response.json<Record<string, unknown> | null>();
+    })();
+    return this.capabilitiesRequest;
+  }
+
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check migration capabilities', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ skipMigrations?: unknown }>() : null;
-    if (capabilities?.skipMigrations !== true) {
+    if ((await this.capabilities())?.skipMigrations !== true) {
       throw new Error(
         'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
       );
@@ -968,20 +983,7 @@ export class PlatformClient {
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError(
-        'Failed to check D1 read replication support',
-        response,
-        'deploy',
-      );
-    }
-    const capabilities = response.ok
-      ? await response.json<{ d1ReadReplication?: unknown }>()
-      : null;
-    if (capabilities?.d1ReadReplication !== true) {
+    if ((await this.capabilities())?.d1ReadReplication !== true) {
       throw new Error(
         'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
       );
@@ -990,14 +992,7 @@ export class PlatformClient {
 
   /** Older platforms reject the manifest of an app with a Browser Run binding after the upload starts. */
   async requireBrowserRunSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Browser Run support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ browserRun?: unknown }>() : null;
-    if (capabilities?.browserRun !== true) {
+    if ((await this.capabilities())?.browserRun !== true) {
       throw new Error(
         'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
       );
@@ -1006,14 +1001,7 @@ export class PlatformClient {
 
   /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
   async requireOriginalSourcesSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check original sources support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ originalSources?: unknown }>() : null;
-    if (capabilities?.originalSources !== true) {
+    if ((await this.capabilities())?.originalSources !== true) {
       throw new Error(
         "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
       );
@@ -1021,14 +1009,7 @@ export class PlatformClient {
   }
 
   async requireFlagsSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
-    if (capabilities?.flagship !== true) {
+    if ((await this.capabilities())?.flagship !== true) {
       throw new Error(
         'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
       );
