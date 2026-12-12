@@ -65,9 +65,18 @@ export type { CloudBindings } from '../env/bindings.ts';
 // requires optional properties. Without them, a validator from `validator()`
 // would not be a subtype of a CloudContext middleware, and `defineHandler()`
 // would skip the overload that keeps a `withValidator` leaf's types.
+// A variable declared in both keeps its `CloudContextVariables` type: an
+// intersection would narrow an app's `string | null` to Hono's `string`.
 export type CloudEnv = Env & {
   Bindings: CloudBindings;
-  Variables: CloudContextVariables & ContextVariableMap;
+  Variables: CloudContextVariables & Omit<ContextVariableMap, DeclaredVariableKeys>;
+};
+// The keys of `CloudContextVariables` without its index signature, which
+// would otherwise omit every key.
+type DeclaredVariableKeys = keyof {
+  [
+    K in keyof CloudContextVariables as string extends K ? never : number extends K ? never : K
+  ]: unknown;
 };
 
 declare module 'hono' {
