@@ -58,7 +58,8 @@ type ResolveVoidAuthState = (
   request: Request,
   env: VoidAuthEnv,
   runtime: VoidAuthRuntimeOptions,
-) => Promise<AuthState | null>;
+  // `void/testing` resolves a user apart from the session, as `t.run()` accepts them.
+) => Promise<AuthState | { user: AuthUser | null; state: AuthState | null } | null>;
 
 type StoredConnection = {
   id: string;
@@ -399,9 +400,10 @@ export function createWebSocketDurableObject(
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
-      const user = resolved?.user ?? null;
-      // A user resolved without a session is signed in, but `getSession()` is null.
-      const authState = resolved?.session ? resolved : null;
+      const { user, state: authState } =
+        resolved && 'state' in resolved
+          ? resolved
+          : { user: resolved?.user ?? null, state: resolved };
       const upgrade = request.headers.get('upgrade');
 
       if (upgrade?.toLowerCase() === 'websocket') {

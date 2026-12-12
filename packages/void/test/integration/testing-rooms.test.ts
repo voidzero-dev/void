@@ -31,6 +31,7 @@ declare module 'void/routes' {
         whoami: (context: RoomActionContext) => string | null;
         names: (context: RoomActionContext) => Array<string | null>;
         sessions: (context: RoomActionContext) => Array<string | null>;
+        sessionNames: (context: RoomActionContext) => Array<string | null>;
         limit: (context: RoomActionContext) => number;
         sawTestHeaders: (context: RoomActionContext) => boolean;
         stats: (context: RoomActionContext) => Promise<{
@@ -81,6 +82,8 @@ export default defineRoom({
       userId: ctx.user?.id ?? null,
       name: ctx.user?.name ?? null,
       sessionId: getSession()?.session.id ?? null,
+      sessionName: getSession()?.user.name ?? null,
+      userName: getUser()?.name ?? null,
       seen: [...ctx.request.headers.keys()].some((name) => name.startsWith('x-void-test-')),
     });
     await ctx.storage.put('joins', ((await ctx.storage.get('joins')) ?? 0) + 1);
@@ -122,6 +125,11 @@ export default defineRoom({
     },
     sessions(ctx) {
       return ctx.room.getConnections().map((connection) => connection.state?.sessionId);
+    },
+    sessionNames(ctx) {
+      return ctx.room
+        .getConnections()
+        .map((connection) => [connection.state?.userName, connection.state?.sessionName].join(' / '));
     },
     async stats(ctx) {
       const rows = await db.all(sql\`SELECT text FROM notes WHERE room = \${ctx.id} ORDER BY id\`);
@@ -392,6 +400,19 @@ describe('TestEnv.room()', () => {
     expect(await lobby.actions.sessions()).toEqual([null]);
     expect(await signedIn.actions.sessions()).toEqual(['s1']);
     expect(await t.run(() => [getUser()?.id, getSession()], { user: ada })).toEqual(['u1', null]);
+  });
+
+  it('applies a user override to getUser() only, as t.run() does', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    const session = { user: ada, session: { id: 's1' } } as unknown as AuthState;
+    const user = { ...ada, name: 'Ada Lovelace' };
+    await lobby.connect({ user, session });
+
+    expect(await lobby.actions.names()).toEqual(['Ada Lovelace']);
+    expect(await lobby.actions.sessionNames()).toEqual(['Ada Lovelace / Ada']);
+    expect(
+      await t.run(() => [getUser()?.name, getSession()?.user.name].join(' / '), { user, session }),
+    ).toBe('Ada Lovelace / Ada');
   });
 
   it('passes a user with any name to the room', async () => {

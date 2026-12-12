@@ -318,7 +318,7 @@ type Connection = {
  * Encode Dates so the user and session keep them, and percent-encode the JSON: header values
  * can't carry characters outside Latin-1, such as many display names.
  */
-function encodeAuth(value: AuthState): string {
+function encodeAuth(value: { user: AuthUser | null; state: AuthState | null }): string {
   return encodeURIComponent(
     JSON.stringify(
       value,
@@ -480,7 +480,7 @@ export async function createRoomDriver(
         );
       }
       if (user || session) {
-        headers.set(AUTH_HEADER, encodeAuth({ ...session, user } as AuthState));
+        headers.set(AUTH_HEADER, encodeAuth({ user, state: session }));
       }
       const response = await miniflare.dispatchFetch(url, { headers: Object.fromEntries(headers) });
       const socket = response.webSocket;
