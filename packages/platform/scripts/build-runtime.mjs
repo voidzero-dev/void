@@ -169,6 +169,7 @@ try {
     appAccessSetup: 1,
     runtimeLogs: 1,
     securityAudits: 1,
+    images: 1,
     storageLocationHint: 1,
     emailProtocolVersion: 1,
     database,

@@ -317,6 +317,7 @@ export type PlatformInstallCommandOptions = {
   dashboardUrl?: string;
   customDomains?: boolean;
   securityAudits?: boolean;
+  images?: boolean;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -379,6 +380,9 @@ export function platformInstallCommandArguments(
   flag('--dashboard-url', options.dashboardUrl ?? '');
   if (options.securityAudits) {
     parts.push('--security-audits');
+  }
+  if (options.images) {
+    parts.push('--images');
   }
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');
