@@ -123,7 +123,10 @@ function instrument(Base, binding) {
     }
     webSocketClose(webSocket, code, reason, wasClean) {
       const token = tokenOf(webSocket);
-      if (webSocket.deserializeAttachment()?.__voidTestReset) return;
+      const attachment = webSocket.deserializeAttachment();
+      if (attachment?.__voidTestReset) return;
+      // A closed socket leaves getWebSockets(), so keep its count from before hibernating.
+      this.#received.set(token, Math.max(this.#received.get(token) ?? 0, attachment?.__voidTestReceived ?? 0));
       return this.#track(() => super.webSocketClose(webSocket, code, reason, wasClean)).finally(() => {
         this.#closed.set(token, { code, reason });
       });

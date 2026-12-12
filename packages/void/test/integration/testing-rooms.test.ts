@@ -348,6 +348,28 @@ describe('TestEnv.room()', () => {
       expect(staying.received.map((message) => message.text)).toEqual(['hi', 'still here']);
     }, 15_000);
 
+    it('closes a connection that sent before hibernating', async () => {
+      const socket = await lobby().connect();
+      await socket.send({ type: 'say', text: 'one' });
+      await socket.send({ type: 'say', text: 'two' });
+
+      await hibernate();
+      await socket.close();
+
+      expect(await lobby().actions.stats()).toMatchObject({ closes: 1 });
+    }, 15_000);
+
+    it('lets the room kick a connection that sent before hibernating', async () => {
+      const kicked = await lobby().connect({ user: ada });
+      await kicked.send({ type: 'say', text: 'one' });
+      await kicked.send({ type: 'say', text: 'two' });
+
+      await hibernate();
+      expect(await lobby().actions.kick('u1')).toEqual({ closed: 1 });
+
+      expect(kicked.closed).toEqual({ code: 4001, reason: 'kicked' });
+    }, 15_000);
+
     it('runs actions after a close', async () => {
       const leaving = await lobby().connect();
       await leaving.close();
