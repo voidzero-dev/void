@@ -48,7 +48,7 @@ export type PlatformAccessProvisionInput = {
    * Access Default-Deny. A new protection application replaces them.
    */
   publicAccess?: {
-    applications: ReadonlyArray<{ key: string; id: string; name: string }>;
+    applications: ReadonlyArray<{ key: string; id: string; name: string; fingerprint: string }>;
     /** Record a removed application, or the new ID of a restored one. */
     record: (key: string, id?: string) => void;
   };
@@ -107,7 +107,7 @@ function sameSet(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boo
     [...left].sort().every((id, index) => id === [...right].sort()[index])
   );
 }
-function fingerprint(value: unknown): string {
+export function platformAccessFingerprint(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 export function platformAccessNonce(ownershipNonce: string): string {
@@ -529,7 +529,7 @@ export async function provisionPlatformAccess(
     state.resources['service-token'] = {
       id: serviceToken.id,
       name: text(token.name, 'service token name'),
-      fingerprint: fingerprint({ origins }),
+      fingerprint: platformAccessFingerprint({ origins }),
       pending: false,
       adopted: prior?.id === serviceToken.id ? prior.adopted : true,
     };
@@ -562,7 +562,11 @@ export async function provisionPlatformAccess(
         recorded &&
         !input.protection.applicationId &&
         !others.length &&
-        hostnames.has(destination)
+        hostnames.has(destination) &&
+        recorded.fingerprint ===
+          platformAccessFingerprint(
+            platformAccessBypassApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          )
       ) {
         const live = object(
           await client.get(`apps/${encodeURIComponent(recorded.id)}`),
@@ -609,14 +613,14 @@ export async function provisionPlatformAccess(
       state.resources[key] = {
         id: existingId,
         name: text(found.name, 'application name'),
-        fingerprint: fingerprint(expected),
+        fingerprint: platformAccessFingerprint(expected),
         pending: true,
         adopted: true,
       };
       save(state);
       return found;
     }
-    const desiredHash = fingerprint(expected);
+    const desiredHash = platformAccessFingerprint(expected);
     let checkpoint = state.resources[key];
     if (checkpoint && checkpoint.fingerprint !== desiredHash) {
       throw new Error(
@@ -748,7 +752,7 @@ export async function provisionPlatformAccess(
       if (!saved) {
         saved = {
           name: `void-${input.installationId}-access-probes-${state.nonce.slice(0, 16)}`,
-          fingerprint: fingerprint({ origins }),
+          fingerprint: platformAccessFingerprint({ origins }),
           pending: true,
         };
         state.resources[tokenKey] = saved;
@@ -779,7 +783,7 @@ export async function provisionPlatformAccess(
           'platform: Access service-token creation has an uncertain outcome or its secret was lost. Supply an existing admitted service token; no creation was retried.',
         );
       }
-      if (saved.fingerprint !== fingerprint({ origins })) {
+      if (saved.fingerprint !== platformAccessFingerprint({ origins })) {
         throw new Error(
           'platform: The saved Access service token belongs to different platform origins. Connect the intended service token explicitly.',
         );

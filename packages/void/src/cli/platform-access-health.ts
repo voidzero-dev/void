@@ -6,6 +6,7 @@ import {
   PlatformAccessClient,
   platformAccessBypassApplication,
   platformAccessCreateRejected,
+  platformAccessFingerprint,
   platformAccessPublicDestinations,
   verifyBypassApplication,
 } from './platform-access-provision.ts';
@@ -366,7 +367,7 @@ async function reconcilePlatformAccessHealthChecks(
   }) => {
     const { key, destination, label } = target;
     const expected = platformAccessBypassApplication(destination, target.policyName);
-    const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
+    const fingerprint = platformAccessFingerprint(expected);
     let recorded = state.resources[key];
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
     if (

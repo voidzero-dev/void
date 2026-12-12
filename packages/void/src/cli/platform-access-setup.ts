@@ -277,7 +277,12 @@ function recordedPublicAccess(
       : [],
   );
   return {
-    applications: recorded.map(({ key, id, name }) => ({ key, id, name })),
+    applications: recorded.map(({ key, id, name, resource }) => ({
+      key,
+      id,
+      name,
+      fingerprint: resource.fingerprint,
+    })),
     record: (key, id) => {
       const entry = recorded.find((candidate) => candidate.key === key);
       if (id && entry) {

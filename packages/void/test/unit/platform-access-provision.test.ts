@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   inspectPlatformAccess,
+  platformAccessBypassApplication,
+  platformAccessFingerprint,
+  PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
   provisionPlatformAccess,
 } from '../../src/cli/platform-access-provision.ts';
@@ -19,6 +22,10 @@ const base: PlatformAccessProvisionInput = {
   identityProviderIds: ['company-idp'],
   policyIds: ['employees'],
 };
+const publicAccessFingerprint = (hostname: string) =>
+  platformAccessFingerprint(
+    platformAccessBypassApplication(hostname, PLATFORM_PUBLIC_ACCESS_POLICY),
+  );
 const fresh = (): PlatformAccessCheckpoint => ({
   version: 1,
   accountId: base.accountId,
@@ -313,7 +320,17 @@ describe('Cloudflare Access provisioning', () => {
         {
           ...base,
           protection: {},
-          publicAccess: { applications: [{ key: 'public-api', id: 'widened', name }], record },
+          publicAccess: {
+            applications: [
+              {
+                key: 'public-api',
+                id: 'widened',
+                name,
+                fingerprint: publicAccessFingerprint('api.example.com'),
+              },
+            ],
+            record,
+          },
         },
         fresh(),
         () => {},
@@ -360,8 +377,18 @@ describe('Cloudflare Access provisioning', () => {
         protection: {},
         publicAccess: {
           applications: [
-            { key: 'public-api', id: 'bypass-api', name: 'bypass-api' },
-            { key: 'public-proxy', id: 'bypass-proxy', name: 'bypass-proxy' },
+            {
+              key: 'public-api',
+              id: 'bypass-api',
+              name: 'bypass-api',
+              fingerprint: publicAccessFingerprint('api.example.com'),
+            },
+            {
+              key: 'public-proxy',
+              id: 'bypass-proxy',
+              name: 'bypass-proxy',
+              fingerprint: publicAccessFingerprint('proxy.example.com'),
+            },
           ],
           record,
         },

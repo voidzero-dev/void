@@ -351,15 +351,19 @@ function seedPublicAccess(env: ReturnType<typeof platformAccessFixture>): void {
     const key = `public-${label}-${createHash('sha256').update(hostname).digest('hex').slice(0, 12)}`;
     const name = `void-${manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
     const id = `bypass-${label}`;
-    env.apps.set(id, {
-      id,
-      name,
+    const bypass = {
       type: 'self_hosted',
       domain: hostname,
       destinations: [{ type: 'public', uri: hostname }],
       policies: [publicAccessPolicy],
-    });
-    resources[key] = { id, name, fingerprint: 'recorded', pending: false };
+    };
+    env.apps.set(id, { id, name, ...bypass });
+    resources[key] = {
+      id,
+      name,
+      fingerprint: createHash('sha256').update(JSON.stringify(bypass)).digest('hex'),
+      pending: false,
+    };
   }
   state.access = env.transport;
   state.recovery = {
@@ -519,6 +523,30 @@ describe('platform protection configuration', () => {
       expect.stringMatching(/^public-email-gateway-/),
     ]);
     expect(state.events).toContain(`post:${state.currentLifecycleVersion}:apply`);
+  });
+
+  it('checks the original hostname of each recorded public Access application before preparing any changes', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    const env = platformAccessFixture();
+    seedPublicAccess(env);
+    for (const [id, hostname] of [
+      ['bypass-api', 'proxy.example.com'],
+      ['bypass-proxy', 'api.example.com'],
+    ]) {
+      const app = env.apps.get(id)!;
+      app.domain = hostname;
+      app.destinations = [{ type: 'public', uri: hostname }];
+    }
+    state.access = {
+      request(path, init) {
+        if (init?.method && init.method !== 'GET') {
+          throw new Error('Read-only inventory');
+        }
+        return env.transport.request(path, init);
+      },
+    };
+    await expect(enableProtection()).rejects.toThrow(/overlap.*bypass-api.*bypass-proxy/);
   });
 
   it('restores the public Access applications when Cloudflare rejects the protection application', async () => {
