@@ -207,8 +207,10 @@ function parseIncomingMessage(message: string | ArrayBuffer | ArrayBufferView): 
   );
 }
 
-function withAuthState<T>(state: AuthState | null, fn: () => Promise<T> | T): Promise<T> {
-  return Promise.resolve(authContext.run({ user: state?.user ?? null, state }, fn));
+function withAuthState<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve(
+    authContext.run({ user: stored.user, state: stored.authState ?? null }, fn),
+  );
 }
 
 function getStoredConnection(webSocket: WebSocket): StoredConnection {
@@ -393,11 +395,13 @@ export function createWebSocketDurableObject(
     async #handleFetch(request: Request): Promise<Response> {
       const params = getRouteMatch(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
-      const authState =
+      const resolved =
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
-      const user = authState?.user ?? null;
+      const user = resolved?.user ?? null;
+      // A user resolved without a session is signed in, but `getSession()` is null.
+      const authState = resolved?.session ? resolved : null;
       const upgrade = request.headers.get('upgrade');
 
       if (upgrade?.toLowerCase() === 'websocket') {
@@ -414,7 +418,7 @@ export function createWebSocketDurableObject(
         setStoredConnection(server, stored);
 
         const beforeConnectCtx = this.#context(request, server, stored);
-        const decision = await withAuthState(authState, () =>
+        const decision = await withAuthState(stored, () =>
           definition.onBeforeConnect?.(beforeConnectCtx as never),
         );
         if (decision instanceof Response) {
@@ -424,7 +428,7 @@ export function createWebSocketDurableObject(
         this.state.acceptWebSocket(server);
 
         const connectCtx = this.#context(request, server, stored);
-        await withAuthState(authState, () => definition.onConnect?.(connectCtx as never));
+        await withAuthState(stored, () => definition.onConnect?.(connectCtx as never));
 
         return new Response(null, { status: 101, webSocket: client });
       }
@@ -442,7 +446,7 @@ export function createWebSocketDurableObject(
         authState,
       };
       const ctx = this.#context(request, new WebSocketPair()[1], stored);
-      return withAuthState(authState, () => onRequest.call(definition, ctx as never));
+      return withAuthState(stored, () => onRequest.call(definition, ctx as never));
     }
 
     webSocketMessage(
@@ -475,7 +479,7 @@ export function createWebSocketDurableObject(
 
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored.authState ?? null, () =>
+      await withAuthState(stored, () =>
         definition.onMessage?.(ctx as never, result.value as never),
       );
     }
@@ -501,7 +505,7 @@ export function createWebSocketDurableObject(
       const stored = getStoredConnection(webSocket);
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored.authState ?? null, () =>
+      await withAuthState(stored, () =>
         definition.onClose?.(ctx as never, { code, reason, wasClean }),
       );
     }
