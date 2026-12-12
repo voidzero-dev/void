@@ -197,13 +197,15 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     plugin would set up a client build. A room that needs a user plugin to compile won't
     build.
   - The build is cached in `node_modules/.cache/void/testing`. The key covers the
-    generated entry, Void's version, the lockfile, the plugin options, the contents of the
-    env files Vite loads in test mode, and the resolved Vite settings (`mode`, `resolve`,
-    `define`, `envDir`, `envPrefix`), plus shell variables with the env prefix, which
-    override env files. The config loads on every lookup, so a `define` that reads
-    `process.env` counts. Each key keeps a manifest of the files the build read: the
-    Vite config and its imports, and every module in the output, `?raw` and `?url` imports
-    included. App files count by content, installed packages by size and mtime. A
+    generated entry, Void's version, the lockfile, the plugin options, the env values Vite's
+    `loadEnv()` returns in test mode, and the resolved Vite settings (`mode`, `resolve`,
+    `define`, `envDir`, `envPrefix`). Keying on the loaded values rather than the env files
+    covers prefixed shell variables and `${VAR}` references that expand from the shell. The
+    config loads on every lookup, so a `define` that reads `process.env` counts. Each key
+    keeps a manifest of the files the build read: the Vite config and its imports, every
+    module in the output, `?raw` and `?url` imports included, and the nearest
+    `package.json` of each app file, whose `imports` and `exports` decide what it resolves
+    to. App files count by content, installed packages by size and mtime. A
     build writes to a temporary directory and renames it into place, so parallel test files
     never see half a build. Older builds are pruned after a minute. On the kitchen-sink
     playground under heavy load, a cache hit took 22–170 ms, most of it loading the config,

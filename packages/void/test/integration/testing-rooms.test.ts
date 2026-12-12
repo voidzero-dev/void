@@ -504,6 +504,53 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
     await using after = await createTestEnv({ root, rooms: true });
     expect(await said(after)).toEqual(['howdy one a']);
   }, 30_000);
+
+  // A room whose `whoami` action returns `value`.
+  const writeAction = (imports: string, value: string) =>
+    writeFileSync(
+      join(root, 'routes/testing/[room].ws.ts'),
+      `${imports}\n${room.replace('return getUser()?.id ?? null;', `return ${value};`)}`,
+    );
+  const whoami = (env: TestEnv) =>
+    env.room('/testing/[room]', { params: { room: 'lobby' } }).actions.whoami();
+
+  it('builds again when a shell variable an env file expands changes', async () => {
+    writeFileSync(join(root, '.env.test'), 'VITE_ROOM_LABEL=${APP_REGION}\n');
+    writeAction('', 'import.meta.env.VITE_ROOM_LABEL');
+    try {
+      process.env.APP_REGION = 'tokyo';
+      await using before = await createTestEnv({ root, rooms: true });
+      expect(await whoami(before)).toBe('tokyo');
+
+      process.env.APP_REGION = 'london';
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await whoami(after)).toBe('london');
+    } finally {
+      delete process.env.APP_REGION;
+    }
+  }, 30_000);
+
+  it('builds again when a package.json imports alias changes', async () => {
+    const manifest = (target: string) =>
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'fixture', type: 'module', imports: { '#config': target } }),
+      );
+    writeFileSync(join(root, 'lib/config-a.ts'), "export const config = 'a';\n");
+    writeFileSync(join(root, 'lib/config-b.ts'), "export const config = 'b';\n");
+    writeAction("import { config } from '#config';", 'config');
+    try {
+      manifest('./lib/config-a.ts');
+      await using before = await createTestEnv({ root, rooms: true });
+      expect(await whoami(before)).toBe('a');
+
+      manifest('./lib/config-b.ts');
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await whoami(after)).toBe('b');
+    } finally {
+      writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
+    }
+  }, 30_000);
 });
 
 describe('rooms in an app without auth', () => {

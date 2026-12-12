@@ -237,7 +237,7 @@ export default class extends WorkerEntrypoint {
 }
 
 // Bump when the generated Worker or the build options change in ways the key can't see.
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const LOCKFILES = ['pnpm-lock.yaml', 'package-lock.json', 'yarn.lock', 'bun.lock', 'bun.lockb'];
 
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
@@ -274,6 +274,33 @@ function fingerprint(files: Array<string>): string | undefined {
   return hash(parts.join('\n'));
 }
 
+/**
+ * The `package.json` nearest each file: its `imports` and `exports` decide what the file's
+ * imports resolve to, but the build doesn't report reading it. Dependencies are covered by the
+ * lockfile.
+ */
+function packageManifests(files: Array<string>): Array<string> {
+  const found = new Map<string, string | undefined>();
+  const nearest = (directory: string): string | undefined => {
+    if (found.has(directory)) {
+      return found.get(directory);
+    }
+    const candidate = join(directory, 'package.json');
+    const parent = dirname(directory);
+    const manifest = existsSync(candidate)
+      ? candidate
+      : parent === directory
+        ? undefined
+        : nearest(parent);
+    found.set(directory, manifest);
+    return manifest;
+  };
+  return files.flatMap((file) => {
+    const manifest = file.includes('/node_modules/') ? undefined : nearest(dirname(file));
+    return manifest ? [manifest] : [];
+  });
+}
+
 /** Write through a temporary file, so a test file running in parallel never reads half of it. */
 function writeAtomically(path: string, contents: string): void {
   const temporary = `${path}.${process.pid}.${crypto.randomUUID()}`;
@@ -300,9 +327,6 @@ function prune(directory: string, keep: string): void {
   }
 }
 
-// Vite reads these from `envDir` in test mode.
-const ENV_FILES = ['.env', '.env.local', '.env.test', '.env.test.local'];
-
 /** JSON for the key: aliases can hold regular expressions and functions. */
 const settingsJson = (value: unknown) =>
   JSON.stringify(value, (_key, entry: unknown) =>
@@ -317,14 +341,14 @@ export type RoomWorker = { scriptPath: string; modulesRoot: string };
  * rooms are server modules, and a framework plugin would set up a client build.
  *
  * The build is cached. The key covers the generated entry, Void's version, the lockfile, the
- * resolved Vite settings (so a `define` that reads `process.env` counts) and the env files Vite
- * loads. Each entry lists the files the build read, including `?raw` imports, and a change to
- * any of them builds again.
+ * resolved Vite settings (so a `define` that reads `process.env` counts) and the env values Vite
+ * exposes. Each entry lists the files the build read, including `?raw` imports and the
+ * `package.json` files that resolve their imports, and a change to any of them builds again.
  */
 export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWorker> {
   const code = compileRoomWorker(app);
   // Loading the config is part of every lookup: its settings can depend on the environment.
-  const { build, loadConfigFromFile } = await import('vite');
+  const { build, loadConfigFromFile, loadEnv } = await import('vite');
   const loaded = await loadConfigFromFile(
     { command: 'build', mode: 'test' },
     undefined,
@@ -339,20 +363,19 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
     envDir: config.envDir,
     envPrefix: config.envPrefix,
   };
-  const envDir =
-    typeof config.envDir === 'string' ? resolvePath(app.root, config.envDir) : app.root;
-  const envFiles =
-    config.envDir === false
-      ? []
-      : ENV_FILES.map((name) => {
-          const path = join(envDir, name);
-          return existsSync(path) ? hash(readFileSync(path)) : null;
-        });
-  // Shell variables with Vite's prefix override the env files.
-  const prefixes = [config.envPrefix ?? 'VITE_'].flat();
-  const shellEnv = Object.entries(process.env)
-    .filter(([name]) => prefixes.some((prefix) => name.startsWith(prefix)))
-    .sort(([a], [b]) => a.localeCompare(b));
+  // The values the build exposes, as Vite loads them: env files expanded against the shell, with
+  // prefixed shell variables on top. Keying on files alone misses a `${VAR}` reference.
+  const env = Object.entries(
+    loadEnv(
+      'test',
+      config.envDir === false
+        ? false
+        : typeof config.envDir === 'string'
+          ? resolvePath(app.root, config.envDir)
+          : app.root,
+      config.envPrefix,
+    ),
+  ).sort(([a], [b]) => a.localeCompare(b));
   const lockfile = findLockfile(app.root);
   const version = (
     JSON.parse(
@@ -374,8 +397,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       code,
       plugins,
       settingsJson(settings),
-      envFiles,
-      shellEnv,
+      env,
       lockfile && hash(readFileSync(lockfile)),
     ]),
   ).slice(0, 16);
@@ -436,7 +458,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
     });
     // The build reports the entry by its real path when node_modules is a symlink.
     const generated = new Set([entry, realpathSync(entry)]);
-    const files = [
+    const read = [
       ...new Set([
         ...(loaded ? [loaded.path, ...loaded.dependencies] : []),
         ...(Array.isArray(output) ? output : [output]).flatMap((result) =>
@@ -445,15 +467,14 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
             : [],
         ),
       ]),
-    ]
-      .flatMap((id) => {
-        // `?raw` and `?url` imports read the file without the query.
-        const file = id.replaceAll('\\', '/').replace(/\?.*$/, '');
-        // Virtual modules have ids that aren't paths.
-        const absolute = file.startsWith('/') || /^[A-Za-z]:\//.test(file);
-        return absolute && !generated.has(file) && existsSync(file) ? [file] : [];
-      })
-      .sort();
+    ].flatMap((id) => {
+      // `?raw` and `?url` imports read the file without the query.
+      const file = id.replaceAll('\\', '/').replace(/\?.*$/, '');
+      // Virtual modules have ids that aren't paths.
+      const absolute = file.startsWith('/') || /^[A-Za-z]:\//.test(file);
+      return absolute && !generated.has(file) && existsSync(file) ? [file] : [];
+    });
+    const files = [...new Set([...read, ...packageManifests(read)])].sort();
     const id = fingerprint(files);
     if (!id) {
       throw new Error('testing: A file the room build read disappeared during the build.');
