@@ -106,7 +106,7 @@ export function platformAccessFixture(): {
       } else if (target.startsWith('apps/') && target.endsWith('/policies')) {
         const app = apps.get(target.split('/')[1]);
         if (!app) {
-          throw new Error(`Unknown Access application: ${target}`);
+          throw new PlatformCloudflareApiError(`Unknown Access application: ${target}`, 404, path);
         }
         result = (app.policies as Array<RecordValue>).map((entry, index) =>
           entry.id === 'employees' ? policy : { id: `inline-${index}`, ...entry },
@@ -123,7 +123,7 @@ export function platformAccessFixture(): {
       } else if (target.startsWith('apps/')) {
         const app = structuredClone(apps.get(target.slice(5)));
         if (!app) {
-          throw new Error(`Unknown Access application: ${target}`);
+          throw new PlatformCloudflareApiError(`Unknown Access application: ${target}`, 404, path);
         }
         if (app.saas_app) {
           delete (app.saas_app as RecordValue).client_secret;

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 import {
+  platformAccessDefaultDenyApplies,
   parsePlatformAppAccessSetup,
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
@@ -13,7 +14,6 @@ import type {
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { confirm, log, multiselect, password, select } from './interactive-prompts.ts';
 import {
-  platformAccessDefaultDenyApplies,
   platformDefaultDenyInstructions,
   platformPublicAccessTargets,
 } from './platform-access-health.ts';

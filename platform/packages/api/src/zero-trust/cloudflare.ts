@@ -1,4 +1,12 @@
-import { isPlatformAccessIdentityRule } from '@void/platform';
+import {
+  isPlatformAccessIdentityRule,
+  platformAccessDefaultDenyApplies,
+  platformAccessHasHealthOverride,
+  platformAccessHostnameMatches,
+  platformAccessHasEveryonePolicy,
+} from '@void/platform';
+import type { ApiEnv } from '../env.ts';
+import { cfFetch, CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import type { ManagedAccessApplication } from './configuration.ts';
 
 type ObjectValue = Record<string, unknown>;
@@ -58,23 +66,62 @@ function destinationList(application: ObjectValue): ReadonlyArray<string> {
   ].filter((value, index, all) => all.indexOf(value) === index);
 }
 
-type AccessApplicationSpec = Readonly<{
+export type AccessApplicationSpec = Readonly<{
   name: string;
   destinations: ReadonlyArray<string>;
+  /** Exact dispatch health hostname whose `/health` path skips Access. */
+  publicHealthHostname?: string;
   allowedIdentityProviderIds?: ReadonlyArray<string>;
   policies: ReadonlyArray<ObjectValue>;
 }>;
 
+const PUBLIC_HEALTH_OVERRIDES = [{ behavior: 'public', path_pattern: '/health' }];
+
+function specDestinations(spec: AccessApplicationSpec): ReadonlyArray<string> {
+  return [
+    ...new Set([
+      ...spec.destinations,
+      ...(spec.publicHealthHostname ? [spec.publicHealthHostname] : []),
+    ]),
+  ];
+}
+
+/**
+ * Compare destinations and their public path overrides. Only the exact health
+ * hostname may carry one, so a widened or stripped override counts as drift.
+ */
 function sameDestinations(
   application: ObjectValue,
   expectedDestinations: ReadonlyArray<string>,
+  publicHealthHostname?: string,
 ): boolean {
   const actual = [...destinationList(application)].sort();
   const expected = [...new Set(expectedDestinations)].sort();
-  return (
-    actual.length === expected.length &&
-    expected.every((destination, index) => destination === actual[index])
-  );
+  if (
+    actual.length !== expected.length ||
+    !expected.every((destination, index) => destination === actual[index])
+  ) {
+    return false;
+  }
+  let healthOverride = false;
+  for (const value of Array.isArray(application.destinations) ? application.destinations : []) {
+    const destination = object(value, 'Access application destination');
+    const overrides = JSON.stringify(
+      (Array.isArray(destination.overrides) ? destination.overrides : []).map((entry) => {
+        const override = object(entry, 'Access destination override');
+        return { behavior: override.behavior, path_pattern: override.path_pattern };
+      }),
+    );
+    if (
+      destination.uri === publicHealthHostname &&
+      overrides === JSON.stringify(PUBLIC_HEALTH_OVERRIDES)
+    ) {
+      healthOverride = true;
+    } else if (overrides !== '[]') {
+      return false;
+    }
+  }
+  return !publicHealthHostname || healthOverride;
 }
 
 function samePolicies(actualValue: unknown, expected: ReadonlyArray<ObjectValue>): boolean {
@@ -113,7 +160,7 @@ function applicationConfigurationDrift(
     application.name !== spec.name ||
     application.type !== 'self_hosted' ||
     application.session_duration !== '12h' ||
-    !sameDestinations(application, spec.destinations) ||
+    !sameDestinations(application, specDestinations(spec), spec.publicHealthHostname) ||
     idpsDrifted ||
     !samePolicies(application.policies, spec.policies)
   );
@@ -307,7 +354,7 @@ export class ZeroTrustCloudflareClient {
   }
 
   private applicationBody(spec: AccessApplicationSpec) {
-    const destinations = [...new Set(spec.destinations)];
+    const destinations = specDestinations(spec);
     if (destinations.length < 1 || destinations.length > 100) {
       throw new Error('An Access application needs between 1 and 100 destinations.');
     }
@@ -315,7 +362,11 @@ export class ZeroTrustCloudflareClient {
       name: spec.name,
       type: 'self_hosted',
       domain: destinations[0],
-      destinations: destinations.map((uri) => ({ type: 'public', uri })),
+      destinations: destinations.map((uri) =>
+        uri === spec.publicHealthHostname
+          ? { type: 'public', uri, overrides: PUBLIC_HEALTH_OVERRIDES }
+          : { type: 'public', uri },
+      ),
       session_duration: '12h',
       ...(spec.allowedIdentityProviderIds
         ? {
@@ -374,6 +425,7 @@ export class ZeroTrustCloudflareClient {
     spec: AccessApplicationSpec,
   ): ManagedAccessApplication {
     const id = text(application.id, 'application id');
+    // The health hostname serves no project, so project routing never lists it.
     const expectedDestinations = [...new Set(spec.destinations)].sort();
     if (applicationConfigurationDrift(application, spec)) {
       throw new Error('Cloudflare Access did not retain the requested application configuration.');
@@ -415,6 +467,31 @@ export class ZeroTrustCloudflareClient {
     return { application: sameName[0] ?? null, inventory };
   }
 
+  /** An independently owned hostname override keeps serving health even after disable. */
+  private async resolveHealthDestination(
+    spec: AccessApplicationSpec,
+    current: ObjectValue | null,
+    inventory?: Map<string, ObjectValue>,
+  ): Promise<AccessApplicationSpec> {
+    const hostname = spec.publicHealthHostname;
+    if (!hostname || (current && destinationList(current).includes(hostname))) {
+      return spec;
+    }
+    for (const candidate of (inventory ?? (await this.applications())).values()) {
+      if (candidate.name === spec.name || !destinationList(candidate).includes(hostname)) {
+        continue;
+      }
+      const existing = await this.application(text(candidate.id, 'application id'));
+      if (existing && platformAccessHasHealthOverride(existing, hostname)) {
+        return { ...spec, publicHealthHostname: undefined };
+      }
+      throw new Error(
+        `Configure an exact /health public path override on the existing Access application for ${hostname}.`,
+      );
+    }
+    return spec;
+  }
+
   async ensureApplication(
     spec: AccessApplicationSpec,
     current?: Readonly<{ id?: string | null; name?: string | null }>,
@@ -435,6 +512,7 @@ export class ZeroTrustCloudflareClient {
         );
       }
     }
+    spec = await this.resolveHealthDestination(spec, application, inventory);
     const body = this.applicationBody(spec);
     if (application) {
       const id = text(application.id, 'application id');
@@ -478,7 +556,10 @@ export class ZeroTrustCloudflareClient {
         drifted:
           current.name !== application.name ||
           current.aud !== application.audience ||
-          applicationConfigurationDrift(current, spec),
+          applicationConfigurationDrift(
+            current,
+            await this.resolveHealthDestination(spec, current),
+          ),
       };
     } catch (error) {
       if (error instanceof ZeroTrustCloudflareError && error.status === 404) {
@@ -488,116 +569,91 @@ export class ZeroTrustCloudflareClient {
     }
   }
 
-  /** An installer/operator-owned health exception is verified, never modified or adopted. */
-  private async verifyExistingHealthApplication(
-    application: ObjectValue,
+  /** Check what will serve dispatch after the project-owned applications are removed. */
+  async healthSurvivesDisable(
     hostname: string,
-    current?: ManagedAccessApplication,
-  ): Promise<ManagedAccessApplication> {
-    const id = text(application.id, 'application id');
-    const name = text(application.name, 'application name');
-    const audience = text(application.aud, 'application audience');
-    const destination = `${hostname}/health`;
-    if (
-      (current && (id !== current.id || name !== current.name || audience !== current.audience)) ||
-      application.type !== 'self_hosted' ||
-      application.domain !== destination ||
-      !sameDestinations(application, [destination]) ||
-      (application.destinations !== undefined &&
-        (!Array.isArray(application.destinations) ||
-          application.destinations.some((entry) => {
-            const value = object(entry, 'Access application destination');
-            return value.type !== 'public' || value.uri !== destination;
-          }))) ||
-      (application.target_criteria !== null &&
-        application.target_criteria !== undefined &&
-        (!Array.isArray(application.target_criteria) || application.target_criteria.length > 0))
-    ) {
-      throw new Error(
-        `The existing Access health application must cover only ${destination} and retain its recorded identity.`,
-      );
-    }
-    // Read policies directly: application inventory may contain only policy references.
-    // Two entries are enough to reject anything other than a single exact bypass.
-    const policies = await this.request<ReadonlyArray<ObjectValue>>(
-      `apps/${encodeURIComponent(id)}/policies?page=1&per_page=2`,
+    removedNames: ReadonlyArray<string | null>,
+    env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_WORKER_NAME'>,
+  ): Promise<boolean> {
+    const path = hostname + '/health';
+    const apps = [...(await this.applications()).values()];
+    const beingRemoved = (app: ObjectValue) =>
+      typeof app.name === 'string' && removedNames.includes(app.name);
+    // If creation never succeeded or the provider already removed the app,
+    // cleaning up its checkpoint cannot remove a working health exception.
+    const removed = await Promise.all(
+      apps.flatMap((app) =>
+        beingRemoved(app) ? [this.application(text(app.id, 'application id'))] : [],
+      ),
     );
-    const policy = policies?.[0];
     if (
-      !Array.isArray(policies) ||
-      policies.length !== 1 ||
-      policy?.decision !== 'bypass' ||
-      JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-      (policy.require !== undefined &&
-        (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-      (policy.exclude !== undefined &&
-        (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
+      !removed.some(
+        (app) =>
+          app &&
+          beingRemoved(app) &&
+          destinationList(app).some((uri) => uri === path || uri === hostname),
+      )
     ) {
-      throw new Error(
-        `The existing Access policy for ${destination} must remain the reserved health-check exception.`,
-      );
+      return true;
     }
-    return { id, name, audience, destinations: [destination] };
-  }
-
-  async ensureHealthApplication(
-    name: string,
-    hostname: string,
-    current: ManagedAccessApplication | null,
-  ): Promise<ManagedAccessApplication> {
-    if (current && current.name !== name) {
-      const application = await this.application(current.id);
-      if (!application) {
-        throw new Error(
-          'The existing Access health application is missing. Restore it before reconciling project Zero Trust.',
-        );
+    const inventory = apps.filter((app) => !beingRemoved(app));
+    // The more specific path application takes precedence over a hostname application.
+    const paths = inventory.filter((app) => destinationList(app).includes(path));
+    const candidates = paths.length
+      ? paths
+      : inventory.filter((app) => destinationList(app).includes(hostname));
+    if (candidates.length === 1) {
+      const app = await this.application(text(candidates[0].id, 'application id'));
+      if (
+        app?.type === 'self_hosted' &&
+        typeof app.name === 'string' &&
+        !removedNames.includes(app.name)
+      ) {
+        if (!paths.length && platformAccessHasHealthOverride(app, hostname)) {
+          return true;
+        }
+        if (paths.length && destinationList(app).includes(path)) {
+          const policies = await this.request<ReadonlyArray<ObjectValue>>(
+            `apps/${encodeURIComponent(text(app.id, 'application id'))}/policies?page=1&per_page=2`,
+          );
+          if (platformAccessHasEveryonePolicy(policies, 'bypass')) {
+            return true;
+          }
+        }
       }
-      return this.verifyExistingHealthApplication(application, hostname, current);
     }
-    const { application, inventory } = await this.locateOwnedApplication(current?.id, name);
-    if (application) {
-      return this.ensureApplication(healthCheckApplication(name, hostname), {
-        id: text(application.id, 'application id'),
-        name,
-      });
-    }
-    if (!inventory) {
-      throw new Error('Access application inventory is unavailable.');
-    }
-    const matches = [...inventory.values()].filter((entry) =>
-      destinationList(entry).includes(`${hostname}/health`),
-    );
-    if (matches.length > 1) {
-      throw new Error(
-        `Multiple Access applications cover ${hostname}/health. Reconcile them before retrying.`,
+    if (!candidates.length) {
+      const organization = object(await this.request('organizations'), 'Access organization');
+      const destinations = inventory.flatMap((app) =>
+        Array.isArray(app.destinations)
+          ? app.destinations.map((entry) => object(entry, 'Access destination'))
+          : [],
       );
-    }
-    if (matches[0]) {
-      const existing = await this.application(text(matches[0].id, 'application id'));
-      if (!existing) {
-        throw new Error(
-          'The existing Access health application disappeared. Inspect Access before retrying.',
-        );
+      const covered =
+        platformAccessDefaultDenyApplies(organization, hostname) ||
+        inventory.some((app) =>
+          destinationList(app).some((uri) =>
+            platformAccessHostnameMatches(uri.replace(/\/\*?$/, ''), hostname),
+          ),
+        ) ||
+        destinations.some((entry) => entry.type === 'all_workers');
+      if (!covered) {
+        const workers = destinations.filter((entry) => entry.type === 'worker');
+        if (!workers.length) {
+          return true;
+        }
+        if (env.DISPATCH_WORKER_NAME) {
+          const worker = await cfFetch<{ id: string }>(
+            `${CF_API_BASE}/${encodeURIComponent(env.CF_ACCOUNT_ID)}/workers/workers/${encodeURIComponent(env.DISPATCH_WORKER_NAME)}`,
+            env.CF_API_TOKEN,
+          );
+          if (!workers.some((entry) => entry.worker_id === text(worker.id, 'dispatch Worker id'))) {
+            return true;
+          }
+        }
       }
-      return this.verifyExistingHealthApplication(existing, hostname);
     }
-    return this.ensureApplication(healthCheckApplication(name, hostname), { name });
-  }
-
-  async inspectHealthApplication(
-    current: ManagedAccessApplication,
-    managedName: string | null,
-    hostname: string,
-  ): Promise<{ present: boolean; drifted: boolean }> {
-    if (current.name === managedName) {
-      return this.inspectApplication(current, healthCheckApplication(current.name, hostname));
-    }
-    const application = await this.application(current.id);
-    if (!application) {
-      return { present: false, drifted: true };
-    }
-    await this.verifyExistingHealthApplication(application, hostname, current);
-    return { present: true, drifted: false };
+    return false;
   }
 
   async deleteApplication(
@@ -635,19 +691,6 @@ export function bypassPolicy(name: string): ReadonlyArray<ObjectValue> {
       include: [{ everyone: {} }],
     },
   ];
-}
-
-/**
- * The bypass that keeps platform health probes outside project Access. It
- * covers only `/health` (and, as Access matches paths, its subpaths) on the
- * health hostname; every other path there stays under the wildcard application.
- */
-function healthCheckApplication(name: string, hostname: string): AccessApplicationSpec {
-  return {
-    name,
-    destinations: [`${hostname}/health`],
-    policies: bypassPolicy('Void platform health check'),
-  };
 }
 
 /** Prove app-management write authority without making an app namespace public. */

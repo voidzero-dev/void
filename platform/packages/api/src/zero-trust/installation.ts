@@ -1,8 +1,4 @@
-import {
-  PLATFORM_APPLICATION_KEY,
-  readPlatformApplication,
-  platformHealthHostname,
-} from '@void/platform';
+import { PLATFORM_APPLICATION_KEY, readPlatformApplication } from '@void/platform';
 import type { PlatformApplication } from '@void/platform';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -23,6 +19,7 @@ import {
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
   writeZeroTrustConfiguration,
+  zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustConfigureInput } from './configuration.ts';
@@ -231,12 +228,10 @@ export async function configurePlatformZeroTrust(
   if (!replacingDisableCredential && !input.publicAccess) {
     assertWildcardExcludesControlPlane(env, destinations, options.requestUrl);
   }
-  const application = readPlatformApplication(env);
-  const publicGuardHostname =
-    platformHealthHostname(application) ??
-    (application.workersDev && env.DISPATCH_WORKER_NAME
-      ? `${env.DISPATCH_WORKER_NAME}.${application.workersDev.subdomain}.workers.dev`
-      : null);
+  const publicGuardHostname = zeroTrustHealthHostname(
+    readPlatformApplication(env),
+    env.DISPATCH_WORKER_NAME,
+  );
   if (input.publicAccess && !publicGuardHostname) {
     throw new ZeroTrustUnavailableError(
       'The installation’s reserved dispatch hostname is unavailable. Repair the installation before configuring public app rules.',
@@ -314,8 +309,9 @@ export async function configurePlatformZeroTrust(
         wildcardApplicationName:
           current?.wildcardApplicationName ?? (await applicationName(env, 'project-zero-trust')),
         wildcardApplication: current?.wildcardApplication ?? null,
-        healthApplicationName:
-          current?.healthApplicationName ?? (await applicationName(env, 'platform-health')),
+        // Only a configuration saved by an older version has a health bypass;
+        // the next wildcard phase removes it.
+        healthApplicationName: current?.healthApplicationName ?? null,
         healthApplication: current?.healthApplication ?? null,
         operation: {
           id: crypto.randomUUID(),
@@ -406,6 +402,7 @@ export async function reconcilePlatformZeroTrust(
 export async function disablePlatformZeroTrust(
   env: ApiEnv['Bindings'],
   db: Db,
+  reason: 'disable' | 'uninstall' = 'disable',
 ): Promise<ReturnType<typeof redactedZeroTrustConfiguration>> {
   const saved = await readZeroTrustConfigurationStrict(db);
   if (!saved) {
@@ -445,7 +442,7 @@ export async function disablePlatformZeroTrust(
   // A cancelled request never reaches the after-request hook, so arm the two-minute
   // cron here; it resumes the operation once the lease frees.
   await armFastMaintenance(env);
-  return redactedZeroTrustConfiguration(await runDisableOperation(env, db, configuration));
+  return redactedZeroTrustConfiguration(await runDisableOperation(env, db, configuration, reason));
 }
 
 /**

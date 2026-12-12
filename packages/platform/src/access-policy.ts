@@ -91,3 +91,72 @@ export function isPlatformAccessIdentityRule(
     return plainObject(value) && Object.keys(value).length > 0;
   });
 }
+
+/** Whether account-wide Default-Deny applies to a hostname that has no Access application. */
+export function platformAccessDefaultDenyApplies(
+  organization: Record<string, unknown> | null,
+  hostname: string,
+): boolean {
+  if (organization?.deny_unmatched_requests !== true) {
+    return false;
+  }
+  const exempt = Array.isArray(organization.deny_unmatched_requests_exempted_zone_names)
+    ? organization.deny_unmatched_requests_exempted_zone_names
+    : [];
+  const host = hostname.toLowerCase();
+  return !exempt.some(
+    (zone) =>
+      typeof zone === 'string' &&
+      zone.length > 0 &&
+      (host === zone.toLowerCase() || host.endsWith(`.${zone.toLowerCase()}`)),
+  );
+}
+
+/** Whether the provider retained an exact public /health override on this hostname. */
+export function platformAccessHasHealthOverride(
+  app: Record<string, unknown>,
+  hostname: string,
+): boolean {
+  return (
+    app.type === 'self_hosted' &&
+    Array.isArray(app.destinations) &&
+    app.destinations.some(
+      (entry: unknown) =>
+        plainObject(entry) &&
+        entry.type === 'public' &&
+        entry.uri === hostname &&
+        Array.isArray(entry.overrides) &&
+        entry.overrides.some(
+          (override: unknown) =>
+            plainObject(override) &&
+            override.behavior === 'public' &&
+            override.path_pattern === '/health',
+        ),
+    )
+  );
+}
+
+export function platformAccessHasEveryonePolicy(
+  policies: ReadonlyArray<Record<string, unknown>>,
+  decision: 'deny' | 'bypass',
+): boolean {
+  const policy = policies[0];
+  return (
+    policies.length === 1 &&
+    policy?.decision === decision &&
+    JSON.stringify(policy.include) === '[{"everyone":{}}]' &&
+    (policy.require === undefined || (Array.isArray(policy.require) && !policy.require.length)) &&
+    (policy.exclude === undefined || (Array.isArray(policy.exclude) && !policy.exclude.length))
+  );
+}
+
+export function platformAccessHostnameMatches(pattern: string, hostname: string): boolean {
+  const expression =
+    '^' +
+    pattern
+      .split('*')
+      .map((part) => part.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`))
+      .join('[^.]*') +
+    '$';
+  return new RegExp(expression, 'i').test(hostname);
+}

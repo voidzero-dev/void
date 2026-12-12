@@ -3,6 +3,8 @@ import {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessIdentityRule,
   parsePlatformAccessProtection,
+  platformAccessHasEveryonePolicy,
+  platformAccessHasHealthOverride,
   parsePlatformLoginConfiguration,
 } from '@void/platform';
 import type { PlatformAccessProtection, PlatformLoginConfiguration } from '@void/platform';
@@ -284,28 +286,46 @@ async function verifyCompanyAccessPolicies(
   }
 }
 
-type PlatformAccessBypassApplication = {
+type PlatformAccessPublicApplication = {
   type: 'self_hosted';
   domain: string;
-  destinations: Array<{ type: 'public'; uri: string }>;
+  destinations: Array<{
+    type: 'public';
+    uri: string;
+    overrides?: Array<{ behavior: 'public'; path_pattern: string }>;
+  }>;
   policies: Array<{
     name: string;
-    decision: 'bypass';
+    decision: 'deny' | 'bypass';
     precedence: number;
     include: Array<{ everyone: Record<string, never> }>;
   }>;
 };
-/** A self-hosted application with a single Bypass policy for Everyone on one destination. */
-export function platformAccessBypassApplication(
+/** Make a destination public, or expose only its dispatch health check. */
+export function platformAccessPublicApplication(
   destination: string,
   policyName: string,
-): PlatformAccessBypassApplication {
+  healthOverride = false,
+): PlatformAccessPublicApplication {
   return {
     type: 'self_hosted',
     domain: destination,
-    destinations: [{ type: 'public', uri: destination }],
+    destinations: [
+      healthOverride
+        ? {
+            type: 'public',
+            uri: destination,
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          }
+        : { type: 'public', uri: destination },
+    ],
     policies: [
-      { name: policyName, decision: 'bypass', precedence: 1, include: [{ everyone: {} }] },
+      {
+        name: policyName,
+        decision: healthOverride ? 'deny' : 'bypass',
+        precedence: 1,
+        include: [{ everyone: {} }],
+      },
     ],
   };
 }
@@ -321,12 +341,13 @@ export function platformAccessPublicDestinations(application: ObjectValue): Arra
     }),
   ];
 }
-export async function verifyBypassApplication(
+export async function verifyPublicApplication(
   access: PlatformAccessClient,
   app: Record<string, unknown>,
   destination: string,
   label: string,
   policyLabel: string,
+  healthOverride = false,
 ): Promise<void> {
   const destinations = platformAccessPublicDestinations(app);
   if (
@@ -334,6 +355,11 @@ export async function verifyBypassApplication(
     !app.id ||
     app.type !== 'self_hosted' ||
     app.domain !== destination ||
+    (healthOverride &&
+      (!platformAccessHasHealthOverride(app, destination) ||
+        !Array.isArray(app.destinations) ||
+        app.destinations.length !== 1 ||
+        (app.destinations[0] as { overrides?: ReadonlyArray<unknown> }).overrides?.length !== 1)) ||
     !destinations.length ||
     destinations.some((value) => value !== destination) ||
     (app.destinations !== undefined &&
@@ -349,15 +375,7 @@ export async function verifyBypassApplication(
     throw new Error(`platform: The Access ${label} must cover only ${destination}.`);
   }
   const policies = await access.list(`apps/${encodeURIComponent(app.id)}/policies`);
-  const policy = policies[0];
-  if (
-    policies.length !== 1 ||
-    policy?.decision !== 'bypass' ||
-    JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-    (policy.require !== undefined &&
-      (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-    (policy.exclude !== undefined && (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
-  ) {
+  if (!platformAccessHasEveryonePolicy(policies, healthOverride ? 'deny' : 'bypass')) {
     throw new Error(
       `platform: The Access policy for ${destination} does not match the ${policyLabel}.`,
     );
@@ -565,7 +583,7 @@ export async function provisionPlatformAccess(
         hostnames.has(destination) &&
         recorded.fingerprint ===
           platformAccessFingerprint(
-            platformAccessBypassApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+            platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
           )
       ) {
         const live = object(
@@ -575,7 +593,7 @@ export async function provisionPlatformAccess(
         if (live.id !== recorded.id || live.name !== recorded.name) {
           throw new Error('platform: The recorded public Access application changed identity.');
         }
-        await verifyBypassApplication(
+        await verifyPublicApplication(
           client,
           live,
           destination,
@@ -919,7 +937,7 @@ async function recoverPublicAccess(
     try {
       const created = object(
         await client.create('apps', {
-          ...platformAccessBypassApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          ...platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
           name,
         }),
         'Access application',

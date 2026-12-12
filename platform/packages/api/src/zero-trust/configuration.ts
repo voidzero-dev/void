@@ -1,11 +1,20 @@
 import type { PlatformApplication } from '@void/platform';
-import { platformProjectIngressPrefix, readPlatformApplication } from '@void/platform';
+import {
+  platformHealthHostname,
+  platformProjectIngressPrefix,
+  readPlatformApplication,
+} from '@void/platform';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import { getPlatformSetting, setPlatformSetting } from '../platform-settings.ts';
 import type { EncryptedPlatformCredential } from '../project-secrets.ts';
 import { platformSettings } from '../schema.ts';
-import { publicAppManagementDestination } from './cloudflare.ts';
+import {
+  publicAppManagementApplication,
+  publicAppManagementDestination,
+  reusablePolicyReferences,
+} from './cloudflare.ts';
+import type { AccessApplicationSpec } from './cloudflare.ts';
 
 const ZERO_TRUST_SETTING = 'zeroTrust.configuration';
 export const ZERO_TRUST_CREDENTIAL_ID = 'zero-trust-cloudflare-api-token';
@@ -465,6 +474,49 @@ export function zeroTrustWildcardDestinations(
         : []),
     ]),
   ];
+}
+
+/** The reserved dispatch health hostname: on the application domain, else dispatch's workers.dev host. */
+export function zeroTrustHealthHostname(
+  application: PlatformApplication,
+  dispatchWorkerName: string | undefined,
+): string | null {
+  return (
+    platformHealthHostname(application) ??
+    (application.workersDev && dispatchWorkerName
+      ? `${dispatchWorkerName}.${application.workersDev.subdomain}.workers.dev`
+      : null)
+  );
+}
+
+/**
+ * The shared application: company policies on the wildcard, or the public-app
+ * management check. Either one opens `/health` on the health hostname.
+ */
+export function zeroTrustSharedApplication(
+  configuration: ZeroTrustConfiguration,
+  application: PlatformApplication,
+  dispatchWorkerName: string | undefined,
+): AccessApplicationSpec {
+  const name = configuration.wildcardApplicationName;
+  const publicHealthHostname =
+    zeroTrustHealthHostname(application, dispatchWorkerName) ?? undefined;
+  if (configuration.publicAccess) {
+    if (!configuration.publicAccessGuardDestination) {
+      throw new ZeroTrustConfigurationError('Public app management destination is missing.');
+    }
+    return {
+      ...publicAppManagementApplication(name, configuration.publicAccessGuardDestination),
+      publicHealthHostname,
+    };
+  }
+  return {
+    name,
+    destinations: zeroTrustWildcardDestinations(application),
+    publicHealthHostname,
+    allowedIdentityProviderIds: configuration.identityProviderIds,
+    policies: reusablePolicyReferences(configuration.policyIds),
+  };
 }
 
 export function redactedZeroTrustConfiguration(configuration: ZeroTrustConfiguration | null) {
