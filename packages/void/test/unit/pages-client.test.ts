@@ -1492,6 +1492,22 @@ describe('createVoidRouter', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('refetches a wildcard Vary response for a visit', async () => {
+    stubClientGlobals();
+    const payload = { component: 'home', props: {} };
+    const prefetched = pageJson(payload);
+    prefetched.headers.set('Vary', '*');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(prefetched)
+      .mockResolvedValueOnce(pageJson(payload));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    await router.prefetch('/next');
+    await router.visit('/next');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('streams navigation without waiting for an unfinished prefetch', async () => {
     stubClientGlobals();
     const prefetched = controlledPromise<Response>();

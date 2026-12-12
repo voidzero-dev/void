@@ -390,7 +390,7 @@ function variesOnPurpose(headers: Headers): boolean {
     headers
       .get('Vary')
       ?.split(',')
-      .some((name) => name.trim().toLowerCase() === 'purpose') ?? false
+      .some((name) => ['*', 'purpose'].includes(name.trim().toLowerCase())) ?? false
   );
 }
 
