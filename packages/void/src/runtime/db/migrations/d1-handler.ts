@@ -649,7 +649,8 @@ async function hashPlan(plan: MigrationExecutionPlan): Promise<string> {
   return sha256Hex(canonicalJson(getMigrationPlanHashInput(plan)));
 }
 
-async function runD1LegacyMigrations(
+/** @internal Apply SQL migrations in order and record them, as an unversioned migrate request does. */
+export async function runD1LegacyMigrations(
   db: D1Database,
   migrations: Array<MigrationEntry>,
 ): Promise<MigrationResponse> {

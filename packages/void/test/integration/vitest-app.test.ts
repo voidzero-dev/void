@@ -30,9 +30,9 @@ async function runAppTests(root: string, args: Array<string> = []) {
   return { code, output };
 }
 
-function writeTest(root: string, source: string): void {
+function writeTest(root: string, source: string, name = 'app.test.ts'): void {
   mkdirSync(join(root, 'tests'), { recursive: true });
-  writeFileSync(join(root, 'tests/app.test.ts'), source);
+  writeFileSync(join(root, 'tests', name), source);
 }
 
 describe('vp test in a Void app', () => {
@@ -98,6 +98,60 @@ describe('app', () => {
 
     expect(code, output).toBe(0);
     expect(output).toContain('3 passed');
+  });
+
+  it('runs the schema-aware void/db against migrated D1 from void/testing', async () => {
+    writeTest(
+      playground.root,
+      `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { users } from '@schema';
+import { getUser } from 'void/auth';
+import { db, getBookmark } from 'void/db';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv();
+});
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('writes and reads through the app schema', async () => {
+  await t.run(() => db.insert(users).values({ name: 'Ada', email: 'ada@example.com' }));
+  const rows = await t.run(async () => ({
+    names: (await db.select().from(users)).map((row) => row.name),
+    bookmark: getBookmark(),
+  }));
+  expect(rows.names).toEqual(['Ada']);
+  expect(rows.bookmark).toBeTypeOf('string');
+});
+
+it('starts each test with empty tables', async () => {
+  expect(await t.run(() => db.select().from(users))).toEqual([]);
+});
+
+it('sets the user for one run', async () => {
+  const ada = {
+    id: 'u1',
+    name: 'Ada',
+    email: 'ada@example.com',
+    emailVerified: true,
+    image: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+  expect(await t.run(() => getUser()?.id, { user: ada })).toBe('u1');
+  expect(await t.run(() => getUser())).toBeNull();
+});
+`,
+      'testing.test.ts',
+    );
+
+    const { code, output } = await runAppTests(playground.root, ['tests/testing.test.ts']);
+
+    expect(code, output).toBe(0);
+    expect(output).toContain('3 passed');
+    expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
   });
 });
 
