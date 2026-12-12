@@ -103,6 +103,15 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   buildTimeoutMinutes: 'Build timeout (minutes)',
 };
 
+/** The limits the API returned; an older platform omits limits added after it. */
+function planLimitKeys(
+  ...plans: ReadonlyArray<PlatformPlanDefinition>
+): Array<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number]> {
+  return PLAN_EDITABLE_LIMIT_KEYS.filter((key) =>
+    plans.every((plan) => typeof plan.limits[key] === 'number'),
+  );
+}
+
 function limitValue(value: number, key?: (typeof PLAN_EDITABLE_LIMIT_KEYS)[number]): string {
   if (value === 0 && key === 'buildTimeoutMinutes') {
     return 'platform maximum (60 minutes)';
@@ -137,7 +146,7 @@ function writePlanDiff(
       `Short project slugs: ${shortSlugsLabel(from.allowShortSlugs)} → ${shortSlugsLabel(to.allowShortSlugs)}`,
     );
   }
-  for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+  for (const key of planLimitKeys(from, to)) {
     if (from.limits[key] !== to.limits[key]) {
       write(
         `${limitLabels[key]}: ${limitValue(from.limits[key], key)} → ${limitValue(to.limits[key], key)}`,
@@ -208,7 +217,7 @@ function showPreview(
     const previous = before.plans.find((entry) => entry.id === plan.id);
     if (!previous) {
       write(`Add ${label(plan)}; build size ${plan.buildInstanceType}`);
-      for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+      for (const key of planLimitKeys(plan)) {
         write(`  ${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
       }
       write(`  Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
@@ -364,7 +373,7 @@ async function changesInput(
       message: 'What would you like to change?',
       options: [
         { value: 'name', label: 'Plan name' },
-        ...PLAN_EDITABLE_LIMIT_KEYS.map((key) => ({
+        ...planLimitKeys(plan).map((key) => ({
           value: key,
           label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
         })),
@@ -711,7 +720,7 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         console.log(`${label(plan)}${result.default ? ' — default for new accounts' : ''}`);
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
-        for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+        for (const key of planLimitKeys(plan)) {
           console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {

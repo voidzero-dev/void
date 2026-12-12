@@ -551,4 +551,39 @@ describe('platform config plans AI logging defaults', () => {
     expect(output()).toContain('AI Gateway logging: metadata');
     expect(output()).toContain('AI logging publish pending: 4 projects remaining');
   });
+
+  it('shows and offers only the limits an older platform returns', async () => {
+    // A platform from before Cloudflare Images has no Images limit.
+    const older = {
+      ...catalog,
+      plans: catalog.plans.map(
+        ({ limits: { imageTransformationsPerMonth: _, ...limits }, ...plan }) => ({
+          ...plan,
+          limits,
+        }),
+      ),
+    };
+    platform((url) =>
+      url.endsWith('/config/plans')
+        ? { catalog: older, accounts: [] }
+        : {
+            catalogRevision: 7,
+            default: true,
+            plan: older.plans.find((plan) => plan.id === 'free'),
+            accounts: 2,
+          },
+    );
+    await runPlatformPlansConfig(parsePlatformPlansArgs(['plans', 'show', 'free']));
+    expect(output()).toContain('Browser Run time per billing month (seconds): 10,800');
+    expect(output()).not.toContain('Image transformations');
+
+    vi.stubGlobal('process', { ...process, stdin: { ...process.stdin, isTTY: true } });
+    vi.mocked(select).mockResolvedValueOnce(Symbol('cancel'));
+    await runPlatformPlansConfig(parsePlatformPlansArgs(['plans', 'set', 'free'])).catch(() => {});
+    const [{ options }] = vi.mocked(select).mock.calls[0] as [
+      { options: Array<{ value: string }> },
+    ];
+    expect(options.map((option) => option.value)).toContain('browserRuntimeSecondsPerMonth');
+    expect(options.map((option) => option.value)).not.toContain('imageTransformationsPerMonth');
+  });
 });
