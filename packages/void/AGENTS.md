@@ -11,6 +11,8 @@
   exercise the same code that ships. Preserve the plugin's redirect from bare `void` to
   `void/handler` in app code. Worker and browser imports must stay free of Vite, CLI and
   Node-only dependencies. Resolve ESM-only subpaths with `import.meta.resolve()`.
+  Set response headers with `c.header()`. Don't read `c.res` in middleware before the handler
+  returns: Hono then creates the response early, and middleware headers override the handler's.
 - Keep the plugin entry cheap to import. Load optional integrations where they are used.
   For changes to exports, dependencies or module identity, verify the built package in
   a [packed consumer](../../TESTING.md#prepublish-test). In `package.json`,
