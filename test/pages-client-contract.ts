@@ -575,7 +575,7 @@ export function registerSharedClientTests({
 
   it('useHead replaces the title and icons, and the loader head returns without duplicates', async () => {
     const page = await newPage();
-    const loaderIcons = ['/favicon.ico', '/app.svg'];
+    const loaderIcons = ['/favicon.ico', '/favicon.ico', '/app.svg'];
     const parentIcon = ['/parent.png'];
     const avatar = ['/avatars/ada.png'];
     const icons = () =>
@@ -1357,6 +1357,7 @@ export const pageHead = (title: string) =>
     title,
     titleTemplate: '%s | Head Demo',
     link: [
+      { rel: 'icon', href: '/favicon.ico', sizes: '16x16' },
       { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
       { rel: 'icon', type: 'image/svg+xml', href: '/app.svg' },
     ],

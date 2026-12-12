@@ -283,7 +283,9 @@ function markServerHead(head: HeadDescriptor | undefined): void {
 
   if (head.link) {
     for (const entry of head.link) {
-      const el = document.head.querySelector(`link[rel="${entry.rel}"][href="${entry.href}"]`);
+      const el = document.head.querySelector(
+        `link[rel="${entry.rel}"][href="${entry.href}"]:not([${ATTR}])`,
+      );
       if (el) {
         el.setAttribute(ATTR, '');
       }
