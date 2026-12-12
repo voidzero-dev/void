@@ -168,9 +168,7 @@ import { createTestEnv, type TestEnv } from 'void/testing';
 
 let t: TestEnv;
 beforeAll(async () => {
-  const started = performance.now();
   t = await createTestEnv({ rooms: true });
-  console.log(\`createTestEnv with rooms: \${Math.round(performance.now() - started)} ms\`);
 }, 60_000);
 beforeEach(() => t.reset());
 afterAll(() => t.dispose());
@@ -215,7 +213,6 @@ it.fails('tells the room when a member leaves', async () => {
     expect(code, output).toBe(0);
     // CI forces color, which splits the summary with escape codes.
     expect(stripVTControlCharacters(output)).toMatch(/1 passed \| 1 expected fail/);
-    console.log(output.match(/createTestEnv with rooms: \d+ ms/)?.[0]);
   }, 120_000);
 });
 

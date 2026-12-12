@@ -185,15 +185,27 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - The build uses Vite with the app's `resolve` and `define` settings and Void's server
     plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
     including framework plugins, are left out: rooms are server modules, and a framework
-    plugin would set up a client build. On the websockets playground the env takes about
-    2.3 s to create, under heavy machine load.
-  - The generated Worker exports each room class wrapped in a test-only subclass. Its
-    `resolveAuthState` reads the user and session the test passes, in place of Better
-    Auth. Actions go through `getRoom()` from the Worker's default entrypoint, called over
-    RPC from Node.
-  - `room()` takes the route pattern, as `getRoom()` does. The test's copy of a room
-    definition is not the one running in workerd, so it can't identify the room.
-  - The subclass counts the messages and closes each test connection caused. After
+    plugin would set up a client build. A room that needs a user plugin to compile won't
+    build. On the websockets playground the env took 752 ms to create cold and 274 ms warm,
+    against 103 ms without rooms.
+  - The generated entry imports the app's `env.ts` and validates the env before connects
+    and actions, as the app's Worker does before forwarding to a room. Rooms get D1, KV,
+    R2 and plain `vars`; other bindings, such as queues, aren't created.
+  - The generated Worker exports each room class wrapped in a test-only subclass. With
+    auth, its `resolveAuthState` reads the user and session the test passes, in place of
+    Better Auth; without auth, rooms get no auth runtime, as in production, and
+    `connect()` rejects a user. The subclass removes the harness's `x-void-test-*`
+    headers before the room sees the request. Actions go through `getRoom()` from the
+    Worker's default entrypoint, called over RPC from Node.
+  - `room()` takes the route pattern, as `getRoom()` does, and throws for a pattern with no
+    room. The test's copy of a room definition is not the one running in workerd, so it
+    can't identify the room. When a hook throws during `connect()`, the Worker returns the
+    error in a test-only header and `connect()` rejects with it, so a crash isn't mistaken
+    for `onBeforeConnect` turning the connection away.
+  - Node groups connections by the binding and instance key the Worker resolves, so two
+    paths that a route's `key` sends to one instance settle together.
+  - The subclass counts the messages and closes each test connection caused. The message
+    count is kept on the socket's attachment as well, which survives hibernation. After
     `send()`, `close()`, `connect()` and actions, Node polls the room until those
     callbacks finish, then waits for a marker message on each open socket, so every
     earlier message has arrived. Node polls because workerd holds back WebSocket events

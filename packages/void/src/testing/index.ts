@@ -39,7 +39,7 @@ export type TestEnvOptions = {
   vars?: Record<string, unknown>;
   /**
    * Build the app's rooms so `room()` can connect to them. Off by default because the build
-   * adds about a second to each test file.
+   * adds up to a second to each test file.
    */
   rooms?: boolean;
 };
