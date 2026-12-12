@@ -276,14 +276,19 @@ export function mergeWorkerBindings(
     result.vars = vars;
   }
 
-  // This patch never adds a send binding. In dev, the inbox buffer lives in the
-  // Vite process, so `sendEmail` loops back through the assets binding and
-  // sends the dev-trigger token the inbox requires.
-  const emailDevInboxBinding =
+  // sendEmail runs in the Worker and the dev inbox runs in Vite. The Cloudflare
+  // Vite plugin forwards requests made through the assets binding to Vite, so
+  // sendEmail can POST the message and its access token to the inbox. Add the
+  // binding for apps that serve assets in dev without exposing them to the Worker.
+  const assetsBinding =
     (workerConfig.assets as { binding?: string } | undefined)?.binding ?? resolved.assets?.binding;
+  const emailDevInboxBinding = assetsBinding ?? 'ASSETS';
   if (shouldInjectEmailDevInboxVar(routeEnvironment, bindings.needsEmail, emailDevInboxBinding)) {
+    if (assetsBinding === undefined) {
+      result.assets = { binding: emailDevInboxBinding };
+    }
     const vars = (result.vars as Record<string, string>) ?? {};
-    vars[DEV_INBOX_ENV_VAR] = emailDevInboxBinding as string;
+    vars[DEV_INBOX_ENV_VAR] = emailDevInboxBinding;
     vars[DEV_INBOX_TOKEN_ENV_VAR] = devTriggerToken;
     result.vars = vars;
   }
