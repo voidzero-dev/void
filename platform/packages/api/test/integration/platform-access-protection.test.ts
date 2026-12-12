@@ -408,6 +408,7 @@ describe('Access-protected platform requests', () => {
       `/internal/revalidatex/${project.id}`,
       `/internal/revalidate%2F${project.id}`,
       '/internal/revalidate',
+      '/internal/revalidate/proj_short',
       '/internal/unrecognized',
     ]) {
       const response = await revalidate(path, token);

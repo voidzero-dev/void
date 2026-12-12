@@ -3,6 +3,7 @@ import { platformAccessVerifier } from '../auth/access.ts';
 import { readAuthSettings } from '../auth/configuration.ts';
 import { verifyJwt } from '../auth/jwt.ts';
 import type { ApiEnv } from '../env.ts';
+import { isProjectId } from '../id.ts';
 
 /** These service-binding routes independently validate purpose-bound credentials. */
 function internallyAuthenticated(method: string, path: string): boolean {
@@ -16,7 +17,8 @@ function internallyAuthenticated(method: string, path: string): boolean {
       (/^\/internal\/(?:resolve-resource|resolve-worker|verify-owner|verify-prerender-build)\/[^/]+$/.test(
         path,
       ) ||
-        /^\/internal\/revalidate\/proj_[a-z0-9]+$/.test(path) ||
+        (path.startsWith('/internal/revalidate/') &&
+          isProjectId(path.slice('/internal/revalidate/'.length))) ||
         path === '/internal/email/domain-credential' ||
         path === '/internal/email/probe-ingress' ||
         path === '/internal/email/resolve-ingress' ||
