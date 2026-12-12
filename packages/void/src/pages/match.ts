@@ -157,13 +157,16 @@ function currentLocation(): URL | null {
   return typeof href === 'string' ? new URL(href) : null;
 }
 
-function isListedOrigin(url: URL, origin: string): boolean {
-  if (isSameOrigin(url, origin)) {
-    return true;
+function isAppOrigin(url: URL, base: URL): boolean {
+  if (base.origin === 'null') {
+    return base.protocol === 'capacitor:' && isSameOrigin(url, base.href);
   }
+  return isSameOrigin(url, base.origin);
+}
+
+function isListedOrigin(url: URL, origin: string): boolean {
   try {
-    // Accept `https://example.com/` and other spellings of the same origin.
-    return url.origin !== 'null' && url.origin === new URL(origin).origin;
+    return isAppOrigin(url, new URL(origin));
   } catch {
     return false;
   }
@@ -197,7 +200,7 @@ export function matchPage(href: string | URL, options?: MatchPageOptions): PageM
   }
   // In the browser, the current origin is the app's. The server doesn't know its
   // own origin, so only a path or a listed origin matches there.
-  const ownOrigin = location ? isSameOrigin(url, location.origin) : isPathOnly(href);
+  const ownOrigin = location ? isAppOrigin(url, location) : isPathOnly(href);
   const listedOrigin = (options?.origins ?? []).some((origin) => isListedOrigin(url, origin));
   if (!ownOrigin && !listedOrigin) {
     return null;

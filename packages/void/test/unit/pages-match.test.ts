@@ -129,6 +129,17 @@ describe('matchPage', () => {
     expect(matchPage('http://localhost:4173/~jdoe')).toBeNull();
   });
 
+  it('matches only the current or an explicitly listed Capacitor host', () => {
+    vi.stubGlobal('location', new URL('capacitor://localhost/about'));
+    register();
+    const about = { pattern: '/about', params: {} };
+    expect(matchPage('/about')).toEqual(about);
+    expect(matchPage('capacitor://localhost/about')).toEqual(about);
+    expect(matchPage('capacitor://other/about')).toBeNull();
+    expect(matchPage('capacitor://other/about', { origins: ['capacitor://other'] })).toEqual(about);
+    expect(matchPage('https://localhost/about')).toBeNull();
+  });
+
   it('returns catch-all params as the matched path, and decodes params', () => {
     register();
     expect(matchPage('/docs/guide/intro')).toEqual({
