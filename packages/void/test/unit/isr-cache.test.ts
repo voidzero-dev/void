@@ -21,6 +21,7 @@ import {
 import type { IsrCacheEnv, IsrCacheMetadata, RenderFn } from '@void/isr/runtime';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
+import { createCspApp } from '../fixtures/csp-page-app.ts';
 
 // Collapsed self-host deployment id (baked as a compile-time literal on the real
 // worker). Every key in this suite is scoped by the shared v3 protocol.
@@ -821,6 +822,105 @@ describe('handleIsr', () => {
     await flush();
 
     expect(await edge.store.get(key)!.text()).toBe('<html>current-public-body</html>');
+  });
+
+  describe('CSP nonce', () => {
+    // A real secureHeaders render, or a Report-Only policy an app writes itself.
+    function nonceRender(header: 'secureHeaders' | 'Content-Security-Policy-Report-Only') {
+      if (header === 'secureHeaders') {
+        const { app } = createCspApp();
+        // The fixture leaves out the secure-headers types, which name this key.
+        app.get('*', (c) =>
+          c.html(`<script nonce="${c.get('secureHeadersNonce' as never)}">1</script>`),
+        );
+        return vi.fn(async (request: Request) => app.fetch(request));
+      }
+      return vi.fn(async () => {
+        const nonce = crypto.randomUUID();
+        return new Response(`<script nonce="${nonce}">1</script>`, {
+          headers: { 'content-type': 'text/html', [header]: `script-src 'nonce-${nonce}'` },
+        });
+      });
+    }
+
+    it.each(['secureHeaders', 'Content-Security-Policy-Report-Only'] as const)(
+      'renders a nonce page from %s live on every request and never stores it',
+      async (header) => {
+        const { store, kv, delete: kvDelete } = createKvMock();
+        const env = makeEnv(kv);
+        const render = nonceRender(header);
+        const seen: Array<string> = [];
+        for (let i = 0; i < 2; i++) {
+          const { ctx, flush } = createCtx();
+          const response = (await handleIsr(htmlRequest(), env, ctx, OPTS, render))!;
+          const nonce = /'nonce-([^']+)'/.exec(
+            response.headers.get('Content-Security-Policy') ??
+              response.headers.get('Content-Security-Policy-Report-Only') ??
+              '',
+          )?.[1];
+          expect(nonce).toBeDefined();
+          expect(await response.text()).toBe(`<script nonce="${nonce}">1</script>`);
+          seen.push(nonce!);
+          await flush();
+        }
+        expect(render).toHaveBeenCalledTimes(2);
+        expect(seen[0]).not.toBe(seen[1]);
+        expect([...store.keys()].filter((k) => k.startsWith(isrPrefix(DPL)))).toEqual([]);
+        expect(edge.store.size).toBe(0);
+        // Nothing was cached, so a render needs no KV delete either.
+        expect(kvDelete).not.toHaveBeenCalled();
+      },
+    );
+
+    it('still caches a page whose policy uses hashes instead of a nonce', async () => {
+      const { kv } = createKvMock();
+      const env = makeEnv(kv);
+      const { render } = createRender(
+        () =>
+          new Response('<html>hashed</html>', {
+            headers: {
+              'content-type': 'text/html',
+              'Content-Security-Policy': "script-src 'self' 'sha256-abc'",
+            },
+          }),
+      );
+      const { ctx, flush } = createCtx();
+      await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+      await flush();
+      expect(await readIsrCache(env, HOST, '/blog/post')).not.toBeNull();
+      expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    });
+
+    it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {
+      const { kv, store } = createKvMock();
+      const env = makeEnv(kv);
+      const headers = {
+        'content-type': 'text/html',
+        'Content-Security-Policy': "script-src 'self' 'nonce-stored'",
+      };
+      seedEntry(store, '/blog/post', {
+        headers,
+        body: '<script nonce="stored">1</script>',
+        createdAt: BASE,
+      });
+      const { render, spy } = createRender(
+        () => new Response('<html>live</html>', { headers: { 'content-type': 'text/html' } }),
+      );
+      const kvRun = createCtx();
+      const fromKv = await handleIsr(htmlRequest(), env, kvRun.ctx, OPTS, render);
+      expect(await fromKv!.text()).toBe('<html>live</html>');
+      expect(fromKv!.headers.get('x-isr-cache')).toBe('MISS');
+
+      store.clear();
+      edge.store.set(
+        htmlEdgeKey(HOST, '/blog/post', DPL),
+        currentSharedCacheResponse(new Response('<script nonce="stored">1</script>', { headers })),
+      );
+      const edgeRun = createCtx();
+      const fromEdge = await handleIsr(htmlRequest(), env, edgeRun.ctx, OPTS, render);
+      expect(await fromEdge!.text()).toBe('<html>live</html>');
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
   });
 
   it.each([undefined, '0', String(Number(PAGES_PROTOCOL_VERSION) + 1)])(

@@ -13,9 +13,25 @@ export function markSharedCachePolicy(headers: Headers): void {
   headers.set(SHARED_CACHE_POLICY_HEADER, String(SHARED_CACHE_POLICY_VERSION));
 }
 
-/** Reject opaque edge entries admitted before the current privacy policy. */
+/**
+ * Reject opaque edge entries admitted before the current privacy policy,
+ * including pages stored with a CSP nonce before such pages rendered live.
+ */
 export function hasCurrentSharedCachePolicy(response: Response): boolean {
-  return response.headers.get(SHARED_CACHE_POLICY_HEADER) === String(SHARED_CACHE_POLICY_VERSION);
+  return (
+    response.headers.get(SHARED_CACHE_POLICY_HEADER) === String(SHARED_CACHE_POLICY_VERSION) &&
+    !usesCspNonce(response.headers)
+  );
+}
+
+/**
+ * A CSP nonce must be new on every response, so a stored copy would hand every
+ * visitor the same one. Such responses render live instead of being shared.
+ */
+function usesCspNonce(headers: Headers): boolean {
+  return ['content-security-policy', 'content-security-policy-report-only'].some((name) =>
+    /(?:^|[\s;,])'nonce-/i.test(headers.get(name) ?? ''),
+  );
 }
 
 /**
@@ -196,7 +212,9 @@ export function decodeIsrCacheEntry(
     return null;
   }
   try {
-    new Headers(unpacked.headers);
+    if (usesCspNonce(new Headers(unpacked.headers))) {
+      return null;
+    }
   } catch {
     return null;
   }
@@ -351,7 +369,9 @@ export function hasSharedCacheOptOut(response: Response): boolean {
 
 /** Return whether a complete render may be persisted in the shared ISR cache. */
 export function isSharedCacheableResponse(response: Response): boolean {
-  return response.status === 200 && !hasSharedCacheOptOut(response);
+  return (
+    response.status === 200 && !hasSharedCacheOptOut(response) && !usesCspNonce(response.headers)
+  );
 }
 
 /** Resolve the first matching path TTL using Void route-pattern semantics. */
