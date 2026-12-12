@@ -54,6 +54,7 @@ import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import { assetPackKey } from './asset-pack.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -570,6 +571,17 @@ export async function publishWorkerDeployment(input: {
   ]).catch(() => {
     // Stale markers are harmless once PostgreSQL is live.
   });
+  // Only the live deployment's asset pack is read (design doc 0099).
+  if (input.previousActiveDeploymentId) {
+    await context.env.STATIC_ASSETS_R2.delete(
+      assetPackKey(projectId, input.previousActiveDeploymentId),
+    ).catch((error: unknown) => {
+      input.logger.warn('retention_cleanup', 'previous_asset_pack_delete_failed', {
+        previousDeploymentId: input.previousActiveDeploymentId,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
 
   markPhase('retention_cleanup');
   const retentionLimit = planLimits.retainedDeployments;

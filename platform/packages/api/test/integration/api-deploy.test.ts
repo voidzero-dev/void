@@ -7837,6 +7837,26 @@ describe('asset packs (design doc 0099)', () => {
     expect(bodies.join('')).toContain(btoa(site['index.html']));
     expect(bodies.join('')).toContain(btoa(site['assets/app.js']));
     expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, live!))).not.toBeNull();
+    // Only the live deployment's pack is kept.
+    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).toBeNull();
+  });
+
+  it('goes live when the previous pack cannot be deleted', async () => {
+    const { user, project, base } = await firstDeploy('asset-pack-delete-fails');
+    const r2 = env.STATIC_ASSETS_R2;
+    const remove = r2.delete.bind(r2);
+    vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
+      if (keys === packKey(project.id, base)) {
+        throw new Error('delete unavailable');
+      }
+      await remove(keys);
+    });
+
+    const { events, live } = await deploy(project.id, user.jwt, site);
+
+    expect(events.at(-1)).toMatchObject({ event: 'done' });
+    expect(live).not.toBe(base);
+    expect(await r2.head(packKey(project.id, base))).not.toBeNull();
   });
 
   it('reads only assets the live pack lacks from the store', async () => {

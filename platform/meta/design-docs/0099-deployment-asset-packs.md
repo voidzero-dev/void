@@ -136,15 +136,19 @@ step is then at most the cap plus the three buckets in flight that the upload al
 further bytes, and the multipart body encodes base64 in 64 KiB chunks. Cloudflare
 doesn't document bucket sizes.
 
-Proposed, not decided: **32 MiB**. What supports a value today:
+The cap is **16 MiB for now**. It will be raised once the hosted p95 of asset bytes per deploy,
+which the deploy timing fields (#1189) log, is in. What supports it today:
 
-- One measured site, 16 MB. Hosted code before #1161 held all of its requested bytes in memory at
-  once, and the deploy succeeded.
-- No distribution of asset bytes per deploy across projects yet. The timing fields add total asset
-  bytes and files per deploy; their p95 across hosted projects should set the cap.
+- One measured site. Hosted code before #1161 held all 655 of its requested assets (16 MB by the
+  logs) in memory at once, and the deploy succeeded. Its local build is 654 files, 14.32 MiB, so
+  its pack is about 14.35 MiB with the header.
+- No distribution of asset bytes per deploy across projects yet.
 
 A base near the cap leaves the new pack little budget, so a site near the cap can alternate:
-one deploy reads a base and writes no pack, and the next reads the store and writes one.
+one deploy reads a base and writes no pack, and the next reads the store and writes one. The site
+above leaves about 1.65 MiB for the store reads the new pack holds at once, which should be enough
+for a deploy that changes a few assets. When it isn't, the next deploy logs
+`packFallback: missing` on its `asset_pack` line.
 
 A wrong cap costs only speed: too low and large sites read the store; too high risks the isolate
 limit only for sites near it, which the measurements should show before raising it.
@@ -170,14 +174,19 @@ teardown and the failed-bundle sweep remove it. Older platform code ignores it, 
 rollback keeps working. The first deploy per project after this ships has no base. Static-only
 deploys have no asset session and are unaffected. Native Cloudflare deploys don't run this code.
 
-### Open questions for the owner
+### Old packs
 
-Both go with the cap and change no behavior here:
+Only the live deployment's pack is kept, since it is the only one read. Once a deployment goes
+live, the cutover deletes the previous live deployment's pack. That delete is best effort: a
+failure is logged and the deploy still goes live, and retention eviction removes the pack later.
+A rollback goes live without a pack, so the first deploy after it reads the store once and writes
+a new pack.
 
-- Every live deployment is retained, so a project keeps up to its retained deployments times the
-  cap in pack bytes, which duplicate the asset store. Only the active deployment's pack is read.
-- Several deploys can share one 128 MB isolate: the deployment queue sets no `max_concurrency`,
-  and inline deploys run in request isolates. Each can hold up to the cap.
+### Open question for the owner
+
+Several deploys can share one 128 MB isolate: the deployment queue sets no `max_concurrency`, and
+inline deploys run in request isolates. Each can hold up to the cap. This changes no behavior
+here.
 
 ## Not in this design
 
@@ -195,6 +204,8 @@ Both go with the cap and change no behavior here:
 - Missing, truncated, oversized and malformed packs fall back to the store.
 - A tampered store object and a tampered pack slice both fail the deploy before Cloudflare accepts
   the body, and the bad object or pack is deleted.
+- Going live deletes the previous live deployment's pack, and a failed delete does not fail the
+  deploy.
 - Deploys above the cap write and read no pack, and a writer past its budget stores nothing.
 - A write that fails part way leaves nothing the reader accepts.
 - Fixed Cloudflare asset hash vectors, computed with an independent BLAKE3, pass both the hash

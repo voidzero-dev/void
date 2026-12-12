@@ -12,9 +12,10 @@ import { writeReleasePack } from '../provisioning/release-pack.ts';
 
 /**
  * Larger packs are neither written nor read, since a pack is read whole into
- * memory. Proposed, not decided: see design doc 0099 for how to set it.
+ * memory. 16 MiB for now, to be raised once the hosted p95 of asset bytes per
+ * deploy is known (design doc 0099).
  */
-export const ASSET_PACK_MAX_BYTES = 32 * 1024 * 1024;
+export const ASSET_PACK_MAX_BYTES = 16 * 1024 * 1024;
 
 export function assetPackKey(projectId: string, deploymentId: string): string {
   return `worker-bundles/${projectId}/${deploymentId}/assets.pack`;
