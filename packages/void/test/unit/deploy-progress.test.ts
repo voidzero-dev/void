@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import {
   DeployProgress,
   fitSpinnerLine,
@@ -197,9 +197,13 @@ describe('deploy timing history', () => {
   });
 
   it('saves a project deploy under its platform and leaves out a skipped build', () => {
+    const time = clock();
+    const now = vi.spyOn(Date, 'now').mockImplementation(time.now);
+    onTestFinished(() => now.mockRestore());
     const first = DeployProgress.forProject('https://api.test', 'proj_1', { build: false });
     for (const phase of ['check', 'package', 'upload', 'platform'] as const) {
       first.start(phase);
+      time.advance(1000);
     }
     first.save();
 
@@ -211,7 +215,8 @@ describe('deploy timing history', () => {
     // Without a build phase, a history that never built still gives an estimate.
     const second = DeployProgress.forProject('https://api.test', 'proj_1', { build: false });
     second.start('check');
-    expect(second.estimate().remainingMs).toBeDefined();
+    time.advance(250);
+    expect(second.estimate().remainingMs).toBe(3750);
   });
 });
 
