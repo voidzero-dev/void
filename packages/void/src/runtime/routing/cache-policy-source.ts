@@ -11,13 +11,18 @@ type RouteResponseMark = { status: number; body: ReadableStream | null; policy: 
 /**
  * Records the response a route handler returned. `c.header()` rebuilds `c.res`
  * but keeps the body stream, while middleware that replaces the body does not.
- * The Cache-Control is the handler's own, before middleware can change it.
+ * The Cache-Control counts only when the handler set it: `inheritedPolicy` says
+ * middleware set one before the handler ran.
  */
-export function markRouteResponse(c: Context, response: Response): Response {
+export function markRouteResponse(
+  c: Context,
+  response: Response,
+  inheritedPolicy = false,
+): Response {
   const mark: RouteResponseMark = {
     status: response.status,
     body: response.body,
-    policy: response.headers.get('cache-control'),
+    policy: inheritedPolicy ? null : response.headers.get('cache-control'),
   };
   c.set(ROUTE_RESPONSE_KEY, mark);
   return response;

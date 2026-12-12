@@ -793,9 +793,13 @@ export function createHttpRouteHandler(
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
-  return markRouteHandler(async (c: Context) =>
-    markRouteResponse(c, convertReturnValue(await (await load())[method](c as CloudContext))),
-  );
+  return markRouteHandler(async (c: Context) => {
+    // Hono merges a Cache-Control that middleware set before `next()` into the
+    // handler's response, so it isn't the handler's own.
+    const inherited = c.res.headers.has('cache-control');
+    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    return markRouteResponse(c, response, inherited);
+  });
 }
 
 export {
