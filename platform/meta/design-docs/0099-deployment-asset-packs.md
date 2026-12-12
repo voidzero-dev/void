@@ -1,0 +1,173 @@
+---
+title: Asset packs per deployment
+status: proposed
+created: 2026-12-11
+---
+
+# Asset packs per deployment
+
+Every managed deployment uploads its Worker to a new script, `user-{slug}-{deploymentId}`, and
+Cloudflare keeps uploaded assets per script. So each deployment's asset upload session asks for
+every asset again, and the executor reads each one from the store with its own R2 GET. This design
+keeps a deployment's requested asset bytes in one R2 object, and has the next deployment read the
+assets it shares from that object in one GET. It changes no CLI or protocol, and it keeps one
+immutable script per deployment.
+
+## Where the time goes
+
+Workers Logs of a hosted deploy of a 655-asset, 16 MB site (2026-12-12):
+
+| Field                                          | Value                  |
+| ---------------------------------------------- | ---------------------- |
+| `asset_upload` phase                           | 37,698 ms              |
+| `[assets] session created` (app script)        | 3 buckets, 655 hashes  |
+| `[assets] session created` (DO host, same run) | 1 bucket, 1 hash       |
+| Reads before the first bucket upload           | 33.8 s for 655 R2 GETs |
+
+All 655 assets were requested, plus the deploy's cache buster. The DO host keeps its script name
+and was asked for one hash, which confirms the dedupe is per script. Reads ran six at a time, the
+Workers limit of [connections waiting for headers](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections),
+so about 0.31 s per GET on average. The bucket uploads that followed took about 3 s. Since #1161
+reads happen per bucket and share those six slots with the bucket POSTs, so the count of GETs, not
+bytes, still sets the time.
+
+## The pack
+
+While it uploads the asset buckets, the executor also writes the bytes it reads to
+`worker-bundles/{projectId}/{deploymentId}/assets.pack`:
+
+```
+u32 big-endian N | N bytes of UTF-8 JSON {"v":1,"entries":[[hash,size],...]} | bytes in entry order
+```
+
+The entries are the hashes Cloudflare asked for, in bucket order, without the deploy-local cache
+buster. The sizes come from the manifest, which admission checked against the store. So the
+whole length is known before the first byte, and the pack is written with `writeReleasePack`
+from [release module packs](./0098-durable-object-release-packs.md): a fixed-length PUT that stores
+nothing if it ends early, and a failed write that drops the pack and never the deployment.
+
+Buckets read in parallel, so bytes can arrive out of order. The writer writes each entry once, in
+order, holding entries that arrive early until the gap before them fills. A bucket that retries
+reads its files again, and the writer ignores the second copy. If the asset step ends with entries
+missing, for example because a read failed, the writer aborts and nothing is stored. The deploy
+does not wait for the PUT. It ends shortly after the last bucket's reads, and one that never lands
+only costs the next deploy its base.
+
+### Index placement
+
+| Option                       | Reads for a base | Writer                                      | Migration |
+| ---------------------------- | ---------------- | ------------------------------------------- | --------- |
+| Header in the pack (chosen)  | 1                | Writes in bucket order, holds early entries | No        |
+| Sidecar `assets.pack.json`   | 2                | Writes in arrival order, index PUT after    | No        |
+| Column on the deployment row | 1 + DB read      | Writes in arrival order, row update after   | Yes       |
+
+The header keeps the pack self-describing: one GET returns the index and the bytes, and a pack
+whose header disagrees with its size is rejected without trusting anything else. Holding early
+entries is bounded by the cap below, because only packs within the cap are written. Most held
+entries are slices of the base pack, already in memory. A sidecar avoids the holding but adds an
+object and a GET, and has to be written after the pack is stored. The persisted asset manifest
+can't serve as the index, because Cloudflare picks the bucket order.
+
+## Reading a pack
+
+The base is the project's `active_deployment_id` as read at admission, the same cache key as the
+release module pack. On the first asset the upload needs from the store, the executor reads the
+base pack with one GET into memory. Requested hashes in its header are served as slices of that
+buffer. The rest read the store as today.
+
+| Case                                                           | Result                             |
+| -------------------------------------------------------------- | ---------------------------------- |
+| No live deployment, or the live deployment is this one         | Store reads. No pack read.         |
+| The pack is missing                                            | Store reads.                       |
+| The pack is larger than the cap                                | Store reads. The body is not read. |
+| The header can't be parsed, or its total differs from the size | Store reads.                       |
+| A served slice fails verification                              | The deploy fails; see below.       |
+
+The base pack is dropped when the asset step ends, before the Worker upload.
+
+## Verification
+
+The upload body hashes every part with Cloudflare's asset hash, BLAKE3 of the base64 bytes plus
+the extension, as it writes the base64 chunks. That reuses chunks the body already encodes and
+adds about 30 ms of CPU per 16 MB, measured locally. Store reads and pack slices are checked
+alike, in the deploy upload and in the Durable Object host restore, which shares the body. The
+CLI has computed asset hashes this way since its first version, and the cache buster uses the same
+function, so every manifest the platform can replay matches.
+
+A part that fails stops the body before its trailing boundary, so Cloudflare cannot accept the
+request, and the bucket is not retried. Today those bytes would ship: Cloudflare doesn't check the
+hash, and admission checks only the size outside OAuth approvals. This closes the Workers for
+Platforms half of security finding M6. R2-served paths still need M6's PUT-side fix.
+
+### Tamper handling
+
+| Option                                                                | Next deploy                                                                                            |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Fail the deploy and delete the source of the bad bytes (recommended)  | Preflight reports the object missing; the CLI re-uploads it. Or the pack is gone and the store serves. |
+| Fail the deploy and leave the object                                  | Fails the same way until someone deletes the object.                                                   |
+| Fall back to the store for a bad pack slice, fail only on store bytes | Succeeds, but needs a check before the part streams (a second base64 pass) or a bucket replay.         |
+
+Recommended: on a mismatch the deploy fails. If the part came from the base pack, the base pack is
+deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted. This deployment's own
+pack is deleted too. A live deployment that serves that hash from R2 through the dispatch fallback
+loses it until the next deploy uploads it again, but it was serving bytes that don't match their
+hash. The DO host restore fails closed without deleting, since it replays saved releases.
+
+## The cap
+
+The pack is read whole into memory, so it is only written, and only read, while the requested
+bytes are within `ASSET_PACK_MAX_BYTES`. Above it, deploys read the store as today.
+
+Peak memory in the asset step is the base pack, plus the store reads of up to three buckets in
+flight, plus entries the writer holds. Held entries are slices of the base pack or store reads not
+yet written, so the bound is about cap + new bytes + three buckets, against a 128 MiB isolate.
+Cloudflare doesn't document bucket sizes (#1161).
+
+Proposed: **32 MiB**, not decided. What supports a value today:
+
+- One measured site, 16 MB. Hosted code before #1161 held all of its requested bytes in memory at
+  once, and the deploy succeeded.
+- No distribution of asset bytes per deploy across projects yet. The timing fields add total asset
+  bytes and files per deploy; their p95 across hosted projects should set the cap.
+
+A wrong cap costs only speed: too low and large sites read the store; too high risks the isolate
+limit only for sites near it, which the measurements should show before raising it.
+
+### Benchmark on staging
+
+Ranged reads would make the cap unnecessary if they are about as fast as one large GET. To decide,
+run in a scratch Worker bound to the staging assets bucket (not deployed by this change):
+
+1. Put a 16 MiB and a 32 MiB object, and 655 objects with the size distribution of a real site.
+2. Time ten runs each of: one GET plus `arrayBuffer()` of the whole object; the same bytes as range
+   GETs merged into runs of up to 8 MiB, six in flight; and 655 single GETs, six in flight.
+3. Compare p50 and p95. If the merged ranges are within about 10% of the whole read, read ranges
+   per bucket instead (gaps of 64 KiB or less merged, runs up to 8 MiB) and drop the cap.
+
+Ranged reads are not in this change. They matter only for sites above the cap, and none is known
+yet.
+
+## Cleanup and compatibility
+
+The pack lives under the deployment's `worker-bundles/` prefix, so retention eviction, project
+teardown and the failed-bundle sweep remove it. Older platform code ignores it, so a platform
+rollback keeps working. The first deploy per project after this ships has no base. Static-only
+deploys have no asset session and are unaffected. Native Cloudflare deploys don't run this code.
+
+## Not in this design
+
+- **The Durable Object host's asset upload.** The host keeps its script name, so Cloudflare asks it
+  only for new hashes (one, the cache buster, in the run above). A pack would help only a new host
+  or a replay of a release with different assets, and needs its own tamper path.
+- **A CLI-written pack.** It would help the first deploy, but needs a protocol change.
+- **Ranged reads above the cap**, until the benchmark and the timing fields call for them.
+
+## Verification of this design
+
+- Pack round trip: a deploy writes a pack of the requested assets; the next reads them with one
+  GET and no per-asset store reads.
+- A partial match reads the rest from the store.
+- Missing, truncated, oversized and malformed packs fall back to the store.
+- A tampered store object and a tampered pack slice both fail the deploy before Cloudflare accepts
+  the body, and the bad object or pack is deleted.
+- Deploys above the cap write and read no pack.
