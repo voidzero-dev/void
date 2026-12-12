@@ -101,6 +101,8 @@ export async function runDeploymentPipeline(input: {
   readonly gitRef: string | null;
   readonly deployBuild: string | undefined;
   readonly workerFiles: Array<WorkerModule>;
+  /** A store deploy's original sources, which the security scan copy keeps with the modules. */
+  readonly originalSources?: WorkerModule;
   /** Deletes the request's Worker upload once the pipeline settles. */
   readonly releaseWorkerInput?: () => Promise<void>;
 }): Promise<Response> {
@@ -127,6 +129,7 @@ export async function runDeploymentPipeline(input: {
     gitRef,
     deployBuild,
     workerFiles,
+    originalSources,
   } = input;
   const planLimits = await resolvePlanLimits(context.get('db'), owner.plan);
 
@@ -1119,6 +1122,7 @@ export async function runDeploymentPipeline(input: {
           sweepAssetOrphansWithProjectFence,
           projectDomains,
           workerFiles,
+          originalSources,
           migrationsApplied,
           finishOrphanSweep,
           deadline: execution?.deadline,
@@ -1161,6 +1165,7 @@ export async function runDeploymentPipeline(input: {
           project,
           owner,
           securityScanModules: workerFiles,
+          securityScanOriginalSources: originalSources,
         });
       }
     } catch (err) {

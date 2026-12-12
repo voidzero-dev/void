@@ -132,17 +132,32 @@ describe('scan input of maps built without their text', () => {
     expect(sourcePaths(retry!.built.sourceIndex)).toEqual(['src/routes/users.ts', 'src/server.ts']);
   });
 
-  it('ends the scan input_missing when the original sources are gone', async () => {
-    const { modules, originalSources } = withoutSourcesContent(appModules('export {}'));
-    const { projectId } = await stagedScan(modules, originalSources);
-    await env.STATIC_ASSETS_R2.delete(`worker-modules/${projectId}/${sha256Hex(originalSources)}`);
+  it.each([
+    ['gone', null],
+    ['changed', '{"version":1,"maps":{}}'],
+  ])(
+    'ends the scan input_missing, with no complete snapshot, when the original sources are %s',
+    async (_, replacement) => {
+      const { modules, originalSources } = withoutSourcesContent(appModules('export {}'));
+      const { projectId, deploymentId } = await stagedScan(modules, originalSources);
+      const key = `worker-modules/${projectId}/${sha256Hex(originalSources)}`;
+      await (replacement === null
+        ? env.STATIC_ASSETS_R2.delete(key)
+        : env.STATIC_ASSETS_R2.put(key, replacement));
 
-    expect(
-      await prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_many', 1),
-    ).toBeNull();
-    const [row] = await env.db.select().from(securityScans).where(eq(securityScans.id, 'ss_many'));
-    expect(row).toMatchObject({ status: 'failed', status_reason: 'input_missing' });
-  });
+      expect(
+        await prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_many', 1),
+      ).toBeNull();
+      const [row] = await env.db
+        .select()
+        .from(securityScans)
+        .where(eq(securityScans.id, 'ss_many'));
+      expect(row).toMatchObject({ status: 'failed', status_reason: 'input_missing' });
+      // `modules.json` marks a snapshot complete: a later scan must not read this one.
+      const snapshot = securityScanInputPrefix(projectId, deploymentId);
+      expect(await env.STATIC_ASSETS_R2.head(`${snapshot}modules.json`)).toBeNull();
+    },
+  );
 });
 
 describe('scan input of a Worker with many modules', () => {

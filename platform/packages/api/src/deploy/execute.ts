@@ -1358,6 +1358,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     );
     return deploymentReceiptResponse(context.get('db'), preDeployment.id);
   }
+  // The admitted input's original sources, or the request's own when it runs here.
+  const keptSources =
+    execution?.operation.payload.originalSources ??
+    (originalSources && {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
+    });
   return await runDeploymentPipeline({
     context,
     owner: precheckResult.owner,
@@ -1381,6 +1389,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     gitRef,
     deployBuild,
     workerFiles,
+    ...(keptSources && {
+      originalSources: deploymentInputModule(
+        context.env.STATIC_ASSETS_R2,
+        { name: 'original-sources.json', type: 'application/json', ...keptSources },
+        keptSources.size,
+      ),
+    }),
     // Without the Queue the deploy runs in this request. Delete the CLI's
     // upload once it reaches a terminal state, as the Queue consumer does.
     releaseWorkerInput: uploadPrefix

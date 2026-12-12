@@ -28,6 +28,7 @@ import {
   pokeSecurityScanScheduler,
   SECURITY_SCAN_COPY_MAX_BYTES,
   securityScanInputPrefix,
+  securityScanOriginalSourcesKey,
   securityScanProjectPrefix,
 } from '../enqueue.ts';
 import {
@@ -312,6 +313,12 @@ type ModuleSource = Readonly<{
   read(charge: (bytes: number) => void): Promise<Uint8Array>;
 }>;
 
+/**
+ * Where the deployment's original sources are. With a digest (a store input) the file must be
+ * there and match it; without one (an older snapshot) it may be missing.
+ */
+type OriginalSourcesSource = Readonly<{ key: string; size: number | null; sha256: string | null }>;
+
 const TOO_LARGE = 'the Worker modules are larger than the scan input limit';
 
 /** Counts module bytes as they are read, so a wrong recorded size cannot pass the limit. */
@@ -360,8 +367,10 @@ async function readModules(
   sources: ReadonlyArray<ModuleSource>,
   copyTo: string | null,
   signal: AbortSignal | undefined,
+  original: OriginalSourcesSource | null = null,
 ): Promise<HeadInput> {
-  if (sources.reduce((sum, source) => sum + (source.size ?? 0), 0) > SECURITY_SCAN_COPY_MAX_BYTES) {
+  const known = sources.reduce((sum, source) => sum + (source.size ?? 0), original?.size ?? 0);
+  if (known > SECURITY_SCAN_COPY_MAX_BYTES) {
     throw new SecurityInputMissing(TOO_LARGE);
   }
   const charge = moduleBudget();
@@ -387,36 +396,44 @@ async function readModules(
     },
     signal,
   );
+  const text = original && (await readOriginalSources(r2, original, charge));
+  if (text && copyTo !== null) {
+    signal?.throwIfAborted();
+    await r2.put(securityScanOriginalSourcesKey(copyTo), text);
+  }
   if (copyTo !== null) {
     // `modules.json` last: a snapshot without it is incomplete.
     signal?.throwIfAborted();
     await r2.put(modulesKey(copyTo), versionOneJson('modules', modules));
   }
-  return { modules, files };
+  return { modules, files: text ? withOriginalSources(files, text) : files };
 }
 
-/** Where the snapshot keeps the build's original sources file. */
-function originalSourcesKey(prefix: string): string {
-  return `${prefix}original-sources.json`;
-}
-
-/** The build's original sources file, counted with the modules against the scan input limit. */
+/** The deployment's original sources, charged with the modules against the scan input limit. */
 async function readOriginalSources(
   r2: R2Bucket,
-  key: string,
-  head: HeadInput,
+  source: OriginalSourcesSource,
+  charge: (bytes: number) => void,
 ): Promise<string | null> {
-  const object = await r2.get(key);
+  const object = await r2.get(source.key);
   if (!object) {
+    if (source.sha256 !== null) {
+      throw new SecurityInputMissing('the original sources file is missing');
+    }
     return null;
   }
   try {
-    moduleBudget()(head.modules.reduce((sum, module) => sum + module.size, 0) + object.size);
+    charge(object.size);
   } catch (error) {
     await object.body.cancel();
     throw error;
   }
-  return await object.text();
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>);
+  charge(bytes.length - object.size);
+  if (source.sha256 !== null && sha256Hex(bytes) !== source.sha256) {
+    throw new SecurityInputMissing('the original sources file does not match its digest');
+  }
+  return decoder.decode(bytes);
 }
 
 /**
@@ -435,7 +452,7 @@ async function loadHeadModules(
     if (entries === null) {
       throw new SecurityInputMissing('the scan input snapshot is incomplete');
     }
-    const head = await readModules(
+    return await readModules(
       r2,
       entries.map((entry) => ({
         ...entry,
@@ -443,9 +460,8 @@ async function loadHeadModules(
       })),
       null,
       signal,
+      { key: securityScanOriginalSourcesKey(scan.inputR2Key), size: null, sha256: null },
     );
-    const text = await readOriginalSources(r2, originalSourcesKey(scan.inputR2Key), head);
-    return text === null ? head : { ...head, files: withOriginalSources(head.files, text) };
   }
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   let sources: Array<ModuleSource>;
@@ -507,16 +523,15 @@ async function loadHeadModules(
   } else {
     throw new SecurityInputMissing('the deployment has no stored Worker input');
   }
-  let copied = await readModules(r2, sources, prefix, signal);
-  if (originalSources) {
-    const text = await readOriginalSources(r2, originalSources.key, copied);
-    if (text === null) {
-      throw new SecurityInputMissing('the original sources file is missing');
-    }
-    signal?.throwIfAborted();
-    await r2.put(originalSourcesKey(prefix), text);
-    copied = { ...copied, files: withOriginalSources(copied.files, text) };
-  }
+  const copied = await readModules(
+    r2,
+    sources,
+    prefix,
+    signal,
+    originalSources
+      ? { key: originalSources.key, size: originalSources.size, sha256: originalSources.digest }
+      : null,
+  );
   const released = await db
     .update(securityScans)
     .set({ input_r2_key: prefix, input_prefix: null })

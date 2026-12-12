@@ -54,7 +54,9 @@ import {
   projectMembers,
   users,
   platformAuthSettings,
+  securityScans,
 } from '../../src/schema.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import type { DeployEvent } from '../../src/types.ts';
 import {
   WORKER_MODULE_PROTECTION_MS,
@@ -77,6 +79,8 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { insertRunningScan, saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import { appModules, withoutSourcesContent } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let send: ReturnType<typeof vi.fn>;
@@ -1901,6 +1905,45 @@ describe('durable execution of modules in the content-addressed store', () => {
     const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
     expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
     expect(await env.STATIC_ASSETS_R2.head(storeKey(scan.sha256))).not.toBeNull();
+  });
+
+  it("keeps the original sources with a skipped scan's copy, so a later scan reads the files", async () => {
+    await saveSecurityPolicy(env, { mode: 'selected' });
+    const unscanned = queuedEnv;
+    const scanEnv = securityBindings(queuedEnv as unknown as TestEnv);
+    queuedEnv = scanEnv as unknown as ApiEnv['Bindings'];
+    try {
+      const { modules, originalSources } = withoutSourcesContent(appModules('export {}'));
+      const { workerInput } = await uploadToStore(modules);
+      const [kept] = describeModules({ 'original-sources.json': originalSources });
+      await env.STATIC_ASSETS_R2.put(storeKey(kept.sha256), originalSources);
+      const admitted = await post(
+        crypto.randomUUID(),
+        workerPayload({
+          ...workerInput,
+          originalSources: { size: kept.size, sha256: kept.sha256 },
+        }),
+      );
+      expect(admitted.status).toBe(200);
+      const id = admitted.headers.get('x-void-deployment-id')!;
+      expect((await run(id)).ack).toHaveBeenCalledOnce();
+      // The project is not selected: its scan is skipped and keeps a copy for a later scan.
+      const snapshot = `security-scans/${project.id}/${id}/`;
+      expect(
+        await env.db.select().from(securityScans).where(eq(securityScans.deployment_id, id)),
+      ).toMatchObject([{ status: 'skipped', input_r2_key: snapshot }]);
+
+      // A later gate or rescan reads that copy, after the store object is gone.
+      await env.STATIC_ASSETS_R2.delete(storeKey(kept.sha256));
+      await insertRunningScan(env, 'ss_later', project.id, id, { input_r2_key: snapshot });
+      const later = await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_later', 1);
+      expect(
+        [...later!.built.sourceIndex.keys()].filter((path) => !path.startsWith('_deploy/')).sort(),
+      ).toEqual(['src/routes/users.ts', 'src/server.ts']);
+      expect(later!.built.notes).not.toContain('no-source-maps');
+    } finally {
+      queuedEnv = unscanned;
+    }
   });
 
   it('asks for missing modules again when they disappear before admission', async () => {
