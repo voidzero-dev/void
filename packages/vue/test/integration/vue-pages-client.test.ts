@@ -338,22 +338,42 @@ describe('vue-pages client (dev)', () => {
     },
   );
 
-  it('page component HMR keeps props after a code edit in the plain script block', async () => {
+  it('page component HMR keeps props after code edits in either script block', async () => {
     const pageFile = join(fixture.root, 'pages/users/[id].vue');
     const original = readFileSync(pageFile, 'utf8');
-    const withScript = original.replace(
-      '<script setup lang="ts">',
-      '<script lang="ts">\nexport const label = "user";\n</script>\n\n<script setup lang="ts">',
-    );
+    // Each block renders a value, so every step can wait for the edit it made.
+    const withScripts = original
+      .replace(
+        '<script setup lang="ts">',
+        '<script lang="ts">\nexport const label = "plain-0";\n</script>\n\n<script setup lang="ts">',
+      )
+      .replace(
+        'const props = defineProps<Props>();',
+        'const props = defineProps<Props>();\nconst setupLabel = "setup-0";',
+      )
+      .replace(
+        '<h1>{{ user.name }}</h1>',
+        '<h1>{{ user.name }}</h1>\n    <p id="labels">{{ label }} {{ setupLabel }}</p>',
+      );
 
     const context = await browser.newContext();
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
     const diagnostics = collectBrowserDiagnostics(page);
+    const expectLabels = async (labels: string) => {
+      await page.waitForFunction(
+        (text) => document.querySelector('#labels')?.textContent === text,
+        labels,
+      );
+      expect(await page.textContent('h1')).toBe('Alice');
+    };
 
     try {
-      writeFileSync(pageFile, withScript);
-      await waitForServer(`${DEV_BASE}/users/1`, 10_000, { expectBody: '<h1>Alice</h1>' });
+      writeFileSync(pageFile, withScripts);
+      // The server must render this version before the page loads, or its hot update races the edits.
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
+        expectBody: '<p id="labels">plain-0 setup-0</p>',
+      });
       await prepareForViteHmr(page);
       await page.goto(`${DEV_BASE}/users/1`);
       await page.waitForSelector('#app[data-hydrated="true"]');
@@ -362,33 +382,13 @@ describe('vue-pages client (dev)', () => {
         window.__hmr_marker = true;
       });
 
-      const hotUpdate = () =>
-        page.waitForEvent('console', (message) =>
-          message.text().includes('hot updated: /pages/users/[id].vue'),
-        );
       try {
-        let updated = hotUpdate();
-        const plainEdit = withScript.replace(
-          'export const label = "user";',
-          'export const label = "user";\nconst unused = 1;',
-        );
+        const plainEdit = withScripts.replace('"plain-0"', '"plain-1"');
         writeFileSync(pageFile, plainEdit);
-        await updated;
-        expect(await page.textContent('h1')).toBe('Alice');
+        await expectLabels('plain-1 setup-0');
 
-        updated = hotUpdate();
-        writeFileSync(
-          pageFile,
-          plainEdit
-            .replace(
-              'const props = defineProps<Props>();',
-              'const props = defineProps<Props>();\nconst setupUnused = 2;',
-            )
-            .replace('<p>Email:', '<p data-label="updated">Email:'),
-        );
-        await updated;
-        await page.waitForSelector('p[data-label="updated"]');
-        expect(await page.textContent('h1')).toBe('Alice');
+        writeFileSync(pageFile, plainEdit.replace('"setup-0"', '"setup-1"'));
+        await expectLabels('plain-1 setup-1');
         expect(await page.evaluate(() => window.__hmr_marker === true)).toBe(true);
       } catch (error) {
         console.error(diagnostics());
@@ -397,7 +397,10 @@ describe('vue-pages client (dev)', () => {
     } finally {
       await context.close();
       writeFileSync(pageFile, original);
-      await waitForServer(`${DEV_BASE}/users/1`, 10_000, { expectBody: '<h1>Alice</h1>' });
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
+        expectBody: '<h1>Alice</h1>',
+        rejectBody: 'id="labels"',
+      });
     }
   });
 
