@@ -20,6 +20,7 @@ import { createDeployment, getDeployment, getProjectResources } from '../../src/
 import {
   CUTOVER_RECOVERY_STALE_MS,
   cutoverIntentKey,
+  cutoverReadyKey,
   databaseTimestampMs,
 } from '../../src/deploy/recovery.ts';
 import {
@@ -2509,6 +2510,98 @@ describe('managed native Durable Objects', () => {
     );
     expect(releasesWritten.filter((release) => release === superseded)).toHaveLength(1);
     expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
+  });
+
+  it('leaves class hosts on the deployment that took over when the superseded one restores them before it goes live', async () => {
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const first = await deploy();
+    // The next release lands on the host, but its runner hears back only once
+    // a later deployment has taken over the cutover and passed its fence.
+    let releaseHeld: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let holding = true;
+    let reachedHost = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const response = await stubbed(input, init);
+      if (holding && init?.method === 'PUT' && url.endsWith(`/scripts/${worker}`)) {
+        holding = false;
+        reachedHost = true;
+        await held;
+      }
+      return response;
+    });
+    const superseded = deploy('two');
+    await vi.waitFor(() => expect(reachedHost).toBe(true));
+    const supersededId = String(currentRelease(worker));
+    expect(supersededId).not.toBe(first.id);
+
+    // The takeover writes the ready marker after its fence commits and before
+    // it goes live. Let the superseded runner finish there: it finds it lost
+    // the cutover and puts the hosts it moved back.
+    const put = env.ROUTING.put.bind(env.ROUTING) as (...args: Array<unknown>) => Promise<void>;
+    let restoredBeforeLive = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation((async (
+      key: string,
+      ...rest: Array<unknown>
+    ) => {
+      await put(key, ...rest);
+      const takeover = key.startsWith(cutoverReadyKey('')) && key.slice(cutoverReadyKey('').length);
+      if (takeover && takeover !== supersededId) {
+        expect(currentRelease(worker)).toBe(takeover);
+        releaseHeld();
+        await superseded;
+        restoredBeforeLive = true;
+      }
+    }) as never);
+    const winner = await env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
+      .where(eq(deployments.id, supersededId))
+      .then(() => deploy('three'));
+
+    expect((await superseded).id).toBeUndefined();
+    expect(restoredBeforeLive).toBe(true);
+    expect(winner.id).toBeDefined();
+    expect(
+      (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+        .active_deployment_id,
+    ).toBe(winner.id);
+    expect(currentRelease(worker)).toBe(winner.id);
+  });
+
+  it('moves back the hosts on a release even when a host it skips no longer matches the target', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    // The next release drops the counter class, which idles its host.
+    const second = await deploy('two', [binding]);
+    const [workspace, counterWorker] = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    expect(currentRelease(workspace)).toBe(second.id);
+    const idle = currentRelease(counterWorker);
+    expect(idle).not.toBe(second.id);
+    const target = await stored(first.id!);
+    target.durableObjects!.runtime!.namespaces.CounterDurableObject = 'foreign';
+
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      second.id,
+    );
+
+    expect(currentRelease(workspace)).toBe(first.id);
+    expect(currentRelease(counterWorker)).toBe(idle);
   });
 
   it('ends each release upload at the deployment run deadline', async () => {
