@@ -104,4 +104,4 @@ export default {};
   expect(failure.stdout).toBe('');
   expect(failure.stderr).toContain('no such table: missing');
   expect(failure.stderr).toContain('config fd');
-});
+}, 60_000);

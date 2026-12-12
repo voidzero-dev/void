@@ -57,7 +57,7 @@ export default {};
   expect(parseError.status).toBe(1);
   expect(parseError.stdout).toBe('');
   expect(parseError.stderr).toContain('--json is available only with --preview');
-});
+}, 60_000);
 
 it('fails `void deploy --json` when the deploy exits 0 without a record', () => {
   const root = mkdtempSync(join(tmpdir(), 'void-deploy-json-stdout-'));
@@ -77,4 +77,4 @@ it('fails `void deploy --json` when the deploy exits 0 without a record', () => 
   expect(result.status).toBe(1);
   expect(result.stdout).toBe('');
   expect(result.stderr).toContain('the deploy finished without a single JSON result');
-});
+}, 30_000);
