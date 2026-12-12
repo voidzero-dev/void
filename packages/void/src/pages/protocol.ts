@@ -236,8 +236,14 @@ function serializeDevCssAssets(assets: Array<DevCssAsset>, nonce: string): strin
     .join('\n');
 }
 
-function hasCompatibleStyleSource(value: string, nonceSource: string): boolean {
-  return value === "'unsafe-inline'" || value === nonceSource;
+// Browsers ignore 'unsafe-inline' once a directive lists a nonce or hash.
+function allowsDevStyles(sources: Array<string>, nonceSource: string): boolean {
+  const lower = sources.map((source) => source.toLowerCase());
+  return (
+    sources.includes(nonceSource) ||
+    (lower.includes("'unsafe-inline'") &&
+      !lower.some((source) => /^'(nonce|sha256|sha384|sha512)-/.test(source)))
+  );
 }
 
 function adjustCspValue(value: string, nonce: string): string {
@@ -258,7 +264,7 @@ function adjustCspValue(value: string, nonce: string): string {
     parsed.find((directive) => directive.name === 'style-src-elem') ??
     parsed.find((directive) => directive.name === 'style-src') ??
     parsed.find((directive) => directive.name === 'default-src');
-  if (!style || style.sources.some((source) => hasCompatibleStyleSource(source, nonceSource))) {
+  if (!style || allowsDevStyles(style.sources, nonceSource)) {
     return value;
   }
   if (style.name === 'default-src') {

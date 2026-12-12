@@ -541,6 +541,32 @@ describe('handlePageGet', () => {
     expect(csp).toContain(`'nonce-${nonce}'`);
   });
 
+  it("adds the dev CSS nonce when 'unsafe-inline' is already ignored for a nonce", async () => {
+    const c = await createTestContext('GET', '/styled');
+    const response = await handlePageGet(
+      (ctx: CloudContext) => {
+        ctx.header('Content-Security-Policy', "style-src 'self' 'unsafe-inline' 'nonce-app'");
+        return {};
+      },
+      undefined,
+      c,
+      'styled',
+      vi.fn(async (_pageObj: RenderPage, assetTags) => `<html>${assetTags.css}</html>`),
+      async () => ({
+        css: '',
+        preloads: '',
+        body: '',
+        devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
+      }),
+    );
+
+    const nonce = (await response.text()).match(/nonce="([^"]+)"/)?.[1];
+    expect(nonce).toBeTruthy();
+    expect(response.headers.get('content-security-policy')).toBe(
+      `style-src 'self' 'unsafe-inline' 'nonce-app' 'nonce-${nonce}'`,
+    );
+  });
+
   describe('leaves dev CSS CSP unchanged when styles are already allowed', () => {
     async function renderStyledWithCsp(policy: string, setBy: 'middleware' | 'loader') {
       const c = await createTestContext('GET', '/styled');
