@@ -258,3 +258,62 @@ it('names a job whose module fails to load and waits for the other jobs', async 
   );
   expect(errorLog.mock.calls[0][1]).toBe(failure);
 });
+
+it('native fails a job without a callable default export and still runs the others', async () => {
+  const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const scheduled = compileNativeScheduled('/project/crons', async (path) => {
+    if (path.endsWith('/first.mjs')) {
+      return {} as Awaited<ReturnType<LoadJob>>;
+    }
+    return {
+      default: async (_controller: unknown, env: JobEnv) => {
+        env.calls.push(path.split('/').pop()!.replace('.mjs', ''));
+      },
+    };
+  });
+  const env: JobEnv = { calls: [], fail: false };
+
+  const rejection = await scheduled({ cron: '* * * * *' }, env, {}).catch(
+    (error: unknown) => error,
+  );
+  expect(env.calls).toEqual(['second']);
+  expect(rejection).toBeInstanceOf(AggregateError);
+  const { errors, message } = rejection as AggregateError;
+  expect(message).toBe('Scheduled jobs failed: crons/first.mjs');
+  expect(String(errors[0])).toBe(
+    'Error: Cron handler at crons/first.mjs requires a callable default export',
+  );
+  expect(errorLog.mock.calls).toHaveLength(1);
+  expect(errorLog.mock.calls[0][0]).toBe(
+    '[void] Scheduled job crons/first.mjs failed for cron "* * * * *":',
+  );
+});
+
+// A missing default export already fails the framework build, so only a non-callable one reaches dispatch.
+it('framework fails a job without a callable default export and still runs the others', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'void-cron-callable-'));
+  roots.push(root);
+  mkdirSync(join(root, 'crons'));
+  writeFileSync(
+    join(root, 'index.mjs'),
+    'export default { fetch() { return new Response("app"); } };',
+  );
+  writeFileSync(join(root, 'crons/first.mjs'), 'export default {};');
+  writeFileSync(
+    join(root, 'crons/second.mjs'),
+    'export default (_controller, env) => { env.calls.push("second"); };',
+  );
+  await generateWrapper(root, 'index.mjs', root, { queues: [], crons: jobs.slice(0, 2) });
+  const scheduled: Scheduled = (await import(pathToFileURL(join(root, 'index.mjs')).href)).default
+    .scheduled;
+  const env: JobEnv = { calls: [], fail: false };
+
+  const rejection = await scheduled({ cron: '* * * * *' }, env, {}).catch(
+    (error: unknown) => error,
+  );
+  expect(env.calls).toEqual(['second']);
+  expect(rejection).toBeInstanceOf(AggregateError);
+  expect(String((rejection as AggregateError).errors[0])).toBe(
+    'Error: Cron handler at crons/first.mjs requires a callable default export',
+  );
+});
