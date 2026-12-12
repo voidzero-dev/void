@@ -298,10 +298,6 @@ Clients now connect to `/rooms/[id]` with `params: { id: 'general' }`. The key r
 
 Each socket connects to one route instance. To switch rooms, close the current connection and open another. For publishing to multiple topics, see [Live Event Streams](./live.md).
 
-## Testing {#testing}
-
-To run a room's hooks and actions in Vitest without a Worker, use `t.room()` from `void/testing`. See [Rooms](./testing.md#rooms) in Testing.
-
 ## Deployment
 
 WebSocket routes work on Cloudflare and Void platform deployments. Commit `void.lock.json` when Void adds a binding or migration. Do not delete or reorder deployed migration steps.

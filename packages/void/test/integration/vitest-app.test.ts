@@ -100,7 +100,7 @@ describe('app', () => {
     expect(output).toContain('3 passed');
   });
 
-  it('runs the schema-aware void/db and rooms against migrated D1 from void/testing', async () => {
+  it('runs the schema-aware void/db against migrated D1 from void/testing', async () => {
     writeTest(
       playground.root,
       `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
@@ -108,21 +108,6 @@ import { users } from '@schema';
 import { getUser } from 'void/auth';
 import { db, getBookmark } from 'void/db';
 import { createTestEnv, type TestEnv } from 'void/testing';
-import { defineRoom } from 'void/ws';
-
-const anything = { '~standard': { version: 1 as const, vendor: 'test', validate: (value: unknown) => ({ value }) } };
-const notes = defineRoom({
-  messages: { client: anything, server: anything },
-  async onMessage(ctx, event) {
-    await db.insert(users).values({ name: String(event), email: 'room@example.com' });
-    await ctx.room.broadcast({ saved: getUser()?.id ?? null });
-  },
-  actions: {
-    async count() {
-      return (await db.select().from(users)).length;
-    },
-  },
-});
 
 let t: TestEnv;
 beforeAll(async () => {
@@ -158,14 +143,6 @@ it('sets the user for one run', async () => {
   expect(await t.run(() => getUser()?.id, { user: ada })).toBe('u1');
   expect(await t.run(() => getUser())).toBeNull();
 });
-
-it('drives a room that uses void/db', async () => {
-  const room = t.room(notes, { params: { id: 'a' } });
-  const socket = await room.connect({ user: { id: 'u2', name: 'Bo', email: 'bo@example.com', emailVerified: true, image: null, createdAt: new Date(0), updatedAt: new Date(0) } });
-  await socket.send('Bo');
-  expect(socket.received).toEqual([{ saved: 'u2' }]);
-  expect(await room.actions.count()).toBe(1);
-});
 `,
       'testing.test.ts',
     );
@@ -173,7 +150,7 @@ it('drives a room that uses void/db', async () => {
     const { code, output } = await runAppTests(playground.root, ['tests/testing.test.ts']);
 
     expect(code, output).toBe(0);
-    expect(output).toContain('4 passed');
+    expect(output).toContain('3 passed');
     expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
   });
 });

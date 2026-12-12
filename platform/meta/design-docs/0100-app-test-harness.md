@@ -166,13 +166,11 @@ shows usage.
   object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
   workerd took about 430 ms.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
-- **Rooms.** The connect, message, close and action callbacks live in `ws/hooks.ts`, which
-  doesn't import `cloudflare:workers`. The Durable Object and the harness both call them,
-  so they build the same contexts and validate the same way. The harness gives them
-  in-memory sockets and storage. Storage covers the key-value subset of
-  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test
-  those through the built Worker. Action arguments and results are copied with
-  `structuredClone`, as they are over RPC.
+- **Rooms.** `createHookContext` and `createRoomController` in `ws/server.ts` take a small
+  socket and state interface, so the Durable Object and the harness build the same
+  contexts. Storage is an in-memory `Map` behind the key-value subset of
+  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test those
+  through the built Worker.
 - **Not covered.** These need the built Worker:
   - middleware;
   - route handlers over HTTP;
@@ -202,6 +200,3 @@ shows usage.
   and the one `drizzlePlugin` generates. Two concurrent messages each start without a D1
   session. Without `withRuntimeEnv` around the Durable Object's message callback, it
   fails.
-- `test/unit/testing-room.test.ts` covers `room()`: connect, broadcast, actions with
-  `void/db`, rejected connections, invalid messages, closing, and separate rooms. The
-  WebSocket integration tests cover the same callbacks through the generated Worker.

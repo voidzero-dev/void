@@ -18,16 +18,6 @@ import { runD1LegacyMigrations } from '../runtime/db/migrations/d1-handler.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 import { withRuntimeEnv } from '../runtime/env/runtime.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
-import { createTestRoom } from './room.ts';
-import type { TestRoom, TestRoomDefinition, TestRoomOptions } from './room.ts';
-
-export type {
-  TestConnectOptions,
-  TestConnection,
-  TestRoom,
-  TestRoomDefinition,
-  TestRoomOptions,
-} from './room.ts';
 
 export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
@@ -48,8 +38,6 @@ export type TestEnv = {
   readonly env: Record<string, unknown>;
   /** Run `fn` in its own request scope, as one route or room callback would run. */
   run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
-  /** Drive a room from `defineRoom()` with in-memory sockets and storage. */
-  room<D extends TestRoomDefinition>(definition: D, options?: TestRoomOptions): TestRoom<D>;
   /** Empty every binding and apply migrations again. The binding objects stay the same. */
   reset(): Promise<void>;
   dispose(): Promise<void>;
@@ -233,10 +221,6 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
       return withRuntimeEnv(env, () => authContext.run({ user, state: session }, async () => fn()));
-    },
-    room(definition, roomOptions) {
-      assertOpen();
-      return createTestRoom(definition, env, roomOptions);
     },
     async reset() {
       assertOpen();
