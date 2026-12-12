@@ -428,11 +428,9 @@ export async function createPageNavigationEngine<Component>(
   // Page data belongs to the session that loaded it. Signing in or out in this tab
   // must not show the previous session's pages from memory.
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => _prefetchCache.flushAll());
-  const uncachedPayloads = new WeakSet<object>();
   // A loader that told a prefetch from a navigation answered for the prefetch
   // alone. Its entry still answers later prefetches of the URL, but the navigation
   // requests the page again.
-  const prefetchOnlyPayloads = new WeakSet<object>();
   const prefetchOnlyResponses = new WeakSet<Promise<unknown>>();
   // Prefetched URLs that another deployment answered, with that build. The visit
   // that consumes one spends the same single reload as an ordinary navigation.
@@ -770,52 +768,57 @@ export async function createPageNavigationEngine<Component>(
     return { pageData, resolvedDeferred: false };
   }
 
-  /** Fetch page data for the prefetch cache; null means "fall back to a full page load". */
-  function fetchPrefetchPageData(url: string): Promise<unknown> {
-    const headers = {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      ...buildHeaders(pagesBuildId()),
-      Accept: 'application/json',
-      Purpose: 'prefetch',
-    };
-    return (
-      STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH
-        ? loadStaticPageDataFile(url, undefined, 'prefetch').then((result) => result?.pageData)
-        : Promise.resolve(undefined)
-    ).then((pageData) => {
-      if (pageData !== undefined) {
-        return pageData;
+  /** A null payload requests a document load only if the response can be reused for a visit. */
+  async function fetchPrefetchPageData(url: string): Promise<{
+    data: PageData | null;
+    reuse: 'visit' | 'prefetch' | 'none';
+  }> {
+    if (STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH) {
+      const file = await loadStaticPageDataFile(url, undefined, 'prefetch');
+      if (file) {
+        return { data: file.pageData, reuse: 'visit' };
       }
-      return fetchPageResponse(url, { method: 'GET', headers }).then(async (result) => {
-        const r = result?.response;
-        if (!r || result?.redirectedTo) {
-          return null;
-        }
-        // Another deployment answered: cache nothing, so the visit that follows a
-        // hover reloads instead of rendering props this build's chunks cannot show.
-        const servedBy = r.headers.get(PAGES_BUILD_HEADER);
-        if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
-          stalePrefetches.set(url, servedBy);
-          return null;
-        }
-        if (!r.headers.get('X-VoidPages')) {
-          return (
-            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH, 'prefetch'))
-              ?.pageData ?? null
-          );
-        }
-        const data = decodePageData<PageData>(await r.json());
-        // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
-        // signed-in pages, which the server marks no-store, can still be reused.
-        if (!r.ok || data.deferredErrors) {
-          uncachedPayloads.add(data);
-        } else if (variesOnPurpose(r.headers)) {
-          prefetchOnlyPayloads.add(data);
-        }
-        return data;
-      });
+    }
+
+    const result = await fetchPageResponse(url, {
+      method: 'GET',
+      headers: {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        ...buildHeaders(pagesBuildId()),
+        Accept: 'application/json',
+        Purpose: 'prefetch',
+      },
     });
+    const response = result?.response;
+    if (!response) {
+      return { data: null, reuse: 'visit' };
+    }
+    // A visit against a different deployment must take the guarded document reload path.
+    const servedBy = response.headers.get(PAGES_BUILD_HEADER);
+    if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+      stalePrefetches.set(url, servedBy);
+      return { data: null, reuse: 'visit' };
+    }
+
+    const reuse = variesOnPurpose(response.headers) ? 'prefetch' : 'visit';
+    if (result.redirectedTo || response.status === 204) {
+      return { data: null, reuse };
+    }
+    if (!response.headers.get('X-VoidPages')) {
+      const file = await loadStaticPageData(
+        url,
+        response,
+        undefined,
+        !STATIC_PAGE_DATA_FAST_PATH,
+        'prefetch',
+      );
+      return { data: file?.pageData ?? null, reuse };
+    }
+    const data = decodePageData<PageData>(await response.json());
+    // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
+    // signed-in pages, which the server marks no-store, can still be reused.
+    return { data, reuse: !response.ok || data.deferredErrors ? 'none' : reuse };
   }
 
   const deferredWindow = window as DeferredWindow;
@@ -948,14 +951,8 @@ export async function createPageNavigationEngine<Component>(
       deferredRegistry.setup(pageData, true);
       if (!_prefetchCache.isFresh(cacheEntry)) {
         void fetchPrefetchPageData(fetchUrl)
-          .then((data) => {
-            if (
-              data &&
-              typeof data === 'object' &&
-              !uncachedPayloads.has(data) &&
-              !prefetchOnlyPayloads.has(data) &&
-              _prefetchCache.get(fetchUrl, method) === cacheEntry
-            ) {
+          .then(({ data, reuse }) => {
+            if (data && reuse === 'visit' && _prefetchCache.get(fetchUrl, method) === cacheEntry) {
               _prefetchCache.flush(fetchUrl, method);
               _prefetchCache.set(
                 fetchUrl,
@@ -1540,20 +1537,20 @@ export async function createPageNavigationEngine<Component>(
         return existing.response;
       }
       const ttl = options.cacheFor ? parseCacheFor(options.cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
-      const fetchPromise: Promise<unknown> = fetchPrefetchPageData(prefetchUrl).then((data) => {
-        if (data && typeof data === 'object' && prefetchOnlyPayloads.has(data)) {
-          prefetchOnlyResponses.add(fetchPromise);
-        }
-        if (
-          data &&
-          typeof data === 'object' &&
-          uncachedPayloads.has(data) &&
-          _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise
-        ) {
-          _prefetchCache.flush(prefetchUrl, method);
-        }
-        return data;
-      });
+      const fetchPromise: Promise<unknown> = fetchPrefetchPageData(prefetchUrl).then(
+        ({ data, reuse }) => {
+          if (reuse === 'prefetch') {
+            prefetchOnlyResponses.add(fetchPromise);
+          }
+          if (
+            reuse === 'none' &&
+            _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise
+          ) {
+            _prefetchCache.flush(prefetchUrl, method);
+          }
+          return data;
+        },
+      );
       _prefetchCache.set(prefetchUrl, method, fetchPromise, ttl);
       return fetchPromise;
     },

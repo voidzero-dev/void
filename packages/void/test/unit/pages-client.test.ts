@@ -1508,6 +1508,27 @@ describe('createVoidRouter', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps a Purpose-varying empty response for prefetches and visits in place', async () => {
+    stubClientGlobals();
+    const applyUpdate = vi.fn();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204, headers: { Vary: 'Purpose' } }))
+      .mockResolvedValueOnce(pageJson({ component: 'home', props: { kind: 'visit' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter({
+      adapter: { applyUpdate },
+      routeMeta: { home: { prerender: false } },
+    });
+    await expect(router.prefetch('/next')).resolves.toBeNull();
+    await expect(router.prefetch('/next')).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await router.visit('/next');
+    expect(window.location.href).toBeUndefined();
+    expect(applyUpdate.mock.calls[0]?.[0].props).toEqual({ kind: 'visit' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('streams navigation without waiting for an unfinished prefetch', async () => {
     stubClientGlobals();
     const prefetched = controlledPromise<Response>();
