@@ -971,6 +971,9 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       expect(await page.textContent('[data-testid="navigation-location"]')).toBe(
         '/link-behavior#hash-target',
       );
+      expect(await page.getByTestId('navigation-location').getAttribute('data-same-page')).toBe(
+        'true',
+      );
     } finally {
       await page.context().close();
     }

@@ -283,7 +283,15 @@ export function createRouterFacade(
     },
 
     get page() {
-      return readPage(this.url);
+      const url = this.url;
+      const current = router.url;
+      // A facade can show a separate page during a transition. For the same
+      // page, retain the underlying router's match across query and hash updates.
+      return url.protocol === current.protocol &&
+        url.host === current.host &&
+        url.pathname === current.pathname
+        ? router.page
+        : readPage(url);
     },
 
     visit(url, options = {}) {
