@@ -112,11 +112,13 @@ Platforms half of security finding M6. R2-served paths still need M6's PUT-side 
 
 | Option                                                                | Next deploy                                                                                            |
 | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Fail the deploy and delete the source of the bad bytes (recommended)  | Preflight reports the object missing; the CLI re-uploads it. Or the pack is gone and the store serves. |
+| Fail the deploy and delete the source of the bad bytes (chosen)       | Preflight reports the object missing; the CLI re-uploads it. Or the pack is gone and the store serves. |
 | Fail the deploy and leave the object                                  | Fails the same way until someone deletes the object.                                                   |
 | Fall back to the store for a bad pack slice, fail only on store bytes | Succeeds, but needs a check before the part streams (a second base64 pass) or a bucket replay.         |
 
-Recommended: on a mismatch the deploy fails. If the part came from the base pack, the base pack is
+Decision: on a mismatch the deploy fails and the bad copy is deleted, since leaving it fails every
+later deploy the same way. Review of this change settled it: preflight must then ask for the
+deleted asset, which the marker below does. If the part came from the base pack, the base pack is
 deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted, after writing a marker at
 `revoked-assets/{projectId}/{hash}`. The live deployment's `asset_hashes` still lists the hash, and
 preflight and admission skip the store check for what it lists. They now leave out the marked
@@ -188,11 +190,13 @@ failure is logged and the deploy still goes live, and retention eviction removes
 A rollback goes live without a pack, so the first deploy after it reads the store once and writes
 a new pack.
 
-### Open question for the owner
+### Deploys sharing an isolate
 
 Several deploys can share one 128 MB isolate: the deployment queue sets no `max_concurrency`, and
-inline deploys run in request isolates. Each can hold up to the cap. This changes no behavior
-here.
+inline deploys run in request isolates. Decision: no limit in this change. Each deploy adds at
+most the cap to the three buckets it already held before packs, and the cap stays at 16 MiB
+until the hosted measurements are in. Future work: a queue `max_concurrency` or a budget shared
+across the isolate, if deploys start failing on the isolate memory limit.
 
 ## Not in this design
 
