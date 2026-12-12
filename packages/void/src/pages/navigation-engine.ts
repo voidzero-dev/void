@@ -476,24 +476,26 @@ export async function createPageNavigationEngine<Component>(
   // even if the call never settles; a rejected call removes it so the next intent retries. Like the loader cache, a
   // `cacheFor` of zero keeps the entry for the next visit only.
   const _pagePrefetches = new Map<string, PagePrefetchEntry>();
-  // Destinations whose last response rendered another page than the browser matched, such as after a
-  // middleware rewrite. Their page `prefetch` warmed the wrong page, so `router.isPrefetched()` reports false.
+  // Destinations whose last response rendered another page or params than the browser matched, such as after
+  // a middleware rewrite. Their page `prefetch` warmed the wrong data, so `router.isPrefetched()` reports false.
   const _reroutedPagePrefetches = new Set<string>();
-  let initialRender: { url: string; component: string } | null = null;
+  let initialRender: { url: string; page: PageData } | null = null;
   function noteInitialRender(): void {
     if (initialRender) {
-      const { url, component } = initialRender;
+      const { url, page } = initialRender;
       initialRender = null;
-      notePageRendered(matchRouteParams(url), url, component);
+      notePageRendered(url, page);
     }
   }
-  function notePageRendered(match: PageRouteMatch | null, url: string, component: string): void {
+  function notePageRendered(url: string, { component, params }: PageData): void {
     noteInitialRender();
+    const match = matchRouteParams(url);
     if (!match) {
       return;
     }
     const key = pagePrefetchKey(match, url);
-    if (component === match.id) {
+    const rendered = { id: component, params: params ?? {} };
+    if (pagePrefetchKey(rendered, url) === key) {
       _reroutedPagePrefetches.delete(key);
     } else {
       _reroutedPagePrefetches.add(key);
@@ -505,6 +507,7 @@ export async function createPageNavigationEngine<Component>(
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => {
     _prefetchCache.flushAll();
     _pagePrefetches.clear();
+    _reroutedPagePrefetches.clear();
   });
   // A loader that told a prefetch from a navigation answered for the prefetch
   // alone. Its entry still answers later prefetches of the URL, but the navigation
@@ -613,7 +616,8 @@ export async function createPageNavigationEngine<Component>(
       }
       const entry: PagePrefetchEntry = {
         staleAt: now + ttl.stale,
-        singleUse: ttl.stale === 0 && ttl.expires === 0,
+        // A visit is the use a `cacheFor` of zero allows, so it leaves nothing for the next one.
+        singleUse: !visit && ttl.stale === 0 && ttl.expires === 0,
       };
       _pagePrefetches.set(key, entry);
       try {
@@ -1045,6 +1049,7 @@ export async function createPageNavigationEngine<Component>(
     if (method !== 'GET') {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
+      _reroutedPagePrefetches.clear();
     }
 
     // Start known GET route imports alongside data. The response still selects
@@ -1379,7 +1384,8 @@ export async function createPageNavigationEngine<Component>(
       commitTarget.fetchUrl = withoutActionKey(fetchUrl, pageData.url);
     }
 
-    notePageRendered(matchedPage, fetchUrl, pageData.component);
+    // After a redirect or an action, this is the URL of the page that renders.
+    notePageRendered(commitTarget.fetchUrl, pageData);
 
     // Reuse the preload only if the response selects the matched page; redirects
     // or rewrites may select another. Cancellation stops waiting for the imports.
@@ -1535,7 +1541,7 @@ export async function createPageNavigationEngine<Component>(
 
   let initialPageData = withPageQuery(readInitialPageData(), _currentFetchUrl);
   // Matched on first use: start-up doesn't run the route matcher.
-  initialRender = { url: _currentFetchUrl, component: initialPageData.component };
+  initialRender = { url: _currentFetchUrl, page: initialPageData };
   let initialComponent: Component;
   let initialLayouts: Array<Component>;
   try {
@@ -1762,13 +1768,16 @@ export async function createPageNavigationEngine<Component>(
       _prefetchCache.flush(flushUrl, method);
       const match = matchRouteParams(flushUrl);
       if (match) {
-        _pagePrefetches.delete(pagePrefetchKey(match, flushUrl));
+        const key = pagePrefetchKey(match, flushUrl);
+        _pagePrefetches.delete(key);
+        _reroutedPagePrefetches.delete(key);
       }
     },
 
     flushAll() {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
+      _reroutedPagePrefetches.clear();
     },
 
     isPrefetched(url) {
