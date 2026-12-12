@@ -95,6 +95,37 @@ describe('repeated wrapper generation', () => {
     ).toEqual({ ready: true });
   });
 
+  it('rejects a non-callable framework queue handler for native and relayed batches', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-queue-'));
+    roots.push(root);
+    writeFileSync(
+      join(root, 'index.mjs'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    mkdirSync(join(root, 'queues'));
+    writeFileSync(join(root, 'queues', 'mail.ts'), 'export default {};');
+    await generateWrapper(root, 'index.mjs', root, {
+      ...base,
+      queues: [{ name: 'mail', filePath: 'mail.ts', bindingName: 'QUEUE_MAIL' }],
+    });
+    const worker = await loadWrappedWorker(root);
+    const batch = {
+      queue: 'mail',
+      messages: [{ id: 'one', timestamp: new Date().toISOString(), body: {}, attempts: 1 }],
+    };
+    await expect(worker.queue(batch, {}, {})).rejects.toThrow('queues/mail.ts');
+    const response = await worker.fetch(
+      new Request('https://worker/__void/queue', {
+        method: 'POST',
+        headers: { 'x-void-internal': 'token' },
+        body: JSON.stringify(batch),
+      }),
+      { __VOID_PROXY_TOKEN: 'token' },
+      {},
+    );
+    expect(await response.json()).toEqual({ ok: false });
+  });
+
   it('preserves the real application across repeated skip-build preparation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-repeat-wrapper-'));
     roots.push(root);

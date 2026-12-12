@@ -12,7 +12,7 @@ import {
 import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, extname, toSlash } from 'pathslash';
+import { dirname, join, extname, relative, toSlash } from 'pathslash';
 import { build } from 'vite';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { getDatabaseDialect, readConfig } from '../config.ts';
@@ -953,12 +953,15 @@ function generateHandlersSource(
       '  switch (__queueIndex) {',
     );
     for (let i = 0; i < features.queues.length; i++) {
+      const label = relative(root, join(paths.queuesDir, features.queues[i].filePath));
       lines.push(
         `    case ${i}:`,
         `      if (typeof queueHandler${i} === "function") {`,
         `        await queueHandler${i}(batch, env);`,
         `      } else if (queueHandler${i} && typeof queueHandler${i}.default === "function") {`,
         `        await queueHandler${i}.default(batch, env);`,
+        `      } else {`,
+        `        throw new Error(${JSON.stringify(`Queue handler at ${label} requires a callable default export`)});`,
         `      }`,
         `      return;`,
       );
