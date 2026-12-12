@@ -246,25 +246,31 @@ Access isn't one of the `auth.providers`. Those start a sign-in flow, but Access
 import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 
-export default defineAuth(({ defaults }) => ({
+export default defineAuth(({ defaults, env }) => ({
   ...defaults,
   plugins: [
     cloudflareAccess({
       teamDomain: 'https://your-team.cloudflareaccess.com',
-      audience: 'your-application-aud-tag',
+      // A set but empty ACCESS_AUD signs nobody in instead of using the default.
+      audience:
+        typeof env.ACCESS_AUD === 'string' ? env.ACCESS_AUD.split(',') : 'your-application-aud-tag',
       devUser: { email: 'dev@example.com', name: 'Local Dev' },
     }),
   ],
 }));
 ```
 
-Find the team domain under **Settings** in Cloudflare One, and the audience on the Access application's page as **Application Audience (AUD) Tag**. Pass an array when more than one Access application covers the app. If the audience is empty, nobody can sign in, and Void logs an error.
+Find the team domain under **Settings** in Cloudflare One, and the audience on the Access application's page as **Application Audience (AUD) Tag**. The team domain must be an `https` origin with no path; anything else throws when auth starts. Pass an array when more than one Access application covers the app.
+
+If the audience is empty, nobody can sign in, and Void logs an error. When you read it from an override such as `ACCESS_AUD`, pass an override that holds no AUD tags through as an empty list, as above. Don't fall back to a default in that case: a broken override would then quietly accept the default application's visitors.
+
+Put the whole app behind the Access application. A request that reaches it without a token signs the visitor out and deletes their session. That includes a path the application doesn't cover, a Bypass policy, and a service token without an email. A link from another site to such a path can sign your visitors out.
 
 On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
 
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
-- Void ignores the unsigned `Cf-Access-Authenticated-User-Email` header.
+- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
 - The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A `POST` or WebSocket connection from another origin doesn't start a session unless that origin is in `trustedOrigins`.
@@ -273,7 +279,7 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
 
 ::: warning Shared audience on a Void platform
-On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md), all protected projects currently share one Access application and one audience. A token that verifies for your project also verifies for every other protected project on that platform. The owner of another project could replay a visitor's token against your app and be signed in as that visitor. Only rely on this plugin there if you trust every project owner on the platform.
+On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md), all protected projects currently share one Access application and one audience. The platform operator owns that application, so ask them for its team domain and AUD tag. A token that verifies for your project also verifies for every other protected project on that platform. The owner of another project could replay a visitor's token against your app and be signed in as that visitor. Only rely on this plugin there if you trust every project owner on the platform.
 :::
 
 ## Database and Migrations

@@ -136,7 +136,7 @@ export default defineAuth(({ defaults }) => ({
 
 | Option       | Type                               | Description                                                                                                     |
 | ------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `teamDomain` | `string`                           | Your Zero Trust team domain, the issuer of the tokens. A bare host gets `https://`.                             |
+| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.             |
 | `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in. |
 | `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.              |
 
