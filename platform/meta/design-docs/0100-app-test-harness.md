@@ -87,7 +87,8 @@ supported path today:
 Void owns the Miniflare setup, migration order, binding names and scopes, so it can keep
 them in step with the runtime. Tests run in Node with the app's `vite.config.ts`, the
 setup the testing guide already documents. The catch: the code under test runs in Node
-rather than workerd, and room storage is simulated (see below).
+rather than workerd. Rooms are the exception: they run as Durable Objects in the same
+Miniflare (see below).
 
 The core primitive takes any env, so the helper also works inside the pool once that
 supports Vitest 5. Option B doesn't rule out option A later.
@@ -101,6 +102,13 @@ supports Vitest 5. Option B doesn't rule out option A later.
 - No seed script in v1.
 - `void/_env` stays internal. Docs and the shipped skill point apps to `void/testing`.
 - It ships in two PRs: bindings with `run()` first, then `room()`.
+- Miniflare is the default way to test locally. `room()` runs the app's rooms as real
+  Durable Objects rather than an in-memory imitation, so workerd decides socket state,
+  attachment limits and storage. An earlier draft of the second PR copied those rules into
+  an in-memory driver; each rule it missed was a bug tests could not catch.
+- Void will support more platforms, so the public types name no Miniflare type or option.
+  Another platform could implement `createTestEnv`, `run` and `room`. There is no provider
+  abstraction yet.
 
 ## API
 
@@ -133,17 +141,17 @@ export type TestEnv = {
 export function createTestEnv(options?: TestEnvOptions): Promise<TestEnv>;
 ```
 
-The second PR adds `room(definition, { params })`. Through it a test can:
+The second PR adds `createTestEnv({ rooms: true })` and `room(path, { params })`. Through it
+a test can:
 
 - call actions, typed like `getRoom().actions`;
-- `connect({ user })` to run `onBeforeConnect` and `onConnect`;
-- `send(event)` to validate an event against `messages.client` and run `onMessage`;
-- read `received` for what `send` and `broadcast` delivered;
-- `close()` to run `onClose`;
-- use `storage` with in-memory get, put, delete and list.
+- `connect({ user, session })` to run `onBeforeConnect` and `onConnect`;
+- `send(event)` and wait until `onMessage` has finished and its replies have arrived;
+- read `received` for what `send` and `broadcast` delivered, and `closed` for either
+  side's close;
+- `close()` and wait for `onClose`.
 
-Every callback runs inside `run()`. The [testing guide](../../../docs/guide/testing.md)
-shows usage.
+The [testing guide](../../../docs/guide/testing.md) shows usage.
 
 ### Behavior
 
@@ -166,16 +174,34 @@ shows usage.
   object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
   workerd took about 430 ms.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
-- **Rooms.** `createHookContext` and `createRoomController` in `ws/server.ts` take a small
-  socket and state interface, so the Durable Object and the harness build the same
-  contexts. Storage is an in-memory `Map` behind the key-value subset of
-  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test those
-  through the built Worker.
+- **Rooms.** With `rooms: true`, the env builds the app's WebSocket routes into a Worker
+  and runs it in the same Miniflare as D1, KV and R2, so room callbacks and `run()`
+  share one database.
+  - The build uses Vite with the app's `resolve` and `define` settings and Void's server
+    plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
+    including framework plugins, are left out: rooms are server modules, and a framework
+    plugin would set up a client build. On the websockets playground the env takes about
+    2.3 s to create, under heavy machine load.
+  - The generated Worker exports each room class wrapped in a test-only subclass. Its
+    `resolveAuthState` reads the user and session the test passes, in place of Better
+    Auth. Actions go through `getRoom()` from the Worker's default entrypoint, called over
+    RPC from Node.
+  - `room()` takes the route pattern, as `getRoom()` does. The test's copy of a room
+    definition is not the one running in workerd, so it can't identify the room.
+  - The subclass counts the messages and closes each test connection caused. After
+    `send()`, `close()`, `connect()` and actions, Node polls the room until those
+    callbacks finish, then waits for a marker message on each open socket, so every
+    earlier message has arrived. Node polls because workerd holds back WebSocket events
+    while a call to the object is running. Close codes come from the room, since
+    Miniflare's Node socket can be slow to report a close.
+  - `reset()` wipes storage and alarms and closes the sockets of every instance the Worker
+    created, including ones only another room reached, without running `onClose`.
+  - Room code runs in workerd, so `vi.mock()`, spies, fake timers, the debugger and
+    coverage don't reach it. Only string, number and boolean `vars` reach it.
 - **Not covered.** These need the built Worker:
   - middleware;
   - route handlers over HTTP;
-  - real Better Auth sessions;
-  - `getRoom()` across Durable Objects.
+  - real Better Auth sessions.
 
   A later `createTestApp()` could build the Worker once per file and expose `fetch`, as
   Void's integration tests do.
@@ -191,9 +217,13 @@ shows usage.
   - the user and session stubs;
   - binding detection and configured names;
   - `vars`, `reset()`, migration failures and `dispose()`.
+- `test/integration/testing-rooms.test.ts` builds a fixture app's room from the built
+  package and covers connect, broadcast, `void/db` shared with `run()`, actions without the
+  caller's user, closes from either side running `onClose`, rejected connections, hook
+  errors, one instance per id and `reset()`.
 - `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
   against the built package. That covers the export, the schema-aware `void/db` and
-  `reset()`.
+  `reset()`. Another case drives the websockets playground's chat room.
 - `test/integration/websocket-room-db.test.ts` is the regression test for `void/db` inside a
   room. Through the generated Worker, `onMessage` writes and a `getRoom()` action reads,
   each with `setSession()` and `getBookmark()`. It runs with both the package's `void/db`

@@ -129,6 +129,51 @@ it('counts visits', async () => {
 });
 ```
 
+## Rooms {#rooms}
+
+`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build adds about two seconds to the test file.
+
+For example, with the chat room from the [WebSockets guide](./websockets.md#defineroom) and the `ada` user from above:
+
+```ts
+// tests/chat.test.ts
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv({ rooms: true });
+});
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('relays a chat message to everyone in the room', async () => {
+  const room = t.room('/chat/[room]', { params: { room: 'lobby' } });
+  const sender = await room.connect({ user: ada });
+  const listener = await room.connect({ user: { ...ada, id: 'u2' } });
+  await sender.send({ type: 'chat.message', text: 'hi' });
+
+  expect(listener.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.message', text: 'hi', userId: 'u1' }),
+  );
+});
+
+it('turns away signed-out users', async () => {
+  const socket = await t.room('/chat/[room]', { params: { room: 'lobby' } }).connect();
+  expect(socket.response?.status).toBe(401);
+});
+```
+
+- Address a room by its route pattern and `params`, as with [`getRoom()`](./websockets.md#server-side-actions). The same params reach the same room.
+- `connect()` runs `onBeforeConnect` and `onConnect`. `user` and `session` set what `getUser()` and `getSession()` return in the room. `response` is set when `onBeforeConnect` turns the connection away.
+- `send()` resolves once the room has handled the event and its replies have arrived. It rejects when `onMessage` throws.
+- `received` lists the events the room sent to the connection, including broadcasts. `closed` holds the code and reason once either side closes the connection.
+- `close()` closes from the client side and waits for `onClose`.
+- `room.actions` calls the room's actions the way `getRoom()` does: without a signed-in user, with arguments and results copied.
+- `t.reset()` empties every room's storage and closes open connections with code `1012`, without running `onClose`.
+
+Room code runs in the Workers runtime, not in the test's process. `vi.mock()`, spies and fake timers don't reach it, and the debugger and coverage don't see it. Values in `vars` reach rooms only when they are strings, numbers or booleans. Middleware doesn't run, so the test sets the user. To mock a module that a room imports, test the module on its own.
+
 ## Email {#email}
 
 `void/email/testing` captures sent and received email in tests. See [Testing](./email/sending.md#testing) in Sending Email and [Testing inbound handlers](./email/receiving.md#testing-inbound-handlers) in Receiving Email.
