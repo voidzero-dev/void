@@ -393,7 +393,14 @@ export default job;`,
         );
         writeFileSync(
           join(fixture, 'pages/next.server.ts'),
-          `import { defineHandler } from 'void';\nexport const loader = defineHandler(() => ({ message: 'Next ${label}' }));\n`,
+          `import { defineHandler, matchPage, type MatchPageOptions, type PageMatch } from 'void';
+export const loader = defineHandler(() => {
+  const options: MatchPageOptions = {};
+  const page: PageMatch | null = matchPage('/next', options);
+  if (page?.pattern !== '/next') throw new Error('Expected /next to match a packed page');
+  return { message: 'Next ${label}' };
+});
+`,
         );
         mkdirSync(join(fixture, 'routes/api'), { recursive: true });
         writeFileSync(
