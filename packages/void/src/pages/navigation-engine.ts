@@ -79,7 +79,7 @@ type NavigationCommitTarget = {
   fetchUrl: string;
   hash: string;
   method: string;
-  /** Session changes seen when the visit started. */
+  /** Session whose page data this visit uses. */
   session: number;
 };
 
@@ -1298,6 +1298,10 @@ export async function createPageNavigationEngine<Component>(
       }
       return null;
     }
+    // The session can change while the page or its layouts are downloading.
+    if (_committedSession !== _sessionChanges) {
+      return null;
+    }
     const pageData: PageData = {
       component: match.id,
       props: {},
@@ -1432,6 +1436,8 @@ export async function createPageNavigationEngine<Component>(
       }
     }
 
+    // A visit that fell back after the imports now requests data for the current session.
+    commitTarget.session = _sessionChanges;
     const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
       Partial<
         Record<

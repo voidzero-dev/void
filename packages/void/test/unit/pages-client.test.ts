@@ -5662,6 +5662,33 @@ describe('page clientProps', () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it('loads fresh shared data if the session changes while a clientProps page imports', async () => {
+    const chunk = controlledPromise<void>();
+    const importing = controlledPromise<void>();
+    const clientProps = vi.fn(() => ({ username: 'client' }));
+    const { router, fetch, applyUpdate } = await createRouter(async () => {
+      importing.resolve();
+      await chunk.promise;
+      return { default: {}, clientProps };
+    });
+    const sessionChanged = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([type]) => (type as string) === 'void:session-change')?.[1] as () => void;
+
+    const visit = router.visit('/~ada');
+    await importing.promise;
+    sessionChanged();
+    chunk.resolve();
+    await visit;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(clientProps).not.toHaveBeenCalled();
+    expect(applyUpdate.mock.calls[0][0].shared).toEqual({ user: 'grace' });
+
+    await router.visit('/~grace');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(clientProps).toHaveBeenCalledOnce();
+  });
+
   it('prefetches page data after a sign-in or sign-out', async () => {
     const { router, fetch } = await createRouter({
       default: {},
