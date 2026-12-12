@@ -387,11 +387,8 @@ describe('vue-pages client (dev)', () => {
 
       try {
         const plainEdit = withScripts.replace('"plain-0"', '"plain-1"');
-        const debugStart = Date.now();
         writeFileSync(pageFile, plainEdit);
         await expectLabels('plain-1 setup-0');
-        // DEBUG: drop before merge.
-        console.log(`DEBUG edit 1 rendered ${Date.now() - debugStart}ms after its write`);
         // Vite's watcher drops a change to a file within 50ms of the previous one, and Linux reports
         // the first edit at once, so a quick hot update would hide the next edit from the server.
         await delay(100);
