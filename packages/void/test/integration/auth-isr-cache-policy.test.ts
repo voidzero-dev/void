@@ -10,7 +10,7 @@ import { createVoidAuthRuntime } from '../../src/runtime/auth/better-auth-shared
 import { getUser } from '../../src/runtime/auth/index.ts';
 import type { VoidAuthConfig } from '../../src/runtime/auth/index.ts';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
-import type { CloudContext } from '../../src/runtime/handler/index.ts';
+import type { CloudContext, defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import { createHttpRouteHandler, createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingHeaderRule } from '../../src/runtime/routing/index.ts';
@@ -305,6 +305,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       afterFeed,
       afterReport,
       beforeReport,
+      routeMiddleware,
     }: {
       withEtag?: boolean;
       fallback?: (app: Hono) => NotFoundHandler;
@@ -314,6 +315,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       afterFeed?: (c: Context) => void;
       afterReport?: (c: Context) => void;
       beforeReport?: (c: Context) => void;
+      routeMiddleware?: Parameters<typeof defineMiddleware>[0];
     } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
@@ -368,9 +370,10 @@ describe('real authenticated Better Auth session cache policy', () => {
     // Handlers in routes/ are registered through createHttpRouteHandler.
     const route = (handler: (c: CloudContext) => unknown) =>
       createHttpRouteHandler(async () => ({ GET: handler }), 'GET');
+    const report = (c: CloudContext) => c.text('report', 200, routeHeaders);
     app.get(
       '/api/report',
-      route((c) => c.text('report', 200, routeHeaders)),
+      route(routeMiddleware ? defineHandler(routeMiddleware, report) : report),
     );
     app.get(
       '/api/feed',
@@ -575,6 +578,47 @@ describe('real authenticated Better Auth session cache policy', () => {
         expect(response.headers.get('cache-control')).toBe('no-store');
       },
     );
+
+    describe('with route-local middleware from defineHandler()', () => {
+      it("keeps the leaf's own policy", async () => {
+        const { app, cookie } = await signedInApp(
+          { 'cache-control': 'public, max-age=60' },
+          { routeMiddleware: async (_c, next) => next() },
+        );
+        const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+        expect(response.headers.get('cache-control')).toBe('private, max-age=60');
+        await expect(response.text()).resolves.toBe('report');
+      });
+
+      it('applies no-store to a policy the middleware adds', async () => {
+        const { app, cookie } = await signedInApp(
+          {},
+          {
+            routeMiddleware: async (c, next) => {
+              await next();
+              c.header('Cache-Control', 'public, max-age=60');
+            },
+          },
+        );
+        const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      });
+
+      it('applies no-store when the middleware replaces the body', async () => {
+        const { app, cookie } = await signedInApp(
+          { 'cache-control': 'public, max-age=60' },
+          {
+            routeMiddleware: async (c, next) => {
+              await next();
+              c.res = new Response(`Signed in as ${getUser()?.email}`);
+            },
+          },
+        );
+        const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+        await expect(response.text()).resolves.toBe('Signed in as cache-user@example.test');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      });
+    });
 
     it('applies no-store when middleware replaces the body', async () => {
       const { app, cookie } = await signedInApp(

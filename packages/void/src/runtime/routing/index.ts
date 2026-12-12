@@ -24,6 +24,8 @@ import {
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
+import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
+import type { HandlerLeaf } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
@@ -794,12 +796,21 @@ export function createHttpRouteHandler(
   method: string,
 ): (c: Context) => Promise<Response> {
   return markRouteHandler(async (c: Context) => {
-    // Hono merges a Cache-Control that middleware set before `next()` into the
-    // handler's response, so it isn't the handler's own. Reading `c.res` here
+    const handler = (await load())[method];
+    // Record the leaf's own response, before defineHandler() middleware can
+    // change it. Hono merges a Cache-Control that middleware set before
+    // `next()` into it, so that one isn't the leaf's. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
-    const inherited = c.newResponse(null).headers.has('cache-control');
-    const response = convertReturnValue(await (await load())[method](c as CloudContext));
-    return markRouteResponse(c, response, inherited);
+    const leaf = async (run: HandlerLeaf) => {
+      const inherited = c.newResponse(null).headers.has('cache-control');
+      return markRouteResponse(c, convertReturnValue(await run(c as CloudContext)), inherited);
+    };
+    const composition = getHandlerComposition(handler);
+    return composition
+      ? executeComposedHandler(c as CloudContext, composition.middlewares, () =>
+          leaf(composition.leaf),
+        )
+      : leaf(handler);
   });
 }
 
