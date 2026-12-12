@@ -434,9 +434,6 @@ describe('vue-pages client (dev)', () => {
     pageFile: () => join(fixture.root, 'pages/users/[id].vue'),
     prepareHmr: prepareForViteHmr,
     waitForHmr: waitForViteHmr,
-    // Editing a Vue page's plain <script> drops its runtime props until the next navigation.
-    // Enable once that fix is on main.
-    pending: true,
   });
 });
 

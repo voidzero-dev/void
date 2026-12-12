@@ -264,20 +264,17 @@ export function defineSharedPagePrefetchHmrTest({
   pageFile: getPageFile,
   prepareHmr,
   waitForHmr,
-  pending = false,
 }: {
   getBase: () => string;
   getBrowser: () => Browser;
   /** The `users/[id]` page, which exports `prefetch`. */
   pageFile: () => string;
-  /** Skips the test until the adapter can hot-update this page's script. */
-  pending?: boolean;
   /** Runs before the page loads. */
   prepareHmr?: (page: Page) => Promise<void>;
   /** Runs once the page hydrates, before the edit. */
   waitForHmr?: (page: Page) => Promise<void>;
 }): void {
-  it.skipIf(pending)('calls the edited prefetch after a hot update', { retry: 2 }, async () => {
+  it('calls the edited prefetch after a hot update', { retry: 2 }, async () => {
     const base = getBase();
     const pageFile = getPageFile();
     const original = readFileSync(pageFile, 'utf8');
