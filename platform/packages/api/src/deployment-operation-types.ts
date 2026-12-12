@@ -19,7 +19,8 @@ export type DeploymentOperation = {
   input_digest: string;
   input_prefix: string;
   payload: DeploymentInput;
-  status: 'queued' | 'running' | 'recovering' | 'terminal';
+  /** A restored cutover only has candidate-specific cleanup left. Its lease still fences recovery. */
+  status: 'queued' | 'running' | 'recovering' | 'cleaning' | 'terminal';
   owner_id: string | null;
   lease_expires_at: string | null;
   next_dispatch_at: string;

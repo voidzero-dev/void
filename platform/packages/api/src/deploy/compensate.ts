@@ -415,6 +415,12 @@ export async function recoverFailedDeployment(input: {
           const claimed = await getDeployment(tx, deployment.id);
           if (claimed?.status === 'compensating') {
             await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+            if (context.get('deploymentExecution')) {
+              // Keep the lease and retry private cleanup after eviction. A new
+              // deploy may enter once this transaction restores the project.
+              await tx.execute(drizzleSql`UPDATE deployment_operations SET status = 'cleaning'
+                WHERE id = ${deployment.id} AND owner_id = ${cutoverOwnerId} AND status = 'running'`);
+            }
             failedInRestore = true;
           }
           const lockedProject = await getProject(tx, projectId);

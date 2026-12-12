@@ -882,7 +882,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         .where(
           and(
             eq(deploymentOperations.project_id, projectId),
-            drizzleSql`${deploymentOperations.status} <> 'terminal'`,
+            drizzleSql`${deploymentOperations.status} NOT IN ('cleaning', 'terminal')`,
           ),
         )
         .limit(1);

@@ -732,7 +732,7 @@ export const deploymentOperations = pgTable(
     status: text('status')
       .notNull()
       .default('queued')
-      .$type<'queued' | 'running' | 'recovering' | 'terminal'>(),
+      .$type<import('./deployment-operation-types.ts').DeploymentOperation['status']>(),
     owner_id: text('owner_id'),
     lease_expires_at: timestamp('lease_expires_at', { mode: 'string' }),
     next_dispatch_at: timestamp('next_dispatch_at', { mode: 'string' }).notNull().defaultNow(),
