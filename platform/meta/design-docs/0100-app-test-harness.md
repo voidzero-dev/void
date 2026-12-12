@@ -166,13 +166,18 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   `_void_migrations` the way a deployed Worker does. When auth is enabled, the Better Auth
   tables follow from the same schema as `vp dev` (`resolveLocalVoidAuthMigration()`). Only
   Void's own D1 binding gets migrations.
-- **Scope.** `run()` calls `withRuntimeEnv` with a fresh request scope, then
-  `authContext.run`. Two `run()` calls never share a D1 session or a cached client, just
-  as two requests don't.
+- **Scope.** `run()` enters a new request scope with its env, then `authContext.run`. Two
+  `run()` calls never share a D1 session or a cached client, just as two requests don't.
+  That holds for a nested `run()`, even on another env: `withRuntimeEnv` would reuse the
+  outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
 - **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
   drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
   object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
   workerd took about 430 ms.
+  - A reset expects no binding work in flight. A multipart R2 upload started before it can
+    still complete after it and bring the object back. The R2 binding can't list open
+    uploads, so invalidating them would mean wrapping the bucket. The guide tells tests to
+    await uploads before resetting instead.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
 - **Rooms.** With `rooms: true`, the env builds the app's WebSocket routes into a Worker
   and runs it in the same Miniflare as D1, KV and R2, so room callbacks and `run()`

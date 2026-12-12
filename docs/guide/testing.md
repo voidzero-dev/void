@@ -55,7 +55,7 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place and applies migrations again. The binding objects in `t.env` stay the same.
+`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place and applies migrations again. The binding objects in `t.env` stay the same. Await any binding work a test starts, such as a multipart upload, before the reset: work still running can write to a binding after it was emptied.
 
 Each `t.run()` call runs like one request. Inside it, `void/db`, `void/kv` and `void/storage` reach the test bindings, and `setSession()` and `getBookmark()` work. Use `t.env` to reach the bindings directly, for example `t.env.DB` to prepare rows.
 
