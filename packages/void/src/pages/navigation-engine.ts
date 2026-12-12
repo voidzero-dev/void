@@ -504,6 +504,7 @@ export async function createPageNavigationEngine<Component>(
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => {
     _prefetchCache.flushAll();
     _pagePrefetches.clear();
+    initialRender = null;
     _reroutedPagePrefetches.clear();
   });
   // A loader that told a prefetch from a navigation answered for the prefetch
@@ -1046,6 +1047,7 @@ export async function createPageNavigationEngine<Component>(
     if (method !== 'GET') {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
+      initialRender = null;
       _reroutedPagePrefetches.clear();
     }
 
@@ -1767,6 +1769,7 @@ export async function createPageNavigationEngine<Component>(
       if (match) {
         const key = pagePrefetchKey(match, flushUrl);
         _pagePrefetches.delete(key);
+        noteInitialRender();
         _reroutedPagePrefetches.delete(key);
       }
     },
@@ -1774,6 +1777,7 @@ export async function createPageNavigationEngine<Component>(
     flushAll() {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
+      initialRender = null;
       _reroutedPagePrefetches.clear();
     },
 
