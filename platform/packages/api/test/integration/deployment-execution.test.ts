@@ -1809,6 +1809,98 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect((await again.json<{ uploads: object }>()).uploads).toEqual({});
   });
 
+  it('stores the scan sources outside the Worker and keeps them referenced for scans', async () => {
+    const worker = 'export default { fetch() { return new Response("scanned"); } }';
+    const uploadedNames: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        uploadedNames.push(
+          ...[...(init!.body as FormData).keys()].filter((key) => key !== 'metadata'),
+        );
+        return cfSuccess({});
+      },
+    });
+    const [module] = describeModules({ 'index.js': worker });
+    const text = JSON.stringify({ version: 1, maps: {} });
+    const [scan] = describeModules({ scan: text });
+    const scanSources = { size: scan.size, sha256: scan.sha256, md5: scan.md5 };
+    const urls = async (body: Record<string, unknown>) =>
+      app.fetch(
+        new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        queuedEnv,
+      );
+    // Scan sources do not count toward Cloudflare's Worker size limit.
+    const large = { ...scanSources, size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1 };
+    expect((await urls({ modules: [module], store: true, scanSources: large })).status).toBe(200);
+    expect((await urls({ modules: [module], store: true, scanSources: { size: 1 } })).status).toBe(
+      400,
+    );
+    const response = await urls({ modules: [module], store: true, scanSources });
+    const { id: uploadId, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(Object.keys(uploads).sort()).toEqual([module.sha256, scan.sha256].sort());
+    expect(uploads[scan.sha256].headers['If-None-Match']).toBe('*');
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), worker);
+    const workerInput = {
+      id: uploadId,
+      modules: [{ name: 'index.js', size: module.size, sha256: module.sha256 }],
+      store: true as const,
+      scanSources: { size: scan.size, sha256: scan.sha256 },
+    };
+
+    const unstored = await post(crypto.randomUUID(), {
+      ...workerPayload({ ...workerInput, store: undefined }),
+    });
+    expect(unstored.status).toBe(400);
+    // Scan sources not stored by admission are asked for like a module.
+    const missing = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${user.jwt}`,
+          'content-type': 'application/json',
+          'x-void-deploy-idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(workerPayload(workerInput)),
+      }),
+      queuedEnv,
+    );
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toMatchObject({
+      error: 'worker_modules_missing',
+      missing: [scan.sha256],
+    });
+    await env.STATIC_ASSETS_R2.put(storeKey(scan.sha256), text);
+
+    const admitted = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(admitted.status).toBe(200);
+    const id = admitted.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation?.payload.scanSources).toEqual({
+      key: storeKey(scan.sha256),
+      digest: scan.sha256,
+      size: scan.size,
+    });
+    expect(operation?.payload.modules.map((entry) => entry.name)).toEqual(['index.js']);
+    expect(
+      await (
+        await env.STATIC_ASSETS_R2.get(`worker-bundles/${project.id}/${id}/modules.json`)
+      )?.json(),
+    ).toEqual({ version: 1, modules: [module.sha256, scan.sha256].sort() });
+
+    expect((await run(id)).ack).toHaveBeenCalledOnce();
+    expect(uploadedNames).toEqual(['index.js']);
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(scan.sha256))).not.toBeNull();
+  });
+
   it('asks for missing modules again when they disappear before admission', async () => {
     const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
     await env.STATIC_ASSETS_R2.delete(storeKey(workerInput.modules[0].sha256));

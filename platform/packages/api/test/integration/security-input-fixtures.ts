@@ -28,17 +28,48 @@ export function appModules(routeSource: string): Record<string, string> {
 }
 
 /**
+ * A build's maps without their text, and the scan sources file that holds it instead.
+ */
+export function withoutSourcesContent(modules: Record<string, string>): {
+  modules: Record<string, string>;
+  scanSources: string;
+} {
+  const maps: Record<string, unknown> = {};
+  const out: Record<string, string> = {};
+  for (const [name, text] of Object.entries(modules)) {
+    if (!name.endsWith('.map')) {
+      out[name] = text;
+      continue;
+    }
+    const { sourcesContent, ...map } = JSON.parse(text) as Record<string, unknown>;
+    maps[name] = { sources: map.sources, sourcesContent };
+    out[name] = JSON.stringify(map);
+  }
+  return { modules: out, scanSources: JSON.stringify({ version: 1, maps }) };
+}
+
+/**
  * Stages the modules the way a CLI upload does and records the terminal deployment
- * operation. Returns the staged input prefix.
+ * operation, with `scanSources` in the project's module store. Returns the staged input prefix.
  */
 export async function stageDeploymentInput(
   env: TestEnv,
   projectId: string,
   deploymentId: string,
   modules: Record<string, string>,
+  scanSources?: string,
 ): Promise<string> {
   const prefix = `deployment-inputs/${projectId}/${deploymentId}/`;
-  const payload = { body: {}, modules: [] as Array<Record<string, unknown>> };
+  const payload: Record<string, unknown> & { modules: Array<Record<string, unknown>> } = {
+    body: {},
+    modules: [],
+  };
+  if (scanSources !== undefined) {
+    const digest = sha256Hex(scanSources);
+    const key = `worker-modules/${projectId}/${digest}`;
+    await env.STATIC_ASSETS_R2.put(key, scanSources);
+    payload.scanSources = { key, digest, size: new TextEncoder().encode(scanSources).length };
+  }
   for (const [index, [name, text]] of Object.entries(modules).entries()) {
     const key = `${prefix}${index}`;
     await env.STATIC_ASSETS_R2.put(key, text);
