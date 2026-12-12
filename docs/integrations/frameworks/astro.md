@@ -7,7 +7,7 @@ outline: deep
 
 Use Void with [Astro](https://astro.build/) for resource detection, typed database queries, and migrations.
 
-Use [Astro 7 or later](https://astro.build/blog/astro-7/).
+Use [Astro 7 or later](https://astro.build/blog/astro-7/). The setup below uses `@astrojs/cloudflare` 14.
 
 ## Setup
 
@@ -21,7 +21,7 @@ cd my-app
 ### 2. Install dependencies
 
 ```bash
-npm install -D @astrojs/cloudflare void
+npm install -D @astrojs/cloudflare@14 void
 ```
 
 ### 3. Configure `astro.config.mjs`
