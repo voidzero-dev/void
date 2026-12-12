@@ -39,7 +39,7 @@ import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
 import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
-import { buildIdExcludes, clientBuildInputs } from './pages/plugin.ts';
+import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -825,7 +825,9 @@ export function routingPlugin(
         // Every environment has resolved its config by now. Ending the build keeps the
         // id out of the next build in this process.
         endPagesBuild(root);
-        return id;
+        // Pages may already have cached its source ID before other plugins configured the client.
+        const defines = resolvedConfig?.environments.client?.define ?? resolvedConfig?.define ?? {};
+        return `${id}\0${JSON.stringify(sortedEntries(defines))}`;
       };
       routeEnvironment = env.command === 'serve' && !env.isPreview ? 'dev' : 'prod';
       // Dev only, so builds never see the environment.

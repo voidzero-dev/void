@@ -8,10 +8,10 @@ import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 /** Run `vp build` without blocking, so the integration project's test timeout still applies. */
-function viteBuild(cwd: string): Promise<void> {
+function viteBuild(cwd: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
   const child = spawn('vp', ['build'], {
     cwd,
-    env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+    env: { ...process.env, ...env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
   });
   onTestFinished(() => {
     child.kill();
@@ -66,7 +66,34 @@ function edit(path: string, update: (source: string) => string): void {
 
 // Each setup returns a writer for a client-only change: the server bundle stays the same,
 // while the client chunks get new names and the old ones leave with the next deploy.
-const cases = [
+const cases: Array<{
+  name: string;
+  playground: string;
+  setup(root: string): (variant: string) => NodeJS.ProcessEnv | void;
+}> = [
+  {
+    name: 'a browser define supplied by another Vite plugin',
+    playground: 'playground/ssr',
+    setup(root: string) {
+      edit(join(root, 'void.config.ts'), (source) =>
+        source.replace('worker: {', 'routing: { revalidate: 60 },\n  worker: {'),
+      );
+      edit(join(root, 'vite.config.ts'), (source) =>
+        source.replace(
+          'voidPlugin()]',
+          `voidPlugin(), {
+          name: 'app-variant',
+          config: () => ({ define: { __VARIANT__: JSON.stringify(process.env.APP_VARIANT) } }),
+        }]`,
+        ),
+      );
+      edit(
+        join(root, 'src/main.client.tsx'),
+        (source) => `document.body.dataset.variant = __VARIANT__;\n${source}`,
+      );
+      return (variant: string) => ({ APP_VARIANT: variant });
+    },
+  },
   {
     // A Pages component's CSS is in the server graph too, so it reaches the server bundle.
     // Browser-only code does not, and without deploy recovery no client build id does either.
@@ -114,9 +141,9 @@ describe('fallback ISR build id', () => {
     onTestFinished(() => app.cleanup());
     const write = setup(app.root);
     const build = async (variant: string) => {
-      write(variant);
+      const env = write(variant);
       rmSync(join(app.root, 'dist'), { recursive: true, force: true });
-      await viteBuild(app.root);
+      await viteBuild(app.root, env ?? {});
       return { id: isrBuildId(app.root), client: clientFiles(app.root) };
     };
 

@@ -104,7 +104,7 @@ export function buildIdExcludes(root: string, userConfig: UserConfig): Array<str
 }
 
 /** Entries sorted by key, so the order they were written in does not change the id. */
-function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
+export function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
   return Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
