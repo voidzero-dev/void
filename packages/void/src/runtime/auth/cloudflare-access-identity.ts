@@ -14,7 +14,7 @@ const ACCESS_JWT_HEADER = 'cf-access-jwt-assertion';
 /** Access tokens are a few kilobytes; anything far larger isn't one. */
 const MAX_TOKEN_LENGTH = 32 * 1024;
 
-/** How far in the future a token's `iat` may be, for clock skew. */
+/** Clock skew allowed between Access and the Worker, for `iat`, `nbf` and `exp`. */
 const MAX_IAT_SKEW_SECONDS = 30;
 
 /**
@@ -86,22 +86,43 @@ function logOnce(message: string): void {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
 /**
- * `https://<team>.cloudflareaccess.com` without a trailing slash, the exact
- * `iss` of the team's tokens. A bare host gets `https://`.
+ * The team domain as an origin, such as `https://your-team.cloudflareaccess.com`:
+ * the exact `iss` of the team's tokens and where its signing keys live. A bare
+ * host gets `https://`. Anything that can't be a token issuer throws, since
+ * it would otherwise sign nobody in without a word: another scheme (`http:`
+ * only for loopback, for local tests), credentials, a path, query or hash.
  */
-export function normalizeTeamDomain(value: unknown): string | null {
-  const trimmed = nonEmptyString(value)?.replace(/\/+$/, '');
+export function normalizeTeamDomain(value: unknown): string {
+  const trimmed = nonEmptyString(value);
+  const example = 'such as https://your-team.cloudflareaccess.com';
   if (!trimmed) {
-    return null;
+    throw new Error(`auth: cloudflareAccess() needs teamDomain, ${example}.`);
   }
-  const withScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let url: URL | null = null;
   try {
-    const url = new URL(withScheme);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? withScheme : null;
+    url = new URL(/^[a-z][a-z\d+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`);
   } catch {
-    return null;
+    // Reported below.
   }
+  const valid =
+    url !== null &&
+    (url.protocol === 'https:' || (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname))) &&
+    url.username === '' &&
+    url.password === '' &&
+    url.pathname === '/' &&
+    url.search === '' &&
+    url.hash === '' &&
+    !trimmed.endsWith('?') &&
+    !trimmed.endsWith('#');
+  if (!url || !valid) {
+    throw new Error(
+      `auth: cloudflareAccess() teamDomain must be an https origin with no path, ${example}. Received ${JSON.stringify(trimmed)}.`,
+    );
+  }
+  return url.origin;
 }
 
 function normalizeAudiences(value: unknown): Array<string> {
@@ -165,6 +186,8 @@ export async function verifyAccessJwt(
       audience: config.audiences,
       algorithms: ['RS256'],
       requiredClaims: ['iss', 'aud', 'exp', 'iat', 'type'],
+      // Access tokens carry `nbf`, which jose checks before the `iat` check below.
+      clockTolerance: MAX_IAT_SKEW_SECONDS,
       currentDate: now,
     });
     if (
@@ -197,15 +220,13 @@ function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessId
   };
 }
 
-/** The identity source for `options`, or `null` (nobody signs in) when they're incomplete. */
+/**
+ * The identity source for `options`. Throws for an unusable team domain; an
+ * empty audience gives `null`, which signs nobody in, so an override that
+ * holds no AUD tags fails closed.
+ */
 export function resolveIdentitySource(options: AccessIdentityOptions): AccessIdentitySource | null {
   const teamDomain = normalizeTeamDomain(options.teamDomain);
-  if (!teamDomain) {
-    logOnce(
-      'cloudflareAccess() needs teamDomain, like https://your-team.cloudflareaccess.com. Nobody can sign in until it is set.',
-    );
-    return null;
-  }
   const audiences = normalizeAudiences(options.audience);
   if (audiences.length === 0) {
     logOnce(

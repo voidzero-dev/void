@@ -87,7 +87,8 @@ describe('verifyAccessJwt', () => {
     ['another audience', claims({ aud: ['another-app'] })],
     ['another issuer', claims({ iss: 'https://other-team.cloudflareaccess.com' })],
     ['an issuer with a trailing slash', claims({ iss: `${TEAM}/` })],
-    ['an expired token', claims({ iat: NOW_SECONDS - 7200, exp: NOW_SECONDS - 1 })],
+    // The same 30 seconds of clock skew apply to `exp`.
+    ['an expired token', claims({ iat: NOW_SECONDS - 7200, exp: NOW_SECONDS - 31 })],
     ['no expiry', claims({ exp: undefined })],
     ['no iat', claims({ iat: undefined })],
     ['an iat more than 30 seconds ahead', claims({ iat: NOW_SECONDS + 31 })],
@@ -104,6 +105,13 @@ describe('verifyAccessJwt', () => {
     expect(await verify(await sign(claims({ iat: NOW_SECONDS + 30 })))).toMatchObject({
       status: 'verified',
     });
+  });
+
+  it('allows the same skew for nbf, which Access tokens carry', async () => {
+    const ahead = await sign(claims({ iat: NOW_SECONDS + 20, nbf: NOW_SECONDS + 20 }));
+    expect(await verify(ahead)).toMatchObject({ status: 'verified' });
+    const tooFar = await sign(claims({ iat: NOW_SECONDS, nbf: NOW_SECONDS + 31 }));
+    expect(await verify(tooFar)).toEqual(INVALID);
   });
 
   it('rejects claims swapped after signing', async () => {
@@ -156,23 +164,40 @@ describe('verifyAccessJwt', () => {
 });
 
 describe('cloudflareAccess() options', () => {
-  it('reads a team domain with or without a scheme or trailing slash', () => {
-    expect(normalizeTeamDomain('example-team.cloudflareaccess.com')).toBe(TEAM);
-    expect(normalizeTeamDomain(`${TEAM}/`)).toBe(TEAM);
-    expect(normalizeTeamDomain(' ')).toBeNull();
-    expect(normalizeTeamDomain(undefined)).toBeNull();
-    expect(normalizeTeamDomain('ftp://example.com')).toBeNull();
+  it.each([
+    ['example-team.cloudflareaccess.com', TEAM],
+    [`${TEAM}/`, TEAM],
+    ['https://Example-Team.CloudflareAccess.com', TEAM],
+    ['http://127.0.0.1:8787', 'http://127.0.0.1:8787'],
+    ['http://localhost:8787/', 'http://localhost:8787'],
+  ])('reads the team domain %s as its origin', (value, origin) => {
+    expect(normalizeTeamDomain(value)).toBe(origin);
   });
 
-  it('signs nobody in, and says so, when the audience or team domain is empty', () => {
+  it.each([
+    ['blank', ' '],
+    ['missing', undefined],
+    ['http', 'http://example-team.cloudflareaccess.com'],
+    ['another scheme', 'ftp://example-team.cloudflareaccess.com'],
+    ['credentials', 'https://user:pw@example-team.cloudflareaccess.com'],
+    ['a path', `${TEAM}/outage`],
+    ['a query', `${TEAM}/?team=other`],
+    ['an empty query', `${TEAM}?`],
+    ['a hash', `${TEAM}#team`],
+    ['not a URL', 'https://'],
+  ])('throws for a team domain with %s', (_case, value) => {
+    expect(() => normalizeTeamDomain(value)).toThrow(/cloudflareAccess\(\).*teamDomain/);
+    expect(() => cloudflareAccess({ teamDomain: value as string, audience: AUD })).toThrow();
+  });
+
+  it('signs nobody in, and says so, when the audience is empty', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect(resolveIdentitySource({ teamDomain: TEAM, audience: '' })).toBeNull();
+      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [] })).toBeNull();
       expect(resolveIdentitySource({ teamDomain: TEAM, audience: [' ', ''] })).toBeNull();
-      expect(resolveIdentitySource({ teamDomain: '', audience: AUD })).toBeNull();
       expect(resolveIdentitySource({ teamDomain: TEAM, audience: [AUD] })).not.toBeNull();
       expect(error).toHaveBeenCalledWith(expect.stringContaining('audience (AUD) tag'));
-      expect(error).toHaveBeenCalledWith(expect.stringContaining('needs teamDomain'));
     } finally {
       error.mockRestore();
     }
