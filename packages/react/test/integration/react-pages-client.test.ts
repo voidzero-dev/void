@@ -30,6 +30,8 @@ import { decodePageData, deserializePageData } from '../../../void/src/pages/ser
 
 declare global {
   interface Window {
+    __VOID_HOT_PAGES__?: { files: Set<string> };
+    __getReactRefreshIgnoredExports?: (options: { id: string }) => Array<string>;
     __SPA_MARKER?: boolean;
     __visitAwaitObserved?: string | null;
     __visitAwaitRenders?: number;
@@ -1187,6 +1189,34 @@ describe('react-pages client (dev)', () => {
       );
     } finally {
       await context.close();
+    }
+  });
+
+  it('keeps React Refresh exports ignored by other integrations', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript(() => {
+        window.__getReactRefreshIgnoredExports = ({ id }) => [`meta:${id}`];
+      });
+      await page.goto(`${DEV_BASE}/users/1`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const ignored = await page.evaluate(() => {
+        const file = Array.from(window.__VOID_HOT_PAGES__?.files ?? []).find((id) =>
+          id.endsWith('/pages/users/[id].tsx'),
+        );
+        if (!file) {
+          throw new Error('The users page was not registered for hot updates.');
+        }
+        return {
+          component: window.__getReactRefreshIgnoredExports?.({ id: '/Widget.tsx' }),
+          page: window.__getReactRefreshIgnoredExports?.({ id: file }),
+          file,
+        };
+      });
+      expect(ignored.component).toEqual(['meta:/Widget.tsx']);
+      expect(ignored.page).toEqual(expect.arrayContaining([`meta:${ignored.file}`, 'prefetch']));
+    } finally {
+      await page.close();
     }
   });
 

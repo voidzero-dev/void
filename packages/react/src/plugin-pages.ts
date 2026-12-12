@@ -41,8 +41,11 @@ export const REACT_REFRESH_PREAMBLE: string = `
   window.$RefreshSig$ = () => (type) => type
   window.__vite_plugin_react_preamble_installed__ = true
   // Page modules accept updates to the exports the router reads (see void/pages' page-hot.ts).
-  window.__getReactRefreshIgnoredExports = ({ id }) =>
-    window.${PAGE_HOT_GLOBAL}?.files.has(id) ? ${JSON.stringify(PAGE_HOT_EXPORTS)} : []
+  const previousIgnoredExports = window.__getReactRefreshIgnoredExports
+  window.__getReactRefreshIgnoredExports = (options) => {
+    const ignored = previousIgnoredExports?.call(window, options) ?? []
+    return window.${PAGE_HOT_GLOBAL}?.files.has(options.id) ? [...ignored, ...${JSON.stringify(PAGE_HOT_EXPORTS)}] : ignored
+  }
 </script>`;
 
 export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
