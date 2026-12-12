@@ -122,6 +122,7 @@ export async function publishWorkerDeployment(input: {
   ) => Promise<number>;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
+  readonly originalSources?: WorkerModule;
   readonly migrationsApplied: number;
   readonly finishOrphanSweep: () => Promise<void>;
   /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
@@ -157,6 +158,7 @@ export async function publishWorkerDeployment(input: {
     sweepAssetOrphansWithProjectFence,
     projectDomains,
     workerFiles,
+    originalSources,
     migrationsApplied,
     finishOrphanSweep,
   } = input;
@@ -817,7 +819,13 @@ export async function publishWorkerDeployment(input: {
   });
   // After `done`, so the copy of inline modules (≤ 30 s) never delays the deploy
   // result. Before the pipeline releases a CLI upload, which these modules read.
-  await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan, workerFiles);
+  await finishSecurityScanEnqueue(
+    context.env,
+    context.get('db'),
+    securityScan,
+    workerFiles,
+    originalSources,
+  );
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

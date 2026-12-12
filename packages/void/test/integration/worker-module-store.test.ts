@@ -73,6 +73,7 @@ afterEach(async () => {
 async function deploy(
   workerModuleStore: FakeWorkerModuleStore | undefined,
   files: Map<string, Buffer> = workerFiles(),
+  originalSources?: Buffer,
 ): Promise<{ fake: FakePlatform; messages: Array<string> }> {
   const fake = await startFakePlatform({
     scenario: { ...successScenario(), workerModuleStore },
@@ -96,6 +97,7 @@ async function deploy(
     needed: [],
     preflightUsed: false,
     workerFiles: files,
+    originalSources,
     spinner,
   });
   return { fake, messages };
@@ -182,6 +184,66 @@ it('fails when admission finds modules missing again after the upload', async ()
   expect(platform?.workerUploadRequests).toHaveLength(2);
   expect(platform?.deployRequests).toHaveLength(2);
   expect(files.size).toBe(0);
+});
+
+const originalSources = Buffer.from('{"version":1,"maps":{}}');
+
+it('stores the original sources beside the modules and names them in the Worker input', async () => {
+  const { fake } = await deploy(
+    { stored: [sha256(entry), sha256(shared), sha256(route)] },
+    workerFiles(),
+    originalSources,
+  );
+
+  expect(fake.workerUploadRequests[0]).toHaveProperty('originalSources', {
+    size: originalSources.length,
+    sha256: sha256(originalSources),
+    md5: md5(originalSources),
+  });
+  expect(putStatuses(fake)).toEqual({ [sha256(originalSources)]: 200 });
+  expect(fake.deployRequests[0]).toHaveProperty('workerInput', {
+    id: 'wup_fake',
+    modules: modules(),
+    store: true,
+    originalSources: { size: originalSources.length, sha256: sha256(originalSources) },
+  });
+});
+
+it('uploads the original sources again when admission finds them missing', async () => {
+  const { fake } = await deploy(
+    { lostBeforeAdmission: [sha256(originalSources)] },
+    workerFiles(),
+    originalSources,
+  );
+
+  expect(fake.workerUploadRequests).toHaveLength(2);
+  expect(fake.workerUploadRequests[1]).toEqual({
+    modules: (fake.workerUploadRequests[0] as { modules: unknown }).modules,
+    store: true,
+    originalSources: {
+      size: originalSources.length,
+      sha256: sha256(originalSources),
+      md5: md5(originalSources),
+    },
+  });
+  expect(fake.workerPuts.filter(({ key }) => key === sha256(originalSources))).toHaveLength(2);
+  // The modules were stored, so only the original sources went up again.
+  expect(fake.workerPuts).toHaveLength(5);
+  expect(fake.deployRequests).toHaveLength(2);
+  expect(fake.deployRequests[1]).toEqual(fake.deployRequests[0]);
+});
+
+it.each([
+  ['without a module store', undefined],
+  ['from before original sources', { withoutOriginalSources: true }],
+])('fails before any upload on a platform %s', async (_, store) => {
+  await expect(deploy(store, workerFiles(), originalSources)).rejects.toThrow(
+    "This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+  );
+
+  expect(platform?.workerUploadRequests).toEqual([]);
+  expect(platform?.workerPuts).toEqual([]);
+  expect(platform?.deployRequests).toEqual([]);
 });
 
 it('uses one upload URL per module when the platform has no module store', async () => {

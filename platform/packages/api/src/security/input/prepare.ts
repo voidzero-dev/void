@@ -10,13 +10,15 @@
  * Modules are read `R2_CONCURRENCY` at a time and their bytes counted (over 50 MB is
  * input_missing). The caller's `signal` stops the work when it gives up waiting.
  * Snapshot `security-scans/{project}/{deployment}/`: modules/{i}, modules.json,
- * sources.json, assets.json, never-sent.json (the next scan's base). Per scan
- * (`…/scans/{scan}/`): backlog.json, server-leads.json, scope.json, for ingest.
+ * original-sources.json (the deployment's original sources), sources.json, assets.json,
+ * never-sent.json (the next scan's base). Per scan (`…/scans/{scan}/`): backlog.json,
+ * server-leads.json, scope.json, for ingest.
  */
 import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
 import { R2_CONCURRENCY, uploadPool } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
+import type { DeploymentInput } from '../../deployment-operation-types.ts';
 import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
@@ -26,6 +28,7 @@ import {
   pokeSecurityScanScheduler,
   SECURITY_SCAN_COPY_MAX_BYTES,
   securityScanInputPrefix,
+  securityScanOriginalSourcesKey,
   securityScanProjectPrefix,
 } from '../enqueue.ts';
 import {
@@ -77,6 +80,7 @@ import {
   securityModuleFile,
   sha256Hex,
   sourceMapFor,
+  withOriginalSources,
 } from './t2.ts';
 import type {
   SecurityBundleSources,
@@ -309,6 +313,12 @@ type ModuleSource = Readonly<{
   read(charge: (bytes: number) => void): Promise<Uint8Array>;
 }>;
 
+/**
+ * Where the deployment's original sources are. With a digest (a store input) the file must be
+ * there and match it; without one (an older snapshot) it may be missing.
+ */
+type OriginalSourcesSource = Readonly<{ key: string; size: number | null; sha256: string | null }>;
+
 const TOO_LARGE = 'the Worker modules are larger than the scan input limit';
 
 /** Counts module bytes as they are read, so a wrong recorded size cannot pass the limit. */
@@ -357,8 +367,10 @@ async function readModules(
   sources: ReadonlyArray<ModuleSource>,
   copyTo: string | null,
   signal: AbortSignal | undefined,
+  original: OriginalSourcesSource | null = null,
 ): Promise<HeadInput> {
-  if (sources.reduce((sum, source) => sum + (source.size ?? 0), 0) > SECURITY_SCAN_COPY_MAX_BYTES) {
+  const known = sources.reduce((sum, source) => sum + (source.size ?? 0), original?.size ?? 0);
+  if (known > SECURITY_SCAN_COPY_MAX_BYTES) {
     throw new SecurityInputMissing(TOO_LARGE);
   }
   const charge = moduleBudget();
@@ -384,12 +396,44 @@ async function readModules(
     },
     signal,
   );
+  const text = original && (await readOriginalSources(r2, original, charge));
+  if (text && copyTo !== null) {
+    signal?.throwIfAborted();
+    await r2.put(securityScanOriginalSourcesKey(copyTo), text);
+  }
   if (copyTo !== null) {
     // `modules.json` last: a snapshot without it is incomplete.
     signal?.throwIfAborted();
     await r2.put(modulesKey(copyTo), versionOneJson('modules', modules));
   }
-  return { modules, files };
+  return { modules, files: text ? withOriginalSources(files, text) : files };
+}
+
+/** The deployment's original sources, charged with the modules against the scan input limit. */
+async function readOriginalSources(
+  r2: R2Bucket,
+  source: OriginalSourcesSource,
+  charge: (bytes: number) => void,
+): Promise<string | null> {
+  const object = await r2.get(source.key);
+  if (!object) {
+    if (source.sha256 !== null) {
+      throw new SecurityInputMissing('the original sources file is missing');
+    }
+    return null;
+  }
+  try {
+    charge(object.size);
+  } catch (error) {
+    await object.body.cancel();
+    throw error;
+  }
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>);
+  charge(bytes.length - object.size);
+  if (source.sha256 !== null && sha256Hex(bytes) !== source.sha256) {
+    throw new SecurityInputMissing('the original sources file does not match its digest');
+  }
+  return decoder.decode(bytes);
 }
 
 /**
@@ -408,7 +452,7 @@ async function loadHeadModules(
     if (entries === null) {
       throw new SecurityInputMissing('the scan input snapshot is incomplete');
     }
-    return readModules(
+    return await readModules(
       r2,
       entries.map((entry) => ({
         ...entry,
@@ -416,10 +460,12 @@ async function loadHeadModules(
       })),
       null,
       signal,
+      { key: securityScanOriginalSourcesKey(scan.inputR2Key), size: null, sha256: null },
     );
   }
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   let sources: Array<ModuleSource>;
+  let originalSources: DeploymentInput['originalSources'];
   if (scan.inputPrefix !== null) {
     const [operation] = await db
       .select({ payload: deploymentOperations.payload })
@@ -436,6 +482,7 @@ async function loadHeadModules(
     if (staged.length === 0) {
       throw new SecurityInputMissing('the staged deploy input is gone');
     }
+    originalSources = operation?.payload.originalSources;
     sources = staged.map((module) => ({
       name: module.name,
       type: module.type,
@@ -476,7 +523,15 @@ async function loadHeadModules(
   } else {
     throw new SecurityInputMissing('the deployment has no stored Worker input');
   }
-  const copied = await readModules(r2, sources, prefix, signal);
+  const copied = await readModules(
+    r2,
+    sources,
+    prefix,
+    signal,
+    originalSources
+      ? { key: originalSources.key, size: originalSources.size, sha256: originalSources.digest }
+      : null,
+  );
   const released = await db
     .update(securityScans)
     .set({ input_r2_key: prefix, input_prefix: null })

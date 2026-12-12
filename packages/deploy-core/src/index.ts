@@ -409,6 +409,7 @@ export type {
   DeployArtifact,
   DeployAssetManifestEntry,
   DeployAssetUploadRequest,
+  DeployOriginalSources,
   DeploySourceMetadata,
   DeployUploadPayload,
   DeployWorkerInput,

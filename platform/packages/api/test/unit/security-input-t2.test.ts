@@ -7,7 +7,13 @@ import { parseTask } from '../../../security-scanner/src/runner/task.ts';
 import { securityBatchCaps } from '../../src/security/input/backlog.ts';
 import { buildSecurityScanInput } from '../../src/security/input/build.ts';
 import type { SecurityInputPlan } from '../../src/security/input/build.ts';
-import { bundleSources, SECURITY_BUILT_PREFIX, sha256Hex } from '../../src/security/input/t2.ts';
+import {
+  bundleSources,
+  SECURITY_BUILT_PREFIX,
+  securityModuleFile,
+  sha256Hex,
+  withOriginalSources,
+} from '../../src/security/input/t2.ts';
 import type { SecurityModuleFile } from '../../src/security/input/t2.ts';
 import { tarStream } from '../../src/security/input/tar.ts';
 
@@ -123,6 +129,43 @@ function changedSince(modules: Array<SecurityModuleFile>) {
 }
 
 const MIB = 1024 * 1024;
+
+describe('withOriginalSources', () => {
+  /** REACT as a build now ships it: maps without text, the text in the original sources file. */
+  function strippedReact() {
+    const maps: Record<string, unknown> = {};
+    const files = REACT.map((file) => {
+      if (!file.name.endsWith('.map')) {
+        return file;
+      }
+      const { sourcesContent, ...rest } = JSON.parse(file.text) as Record<string, unknown>;
+      maps[file.name] = { sources: rest.sources, sourcesContent };
+      return securityModuleFile(file.name, file.sha256, JSON.stringify(rest));
+    });
+    return { files, originalSources: JSON.stringify({ version: 1, maps }) };
+  }
+
+  it('maps a bundle to the same paths and text as maps that carry their sources', () => {
+    const { files, originalSources } = strippedReact();
+    expect(bundleSources(files, 'index.js').noSourceMaps).toBe(2);
+    const full = bundleSources(REACT, 'index.js');
+    const scanned = bundleSources(withOriginalSources(files, originalSources), 'index.js');
+    expect(scanned.noSourceMaps).toBe(0);
+    expect(scanned.files).toEqual(full.files);
+  });
+
+  it('keeps text a map carries itself and ignores an unreadable file', () => {
+    const own = REACT.map((file) => securityModuleFile(file.name, file.sha256, file.text));
+    const other = JSON.stringify({
+      version: 1,
+      maps: { 'index.js.map': { sources: ['other.ts'], sourcesContent: ['other'] } },
+    });
+    expect(withOriginalSources(own, other)).toEqual(own);
+    const { files } = strippedReact();
+    expect(withOriginalSources(files, 'not json')).toEqual(files);
+    expect(withOriginalSources(files, '{"version":1,"maps":{"__proto__":{}}}')).toEqual(files);
+  });
+});
 
 describe('buildSecurityScanInput', () => {
   it('builds a first full scan the runner unpacks', async () => {

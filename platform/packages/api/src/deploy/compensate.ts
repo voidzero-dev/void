@@ -88,6 +88,7 @@ export async function recoverFailedDeployment(input: {
    * committed but a later step threw (an inline deploy has no other copy).
    */
   readonly securityScanModules: ReadonlyArray<WorkerModule>;
+  readonly securityScanOriginalSources?: WorkerModule;
 }): Promise<void> {
   const {
     err,
@@ -114,6 +115,7 @@ export async function recoverFailedDeployment(input: {
     project,
     owner,
     securityScanModules,
+    securityScanOriginalSources,
   } = input;
 
   const raw =
@@ -196,6 +198,7 @@ export async function recoverFailedDeployment(input: {
       context.get('db'),
       securityScan,
       securityScanModules,
+      securityScanOriginalSources,
     );
     await recheckPublicRequestBestEffort(context.env, context.get('db'), projectId, 'a deploy');
   };

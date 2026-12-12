@@ -110,8 +110,12 @@ type Captured = {
   } | null;
 };
 
-// Every static asset is reported as present, so only Worker modules are uploaded.
-function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
+// Every static asset is reported as present, so only Worker modules are uploaded. The platform
+// keeps original sources unless `originalSources` is false (a platform from before them).
+function installPlatformMocks(
+  role: ProjectRole = 'owner',
+  { originalSources = true }: { originalSources?: boolean } = {},
+): Captured {
   const captured: Captured = { finalizeBody: null };
 
   fetchMock.mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
@@ -136,6 +140,10 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
         role,
         owner: { id: 'user_owner', login: 'owner' },
       });
+    }
+
+    if (url.endsWith('/capabilities') && method === 'GET') {
+      return json({ ...(originalSources && { originalSources: true }) });
     }
 
     if (url.endsWith('/deploy/preflight') && method === 'POST') {
@@ -184,6 +192,13 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
   });
 
   return captured;
+}
+
+/** The URLs the deploy fetched that end with `path`. */
+function requestsTo(path: string): Array<string> {
+  return fetchMock.mock.calls
+    .map(([input]) => (typeof input === 'string' ? input : (input as Request).url))
+    .filter((url) => url.endsWith(path));
 }
 
 function json(payload: unknown): Response {
@@ -309,6 +324,8 @@ describe('managed deployment manifests (built Worker)', () => {
 
     await runDeploy(fixture, { skipBuild: true });
 
+    // The deploy's capability checks share one request.
+    expect(requestsTo('/capabilities')).toHaveLength(1);
     expect(mockCollectPrerenderPaths).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'proj_named_layouts_test',
@@ -502,6 +519,17 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     } finally {
       writeFileSync(projectJson, original);
     }
+  });
+
+  it('asks for a platform upgrade before uploading when the platform cannot keep original sources', async () => {
+    const captured = installPlatformMocks('owner', { originalSources: false });
+
+    await expect(runDeploy(fixture, { skipBuild: true })).rejects.toThrow(
+      "This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    );
+
+    expect(requestsTo('/deploy/worker-upload-urls')).toEqual([]);
+    expect(captured.finalizeBody).toBeNull();
   });
 
   it('rejects a saved reader project before building or uploading', async () => {

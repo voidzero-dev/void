@@ -265,7 +265,10 @@ export async function collectWorkerModules(
         ),
       );
     for (const { payload } of operations) {
-      for (const module of payload.modules ?? []) {
+      for (const module of [
+        ...(payload.modules ?? []),
+        ...(payload.originalSources ? [payload.originalSources] : []),
+      ]) {
         const hash = workerModuleKeyHash(projectId, module.key);
         if (hash) {
           referenced.add(hash);
