@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import { isProjectId } from '@voidcloud/api/id';
+import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import type { Env } from './types.ts';
@@ -31,6 +32,33 @@ function assertOptions(value: unknown, name: string): void {
   }
 }
 
+export function imagesBlockKey(projectId: string): string {
+  return `images-block:${projectId}`;
+}
+
+/** Bill one transformation; the API counts it toward the owner's monthly limit. */
+async function enqueueImagesUsage(env: Env, signingKey: string, projectId: string): Promise<void> {
+  const callId = crypto.randomUUID();
+  try {
+    if (!env.USAGE_QUEUE) {
+      throw new Error('usage queue binding is unavailable');
+    }
+    // The consumer resolves the owner and slug from PostgreSQL; these are hints.
+    await env.USAGE_QUEUE.send(
+      await signUsageEvent(signingKey, 'proxy-images', `images:${callId}`, {
+        projectId,
+        userId: '',
+        slug: '',
+        requests: 0,
+        responseBytes: 0,
+        imagesCallId: callId,
+      }),
+    );
+  } catch (error) {
+    console.error(JSON.stringify({ event: 'images_usage_unrecorded', projectId }), error);
+  }
+}
+
 /** The account binding a project may use, or the reason it may not. */
 export async function admitImages(env: Env, projectId: unknown): Promise<ImagesBinding> {
   if (typeof projectId !== 'string' || !isProjectId(projectId)) {
@@ -45,18 +73,31 @@ export async function admitImages(env: Env, projectId: unknown): Promise<ImagesB
   return env.IMAGES;
 }
 
-/** Run one transformation for a project on the platform account's binding. */
+/** Run and bill one transformation for a project on the platform account's binding. */
 export async function runImageTransformation(
   env: Env,
+  waitUntil: (promise: Promise<unknown>) => void,
   projectId: unknown,
   transformation: ImageTransformation,
 ): Promise<ImageTransformationResult> {
   const images = await admitImages(env, projectId);
+  const project = String(projectId);
+  if (await env.ROUTING.get(imagesBlockKey(project), { cacheTtl: 60 })) {
+    console.log(JSON.stringify({ event: 'images_transformation_limited', projectId }));
+    throw new Error('Cloudflare Images usage limit exceeded for this billing month.');
+  }
+  // Fail closed before running a transformation that could not be billed.
+  const signingKey = await readUsageSigningKey(env.ROUTING);
+  if (!signingKey) {
+    throw new Error('Usage metering is not initialized. Check the platform API /health endpoint.');
+  }
   let transformer = images.input(transformation.stream, transformation.input);
   for (const transform of transformation.transforms) {
     transformer = transformer.transform(transform);
   }
-  return transformer.output(transformation.output);
+  const result = await transformer.output(transformation.output);
+  waitUntil(enqueueImagesUsage(env, signingKey, project));
+  return result;
 }
 
 /** A transformation's output, read like the native binding's result. */
@@ -136,10 +177,11 @@ export class Images extends WorkerEntrypoint<Env, ImagesProps> {
   }
 
   input(stream: ReadableStream<Uint8Array>, options?: ImageInputOptions): ImageTransformer {
-    const { env } = this;
-    const projectId = this.ctx.props?.projectId;
+    const { env, ctx } = this;
+    const projectId = ctx.props?.projectId;
     return new ImageTransformer(
-      (transformation) => runImageTransformation(env, projectId, transformation),
+      (transformation) =>
+        runImageTransformation(env, (promise) => ctx.waitUntil(promise), projectId, transformation),
       stream,
       options,
     );

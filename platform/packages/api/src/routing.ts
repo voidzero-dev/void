@@ -54,7 +54,7 @@ export async function verifyActiveProjectOwner(
 }
 
 /** Per-project monthly-quota blocks the proxy checks before calling a metered service. */
-export type ProjectUsageBlock = 'ai' | 'browser';
+export type ProjectUsageBlock = 'ai' | 'browser' | 'images';
 
 export function projectUsageBlockKey(kind: ProjectUsageBlock, projectId: string): string {
   return `${kind}-block:${projectId}`;
@@ -125,13 +125,19 @@ export async function syncProjectUsageKeys(
   db: Db,
   projectId: string,
   expectedOwnerUserId: string,
-  desired: Readonly<{ aiBlocked: boolean; browserBlocked: boolean; planRate: number }>,
+  desired: Readonly<{
+    aiBlocked: boolean;
+    browserBlocked: boolean;
+    imagesBlocked: boolean;
+    planRate: number;
+  }>,
 ): Promise<number | null> {
   let rate: number | null = null;
   await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
     const blocks = [
       ['ai', desired.aiBlocked],
       ['browser', desired.browserBlocked],
+      ['images', desired.imagesBlocked],
     ] as const;
     for (const [kind, blocked] of blocks) {
       const key = projectUsageBlockKey(kind, projectId);

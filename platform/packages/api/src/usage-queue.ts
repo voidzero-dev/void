@@ -30,6 +30,25 @@ function hasNoBrowserFields(event: Record<string, unknown>): boolean {
   return event.browserCallId === undefined && event.browserMs === undefined;
 }
 
+function hasNoImagesFields(event: Record<string, unknown>): boolean {
+  return event.imagesCallId === undefined;
+}
+
+/** A proxy event carries no request, response or sandbox usage of its own. */
+function isProxyOnlyEvent(event: Record<string, unknown>): boolean {
+  return (
+    event.requests === 0 &&
+    event.responseBytes === 0 &&
+    event.status === undefined &&
+    event.failureKind === undefined &&
+    hasNoSandboxFields(event)
+  );
+}
+
+function isCallId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128;
+}
+
 function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent | null {
   if (typeof value !== 'object' || value === null) {
     return null;
@@ -53,27 +72,29 @@ function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent 
           event.failureKind as NonNullable<UsageEvent['failureKind']>,
         )) ||
       !hasNoSandboxFields(event) ||
-      !hasNoBrowserFields(event)
+      !hasNoBrowserFields(event) ||
+      !hasNoImagesFields(event)
     ) {
       return null;
     }
   } else if (source === 'proxy-browser') {
     if (
-      event.requests !== 0 ||
-      event.responseBytes !== 0 ||
-      event.status !== undefined ||
-      event.failureKind !== undefined ||
-      typeof event.browserCallId !== 'string' ||
-      event.browserCallId.length === 0 ||
-      event.browserCallId.length > 128 ||
+      !isProxyOnlyEvent(event) ||
+      !isCallId(event.browserCallId) ||
       !nonnegativeSafeInteger(event.browserMs) ||
       event.browserMs === 0 ||
-      !hasNoSandboxFields(event)
+      !hasNoImagesFields(event)
     ) {
+      return null;
+    }
+  } else if (source === 'proxy-images') {
+    // One event per transformation.
+    if (!isProxyOnlyEvent(event) || !isCallId(event.imagesCallId) || !hasNoBrowserFields(event)) {
       return null;
     }
   } else if (
     !hasNoBrowserFields(event) ||
+    !hasNoImagesFields(event) ||
     event.requests !== 0 ||
     event.responseBytes !== 0 ||
     typeof event.sandboxInstanceId !== 'string' ||

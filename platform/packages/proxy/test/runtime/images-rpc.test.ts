@@ -1,13 +1,34 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import { USAGE_SIGNING_KEY_KV_KEY, verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { rolldown } from 'rolldown';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 
 type LocalRuntime = {
   dispatchFetch(url: string, init?: RequestInit): Promise<Response>;
   dispose(): Promise<void>;
+  getKVNamespace(binding: string, worker: string): Promise<LocalKV>;
 };
+
+type LocalKV = {
+  get(key: string, type: 'json'): Promise<unknown>;
+  list(): Promise<{ keys: Array<{ name: string }> }>;
+  put(key: string, value: string): Promise<void>;
+};
+
+const SIGNING_KEY = 'usage-signing-key';
+
+/** Stands in for the API's usage queue consumer and keeps each message it receives. */
+const usageConsumer = `
+export default {
+  async queue(batch, env) {
+    for (const message of batch.messages) {
+      await env.SEEN.put(crypto.randomUUID(), JSON.stringify(message.body));
+    }
+  },
+};
+`;
 
 let runtime: LocalRuntime;
 
@@ -155,10 +176,19 @@ beforeAll(async () => {
             script: entry.code,
             images: { binding: 'IMAGES' },
             kvNamespaces: { ROUTING: 'routing' },
+            queueProducers: { USAGE_QUEUE: 'usage' },
+          }),
+          worker({
+            name: 'usage',
+            script: usageConsumer,
+            kvNamespaces: { SEEN: 'seen' },
+            queueConsumers: { usage: { maxBatchTimeout: 1 } },
           }),
         ],
       }),
     );
+    const routing = await runtime.getKVNamespace('ROUTING', 'proxy');
+    await routing.put(USAGE_SIGNING_KEY_KV_KEY, SIGNING_KEY);
   } finally {
     await build.close();
   }
@@ -173,6 +203,28 @@ function post(path: string, body: Uint8Array = png(64, 48)) {
 }
 
 describe('Images proxy entrypoint over RPC', () => {
+  // First, so no earlier transformation is still on its way to the queue.
+  it('bills the transformation once the call returns', async () => {
+    const seen = await runtime.getKVNamespace('SEEN', 'usage');
+    const response = await post('/image');
+    expect(response.status).toBe(200);
+    await response.arrayBuffer();
+    const keys = await vi.waitFor(
+      async () => {
+        const { keys } = await seen.list();
+        expect(keys).toHaveLength(1);
+        return keys;
+      },
+      { timeout: 10_000, interval: 100 },
+    );
+    const messages = await Promise.all(keys.map(({ name }) => seen.get(name, 'json')));
+    const envelopes = await Promise.all(
+      messages.map((message) => verifyUsageEnvelope<Record<string, unknown>>(message, SIGNING_KEY)),
+    );
+    expect(envelopes[0]?.source).toBe('proxy-images');
+    expect(envelopes[0]?.event).toMatchObject({ projectId: 'proj_abc123def456' });
+  });
+
   it('returns the transformed image as a Response with its headers', async () => {
     const response = await post('/response');
     expect(response.status, await response.clone().text()).toBe(200);

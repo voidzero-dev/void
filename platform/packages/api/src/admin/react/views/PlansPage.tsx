@@ -51,6 +51,7 @@ const fields: Array<{ title: string; keys: Array<EditablePlanLimit> }> = [
     title: 'Browser Run',
     keys: ['browserRuntimeSecondsPerMonth', 'browserRequestsPer10Seconds'],
   },
+  { title: 'Images', keys: ['imageTransformationsPerMonth'] },
 ];
 const labels: Record<EditablePlanLimit, string> = {
   requestsPerMonth: 'Requests per billing month',
@@ -68,6 +69,7 @@ const labels: Record<EditablePlanLimit, string> = {
   workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
+  imageTransformationsPerMonth: 'Image transformations per billing month',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds',
 };
 function limit(value: number, key?: EditablePlanLimit) {

@@ -628,6 +628,9 @@ async function cleanupBestEffortResources(
     cleanupJob(projectId, 'routing-key', `browser-rate:${projectId}`, {
       key: `browser-rate:${projectId}`,
     }),
+    cleanupJob(projectId, 'routing-key', `images-block:${projectId}`, {
+      key: `images-block:${projectId}`,
+    }),
     // Retire any account mirror left by the removed tenant-owned Sandbox proxy.
     cleanupJob(projectId, 'routing-key', `project:${projectId}`, { key: `project:${projectId}` }),
     // Proxy token accept floor: closed, not deleted. A missing floor accepts

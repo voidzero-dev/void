@@ -37,6 +37,8 @@ export type CounterState = {
   /** Browser Run Quick Action time this billing period, across every project.
    * Enforcement only: usage pages read the requests dataset. */
   totalBrowserMs: number;
+  /** Cloudflare Images transformations this billing period, across every project. */
+  totalImageTransformations: number;
   plan: string;
   billingPeriodStart: string; // ISO date
   billingPeriodInitialized?: boolean;
@@ -45,6 +47,8 @@ export type CounterState = {
   sandboxRuntimeSuspended: boolean;
   /** Latch for the per-project `browser-block` keys the proxy checks. */
   browserSuspended: boolean;
+  /** Latch for the per-project `images-block` keys the proxy checks. */
+  imagesSuspended: boolean;
   projectSlugs: Record<string, string>; // projectId → slug
   /** Plan whose Browser Run rate was last published for each owned project. */
   publishedBrowserPlans: Record<string, string>;
@@ -86,6 +90,11 @@ async function browserReceiptKey(callId: string): Promise<string> {
   return usageReceiptKey(['browser', callId]);
 }
 
+/** Images receipts share the same prefix and retention as Browser Run receipts. */
+async function imagesReceiptKey(callId: string): Promise<string> {
+  return usageReceiptKey(['images', callId]);
+}
+
 async function usageReceiptKey(parts: ReadonlyArray<unknown>): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
@@ -117,6 +126,8 @@ export type UsageEvent = Readonly<{
   browserCallId?: string;
   /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
   browserMs?: number;
+  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
+  imagesCallId?: string;
   enqueuedAt?: number;
   /** Set by the API consumer after resolving the event's ownership period. */
   currentOwner?: boolean;
@@ -163,6 +174,14 @@ export function evaluateBrowserRuntimeLimit(
   return !isWithinLimit(limits.browserRuntimeSecondsPerMonth * 1000, state.totalBrowserMs);
 }
 
+/** Returns true if totalImageTransformations reaches the plan's imageTransformationsPerMonth limit. */
+export function evaluateImageTransformationLimit(
+  state: CounterState,
+  limits: PlanLimits = getPlanLimits(state.plan),
+): boolean {
+  return !isWithinLimit(limits.imageTransformationsPerMonth, state.totalImageTransformations);
+}
+
 // --- Default state ---
 
 function defaultState(): CounterState {
@@ -172,6 +191,7 @@ function defaultState(): CounterState {
     totalNeurons: 0,
     totalSandboxSeconds: 0,
     totalBrowserMs: 0,
+    totalImageTransformations: 0,
     plan: 'free',
     billingPeriodStart: new Date().toISOString(),
     billingPeriodInitialized: false,
@@ -179,6 +199,7 @@ function defaultState(): CounterState {
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
+    imagesSuspended: false,
     projectSlugs: {},
     publishedBrowserPlans: {},
     projectOwnershipStarts: {},
@@ -421,6 +442,19 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.totalBrowserMs += ms;
     }
 
+    // Each Images transformation is billed once, like a Quick Action.
+    for (const event of body.events) {
+      if (!event.imagesCallId || !inCurrentPeriod(event)) {
+        continue;
+      }
+      const key = await imagesReceiptKey(event.imagesCallId);
+      if (watermarks.has(key) || (await this.ctx.storage.get<number>(key)) !== undefined) {
+        continue;
+      }
+      watermarks.set(key, receivedAt);
+      state.totalImageTransformations += 1;
+    }
+
     // Only the current owner may keep a project in the active enforcement set.
     // Recheck the queue consumer's snapshot here so a transfer that completed
     // before this serialized operation cannot be undone by a delayed record.
@@ -506,6 +540,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       state.browserSuspended = true;
     }
 
+    if (state.imagesSuspended) {
+      await settleWrites(
+        [...approvedAttachments].map((id) =>
+          setProjectUsageBlock(this.env.ROUTING, getDb(), 'images', id, body.userId, true),
+        ),
+      );
+    } else if (evaluateImageTransformationLimit(state, limits)) {
+      const ownedProjects = await this.ownedProjects(getDb(), state.projectSlugs, body.userId);
+      await settleWrites(
+        ownedProjects.map((project) =>
+          setProjectUsageBlock(this.env.ROUTING, getDb(), 'images', project.id, body.userId, true),
+        ),
+      );
+      state.imagesSuspended = true;
+    }
+
     await this.ensureAiAlarm();
 
     await this.saveState(state, { watermarks });
@@ -517,6 +567,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       sandboxRuntimeSuspended: state.sandboxRuntimeSuspended,
       totalBrowserMs: state.totalBrowserMs,
       browserSuspended: state.browserSuspended,
+      totalImageTransformations: state.totalImageTransformations,
+      imagesSuspended: state.imagesSuspended,
     });
   }
 
@@ -628,6 +680,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
           {
             aiBlocked: state.aiSuspended,
             browserBlocked: state.browserSuspended,
+            imagesBlocked: state.imagesSuspended,
             planRate: browserRate,
           },
         );
@@ -643,6 +696,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       scheduleAiAlarm:
         state.aiSuspended ||
         state.browserSuspended ||
+        state.imagesSuspended ||
         Object.keys(state.historicalAiWindows).length > 0,
     });
     return Response.json({ ok: true });
@@ -714,6 +768,14 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         body.projectId,
         state.ownerUserId,
         state.browserSuspended,
+      )) ||
+      !(await setProjectUsageBlock(
+        this.env.ROUTING,
+        db,
+        'images',
+        body.projectId,
+        state.ownerUserId,
+        state.imagesSuspended,
       )) ||
       !(await this.publishBrowserRate(
         db,
@@ -815,6 +877,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const sandboxRuntimeSuspended = evaluateSandboxRuntimeLimit(state, 0, limits);
     const aiSuspended = evaluateAiLimit(state, limits);
     const browserSuspended = evaluateBrowserRuntimeLimit(state, limits);
+    const imagesSuspended = evaluateImageTransformationLimit(state, limits);
     const ownedProjects = await this.ownedProjects(db, state.projectSlugs, userId);
 
     await settleWrites([
@@ -848,6 +911,9 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         setProjectUsageBlock(this.env.ROUTING, db, 'browser', project.id, userId, browserSuspended),
       ),
       ...ownedProjects.map((project) =>
+        setProjectUsageBlock(this.env.ROUTING, db, 'images', project.id, userId, imagesSuspended),
+      ),
+      ...ownedProjects.map((project) =>
         this.publishBrowserRate(db, state, project.id, userId, limits.browserRequestsPer10Seconds),
       ),
     ]);
@@ -855,6 +921,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.sandboxRuntimeSuspended = sandboxRuntimeSuspended;
     state.aiSuspended = aiSuspended;
     state.browserSuspended = browserSuspended;
+    state.imagesSuspended = imagesSuspended;
     await this.saveState(state);
     await this.ensureAiAlarm();
     return Response.json({
@@ -863,13 +930,14 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       sandboxRuntimeSuspended,
       aiSuspended,
       browserSuspended,
+      imagesSuspended,
     });
   }
 
   /**
    * Admin plan changes: optimistically clear ALL in-memory usage latches so the
    * next handleRecord (and the AI alarm) re-evaluates against the new plan.
-   * Drops request + sandbox + AI + Browser Run — a plan change can lift any cap, and leaving
+   * Drops request + sandbox + AI + Browser Run + Images — a plan change can lift any cap, and leaving
    * `requestsSuspended` set would make the next `/init` re-stamp the routes the
    * plan-change route just cleared. AI normally self-heals via the alarm, but
    * the alarm returns early for unlimited-AI plans, so a capped→unlimited-AI
@@ -908,6 +976,22 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         }
       }
       state.browserSuspended = false;
+    }
+    if (state.imagesSuspended) {
+      const db = createDb(this.env.HYPERDRIVE.connectionString);
+      if (state.ownerUserId) {
+        for (const projectId of Object.keys(state.projectSlugs)) {
+          await setProjectUsageBlock(
+            this.env.ROUTING,
+            db,
+            'images',
+            projectId,
+            state.ownerUserId,
+            false,
+          );
+        }
+      }
+      state.imagesSuspended = false;
     }
     await this.saveState(state);
     return Response.json({ ok: true });
@@ -977,7 +1061,8 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     if (
       Object.keys(state.historicalAiWindows).length > 0 ||
       state.aiSuspended ||
-      state.browserSuspended
+      state.browserSuspended ||
+      state.imagesSuspended
     ) {
       if (!owner) {
         await this.ctx.storage.deleteAlarm();
@@ -1011,7 +1096,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       (limits.aiNeuronsPerMonth === 0 || projectIds.length === 0)
     ) {
       const hasWatermarks = await this.saveState(state);
-      if (hasWatermarks || state.aiSuspended || state.browserSuspended) {
+      if (hasWatermarks || state.aiSuspended || state.browserSuspended || state.imagesSuspended) {
         await this.ctx.storage.setAlarm(Date.now() + AI_ALARM_INTERVAL_MS);
       }
       return;
@@ -1260,6 +1345,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     const ai = state.aiSuspended;
     const sandbox = state.sandboxRuntimeSuspended;
     const browser = state.browserSuspended;
+    const images = state.imagesSuspended;
     const db = createDb(this.env.HYPERDRIVE.connectionString);
 
     // Finish idempotent external cleanup before committing the new period.
@@ -1272,18 +1358,14 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         }
       }
     }
-    if (browser) {
+    for (const [kind, blocked] of [
+      ['browser', browser],
+      ['images', images],
+    ] as const) {
       const ownerUserId = next.userId || state.ownerUserId;
-      if (ownerUserId) {
+      if (blocked && ownerUserId) {
         for (const projectId of Object.keys(state.projectSlugs)) {
-          await setProjectUsageBlock(
-            this.env.ROUTING,
-            db,
-            'browser',
-            projectId,
-            ownerUserId,
-            false,
-          );
+          await setProjectUsageBlock(this.env.ROUTING, db, kind, projectId, ownerUserId, false);
         }
       }
     }
@@ -1312,6 +1394,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.totalNeurons = 0;
     state.totalSandboxSeconds = 0;
     state.totalBrowserMs = 0;
+    state.totalImageTransformations = 0;
     state.historicalNeurons = 0;
     state.historicalAiWindows = {};
     state.projectNeurons = {};
@@ -1322,6 +1405,7 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
     state.aiSuspended = false;
     state.sandboxRuntimeSuspended = false;
     state.browserSuspended = false;
+    state.imagesSuspended = false;
 
     return { requests, ai };
   }

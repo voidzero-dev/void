@@ -6,8 +6,11 @@ export const USAGE_SIGNING_KEY_KV_KEY = '__void:usage-signing-key:v1';
 /** Operational usage intervals and their replay receipts share one validity window. */
 export const SANDBOX_USAGE_RETENTION_MS = 8 * 24 * 60 * 60_000;
 
-/** `proxy-browser` meters Browser Run Quick Actions that the proxy ran for a project. */
-export type UsageEventSource = 'dispatch' | 'sandbox-counter' | 'proxy-browser';
+/**
+ * `proxy-browser` meters Browser Run Quick Actions and `proxy-images` Cloudflare Images
+ * transformations that the proxy ran for a project.
+ */
+export type UsageEventSource = 'dispatch' | 'sandbox-counter' | 'proxy-browser' | 'proxy-images';
 
 export type SignedUsageEnvelope<T = unknown> = Readonly<{
   version: 1 | typeof USAGE_PROTOCOL_VERSION;
@@ -108,7 +111,8 @@ export async function verifyUsageEnvelope<T>(
     (envelope.version !== 1 && envelope.version !== USAGE_PROTOCOL_VERSION) ||
     (envelope.source !== 'dispatch' &&
       envelope.source !== 'sandbox-counter' &&
-      envelope.source !== 'proxy-browser') ||
+      envelope.source !== 'proxy-browser' &&
+      envelope.source !== 'proxy-images') ||
     typeof envelope.eventId !== 'string' ||
     envelope.eventId.length === 0 ||
     envelope.eventId.length > 256 ||

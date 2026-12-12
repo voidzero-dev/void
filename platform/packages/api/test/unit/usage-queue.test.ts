@@ -263,6 +263,56 @@ describe('processUsageEventBatch — sandbox events', () => {
     expectAllAcked(batch);
   });
 
+  it('forwards a proxy Images event to the owner resolved from PostgreSQL', async () => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    getUserMock.mockResolvedValue({ id: 'u1', plan: 'free' });
+    const batch = await makeSignedBatch(
+      [
+        {
+          projectId: 'p1',
+          userId: '',
+          slug: '',
+          requests: 0,
+          responseBytes: 0,
+          imagesCallId: 'i1',
+        },
+      ],
+      [Date.UTC(2026, 11, 1, 0, 0, 1)],
+      'proxy-images',
+    );
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expect(await fetchCalls(stubFetch)[0][0].json()).toMatchObject({
+      userId: 'u1',
+      events: [{ projectId: 'p1', userId: 'u1', slug: 'slug-p1', imagesCallId: 'i1' }],
+    });
+    expectAllAcked(batch);
+  });
+
+  it.each([
+    ['proxy-images', { requests: 1, imagesCallId: 'i' }],
+    ['proxy-images', { imagesCallId: '' }],
+    ['proxy-images', {}],
+    ['proxy-images', { imagesCallId: 'i', browserCallId: 'c', browserMs: 10 }],
+    ['proxy-images', { imagesCallId: 'i', sandboxInstanceId: 'x' }],
+    ['proxy-browser', { browserCallId: 'c', browserMs: 10, imagesCallId: 'i' }],
+    ['dispatch', { requests: 1, imagesCallId: 'i' }],
+  ] as const)('drops a malformed %s Images frame', async (source, fields) => {
+    const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
+    getUserMock.mockResolvedValue({ id: 'u1', plan: 'free' });
+    const batch = await makeSignedBatch(
+      [{ projectId: 'p1', userId: 'u1', slug: 's1', requests: 0, responseBytes: 0, ...fields }],
+      undefined,
+      source,
+    );
+
+    await processUsageEventBatch(batch as never, makeEnv(stubFetch) as never);
+
+    expect(stubFetch).not.toHaveBeenCalled();
+    expectAllAcked(batch);
+  });
+
   it('forwards a sandbox event with userId to the DO', async () => {
     const stubFetch = vi.fn(async () => new Response(null, { status: 200 }));
     getUserMock.mockResolvedValue({ id: 'u1', plan: 'solo' });
