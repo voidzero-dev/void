@@ -1,0 +1,193 @@
+import {
+  SignJWT,
+  UnsecuredJWT,
+  base64url,
+  createLocalJWKSet,
+  errors,
+  exportJWK,
+  generateKeyPair,
+  importJWK,
+} from 'jose';
+import type { JWTPayload } from 'jose';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import {
+  normalizeTeamDomain,
+  resolveIdentitySource,
+  verifyAccessJwt,
+} from '../../src/runtime/auth/cloudflare-access-identity.ts';
+import { cloudflareAccess } from '../../src/runtime/auth/cloudflare-access.ts';
+import { bindVoidAuthRequest } from '../../src/runtime/auth/request-plugins.ts';
+
+const TEAM = 'https://example-team.cloudflareaccess.com';
+const AUD = 'app-aud';
+const CONFIG = { teamDomain: TEAM, audiences: [AUD] };
+const NOW = new Date('2026-06-01T12:00:00Z');
+const NOW_SECONDS = Math.floor(NOW.getTime() / 1000);
+
+// The team's key is published without an `alg`, so only the verifier's algorithm list pins RS256.
+const TEAM_KEY = await generateKeyPair('RS256', { extractable: true });
+const OTHER_KEY = await generateKeyPair('RS256');
+const TEAM_PRIVATE_JWK = await exportJWK(TEAM_KEY.privateKey);
+const KEYS = createLocalJWKSet({
+  keys: [{ ...(await exportJWK(TEAM_KEY.publicKey)), kid: 'test-key', use: 'sig' }],
+});
+
+function claims(overrides: JWTPayload = {}): JWTPayload {
+  return {
+    iss: TEAM,
+    aud: [AUD],
+    email: 'Person@Example.com',
+    name: 'Person Example',
+    type: 'app',
+    iat: NOW_SECONDS - 60,
+    exp: NOW_SECONDS + 3600,
+    ...overrides,
+  };
+}
+
+function sign(payload: JWTPayload = claims()): Promise<string> {
+  return new SignJWT(payload)
+    .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+    .sign(TEAM_KEY.privateKey);
+}
+
+async function signWithTeamKeyAs(alg: 'PS256' | 'RS384'): Promise<string> {
+  const key = await importJWK(TEAM_PRIVATE_JWK, alg);
+  return new SignJWT(claims()).setProtectedHeader({ alg, kid: 'test-key' }).sign(key);
+}
+
+function verify(token: string) {
+  return verifyAccessJwt(token, CONFIG, KEYS, NOW);
+}
+
+const INVALID = { status: 'invalid' };
+const UNAVAILABLE = { status: 'unavailable' };
+
+describe('verifyAccessJwt', () => {
+  it('returns the lowercased email and name from a valid token', async () => {
+    expect(await verify(await sign())).toEqual({
+      status: 'verified',
+      identity: { email: 'person@example.com', name: 'Person Example' },
+    });
+  });
+
+  it('takes the name from custom claims when the token has none', async () => {
+    const token = await sign(claims({ name: undefined, custom: { name: 'Custom Name' } }));
+    expect(await verify(token)).toMatchObject({ identity: { name: 'Custom Name' } });
+  });
+
+  it('accepts any of the configured audiences', async () => {
+    const token = await sign(claims({ aud: ['other-aud'] }));
+    expect(
+      await verifyAccessJwt(token, { teamDomain: TEAM, audiences: [AUD, 'other-aud'] }, KEYS, NOW),
+    ).toMatchObject({ status: 'verified' });
+  });
+
+  it.each([
+    ['another audience', claims({ aud: ['another-app'] })],
+    ['another issuer', claims({ iss: 'https://other-team.cloudflareaccess.com' })],
+    ['an issuer with a trailing slash', claims({ iss: `${TEAM}/` })],
+    ['an expired token', claims({ iat: NOW_SECONDS - 7200, exp: NOW_SECONDS - 1 })],
+    ['no expiry', claims({ exp: undefined })],
+    ['no iat', claims({ iat: undefined })],
+    ['an iat more than 30 seconds ahead', claims({ iat: NOW_SECONDS + 31 })],
+    ['no type', claims({ type: undefined })],
+    ['an org token', claims({ type: 'org' })],
+    ['no email, like a service token', claims({ email: undefined, common_name: 'client-id' })],
+    // U+212A KELVIN SIGN lowercases to an ASCII "k".
+    ['an email that lowercasing would fold', claims({ email: '\u212Aate@example.com' })],
+  ])('rejects %s', async (_case, payload) => {
+    expect(await verify(await sign(payload))).toEqual(INVALID);
+  });
+
+  it('allows an iat up to 30 seconds ahead, for clock skew', async () => {
+    expect(await verify(await sign(claims({ iat: NOW_SECONDS + 30 })))).toMatchObject({
+      status: 'verified',
+    });
+  });
+
+  it('rejects claims swapped after signing', async () => {
+    const [header, , signature] = (await sign()).split('.');
+    const forged = base64url.encode(JSON.stringify(claims({ email: 'someone-else@example.com' })));
+    expect(await verify(`${header}.${forged}.${signature}`)).toEqual(INVALID);
+  });
+
+  it("rejects a key the team doesn't publish", async () => {
+    const token = await new SignJWT(claims())
+      .setProtectedHeader({ alg: 'RS256', kid: 'test-key' })
+      .sign(OTHER_KEY.privateKey);
+    expect(await verify(token)).toEqual(INVALID);
+  });
+
+  it('rejects the team key used with another algorithm', async () => {
+    expect(await verify(await signWithTeamKeyAs('PS256'))).toEqual(INVALID);
+    expect(await verify(await signWithTeamKeyAs('RS384'))).toEqual(INVALID);
+  });
+
+  it('rejects unsigned and HS256 tokens', async () => {
+    expect(await verify(new UnsecuredJWT(claims()).encode())).toEqual(INVALID);
+    const hs256 = await new SignJWT(claims())
+      .setProtectedHeader({ alg: 'HS256', kid: 'test-key' })
+      .sign(new TextEncoder().encode('a shared secret anyone could guess'));
+    expect(await verify(hs256)).toEqual(INVALID);
+  });
+
+  it('rejects something that is not a JWT, or one far too large', async () => {
+    expect(await verify('not-a-token')).toEqual(INVALID);
+    expect(await verify('a'.repeat(33 * 1024))).toEqual(INVALID);
+  });
+
+  it("says the token couldn't be checked when the certs can't be fetched", async () => {
+    const token = await sign();
+    const fail = (error: Error) => async (): Promise<never> => {
+      throw error;
+    };
+    for (const error of [
+      new errors.JWKSTimeout(),
+      new TypeError('fetch failed'),
+      new errors.JOSEError('Expected 200 OK from the JSON Web Key Set HTTP response'),
+    ]) {
+      expect(await verifyAccessJwt(token, CONFIG, fail(error), NOW)).toEqual(UNAVAILABLE);
+    }
+    expect(
+      await verifyAccessJwt(token, CONFIG, fail(new errors.JWKSMultipleMatchingKeys()), NOW),
+    ).toEqual(INVALID);
+  });
+});
+
+describe('cloudflareAccess() options', () => {
+  it('reads a team domain with or without a scheme or trailing slash', () => {
+    expect(normalizeTeamDomain('example-team.cloudflareaccess.com')).toBe(TEAM);
+    expect(normalizeTeamDomain(`${TEAM}/`)).toBe(TEAM);
+    expect(normalizeTeamDomain(' ')).toBeNull();
+    expect(normalizeTeamDomain(undefined)).toBeNull();
+    expect(normalizeTeamDomain('ftp://example.com')).toBeNull();
+  });
+
+  it('signs nobody in, and says so, when the audience or team domain is empty', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(resolveIdentitySource({ teamDomain: TEAM, audience: '' })).toBeNull();
+      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [' ', ''] })).toBeNull();
+      expect(resolveIdentitySource({ teamDomain: '', audience: AUD })).toBeNull();
+      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [AUD] })).not.toBeNull();
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('audience (AUD) tag'));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('needs teamDomain'));
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('binds a fresh plugin per request and leaves a shared one alone', () => {
+    const plugin = cloudflareAccess({ teamDomain: TEAM, audience: AUD });
+    const options = { plugins: [plugin] };
+    const request = { request: new Request('https://app.test/'), dev: false };
+    const bound = bindVoidAuthRequest(options, request);
+    expect(bound).not.toBe(options);
+    expect(bound.plugins?.[0]).not.toBe(plugin);
+    expect(bound.plugins?.[0]).toMatchObject({ id: 'cloudflare-access' });
+    expect(options.plugins[0]).toBe(plugin);
+    const other = { plugins: [{ id: 'other' }] };
+    expect(bindVoidAuthRequest(other, request)).toBe(other);
+  });
+});

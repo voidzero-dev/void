@@ -117,6 +117,11 @@
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
     },
+    "./auth/cloudflare-access": {
+      "types": "./dist/runtime/auth/cloudflare-access.d.mts",
+      "import": "./dist/runtime/auth/cloudflare-access.mjs",
+      "require": "./dist/runtime/auth/cloudflare-access.mjs"
+    },
     "./validator": {
       "types": "./dist/runtime/handler/validator.d.mts",
       "import": "./dist/runtime/handler/validator.mjs",
@@ -422,6 +427,7 @@
     "hono": "catalog:",
     "ignore": "catalog:",
     "jiti": "^2.7.0",
+    "jose": "^6.3.0",
     "jsonc-parser": "^3.3.1",
     "mime": "catalog:",
     "miniflare": "catalog:",
