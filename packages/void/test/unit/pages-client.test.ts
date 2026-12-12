@@ -4575,9 +4575,7 @@ describe('page client prefetch', () => {
     );
     expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
 
-    data.resolve(
-      pageJson({ component: 'people/[username]', props: {}, url: '/~ada?tab=posts', query: {} }),
-    );
+    data.resolve(peoplePage('/~ada?tab=posts'));
     await refresh;
     expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
   });
