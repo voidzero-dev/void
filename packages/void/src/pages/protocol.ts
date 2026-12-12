@@ -251,20 +251,24 @@ function adjustCspValue(value: string, nonce: string): string {
     return { name: name.toLowerCase(), originalName: name, sources };
   });
 
+  // The directive that governs <style> elements. Without one, styles are
+  // unrestricted, and adding a nonce source would block every other stylesheet.
+  // A nonce also makes browsers ignore 'unsafe-inline', so leave that alone too.
   const style =
     parsed.find((directive) => directive.name === 'style-src-elem') ??
-    parsed.find((directive) => directive.name === 'style-src');
-  if (style) {
-    if (!style.sources.some((source) => hasCompatibleStyleSource(source, nonceSource))) {
-      style.sources.push(nonceSource);
-    }
-  } else {
-    const defaultSrc = parsed.find((directive) => directive.name === 'default-src');
+    parsed.find((directive) => directive.name === 'style-src') ??
+    parsed.find((directive) => directive.name === 'default-src');
+  if (!style || style.sources.some((source) => hasCompatibleStyleSource(source, nonceSource))) {
+    return value;
+  }
+  if (style.name === 'default-src') {
     parsed.push({
       name: 'style-src',
       originalName: 'style-src',
-      sources: [...(defaultSrc?.sources ?? []), nonceSource],
+      sources: [...style.sources, nonceSource],
     });
+  } else {
+    style.sources.push(nonceSource);
   }
   return parsed
     .map((directive) => [directive.originalName, ...directive.sources].join(' '))

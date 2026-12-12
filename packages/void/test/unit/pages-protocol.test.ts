@@ -541,6 +541,49 @@ describe('handlePageGet', () => {
     expect(csp).toContain(`'nonce-${nonce}'`);
   });
 
+  describe('leaves dev CSS CSP unchanged when styles are already allowed', () => {
+    async function renderStyledWithCsp(policy: string, setBy: 'middleware' | 'loader') {
+      const c = await createTestContext('GET', '/styled');
+      const setCsp = (ctx: CloudContext) => {
+        ctx.header('Content-Security-Policy', policy);
+        ctx.header('Content-Security-Policy-Report-Only', policy);
+      };
+      if (setBy === 'middleware') {
+        setCsp(c);
+      }
+      const response = await handlePageGet(
+        setBy === 'loader'
+          ? (ctx: CloudContext) => {
+              setCsp(ctx);
+              return {};
+            }
+          : undefined,
+        undefined,
+        c,
+        'styled',
+        vi.fn(async (_pageObj: RenderPage, assetTags) => `<html>${assetTags.css}</html>`),
+        async () => ({
+          css: '',
+          preloads: '',
+          body: '',
+          devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
+        }),
+      );
+      expect(await response.text()).toContain('nonce="');
+      return response.headers;
+    }
+
+    it.each([
+      ['no style or default directive', "frame-ancestors 'none'", 'middleware'],
+      ["style-src with 'unsafe-inline'", "style-src 'self' 'unsafe-inline'", 'loader'],
+      ["default-src with 'unsafe-inline'", "default-src 'self' 'unsafe-inline'", 'loader'],
+    ] as const)('%s', async (_name, policy, setBy) => {
+      const headers = await renderStyledWithCsp(policy, setBy);
+      expect(headers.get('content-security-policy')).toBe(policy);
+      expect(headers.get('content-security-policy-report-only')).toBe(policy);
+    });
+  });
+
   it('attaches prepared asset tags to render errors for styled 500 pages', async () => {
     const c = await createTestContext('GET', '/styled');
     const error = new Error('render failed');
