@@ -110,7 +110,7 @@ hostnames.
   Once the exact application exists, visitors' wildcard cookies stop working on that host, and
   they get a new token through a silent team-domain redirect. Rollback is the reverse. The
   status check and reconcile also cover the new applications.
-- **Apps that verify the token themselves (Gravity):** keep working if they check `iss`, `aud` and
+- **Apps that verify the token themselves (Test App G):** keep working if they check `iss`, `aud` and
   `exp`. They must pin their own project's audience rather than the shared one. Void would expose
   it, for example as a binding refreshed on deploy and on reconcile. The audience changes only
   when Void recreates the application, which then needs a refresh.
@@ -153,7 +153,7 @@ platform keyring, its rotation, and published verification keys.
   non-secret placeholder (`Cf-Access-Jwt-Assertion: void-stripped`) until those Workers are
   redeployed, and the new SDK adds the `Void-Access-*` headers to both checks. Dispatch's shared
   ISR bypass already decides on the original request.
-- **Apps that verify the token themselves (Gravity):** break, and fail closed, because they no
+- **Apps that verify the token themselves (Test App G):** break, and fail closed, because they no
   longer receive an Access token. They switch to `getAccessIdentity`. Exempting a project would
   put the risk back on that project's visitors, so the only exemption should be an installation
   administrator setting, not a project one.
@@ -220,7 +220,7 @@ project at the proxy.
 
 ## Recommended details for (b)
 
-- Apps that verify the raw Access token themselves (Gravity) move to `getAccessIdentity`. A
+- Apps that verify the raw Access token themselves (Test App G) move to `getAccessIdentity`. A
   per-project exemption would put the risk back on that project's visitors.
 - Dispatch sends the `Cf-Access-Jwt-Assertion` placeholder until every live deployment of a
   protected project was built with an SDK that knows the `Void-Access-*` headers.
