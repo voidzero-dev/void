@@ -771,21 +771,26 @@ export async function executeQueuedDeployment(
   // were recorded. Store modules (design doc 0097) are not listed again:
   // admission confirmed them under the project lock, their recorded sizes
   // come with the input, and the collector keeps every hash an admitted
-  // operation references. Bytes stream from R2 during the Cloudflare upload
-  // and are checked against their digests there, so a store object lost out
-  // of band still fails the deployment before cutover.
+  // operation references. Store bytes stream from R2 during the Cloudflare
+  // upload and are checked against their digests there, so a store object
+  // lost out of band fails the deployment before cutover. The exception is a
+  // module the upload takes from the live release pack (custom Durable
+  // Objects, design doc 0098): that deploy can go live while its index names
+  // a missing store key, and the next CLI deploy uploads the module again.
   const workerFiles: Array<WorkerModule> = [];
   const modules = operation.payload.modules;
   const inputStartedAt = Date.now();
-  const staged = modules.some((module) => !isWorkerModuleStoreKey(module.key))
+  const listStaged = modules.some((module) => !isWorkerModuleStoreKey(module.key));
+  const staged = listStaged
     ? await listR2Objects(env.STATIC_ASSETS_R2, operation.input_prefix)
     : new Map<string, { size: number }>();
   for (const module of modules) {
-    const size = isWorkerModuleStoreKey(module.key) ? module.size : staged.get(module.key)?.size;
+    const fromStore = isWorkerModuleStoreKey(module.key);
+    const size = fromStore ? module.size : staged.get(module.key)?.size;
     if (size === undefined) {
       throw new Error('Durable deployment input is missing');
     }
-    if (module.size !== undefined && module.size !== size) {
+    if (!fromStore && module.size !== undefined && module.size !== size) {
       throw new Error('Durable deployment input digest mismatch');
     }
     workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, size));
@@ -795,7 +800,7 @@ export async function executeQueuedDeployment(
     authorizeMs: inputStartedAt - startedAt,
     inputMs: Date.now() - inputStartedAt,
     modules: modules.length,
-    stagedListed: staged.size > 0,
+    stagedListed: listStaged,
   });
   const executor = new Hono<ApiEnv>()
     .onError((error) => {

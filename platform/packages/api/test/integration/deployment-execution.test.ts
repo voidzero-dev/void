@@ -2253,19 +2253,29 @@ describe('durable execution of modules in the content-addressed store', () => {
   });
 
   it('runs a store deploy without listing the store again', async () => {
-    mockCfApi();
+    const events: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async () => {
+        events.push('upload');
+        return cfSuccess({});
+      },
+    });
     const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
     const response = await post(crypto.randomUUID(), workerPayload(workerInput));
     const id = response.headers.get('x-void-deployment-id')!;
-    const info = vi.spyOn(console, 'info');
+    const r2 = env.STATIC_ASSETS_R2;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation(async (options?: R2ListOptions) => {
+      if (options?.prefix === `worker-modules/${project.id}/`) {
+        events.push('store list');
+      }
+      return list(options);
+    });
     const message = await run(id);
     expect(message.ack).toHaveBeenCalledOnce();
     expect((await getDeployment(env.db, id))?.status).toBe('live');
-    // Only the collector lists the store, after the deploy is done.
-    const listings = info.mock.calls.filter(([line]) => line === '[worker-modules] store listed');
-    expect(listings.map(([, fields]) => (fields as { purpose: string }).purpose)).toEqual([
-      'collect',
-    ]);
+    // Only the collector lists the store, once the deploy is done.
+    expect(events).toEqual(['upload', 'store list']);
   });
 
   it('fails a deploy whose stored module disappears after admission', async () => {
