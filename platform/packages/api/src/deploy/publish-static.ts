@@ -341,27 +341,53 @@ export async function publishStaticDeployment(input: {
       }
     }
 
+    // The cutover is committed and these rows are already unretained, so a
+    // failed step is logged and must not fail the deploy or skip other rows.
+    const warnStep = (msg: string, evictedDeploymentId: string) => (e: unknown) => {
+      input.logger.warn('retention_cleanup', msg, {
+        evictedDeploymentId,
+        err: e instanceof Error ? e.message : String(e),
+      });
+    };
     for (const old of evictable) {
-      await deleteDispatchScript(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        dispatchNamespace,
-        `user-${project.slug}-${old.id}`,
-      );
-      if (assetCleanupSafe && old.asset_hashes) {
-        const evictedManifest = JSON.parse(old.asset_hashes) as Record<string, { hash: string }>;
-        const evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
-        await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes);
-      }
-      await context.env.ROUTING.delete(`manifest:${old.id}`);
-      // Every Worker deployment may hold a module index (design doc 0097), so
-      // remove the bundle prefix even when no release snapshot was stored.
       try {
-        await evictStoredWorkerBundle(old.id);
+        await deleteDispatchScript(
+          context.env.CF_ACCOUNT_ID,
+          context.env.CF_API_TOKEN,
+          dispatchNamespace,
+          `user-${project.slug}-${old.id}`,
+        ).catch(warnStep('evicted_dispatch_script_delete_failed', old.id));
+        if (assetCleanupSafe && old.asset_hashes) {
+          let evictedHashes: Array<string> | undefined;
+          try {
+            const evictedManifest = JSON.parse(old.asset_hashes) as Record<
+              string,
+              { hash: string }
+            >;
+            evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
+          } catch (e) {
+            warnStep('evicted_asset_hashes_parse_failed', old.id)(e);
+          }
+          if (evictedHashes) {
+            await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes).catch(
+              warnStep('evicted_unreferenced_assets_delete_failed', old.id),
+            );
+          }
+        }
+        await context.env.ROUTING.delete(`manifest:${old.id}`).catch(
+          warnStep('evicted_routing_manifest_delete_failed', old.id),
+        );
+        // Every Worker deployment may hold a module index (design doc 0097), so
+        // remove the bundle prefix even when no release snapshot was stored.
+        try {
+          await evictStoredWorkerBundle(old.id);
+        } catch (e) {
+          input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
+            evictedDeploymentId: old.id,
+          });
+        }
       } catch (e) {
-        input.logger.error('retention_cleanup', 'evicted_worker_bundle_delete_failed', e, {
-          evictedDeploymentId: old.id,
-        });
+        warnStep('eviction_partial_failure', old.id)(e);
       }
     }
 
