@@ -131,7 +131,7 @@ it('counts visits', async () => {
 
 ## Rooms {#rooms}
 
-`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build is cached in `node_modules/.cache/void`, so only the first test file after you change a room, a file it imports or your Vite config waits for it.
+`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build is cached in `node_modules/.cache/void`, so only the first test file after you change a room, a file it imports, an env file or your Vite config waits for it. Adding a file that an `import.meta.glob()` pattern matches or editing `tsconfig.json` doesn't rebuild it; delete `node_modules/.cache/void` after those changes.
 
 For example, with the chat room from the [WebSockets guide](./websockets.md#defineroom) and the `ada` user from above:
 

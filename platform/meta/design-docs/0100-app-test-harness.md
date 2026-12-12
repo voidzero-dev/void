@@ -199,8 +199,9 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - The build is cached in `node_modules/.cache/void/testing`. The key covers the
     generated entry, Void's version, the lockfile, the plugin options, the contents of the
     env files Vite loads in test mode, and the resolved Vite settings (`mode`, `resolve`,
-    `define`, `envDir`, `envPrefix`). The config loads on every lookup, so a `define` that
-    reads `process.env` counts. Each key keeps a manifest of the files the build read: the
+    `define`, `envDir`, `envPrefix`), plus shell variables with the env prefix, which
+    override env files. The config loads on every lookup, so a `define` that reads
+    `process.env` counts. Each key keeps a manifest of the files the build read: the
     Vite config and its imports, and every module in the output, `?raw` and `?url` imports
     included. App files count by content, installed packages by size and mtime. A
     build writes to a temporary directory and renames it into place, so parallel test files
@@ -208,6 +209,8 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     playground under heavy load, a cache hit took 22–170 ms, most of it loading the config,
     and the first env with rooms in a fresh process took 0.9–1.9 s against 3.7–5.3 s with a
     cold build.
+  - The manifest can't see a new file that an `import.meta.glob()` pattern would match, or a
+    `tsconfig.json` change. The guide says to delete the cache after those.
   - Lazy start was considered and left out. `env` holds binding objects that Miniflare
     returns asynchronously, so a lazy env would need async access.
   - The generated entry imports the app's `env.ts` and prepares the env before connects and

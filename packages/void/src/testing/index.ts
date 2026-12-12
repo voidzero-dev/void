@@ -36,7 +36,7 @@ export type TestEnvOptions = {
   vars?: Record<string, unknown>;
   /**
    * Build the app's rooms so `room()` can connect to them. Off by default because the first
-   * test file after a change to the rooms waits for the build, up to a second.
+   * test file after a change to the rooms waits for the build. The build is cached.
    */
   rooms?: boolean;
 };

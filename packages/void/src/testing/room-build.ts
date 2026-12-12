@@ -348,6 +348,11 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
           const path = join(envDir, name);
           return existsSync(path) ? hash(readFileSync(path)) : null;
         });
+  // Shell variables with Vite's prefix override the env files.
+  const prefixes = [config.envPrefix ?? 'VITE_'].flat();
+  const shellEnv = Object.entries(process.env)
+    .filter(([name]) => prefixes.some((prefix) => name.startsWith(prefix)))
+    .sort(([a], [b]) => a.localeCompare(b));
   const lockfile = findLockfile(app.root);
   const version = (
     JSON.parse(
@@ -370,6 +375,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       plugins,
       settingsJson(settings),
       envFiles,
+      shellEnv,
       lockfile && hash(readFileSync(lockfile)),
     ]),
   ).slice(0, 16);

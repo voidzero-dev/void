@@ -480,6 +480,21 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
     }
   }, 30_000);
 
+  it('builds again when a VITE_ variable in the shell changes', async () => {
+    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await using before = await createTestEnv({ root, rooms: true });
+    expect(await said(before)).toEqual(['hello one a']);
+
+    // Vite lets the shell override env files for variables with its prefix.
+    process.env.VITE_SUFFIX = 'shell';
+    try {
+      await using after = await createTestEnv({ root, rooms: true });
+      expect(await said(after)).toEqual(['hello shell a']);
+    } finally {
+      delete process.env.VITE_SUFFIX;
+    }
+  }, 30_000);
+
   it('builds again when a ?raw import changes', async () => {
     writeInputs({ greeting: 'hello', suffix: 'one' });
     await using before = await createTestEnv({ root, rooms: true });
