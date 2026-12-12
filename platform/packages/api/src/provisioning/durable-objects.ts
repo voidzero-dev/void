@@ -581,7 +581,7 @@ export async function storeDurableObjectSnapshot(
       );
       checkDeadline();
       const stored = await untilAborted(
-        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
+        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId, 'durable_snapshot'),
         signal,
       );
       // A stored object of another size, or another MD5 when the bytes were
@@ -851,6 +851,8 @@ async function restoreObject(
   deploymentId: string | null,
   deadline?: number,
 ): Promise<void> {
+  const startedAt = Date.now();
+  const timing = { modules: 0, moduleBytes: 0, uploadMs: 0, assetHashes: 0, assetMs: 0 };
   const current = await readBindings(env, resource.cf_id);
   if (!current) {
     throw new Error('Custom Durable Object Worker is missing.');
@@ -917,6 +919,7 @@ async function restoreObject(
     // attachment for this Worker, including when replaying an old release.
     let assets: ReturnType<typeof buildAssetMetadata> | undefined;
     if (bindings.some((binding) => binding.type === 'assets')) {
+      const assetStartedAt = Date.now();
       const assetManifest = originalAssetManifest as Record<string, AssetManifestEntry>;
       const session = await createAssetUploadSession(
         env.CF_ACCOUNT_ID,
@@ -989,6 +992,8 @@ async function restoreObject(
       } finally {
         clearTimeout(timer);
       }
+      timing.assetHashes = hashes.length;
+      timing.assetMs = Date.now() - assetStartedAt;
       assets = buildAssetMetadata(
         jwt,
         (originalAssets as ReturnType<typeof buildAssetMetadata>)?.config,
@@ -1022,6 +1027,9 @@ async function restoreObject(
     const progress = { reading: false };
     const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
     const replayDeadline = workerUploadDeadline(deadline);
+    const uploadStartedAt = Date.now();
+    timing.modules = modules.length + 1;
+    timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
     try {
       await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
         deadline: replayDeadline,
@@ -1040,11 +1048,13 @@ async function restoreObject(
         deadline: replayDeadline,
       });
     }
+    timing.uploadMs = Date.now() - uploadStartedAt;
   }
   const published = (after: Array<Binding> | undefined): after is Array<Binding> =>
     after !== undefined &&
     verify(env, projectId, resource, after) === namespaceId &&
     release(after) === deploymentId;
+  const pollStartedAt = Date.now();
   const after = await readBindingsUntil(
     env,
     resource.cf_id,
@@ -1060,6 +1070,13 @@ async function restoreObject(
   if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
   }
+  console.info('[durable-objects] host released', {
+    worker: resource.cf_id,
+    deploymentId,
+    ...timing,
+    pollMs: Date.now() - pollStartedAt,
+    durationMs: Date.now() - startedAt,
+  });
 }
 
 /**
