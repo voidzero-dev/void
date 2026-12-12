@@ -382,7 +382,7 @@ describe('vue-pages client (dev)', () => {
           plainEdit
             .replace(
               'const props = defineProps<Props>();',
-              'const props = defineProps<Props>();\nconst unused = 2;',
+              'const props = defineProps<Props>();\nconst setupUnused = 2;',
             )
             .replace('<p>Email:', '<p data-label="updated">Email:'),
         );
