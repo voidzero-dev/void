@@ -583,6 +583,17 @@ describe('client head link overrides', () => {
     expect(links(children)).toEqual(loaderLinks);
   });
 
+  it('keeps stylesheet variants for the same href', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    const stylesheet = { rel: 'stylesheet', href: '/app.css' };
+    applyClientHead({ link: [{ ...stylesheet, media: 'screen' }] });
+    const entry = addClientHead({ link: [{ ...stylesheet, media: 'print' }] });
+    expect(children.map((el) => el.getAttribute('media'))).toEqual(['screen', 'print']);
+    entry.dispose();
+    expect(children.map((el) => el.getAttribute('media'))).toEqual(['screen']);
+  });
+
   it('adds other links alongside the page links, without duplicating an exact match', async () => {
     const { applyClientHead, addClientHead } = await loadHeadClient();
     const { children } = stubDocumentHead();

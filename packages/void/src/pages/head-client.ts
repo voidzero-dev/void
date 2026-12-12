@@ -62,14 +62,7 @@ function collectDesiredHeadElements(head: HeadDescriptor): Array<HeadElementDesc
 
   if (head.link) {
     for (const entry of head.link) {
-      const attrs: Record<string, string> = {};
-      for (const [key, value] of Object.entries(entry)) {
-        if (value !== null && value !== undefined) {
-          // The DOM reports lowercase names, so `crossOrigin` must match `crossorigin`.
-          attrs[key.toLowerCase()] = value;
-        }
-      }
-      desired.push({ tag: 'link', attrs });
+      desired.push(linkDescriptor(entry));
     }
   }
 
@@ -98,6 +91,16 @@ function metaKey(entry: NonNullable<HeadDescriptor['meta']>[number]): string {
 }
 
 type HeadLink = NonNullable<HeadDescriptor['link']>[number];
+
+function linkDescriptor(entry: HeadLink): HeadElementDescriptor {
+  const attrs: Record<string, string> = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (value !== null && value !== undefined) {
+      attrs[key.toLowerCase()] = value;
+    }
+  }
+  return { tag: 'link', attrs };
+}
 
 /** Read a link attribute whatever its case, as the DOM does (`hrefLang` is `hreflang`). */
 function linkAttr(entry: HeadLink, name: string): string {
@@ -129,7 +132,7 @@ function linkKey(entry: HeadLink): string {
   if (rel === 'alternate') {
     return [rel, ...['hreflang', 'type', 'media'].map((name) => linkAttr(entry, name))].join('\n');
   }
-  return [rel, entry.href].join('\n');
+  return elementDescriptorSignature(linkDescriptor({ ...entry, rel }));
 }
 
 /**
