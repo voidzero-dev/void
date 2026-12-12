@@ -348,7 +348,6 @@ export function defineSharedClientPropsDevTests({
   getBase,
   getBrowser,
   pageFile: getPageFile,
-  pending = false,
   prepareHmr,
   waitForHmr,
 }: {
@@ -356,8 +355,6 @@ export function defineSharedClientPropsDevTests({
   getBrowser: () => Browser;
   /** The `client-props/[name]` page. Its `clientProps` imports `_helper.ts` beside it. */
   pageFile: () => string;
-  /** Skips the hot-update test until the adapter can hot-update this page's script. */
-  pending?: boolean;
   prepareHmr?: (page: Page) => Promise<void>;
   waitForHmr?: (page: Page) => Promise<void>;
 }): void {
@@ -380,7 +377,7 @@ export function defineSharedClientPropsDevTests({
     await waitForServer(`${getBase()}/client-props/ada`, 10_000, { expectBody: 'Refresh' });
   }
 
-  it.skipIf(pending)(
+  it(
     'uses the newest clientProps and its imports after a hot update, without a reload',
     { retry: 2 },
     async () => {
