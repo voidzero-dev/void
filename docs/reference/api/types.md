@@ -43,7 +43,7 @@ interface CloudEnv extends Env {
     ASSETS: { fetch(request: Request): Promise<Response> };
     [key: string]: unknown;
   };
-  Variables: CloudContextVariables;
+  Variables: CloudContextVariables & ContextVariableMap;
 }
 ```
 
@@ -70,6 +70,8 @@ declare module 'void' {
 
 // c.get("requestId") → string
 ```
+
+Variables declared in Hono's `ContextVariableMap`, such as `secureHeadersNonce` from `hono/secure-headers`, are typed as well.
 
 See [Type Safety](../../guide/type-safety.md#context-variables) for details.
 
