@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { revokedAssetsPrefix } from '../asset-inventory.ts';
 import {
   AssetDigestError,
   assetReadTimer,
@@ -467,7 +468,15 @@ export async function uploadDeploymentWorker(input: {
     } catch (error) {
       if (error instanceof AssetDigestError) {
         // Remove the bad copy, so the next deploy reads or uploads it again.
+        // A store object is marked first: the live deployment may still list
+        // it, and preflight must ask for it again.
         const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
+        if (bad !== baseKey) {
+          await context.env.STATIC_ASSETS_R2.put(
+            `${revokedAssetsPrefix(projectId)}${error.hash}`,
+            '',
+          );
+        }
         await context.env.STATIC_ASSETS_R2.delete(bad);
         throw new Error(`${error.message} It was removed from storage. Deploy again.`, {
           cause: error,

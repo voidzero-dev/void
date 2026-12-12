@@ -103,7 +103,8 @@ CLI has computed asset hashes this way since its first version, and the cache bu
 function, so every manifest the platform can replay matches.
 
 A part that fails stops the body before its trailing boundary, so Cloudflare cannot accept the
-request, and the bucket is not retried. Today those bytes would ship: Cloudflare doesn't check the
+request, and the bucket is not retried. The deploy also fails if Cloudflare answers success
+anyway, or answers before the body ends, since the parts after that point were never checked. Today those bytes would ship: Cloudflare doesn't check the
 hash, and admission checks only the size outside OAuth approvals. This closes the Workers for
 Platforms half of security finding M6. R2-served paths still need M6's PUT-side fix.
 
@@ -116,7 +117,12 @@ Platforms half of security finding M6. R2-served paths still need M6's PUT-side 
 | Fall back to the store for a bad pack slice, fail only on store bytes | Succeeds, but needs a check before the part streams (a second base64 pass) or a bucket replay.         |
 
 Recommended: on a mismatch the deploy fails. If the part came from the base pack, the base pack is
-deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted. This deployment's own
+deleted. If it came from the store, `assets/{projectId}/{hash}` is deleted, after writing a marker at
+`revoked-assets/{projectId}/{hash}`. The live deployment's `asset_hashes` still lists the hash, and
+preflight and admission skip the store check for what it lists. They now leave out the marked
+hashes, so preflight asks the CLI for the asset again and admission rejects a deploy without it.
+The marker stays until teardown, so a rollback to an older deployment that lists the hash is
+checked too. Once the asset is uploaded again, the marker costs one store lookup per preflight. This deployment's own
 pack is left alone: a failed deployment never becomes a base, and the failed-bundle sweep removes
 it. Deleting it would also race its PUT, which can land after the delete. A live deployment that serves that hash from R2 through the dispatch fallback
 loses it until the next deploy uploads it again, but it was serving bytes that don't match their
@@ -203,7 +209,9 @@ here.
 - A partial match reads the rest from the store.
 - Missing, truncated, oversized and malformed packs fall back to the store.
 - A tampered store object and a tampered pack slice both fail the deploy before Cloudflare accepts
-  the body, and the bad object or pack is deleted.
+  the body, and the bad object or pack is deleted. A success response doesn't hide the mismatch.
+- After a store object is deleted, preflight asks for it again and admission rejects a deploy
+  that skips it, although the live deployment lists it.
 - Going live deletes the previous live deployment's pack, and a failed delete does not fail the
   deploy.
 - Deploys above the cap write and read no pack, and a writer past its budget stores nothing.

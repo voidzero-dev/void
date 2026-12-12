@@ -1,6 +1,7 @@
 import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
+import { revokedAssetsPrefix } from './asset-inventory.ts';
 import { retryWithBackoff } from './cf-api.ts';
 import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
@@ -898,6 +899,7 @@ export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Prom
   await paginatedR2Delete(r2, `worker-bundles/${projectId}/`);
   // The project's content-addressed Worker module store (design doc 0097).
   await paginatedR2Delete(r2, `worker-modules/${projectId}/`);
+  await paginatedR2Delete(r2, revokedAssetsPrefix(projectId));
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
   await paginatedR2Delete(r2, `security-scans/${projectId}/`);

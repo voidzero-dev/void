@@ -7921,6 +7921,44 @@ describe('asset packs (design doc 0099)', () => {
     expect((await getProject(env.db, project.id))!.active_deployment_id).toBeNull();
   });
 
+  it('asks for a removed asset again although the live deployment lists it', async () => {
+    const { user, project, base } = await firstDeploy('asset-pack-removed-preflight');
+    await env.STATIC_ASSETS_R2.delete(packKey(project.id, base));
+    const key = `assets/${project.id}/${hashOf('index.html', site['index.html'])}`;
+    const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    const manifest = Object.fromEntries(
+      Object.entries(site).map(([path, content]) => [
+        `/${path}`,
+        { hash: hashOf(path, content), size: new TextEncoder().encode(content).byteLength },
+      ]),
+    );
+    await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await readAllEvents(await app.fetch(request, env))).at(-1)).toMatchObject({
+      event: 'error',
+    });
+    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
+
+    const preflight = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assetManifest: manifest }),
+      }),
+      env,
+    );
+    expect(await preflight.json()).toEqual({ needed: ['/index.html'], total: 2, skipped: 1 });
+
+    // A deploy that skips the upload stops at admission, before the upload.
+    const skipped = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    await env.STATIC_ASSETS_R2.delete(key);
+    expect((await readAllEvents(await app.fetch(skipped, env))).at(-1)).toMatchObject({
+      event: 'error',
+      step: 'asset_verify',
+    });
+    expect((await deploy(project.id, user.jwt, site)).live).not.toBe(base);
+  });
+
   it('fails a deploy whose live pack slice differs and removes only the pack', async () => {
     const { user, project, bodies, base } = await firstDeploy('asset-pack-tampered-pack');
     const key = packKey(project.id, base);

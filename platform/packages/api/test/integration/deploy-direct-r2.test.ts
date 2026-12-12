@@ -421,7 +421,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         [`assets/${project.id}/${reusedHash}`],
         [`assets/${project.id}/${missingHash}`],
       ]);
-      expect(list).not.toHaveBeenCalled();
+      // Only the removed-asset markers are listed, never the asset prefix.
+      expect(list.mock.calls).toEqual([[{ prefix: `revoked-assets/${project.id}/` }]]);
     },
   );
 
