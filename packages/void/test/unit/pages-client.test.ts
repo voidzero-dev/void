@@ -4556,12 +4556,13 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(calls);
   });
 
-  it('calls it again on router.refresh(), within cacheFor', async () => {
+  it('calls it again on router.refresh() and keeps the page prefetched', async () => {
     const { router, pagePrefetch, response } = await createRouter(() => Promise.resolve());
 
-    await router.visit('/~ada?tab=posts');
+    await router.visit('/~ada?tab=posts', { _prefetchCacheFor: '1ms' });
     await settle();
     expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(false);
 
     // The test globals don't follow history, so point the location at the page.
     Object.assign(window.location, { pathname: '/~ada', search: '?tab=posts' });
