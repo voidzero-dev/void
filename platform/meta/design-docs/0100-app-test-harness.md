@@ -149,17 +149,22 @@ shows usage.
 
 - **Bindings.** `analyzeApplicationSync()` decides which of D1, KV and R2 the app needs.
   D1 is needed when the app uses a database, auth or checked-in migrations. Names come
-  from `inference.bindings`, and default to `DB`, `KV` and `STORAGE`. One in-memory
-  Miniflare instance provides them. An app that uses none of them starts no Miniflare.
+  from `inference.bindings`, and default to `DB`, `KV` and `STORAGE`. Like `vp dev`, it
+  also creates D1, KV and R2 bindings declared in a Wrangler config or in `worker`. One
+  in-memory Miniflare instance provides them. An app that uses none of them starts no
+  Miniflare.
 - **Migrations.** `collectMigrations()` gives the same files as `void db migrate`, without
   `seed.sql`. They run through the D1 migration handler's unversioned path, which records
-  `_void_migrations` the way a deployed Worker does. Auth tables aren't created up front:
-  Void's auth runtime creates them on first use.
+  `_void_migrations` the way a deployed Worker does. When auth is enabled, the Better Auth
+  tables follow from the same schema as `vp dev` (`resolveLocalVoidAuthMigration()`). Only
+  Void's own D1 binding gets migrations.
 - **Scope.** `run()` calls `withRuntimeEnv` with a fresh request scope, then
   `authContext.run`. Two `run()` calls never share a D1 session or a cached client, just
   as two requests don't.
-- **Reset.** `reset()` disposes the Miniflare instance, starts a new one and applies the
-  migrations again. It updates `env` in place, so references to `t.env` stay valid.
+- **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
+  drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
+  object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
+  workerd took about 430 ms.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
 - **Rooms.** The connect, message, close and action callbacks live in `ws/hooks.ts`, which
   doesn't import `cloudflare:workers`. The Durable Object and the harness both call them,
