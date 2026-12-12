@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'pathslash';
 import { normalizePath } from 'vite';
-import type { Plugin, ViteDevServer } from 'vite';
+import type { Environment, Plugin, ViteDevServer } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { scanJobsSync } from './crons/scan.ts';
@@ -294,7 +294,11 @@ const DEV_FILE_CLAIMS: unique symbol = Symbol.for('void.devTriggerFiles.v1');
  * the new server before it closes the old one on a restart, so the files must outlive the old one.
  * Kept on `globalThis` so a new copy of this module sees the same counts.
  */
-function holdDevFiles(server: ViteDevServer, paths: ReadonlyArray<string>): void {
+function holdDevFiles(
+  { httpServer, environments }: ViteDevServer,
+  paths: ReadonlyArray<string>,
+  releases: WeakMap<Environment, () => void>,
+): void {
   const store = globalThis as typeof globalThis & { [DEV_FILE_CLAIMS]?: Map<string, number> };
   const claims = (store[DEV_FILE_CLAIMS] ??= new Map<string, number>());
   for (const path of paths) {
@@ -302,7 +306,7 @@ function holdDevFiles(server: ViteDevServer, paths: ReadonlyArray<string>): void
   }
   const release = () => {
     process.off('exit', release);
-    server.httpServer?.off('close', release);
+    httpServer?.off('close', release);
     for (const path of paths) {
       const servers = (claims.get(path) ?? 1) - 1;
       if (servers > 0) {
@@ -313,7 +317,11 @@ function holdDevFiles(server: ViteDevServer, paths: ReadonlyArray<string>): void
       }
     }
   };
-  server.httpServer?.once('close', release);
+  if (httpServer) {
+    httpServer.once('close', release);
+  } else {
+    releases.set(environments.client, release);
+  }
   // Also on process exit: Vite's close hook only fires on graceful shutdown.
   process.once('exit', release);
 }
@@ -374,6 +382,7 @@ export function nitroDevTriggerInjectPlugin(
   root: string,
   options: { serverDir: 'server' | 'src/server' },
 ): Plugin {
+  const releases = new WeakMap<Environment, () => void>();
   const middlewareRelative = `${options.serverDir}/middleware/${NITRO_MIDDLEWARE_FILENAME}`;
   const middlewarePath = join(root, middlewareRelative);
   const dispatchPath = frameworkTriggersDispatchPath(root);
@@ -389,7 +398,10 @@ export function nitroDevTriggerInjectPlugin(
     configureServer(server) {
       ensureFile();
       ensureGitignoreLines(root, [middlewareRelative]);
-      holdDevFiles(server, [middlewarePath]);
+      holdDevFiles(server, [middlewarePath], releases);
+    },
+    closeBundle() {
+      releases.get(this.environment)?.();
     },
   };
 }
@@ -457,6 +469,7 @@ export default defineEventHandler(async (event) => {
  * user-facing URL stays consistent with the other frameworks.
  */
 export function analogDevTriggerInjectPlugin(root: string): Plugin {
+  const releases = new WeakMap<Environment, () => void>();
   const routeDir = join(root, ANALOG_ROUTE_DIR_RELATIVE);
   const routePaths = ANALOG_TRIGGERS.map(
     (trigger) => ({ ...trigger, path: join(routeDir, `${trigger.file}.ts`) }) as const,
@@ -548,7 +561,11 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
       holdDevFiles(
         server,
         routePaths.map(({ path }) => path),
+        releases,
       );
+    },
+    closeBundle() {
+      releases.get(this.environment)?.();
     },
   };
 }

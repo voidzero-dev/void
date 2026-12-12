@@ -838,6 +838,33 @@ describe('analogDevTriggerInjectPlugin', () => {
 
 // A restart sets up the new dev server before it closes the old one.
 describe('Nitro and Analog dev trigger files', () => {
+  it('releases middleware-mode trigger files and exit listeners on server close', async () => {
+    const root = createTempRoot();
+    const exitListeners = process.listenerCount('exit');
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null },
+      plugins: [
+        nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
+        analogDevTriggerInjectPlugin(root),
+      ],
+    });
+    const files = [
+      'server/middleware/__void-dev-trigger.ts',
+      'src/server/routes/api/__void/cron-trigger.ts',
+      'src/server/routes/api/__void/queue-trigger.ts',
+    ].map((file) => join(root, file));
+    try {
+      expect(files.every((file) => existsSync(file))).toBe(true);
+    } finally {
+      await server.close();
+    }
+    expect(files.filter((file) => existsSync(file))).toEqual([]);
+    expect(process.listenerCount('exit')).toBe(exitListeners);
+  });
   it.each([
     [
       'analog',
