@@ -213,6 +213,13 @@ export type ConnectCommonOptions = {
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
   protocols?: string | Array<string>;
+  /**
+   * Creates the socket instead of `new WebSocket(url, protocols)`. Called on every connect
+   * and reconnect with the resolved `ws:` or `wss:` URL. Use it where the global WebSocket
+   * can't do what you need, such as sending headers from a server runtime. The socket must
+   * implement the standard WebSocket API.
+   */
+  createWebSocket?: (url: string, protocols?: string | Array<string>) => WebSocket;
 };
 
 type ConnectOptions<P extends keyof WebSocketRouteMap> = ConnectCommonOptions &
@@ -256,13 +263,20 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     }
   }
 
-  private connect(): void {
+  private createSocket(): WebSocket {
+    const { createWebSocket, protocols } = this.options;
+    if (createWebSocket) {
+      return createWebSocket(this.url, protocols);
+    }
     const WebSocketCtor = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
     if (!WebSocketCtor) {
       throw new Error('ws: WebSocket is not available in this runtime.');
     }
+    return new WebSocketCtor(this.url, protocols);
+  }
 
-    this.socket = new WebSocketCtor(this.url, this.options.protocols);
+  private connect(): void {
+    this.socket = this.createSocket();
     this.socket.addEventListener('open', () => {
       this.reconnectAttempts = 0;
       const queued = this.buffer.splice(0);

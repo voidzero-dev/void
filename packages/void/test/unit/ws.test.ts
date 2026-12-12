@@ -128,6 +128,63 @@ describe('typed websocket client', () => {
 
     expect(handler).toHaveBeenCalledWith({ type: 'notifications.item', title: 'done' });
   });
+
+  describe('createWebSocket', () => {
+    const createWebSocket = vi.fn(
+      (url: string, protocols?: string | Array<string>) =>
+        new MockWebSocket(url, protocols) as unknown as WebSocket,
+    );
+
+    beforeEach(() => {
+      createWebSocket.mockClear();
+      vi.stubGlobal(
+        'WebSocket',
+        vi.fn(() => {
+          throw new Error('global WebSocket should not be used');
+        }),
+      );
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('creates the socket with the resolved URL and protocols', () => {
+      const socket = connect('/chat/[room]', {
+        params: { room: 'general' },
+        baseURL: 'https://api.example.com',
+        protocols: ['void.v1'],
+        createWebSocket,
+      });
+
+      expect(createWebSocket).toHaveBeenCalledExactlyOnceWith(
+        'wss://api.example.com/chat/general',
+        ['void.v1'],
+      );
+
+      const ws = MockWebSocket.instances[0];
+      socket.send({ type: 'chat.message', text: 'hello' });
+      ws.readyState = MockWebSocket.OPEN;
+      ws.emit('open');
+      expect(ws.sent).toEqual([JSON.stringify({ type: 'chat.message', text: 'hello' })]);
+    });
+
+    it('creates a new socket on every reconnect', () => {
+      connect('/notifications', { reconnectDelayMs: 50, createWebSocket });
+      MockWebSocket.instances[0].emit('close', { code: 1006, wasClean: false });
+      vi.advanceTimersByTime(50);
+
+      expect(createWebSocket).toHaveBeenCalledTimes(2);
+      expect(createWebSocket).toHaveBeenNthCalledWith(
+        2,
+        'wss://void.test/notifications',
+        undefined,
+      );
+      expect(MockWebSocket.instances).toHaveLength(2);
+    });
+  });
+
   describe('reconnect', () => {
     beforeEach(() => {
       vi.useFakeTimers();
