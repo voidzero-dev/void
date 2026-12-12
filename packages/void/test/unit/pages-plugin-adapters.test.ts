@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages.ts';
@@ -334,11 +335,17 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await handler(plugin.config)({}, { command: 'serve' });
     await handler(plugin.buildStart)();
     const transform = (id: string, consumer = 'client') =>
-      handler(plugin.transform).call({ environment: { config: { consumer } } }, 'code', id);
+      handler(plugin.transform).call(
+        { environment: { config: { consumer } } },
+        'code',
+        normalizePath(id),
+      );
 
     const { filter } = plugin.transform as { filter: { id: RegExp } };
-    expect(filter.id.test(page)).toBe(true);
-    expect(filter.id.test(join(pagesDir + '-other', `about.${adapter.extension}`))).toBe(false);
+    expect(filter.id.test(normalizePath(page))).toBe(true);
+    expect(
+      filter.id.test(normalizePath(join(pagesDir + '-other', `about.${adapter.extension}`))),
+    ).toBe(false);
 
     const result = transform(page);
     expect(PAGE_HOT_EXPORTS).toContain('prefetch');
