@@ -155,6 +155,68 @@ it('sets the user for one run', async () => {
   });
 });
 
+describe('vp test with rooms in a Void app', () => {
+  let playground: IsolatedPlayground;
+
+  beforeAll(() => {
+    playground = createIsolatedPlayground(repository, 'playground/websockets');
+    writeTest(
+      playground.root,
+      `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  const started = performance.now();
+  t = await createTestEnv({ rooms: true });
+  console.log(\`createTestEnv with rooms: \${Math.round(performance.now() - started)} ms\`);
+}, 60_000);
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('relays a chat message to everyone in the room', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.send({ type: 'chat.message', text: 'hi' });
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.message', name: 'Ada', text: 'hi' }),
+  );
+});
+
+// onClose broadcasts to every socket, including the one closing, and workerd throws on send()
+// to it. Expected to fail until broadcast() skips closed sockets.
+it.fails('tells the room when a member leaves', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.close();
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby' }),
+  );
+});
+`,
+      'rooms.test.ts',
+    );
+  });
+
+  afterAll(() => {
+    playground?.cleanup();
+  });
+
+  it('runs the app room as a Durable Object', async () => {
+    const { code, output } = await runAppTests(playground.root);
+
+    expect(code, output).toBe(0);
+    expect(output).toMatch(/1 passed \| 1 expected fail/);
+    console.log(output.match(/createTestEnv with rooms: \d+ ms/)?.[0]);
+  }, 120_000);
+});
+
 describe('vp test in a framework app', () => {
   let playground: IsolatedPlayground;
 

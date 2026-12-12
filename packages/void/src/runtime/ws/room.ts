@@ -37,7 +37,7 @@ export type RoomPath = {
 }[keyof WebSocketRouteMap];
 
 // Preserve unions of callable signatures so calls must work in every route environment.
-type ActionHandle<T> = T extends (context: RoomActionContext, ...args: infer A) => infer R
+export type ActionHandle<T> = T extends (context: RoomActionContext, ...args: infer A) => infer R
   ? (...args: A) => Promise<Awaited<R>>
   : never;
 
@@ -145,5 +145,5 @@ export function getRoom(
   const id = buildWebSocketInstanceId(route, params);
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The generated room durable object provides the RPC method on its stub.
   const stub = binding.get(binding.idFromName(id)) as unknown as RoomActionStub;
-  return { actions: createActionProxy(stub, id, params) } as RoomHandle<RoomPath & string>;
+  return { actions: createActionProxy(stub, id, params) };
 }
