@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
@@ -388,6 +389,9 @@ describe('vue-pages client (dev)', () => {
         const plainEdit = withScripts.replace('"plain-0"', '"plain-1"');
         writeFileSync(pageFile, plainEdit);
         await expectLabels('plain-1 setup-0');
+        // Vite's watcher drops a change to a file within 50ms of the previous one, and Linux reports
+        // the first edit at once, so a quick hot update would hide the next edit from the server.
+        await delay(100);
 
         writeFileSync(pageFile, plainEdit.replace('"setup-0"', '"setup-1"'));
         await expectLabels('plain-1 setup-1');
