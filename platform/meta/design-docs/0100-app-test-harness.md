@@ -161,11 +161,13 @@ shows usage.
 - **Reset.** `reset()` disposes the Miniflare instance, starts a new one and applies the
   migrations again. It updates `env` in place, so references to `t.env` stay valid.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
-- **Rooms.** `createHookContext` and `createRoomController` in `ws/server.ts` take a small
-  socket and state interface, so the Durable Object and the harness build the same
-  contexts. Storage is an in-memory `Map` behind the key-value subset of
-  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test those
-  through the built Worker.
+- **Rooms.** The connect, message, close and action callbacks live in `ws/hooks.ts`, which
+  doesn't import `cloudflare:workers`. The Durable Object and the harness both call them,
+  so they build the same contexts and validate the same way. The harness gives them
+  in-memory sockets and storage. Storage covers the key-value subset of
+  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test
+  those through the built Worker. Action arguments and results are copied with
+  `structuredClone`, as they are over RPC.
 - **Not covered.** These need the built Worker:
   - middleware;
   - route handlers over HTTP;
@@ -195,3 +197,6 @@ shows usage.
   and the one `drizzlePlugin` generates. Two concurrent messages each start without a D1
   session. Without `withRuntimeEnv` around the Durable Object's message callback, it
   fails.
+- `test/unit/testing-room.test.ts` covers `room()`: connect, broadcast, actions with
+  `void/db`, rejected connections, invalid messages, closing, and separate rooms. The
+  WebSocket integration tests cover the same callbacks through the generated Worker.

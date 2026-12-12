@@ -1,5 +1,5 @@
 ---
-description: 'Run tests with Vitest and Vite+, use local D1, KV and R2 bindings, and test email with the built-in harnesses.'
+description: 'Run tests with Vitest and Vite+, use local D1, KV and R2 bindings, drive WebSocket rooms, and test email with the built-in harnesses.'
 outline: deep
 ---
 
@@ -128,6 +128,46 @@ it('counts visits', async () => {
   expect(await countVisit()).toBe(2);
 });
 ```
+
+## Rooms {#rooms}
+
+`t.room()` runs a room from [`defineRoom()`](./websockets.md#defineroom) without a Worker. Hooks and actions run through the same code as the deployed room, inside the test env. For example, with the chat room from the WebSockets guide and the `ada` user from above:
+
+```ts
+// tests/chat.test.ts
+import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+import chat from '../routes/chat/[room].ws';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv();
+});
+afterAll(() => t.dispose());
+
+it('relays a chat message', async () => {
+  const room = t.room(chat, { params: { room: 'lobby' } });
+  const socket = await room.connect({ user: ada });
+  await socket.send({ type: 'chat.message', text: 'hi' });
+
+  expect(socket.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.message', text: 'hi', userId: 'u1' }),
+  );
+});
+
+it('turns away signed-out users', async () => {
+  const socket = await t.room(chat, { params: { room: 'lobby' } }).connect();
+  expect(socket.response?.status).toBe(401);
+});
+```
+
+- `params` decide the room id, as in `getRoom()`. List them in route order.
+- `connect()` runs `onBeforeConnect` and `onConnect`. `response` is set when `onBeforeConnect` returns a Response.
+- `send()` validates the event against `messages.client`, then runs `onMessage`. An invalid event closes the connection with code `1007`.
+- `received` lists the events the room sent to the connection, including broadcasts. `closed` shows the code and reason when the room closed it.
+- `close()` closes from the client side and runs `onClose`.
+- `room.actions` calls [server-side actions](./websockets.md#server-side-actions) the way `getRoom()` does.
+- `room.storage` is the room's key-value storage, kept in memory. SQL storage, alarms and hibernation aren't available. Test those in `vp dev`.
 
 ## Email {#email}
 
