@@ -2526,23 +2526,6 @@ function noteManualAstroConfigSetup(
   );
 }
 
-/** The version of `name` that `start` resolves through an ancestor `node_modules`. */
-function findInstalledPackageVersion(start: string, name: string): string | undefined {
-  let dir = start;
-  while (true) {
-    const packageDir = join(dir, 'node_modules', name);
-    if (existsSync(join(packageDir, 'package.json'))) {
-      const version = readPackageJson(packageDir)?.version;
-      return typeof version === 'string' ? version : undefined;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) {
-      return undefined;
-    }
-    dir = parent;
-  }
-}
-
 /**
  * Whether this project's release of `name` is inside `range`, which the
  * adapter that init adds declares for that peer. The installed release
@@ -2551,7 +2534,10 @@ function findInstalledPackageVersion(start: string, name: string): string | unde
  * is older than every release in `range`, so that an update to it helps.
  */
 function checkAdapterPeer(root: string, name: string, range: string) {
-  const installed = findInstalledPackageVersion(root, name);
+  const packageDir = findInstalledPackage(name, root);
+  const installedVersion =
+    packageDir === undefined ? undefined : readPackageJson(packageDir)?.version;
+  const installed = typeof installedVersion === 'string' ? installedVersion : undefined;
   const declared = resolveScaffoldDependencySpec(root, name, '');
   const lowest = installed ?? /^[~^]?(\d+\.\d+\.\d+)$/.exec(declared)?.[1];
   // The runtime check counts nightlies as releases. The adapter's stable peer
