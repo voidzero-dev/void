@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import {
   BROWSER_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -435,6 +436,12 @@ export function resolveBrowserBinding(
   return typeof name === 'string' ? name : 'BROWSER';
 }
 
+/** The Cloudflare Images binding name from `cloudflare.images`. */
+export function resolveImagesBinding(config: VoidConfig): string | undefined {
+  const images = config.cloudflare?.images;
+  return isRecord(images) && typeof images.binding === 'string' ? images.binding : undefined;
+}
+
 /**
  * Raise the manifest version to the one a feature needs, so platforms without
  * the feature refuse the deployment. Never lowers it: features apply in any order.
@@ -447,6 +454,13 @@ function applyBrowserBinding(manifest: DeployManifest, browser: string | undefin
   if (browser) {
     manifest.bindings.browser = browser;
     requireManifestVersion(manifest, BROWSER_MANIFEST_VERSION);
+  }
+}
+
+function applyImagesBinding(manifest: DeployManifest, images: string | undefined): void {
+  if (images) {
+    manifest.bindings.images = images;
+    requireManifestVersion(manifest, IMAGES_MANIFEST_VERSION);
   }
 }
 
@@ -508,6 +522,8 @@ export function buildVoidManifest(opts: {
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** Browser Run binding name from `cloudflare.browser`. */
   browser?: string;
+  /** Cloudflare Images binding name from `cloudflare.images`. */
+  images?: string;
 }): DeployManifest {
   const {
     bindings,
@@ -569,6 +585,7 @@ export function buildVoidManifest(opts: {
     opts.database,
   );
   applyBrowserBinding(manifest, opts.browser);
+  applyImagesBinding(manifest, opts.images);
   if (bindings.needsSandbox) {
     if (!options?.sandbox) {
       throw new Error('deploy: Sandbox bindings require sandbox package options.');
@@ -821,6 +838,8 @@ export function buildFrameworkManifest(opts: {
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   /** Browser Run binding name from `cloudflare.browser`. */
   browser?: string;
+  /** Cloudflare Images binding name from `cloudflare.images`. */
+  images?: string;
 }): DeployManifest {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';
@@ -842,6 +861,7 @@ export function buildFrameworkManifest(opts: {
     opts.database,
   );
   applyBrowserBinding(manifest, opts.browser);
+  applyImagesBinding(manifest, opts.images);
 
   if (opts.migrations && opts.migrations.length > 0) {
     manifest.migrations = toMigrationsManifest(opts.migrations, dialect);

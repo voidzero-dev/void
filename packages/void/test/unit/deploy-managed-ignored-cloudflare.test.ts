@@ -54,6 +54,7 @@ vi.mock('../../src/cli/client', () => ({
       return { id: 'proj_1', slug, name: slug };
     }
     async requireBrowserRunSupport() {}
+    async requireImagesSupport() {}
     async listDeployments() {
       return { deployments: [], activeDeploymentId: null };
     }
@@ -176,6 +177,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
           compatibility_date: '2026-02-24',
           compatibility_flags: ['nodejs_als'],
           browser: { binding: 'BROWSER' },
+          images: { binding: 'IMAGES' },
           d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
           kv_namespaces: [{ binding: 'KV', id: 'local' }],
           r2_buckets: [{ binding: 'FILES', bucket_name: 'default' }],

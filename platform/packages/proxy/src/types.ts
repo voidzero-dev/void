@@ -55,6 +55,8 @@ export type Env = Readonly<{
    */
   BROWSER_RATE_LIMIT?: RateLimit;
   BROWSER_RATE_LIMIT_FREE?: RateLimit;
+  /** Account-level Images binding, set when the operator enables Images. Tenants reach it only through `Images`. */
+  IMAGES?: ImagesBinding;
   /** Signed usage events for Browser Run Quick Actions. */
   USAGE_QUEUE?: Queue<unknown>;
   /** The requests dataset, where Browser Run time is reported for usage pages. */

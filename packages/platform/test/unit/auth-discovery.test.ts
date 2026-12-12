@@ -23,6 +23,7 @@ const base = {
     sandbox: false,
     securityAudits: false,
     flagship: false,
+    images: false,
   },
 };
 const modern = {

@@ -15,6 +15,7 @@ const MANAGED_CLOUDFLARE_KEYS = new Set([
   'workflows',
   'exports',
   'browser',
+  'images',
   // Void writes these for local development, and the platform provisions its own
   // database, KV, storage, AI, Durable Objects and sandbox containers for what the app uses.
   // Entries Void does not provide are reported one binding at a time below.
@@ -72,11 +73,11 @@ export function findIgnoredManagedCloudflareSettings(
     }
     // The platform serves AI through its proxy. The app Worker gets no native AI binding.
     if (
-      (key === 'ai' || key === 'browser') &&
+      (key === 'ai' || key === 'browser' || key === 'images') &&
       isRecord(value) &&
       typeof value.binding === 'string'
     ) {
-      if (key === 'ai' || value.binding !== bindings.browser) {
+      if (key === 'ai' || value.binding !== bindings[key]) {
         ignored.push(`cloudflare.${key} binding ${value.binding}`);
       }
     }

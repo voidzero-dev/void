@@ -258,6 +258,35 @@ describe('Browser Run binding', () => {
   });
 });
 
+// Images requires manifest v9 so platforms without the proxy entrypoint refuse the app.
+describe('Images binding', () => {
+  it.each([3, 6, 8])('requires manifest v9 instead of v%i', (version) => {
+    expect(validateManifestShape({ version, bindings: { images: 'IMAGES' } })).toContain(
+      'version 9',
+    );
+  });
+  it('accepts a binding name beside Browser Run in v9', () => {
+    expect(
+      validateManifestShape({ version: 9, bindings: { browser: 'BROWSER', images: 'IMAGES' } }),
+    ).toBeNull();
+  });
+  it.each([42, '', '__VOID_PROXY', 'NOT-AN-IDENTIFIER'])(
+    'rejects the binding name %j',
+    (images) => {
+      expect(validateManifestShape({ version: 9, bindings: { images } })).toContain(
+        'bindings.images',
+      );
+    },
+  );
+  it.each([
+    ['a var', { bindings: { images: 'IMAGES' }, vars: { IMAGES: 'x' } }],
+    ['the Browser Run binding', { bindings: { browser: 'IMAGES', images: 'IMAGES' } }],
+    ['an R2 binding', { bindings: { r2: ['IMAGES'], images: 'IMAGES' } }],
+  ])('rejects a binding name also used by %s', (_owner, fields) => {
+    expect(validateManifestShape({ version: 9, ...fields })).toContain('unique');
+  });
+});
+
 function manifestWithMigration(migration: unknown): DeployManifest {
   return {
     version: 3,
