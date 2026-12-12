@@ -786,7 +786,10 @@ export function compileRouteTable(
       lines.push(
         `      case ${i}: {`,
         `        const mod = await import(${JSON.stringify(`${queuesDir}/${q.filePath}`)});`,
-        "        if (typeof mod.default === 'function') await mod.default(batch, env);",
+        "        if (typeof mod.default !== 'function') {",
+        '          throw new Error("queue handler at " + __queueLabels[__queueIndex] + " has no default export");',
+        '        }',
+        '        await mod.default(batch, env);',
         '        break;',
         '      }',
       );
