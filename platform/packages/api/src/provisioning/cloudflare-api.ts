@@ -248,8 +248,8 @@ export async function createR2Bucket(
 
 /**
  * Pages through a Cloudflare list endpoint for the item named exactly `name`.
- * The KV and queue list endpoints ignore name filters and the D1 filter is a
- * search, so the first result can belong to another project. Names are unique
+ * KV lists all namespaces, D1 searches names, and Queues filters by exact name.
+ * Check the returned name before adopting any resource. Names are unique
  * per account, so the first exact match is the only one.
  */
 async function findByExactName<T>(

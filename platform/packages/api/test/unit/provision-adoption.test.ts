@@ -64,8 +64,7 @@ const kinds = {
 
 /**
  * A fake Cloudflare account. Creating `kind` fails with "already exists", and
- * listing returns `items` in pages of at most 2, ignoring
- * any name filter, as the KV and queue list endpoints do.
+ * listing returns unfiltered pages of at most two items to exercise exact-name matching.
  */
 function fakeAccount(kind: Kind, items: ReadonlyArray<Item>) {
   const requests: Array<{ method: string; url: URL }> = [];
