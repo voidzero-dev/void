@@ -2,7 +2,7 @@ import { handleIsr } from '@void/isr/runtime';
 import type { IsrCacheEnv } from '@void/isr/runtime';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { Hono } from 'hono';
-import type { NotFoundHandler } from 'hono';
+import type { Context, NotFoundHandler } from 'hono';
 import { etag } from 'hono/etag';
 import { describe, expect, it } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -302,12 +302,14 @@ describe('real authenticated Better Auth session cache policy', () => {
       userConfig,
       rules,
       replaceBody = false,
+      afterFeed,
     }: {
       withEtag?: boolean;
       fallback?: (app: Hono) => NotFoundHandler;
       userConfig?: VoidAuthConfig;
       rules?: Array<RoutingHeaderRule>;
       replaceBody?: boolean;
+      afterFeed?: (c: Context) => void;
     } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
@@ -331,7 +333,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       });
     }
     // The documented way to give every page the signed-in user.
-    app.use('/report', async (c, next) => {
+    app.use(async (c, next) => {
       c.set('shared' as never, { auth: { user: getUser() } } as never);
       await next();
     });
@@ -340,6 +342,12 @@ describe('real authenticated Better Auth session cache policy', () => {
     );
     if (withEtag) {
       app.use('/api/report', etag());
+    }
+    if (afterFeed) {
+      app.use('/api/feed', async (c, next) => {
+        await next();
+        afterFeed(c);
+      });
     }
     // Handlers in routes/ are registered through createHttpRouteHandler.
     const route = (handler: (c: CloudContext) => unknown) =>
@@ -351,6 +359,10 @@ describe('real authenticated Better Auth session cache policy', () => {
     app.get(
       '/api/feed',
       route((c) => (c as unknown as RoutingContext).rewrite('/api/report')),
+    );
+    app.get(
+      '/feed/:id',
+      route((c) => c.notFound()),
     );
     app.get(
       '/report',
@@ -500,6 +512,28 @@ describe('real authenticated Better Auth session cache policy', () => {
       await expect(response.text()).resolves.toBe('report');
     });
 
+    it.each<[string, { afterFeed?: (c: Context) => void; rules?: Array<RoutingHeaderRule> }]>([
+      [
+        'changes the status',
+        {
+          afterFeed: (c) => {
+            c.res = new Response(c.res.body, { status: 403, headers: c.res.headers });
+          },
+        },
+      ],
+      ['sets a cookie', { afterFeed: (c) => c.header('Set-Cookie', 'theme=dark; Path=/') }],
+      ['changes the policy', { afterFeed: (c) => c.header('Cache-Control', 'max-age=60') }],
+      [
+        'applies a header rule',
+        { rules: [{ pattern: '/api/feed', headers: [['Cache-Control', 'public, max-age=600']] }] },
+      ],
+    ])('applies no-store when the outer side of c.rewrite() %s', async (_label, outer) => {
+      const { app, cookie } = await signedInApp({ 'cache-control': 'public, max-age=90' }, outer);
+      const response = await app.request('https://app.test/api/feed', { headers: { cookie } }, env);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await response.arrayBuffer();
+    });
+
     it('applies no-store when middleware replaces the body', async () => {
       const { app, cookie } = await signedInApp(
         { 'cache-control': 'public, max-age=3600' },
@@ -551,6 +585,42 @@ describe('real authenticated Better Auth session cache policy', () => {
         await expect(response.text()).resolves.toContain('cache-user@example.test');
       },
     );
+
+    it('applies no-store to a not-found page reached through a route', async () => {
+      const errors = createErrorRenderer({ projectRoot: '/project', homeDir: '/home' });
+      const { app, cookie } = await signedInApp(
+        {},
+        {
+          fallback: (app) =>
+            createPagesFallback({
+              routing: createRoutingRuntime(app, {}),
+              errors,
+              pageNotFound: createPageGetHandler({
+                componentId: 'not-found',
+                load: async () => ({
+                  loader: defineHandler((c) => {
+                    c.header('Cache-Control', 'public, max-age=600');
+                    c.status(404);
+                    return {};
+                  }),
+                }),
+                render: async (page) => `<main>${JSON.stringify(page)}</main>`,
+                assets: async () => ({ css: '', body: '', preloads: '' }),
+                headConfig: null,
+                renderOptions: {},
+              }),
+            }),
+        },
+      );
+      const response = await app.request(
+        'https://app.test/feed/missing',
+        { headers: { accept: 'text/html', cookie } },
+        env,
+      );
+      expect(response.status).toBe(404);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.text()).resolves.toContain('cache-user@example.test');
+    });
 
     it('keeps the public policy for an anonymous request', async () => {
       const { app } = await signedInApp({ 'cache-control': 'public, max-age=3600' });
