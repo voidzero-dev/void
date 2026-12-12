@@ -197,17 +197,22 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     plugin would set up a client build. A room that needs a user plugin to compile won't
     build.
   - The build is cached in `node_modules/.cache/void/testing`. The key covers the
-    generated entry, Void's version, the lockfile and the plugin options. Each key keeps a
-    manifest of the files the build read: the Vite config and its imports, and every module
-    in the output. App files count by content, installed packages by size and mtime. A
+    generated entry, Void's version, the lockfile, the plugin options, the contents of the
+    env files Vite loads in test mode, and the resolved Vite settings (`mode`, `resolve`,
+    `define`, `envDir`, `envPrefix`). The config loads on every lookup, so a `define` that
+    reads `process.env` counts. Each key keeps a manifest of the files the build read: the
+    Vite config and its imports, and every module in the output, `?raw` and `?url` imports
+    included. App files count by content, installed packages by size and mtime. A
     build writes to a temporary directory and renames it into place, so parallel test files
     never see half a build. Older builds are pruned after a minute. On the kitchen-sink
     playground under heavy load, a cache hit took 3–90 ms, and the first env with rooms in a
     fresh process took 1.7–1.9 s against 3.7–5.3 s with a cold build.
   - Lazy start was considered and left out. `env` holds binding objects that Miniflare
     returns asynchronously, so a lazy env would need async access.
-  - The generated entry imports the app's `env.ts` and validates the env before connects
-    and actions, as the app's Worker does before forwarding to a room. Rooms get D1, KV,
+  - The generated entry imports the app's `env.ts` and prepares the env before connects and
+    actions with `_prepareEnv`, as a framework Worker does, so defaults and conversions
+    apply. Unlike the app Worker's boot validation, a value the test left out fails only the
+    read of that key, so a test needn't supply every production secret. Rooms get D1, KV,
     R2 and plain `vars`; other bindings, such as queues, aren't created.
   - The generated Worker exports each room class wrapped in a test-only subclass. With
     auth, its `resolveAuthState` reads the user and session the test passes, in place of

@@ -39,13 +39,15 @@ function compileRoomWorker(app: ApplicationAnalysis): string {
   const routes = app.websockets;
   const envFile = findEnvFileForPaths(app.root, app.paths);
   const lines = [
-    // As in the app's Worker: importing env.ts registers the schema, and requests validate it.
+    // Importing env.ts registers the schema. Preparing the env applies defaults and conversions,
+    // as a framework Worker does; only a read of a value the test left out fails, so a test
+    // needn't supply every production secret.
     ...(envFile
       ? [
           `import ${JSON.stringify(envFile)};`,
-          `import { _validateEnvOnce as validateEnv } from ${resolve('#self/env')};`,
+          `import { _prepareEnv as prepareEnv } from ${resolve('#self/env')};`,
         ]
-      : ['const validateEnv = async () => {};']),
+      : ['const prepareEnv = async () => {};']),
     "import { WorkerEntrypoint } from 'cloudflare:workers';",
     `import { __getWebSocketRoute, __registerWebSocketRoutes, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
     `import { getRoom } from ${resolve('void/ws/server')};`,
@@ -206,7 +208,7 @@ function stubFor(env, path, params) {
 export default class extends WorkerEntrypoint {
   async fetch(request) {
     try {
-      await validateEnv(this.env);
+      await prepareEnv(this.env);
       return await forwardWebSocketRequest(request, this.env, __getWebSocketRoute(request.headers.get(${JSON.stringify(ROUTE_HEADER)})));
     } catch (error) {
       // Tell the test the room threw, rather than turned the connection away.
@@ -215,7 +217,7 @@ export default class extends WorkerEntrypoint {
     }
   }
   async action(path, params, name, args) {
-    await validateEnv(this.env);
+    await prepareEnv(this.env);
     return { value: await getRoom(path, { params, env: this.env }).actions[name](...args) };
   }
   room(path, params) {
