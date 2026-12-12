@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'pathslash';
 import { normalizePath } from 'vite';
-import type { Environment, Plugin, ViteDevServer } from 'vite';
+import type { Environment, Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { scanJobsSync } from './crons/scan.ts';
@@ -294,19 +294,19 @@ const DEV_FILE_CLAIMS: unique symbol = Symbol.for('void.devTriggerFiles.v1');
  * the new server before it closes the old one on a restart, so the files must outlive the old one.
  * Kept on `globalThis` so a new copy of this module sees the same counts.
  */
-function holdDevFiles(
-  { httpServer, environments }: ViteDevServer,
-  paths: ReadonlyArray<string>,
-  releases: WeakMap<Environment, () => void>,
-): void {
+function holdDevFiles(paths: ReadonlyArray<string>): () => void {
   const store = globalThis as typeof globalThis & { [DEV_FILE_CLAIMS]?: Map<string, number> };
   const claims = (store[DEV_FILE_CLAIMS] ??= new Map<string, number>());
   for (const path of paths) {
     claims.set(path, (claims.get(path) ?? 0) + 1);
   }
+  let held = true;
   const release = () => {
+    if (!held) {
+      return;
+    }
+    held = false;
     process.off('exit', release);
-    httpServer?.off('close', release);
     for (const path of paths) {
       const servers = (claims.get(path) ?? 1) - 1;
       if (servers > 0) {
@@ -317,13 +317,8 @@ function holdDevFiles(
       }
     }
   };
-  if (httpServer) {
-    httpServer.once('close', release);
-  } else {
-    releases.set(environments.client, release);
-  }
-  // Also on process exit: Vite's close hook only fires on graceful shutdown.
   process.once('exit', release);
+  return release;
 }
 
 const NITRO_MIDDLEWARE_FILENAME = '__void-dev-trigger.ts';
@@ -398,7 +393,7 @@ export function nitroDevTriggerInjectPlugin(
     configureServer(server) {
       ensureFile();
       ensureGitignoreLines(root, [middlewareRelative]);
-      holdDevFiles(server, [middlewarePath], releases);
+      releases.set(server.environments.client, holdDevFiles([middlewarePath]));
     },
     closeBundle() {
       releases.get(this.environment)?.();
@@ -558,11 +553,7 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
       };
       server.middlewares.use(proxy);
 
-      holdDevFiles(
-        server,
-        routePaths.map(({ path }) => path),
-        releases,
-      );
+      releases.set(server.environments.client, holdDevFiles(routePaths.map(({ path }) => path)));
     },
     closeBundle() {
       releases.get(this.environment)?.();

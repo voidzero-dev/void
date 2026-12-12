@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, createLogger, createServer } from 'vite';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   analogDevTriggerInjectPlugin,
@@ -88,11 +88,21 @@ function callConfigureServer(
     throw new Error('configureServer not callable');
   }
   const server = {
+    environments: { client: {} },
     httpServer: { once() {}, off() {} },
     middlewares: { use() {} },
     ...serverOverrides,
   };
   void fn.call({} as ThisParameterType<typeof fn>, server as unknown as Parameters<typeof fn>[0]);
+  const close =
+    typeof plugin.closeBundle === 'function' ? plugin.closeBundle : plugin.closeBundle?.handler;
+  if (close) {
+    onTestFinished(async () => {
+      await close.call({ environment: server.environments.client } as ThisParameterType<
+        typeof close
+      >);
+    });
+  }
 }
 
 afterEach(() => {
@@ -838,74 +848,56 @@ describe('analogDevTriggerInjectPlugin', () => {
 
 // A restart sets up the new dev server before it closes the old one.
 describe('Nitro and Analog dev trigger files', () => {
-  it('releases middleware-mode trigger files and exit listeners on server close', async () => {
-    const root = createTempRoot();
-    const exitListeners = process.listenerCount('exit');
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      optimizeDeps: { noDiscovery: true },
-      server: { middlewareMode: true, ws: false, watch: null },
-      plugins: [
-        nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
-        analogDevTriggerInjectPlugin(root),
-      ],
-    });
-    const files = [
-      'server/middleware/__void-dev-trigger.ts',
-      'src/server/routes/api/__void/cron-trigger.ts',
-      'src/server/routes/api/__void/queue-trigger.ts',
-    ].map((file) => join(root, file));
-    try {
-      expect(files.every((file) => existsSync(file))).toBe(true);
-    } finally {
-      await server.close();
-    }
-    expect(files.filter((file) => existsSync(file))).toEqual([]);
-    expect(process.listenerCount('exit')).toBe(exitListeners);
-  });
-  it.each([
-    [
-      'analog',
-      analogDevTriggerInjectPlugin,
-      ['cron-trigger.ts', 'queue-trigger.ts'].map((file) =>
-        join('src', 'server', 'routes', 'api', '__void', file),
-      ),
-    ],
-    [
-      'nitro',
-      (root: string) => nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
-      [join('server', 'middleware', '__void-dev-trigger.ts')],
-    ],
-  ])(
-    'keeps the %s trigger files for the dev server that replaces it on a restart',
-    (_name, plugin, files) => {
+  it.each(['middleware shutdown', 'restart', 'failed restart'] as const)(
+    'releases the files and exit listeners after %s',
+    async (scenario) => {
       const root = createTempRoot();
       const exitListeners = process.listenerCount('exit');
-      const closeServer: Array<() => void> = [];
-      const startServer = () =>
-        callConfigureServer(plugin(root), {
-          httpServer: {
-            off() {},
-            once(_event: string, cb: () => void) {
-              closeServer.push(cb);
+      const middlewareMode = scenario === 'middleware shutdown';
+      const logger = createLogger('silent');
+      const error = vi.spyOn(logger, 'error');
+      let configurations = 0;
+      const server = await createServer({
+        root,
+        configFile: false,
+        customLogger: logger,
+        optimizeDeps: { noDiscovery: true },
+        server: { middlewareMode, ws: false, watch: null, host: '127.0.0.1', port: 0 },
+        plugins: [
+          nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
+          analogDevTriggerInjectPlugin(root),
+          {
+            name: 'test-server-configuration',
+            configureServer() {
+              if (++configurations === 2 && scenario === 'failed restart') {
+                throw new Error('replacement configuration failed');
+              }
             },
           },
-        });
-
-      startServer();
-      startServer();
-      closeServer[0]();
-      for (const file of files) {
-        expect(existsSync(join(root, file))).toBe(true);
+        ],
+      });
+      const files = [
+        'server/middleware/__void-dev-trigger.ts',
+        'src/server/routes/api/__void/cron-trigger.ts',
+        'src/server/routes/api/__void/queue-trigger.ts',
+      ].map((file) => join(root, file));
+      try {
+        if (!middlewareMode) {
+          await server.listen();
+          await server.restart();
+          expect(configurations).toBe(2);
+          if (scenario === 'failed restart') {
+            expect(error).toHaveBeenCalledWith(
+              'replacement configuration failed',
+              expect.anything(),
+            );
+          }
+        }
+        expect(files.every((file) => existsSync(file))).toBe(true);
+      } finally {
+        await server.close();
       }
-      expect(process.listenerCount('exit')).toBe(exitListeners + 1);
-
-      closeServer[1]();
-      for (const file of files) {
-        expect(existsSync(join(root, file))).toBe(false);
-      }
+      expect(files.filter((file) => existsSync(file))).toEqual([]);
       expect(process.listenerCount('exit')).toBe(exitListeners);
     },
   );
