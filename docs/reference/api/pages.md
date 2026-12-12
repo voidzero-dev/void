@@ -98,6 +98,33 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
 
+## Current page {#router-page}
+
+`useRouter().page` is the page the router matched for the current URL, after [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation). While a visit loads, `useNavigation().page` is the destination's page. It is set when the visit starts, before the page's data arrives, for links, `router.visit()`, and Back and Forward.
+
+```ts
+import { useNavigation, useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+// In a component:
+const router = useRouter();
+const navigation = useNavigation();
+
+// On /~jdoe with a rewrite to /people/:username:
+// router.page → { pattern: '/people/[username]', params: { username: 'jdoe' }, id: 'people/[username]' }
+const inTools = () => router.page?.id.startsWith('(tools)/') ?? false;
+const openingProfile = () => navigation.page?.pattern === '/people/[username]';
+```
+
+| Field     | Value                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| `pattern` | The route pattern, such as `/people/[username]`. Route groups like `(tools)` aren't part of it.      |
+| `params`  | The decoded params from the URL. A catch-all param holds the rest of the path, like `'guide/intro'`. |
+| `id`      | The page file under `pages/` without its extension, such as `(tools)/convert/[tool]`.                |
+
+Both follow the URL's route match, not what renders. They're `null` only when no page matches the URL. When a matched page's loader returns a 404 or throws, they keep that page while [`_not-found` or `_error`](../../guide/pages-routing/errors.md) renders, so a layout still knows the section. `navigation.page` is `null` while idle. They're set during the server render too, so the first render matches the browser. They use the same rules as [`matchPage()`](#matchpage). A page reached only through a middleware rewrite or a fallback has `null`, since only the server sees those. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
+
+Read them during render so they follow navigation.
+
 ## Matching a URL to a page {#matchpage}
 
 `matchPage(href, options?)` returns the page a URL would render, without loading it. It applies [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) and matches pages the same way the router does:
@@ -125,13 +152,13 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | Export                             | Usage                                                                                                                                                                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`. Children can read the [link status](#link-status). |
-| `useRouter()`                      | Read `url`, `path`, `query`, and `params`. Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                                                                  |
+| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                              |
 | `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                                                                           |
 | `usePageQuery()`                   | Read the current page's query. Pass its pattern to type the result, e.g. `usePageQuery<'/users'>()`. See [typed page queries](../../guide/type-safety.md#page-query).                                                                                                                 |
 | `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |
 | `isLinkActive`, `isLinkPending`    | Plain functions that match a [list of destinations](#link-status) with the same rules.                                                                                                                                                                                                |
 | `matchPage(href, options?)`        | Find the [page a URL would render](#matchpage), with its pattern and params, without loading it.                                                                                                                                                                                      |
-| `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                                                                         |
+| `useNavigation()`                  | Read `{ state, location, method, page }`. The state is `idle`, `loading`, or `submitting`. The location and [`page`](#router-page) are the pending destination's.                                                                                                                     |
 | `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
 | `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                               |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |

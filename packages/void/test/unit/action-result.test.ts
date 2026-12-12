@@ -38,6 +38,7 @@ function routerWithVisit(visit: VoidRouter['visit']): VoidRouter {
     get params() {
       return {};
     },
+    page: null,
     get _pageQuery() {
       return {};
     },

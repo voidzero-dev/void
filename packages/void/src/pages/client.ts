@@ -17,6 +17,8 @@ import {
   isVoidActionError,
 } from './action-result.ts';
 import type { ActionResult } from './action-result.ts';
+import { createRouterPageReader, matchRouterPage } from './match.ts';
+import type { RouterPage } from './match.ts';
 import { createPageNavigationEngine } from './navigation-engine.ts';
 import type {
   PageData,
@@ -90,8 +92,13 @@ export type {
   VisitOptions,
 } from './navigation-engine.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
-export { matchPage, registerPageMatcher } from './match.ts';
-export type { MatchPageOptions, PageMatch } from './match.ts';
+export {
+  createRouterPageReader,
+  matchPage,
+  matchRouterPage,
+  registerPageMatcher,
+} from './match.ts';
+export type { MatchPageOptions, PageMatch, RouterPage } from './match.ts';
 
 // --- Types ---
 
@@ -102,6 +109,12 @@ export type NavigationState = {
   state: NavigationStateType;
   location: URL | null;
   method: NavigationMethod | null;
+  /**
+   * The page the destination matched, known before its data loads. Null while
+   * idle and for a destination no page matches. Absent from navigation states
+   * an app builds itself.
+   */
+  page?: RouterPage | null;
 };
 
 export type VoidRouter = {
@@ -115,6 +128,13 @@ export type VoidRouter = {
   /** Parsed query of the rendered page, read by `usePageQuery()`. */
   readonly _pageQuery?: Record<string, unknown>;
   readonly params: Record<string, string>;
+  /**
+   * The page the router matched for `url`, after `routing.rewrites`. It follows
+   * the URL, not what rendered: it is null only when no page matches the URL, and
+   * stays set on `_not-found` or `_error` when that page's loader returns a 404
+   * or throws.
+   */
+  readonly page: RouterPage | null;
   visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
   refresh(options?: VisitOptions): Promise<unknown>;
   prefetch(url: RouteUrlInput, options?: PrefetchOptions): Promise<unknown>;
@@ -178,10 +198,12 @@ function navigationMethod(method: string): NavigationMethod {
 
 function navigationStateFor(url: string, method: string): NavigationState {
   const normalized = navigationMethod(method);
+  const location = toUrl(url);
   return {
     state: normalized === 'GET' ? 'loading' : 'submitting',
-    location: toUrl(url),
+    location,
     method: normalized,
+    page: matchRouterPage(location),
   };
 }
 
@@ -190,6 +212,7 @@ export function idleNavigationState(): NavigationState {
     state: 'idle',
     location: null,
     method: null,
+    page: null,
   };
 }
 
@@ -229,6 +252,7 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
 ): VoidRouter {
+  const readPage = createRouterPageReader();
   return {
     get _hoverDelay() {
       return router._hoverDelay;
@@ -256,6 +280,10 @@ export function createRouterFacade(
 
     get params() {
       return getCurrentParams();
+    },
+
+    get page() {
+      return readPage(this.url);
     },
 
     visit(url, options = {}) {
@@ -286,6 +314,7 @@ export function createSsrRouter(
   requestUrl?: string,
   pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
+  const readPage = createRouterPageReader();
   const router = {
     _hoverDelay: 75,
     get url() {
@@ -302,6 +331,9 @@ export function createSsrRouter(
     },
     get params() {
       return params;
+    },
+    get page() {
+      return readPage(this.url);
     },
     visit() {
       throw new Error('Void Router: visit() is not available during SSR.');
@@ -598,6 +630,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     }
   }
 
+  const readPage = createRouterPageReader();
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
@@ -616,6 +649,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
     get params() {
       return routeParams;
+    },
+
+    get page() {
+      return readPage(this.url);
     },
 
     get _pageQuery() {

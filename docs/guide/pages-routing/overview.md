@@ -619,6 +619,20 @@ For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin]
 
 Prefetching runs the destination's loader, so keep loaders free of side effects such as counting views.
 
+### Reading the current page
+
+`useRouter().page` tells you which page is showing and its params, after `routing.rewrites`. For example, a layout can highlight a section for every page in `pages/(tools)/`, even when a rewrite such as `/t/:tool` serves them:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+// In a component:
+const router = useRouter();
+const inTools = () => router.page?.id.startsWith('(tools)/') ?? false;
+```
+
+While a visit loads, `useNavigation().page` is the destination, before its data arrives. See [Current page](../../reference/api/pages.md#router-page).
+
 ### Matching a URL to a page
 
 To find out which page a link points to without visiting it, call [`matchPage()`](../../reference/api/pages.md#matchpage). For example, an app that saves bookmarks can describe a pasted URL:

@@ -17,5 +17,8 @@ export function useNavigation(): NavigationState {
     get method() {
       return ctx.value.method;
     },
+    get page() {
+      return ctx.value.page;
+    },
   };
 }

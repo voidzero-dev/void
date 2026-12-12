@@ -21,6 +21,7 @@ export {
   type ActionResult,
   type MatchPageOptions,
   type PageMatch,
+  type RouterPage,
   type VoidActionError,
 } from 'void/pages-client';
 export type { DeferredState as Deferred, InferProps } from 'void';

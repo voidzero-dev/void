@@ -205,3 +205,36 @@ export function matchPage(href: string | URL, options?: MatchPageOptions): PageM
   const match = matchPageUrl(url, registration.match, registration.rules);
   return match && toPageMatch(match);
 }
+
+/**
+ * The page the router matched for one of its URLs: the `matchPage()` result
+ * plus the page's id, its file path under `pages/` without the extension.
+ */
+export type RouterPage = PageMatch & { id: string };
+
+/**
+ * The page the router matches for `url`, without `matchPage()`'s origin check,
+ * since the router only holds its own URLs. Null before a matcher is registered.
+ */
+export function matchRouterPage(url: URL): RouterPage | null {
+  const registration = (globalThis as RegistrationHolder)[REGISTRATION];
+  const match = registration && matchPageUrl(url, registration.match, registration.rules);
+  return match ? { ...toPageMatch(match), id: match.id } : null;
+}
+
+/**
+ * A `matchRouterPage` that returns the same object while the host and pathname
+ * stay the same, so a framework sees an unchanged page as unchanged.
+ */
+export function createRouterPageReader(): (url: URL) => RouterPage | null {
+  let key: string | undefined;
+  let page: RouterPage | null = null;
+  return (url) => {
+    const next = url.host + url.pathname;
+    if (next !== key) {
+      key = next;
+      page = matchRouterPage(url);
+    }
+    return page;
+  };
+}
