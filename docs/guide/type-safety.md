@@ -543,6 +543,8 @@ export default defineMiddleware(async (c, next) => {
 
 Now `c.get("requestId")` returns `string` everywhere, with no assertion needed. Multiple augmentations across files are [merged together](https://www.typescriptlang.org/docs/handbook/declaration-merging.html).
 
+Variables that Hono middleware add to Hono's `ContextVariableMap` are typed too. For example, with [`secureHeaders`](https://hono.dev/docs/middleware/builtin/secure-headers) from `hono/secure-headers`, `c.get("secureHeadersNonce")` returns `string | undefined`.
+
 ## Custom Binding Types
 
 For native Cloudflare deployments, declare a binding in `void.config.ts` to give `c.env` its type. For example, add a [rate limiter](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/):
