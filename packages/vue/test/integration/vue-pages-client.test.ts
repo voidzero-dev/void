@@ -338,6 +338,69 @@ describe('vue-pages client (dev)', () => {
     },
   );
 
+  it('page component HMR keeps props after a code edit in the plain script block', async () => {
+    const pageFile = join(fixture.root, 'pages/users/[id].vue');
+    const original = readFileSync(pageFile, 'utf8');
+    const withScript = original.replace(
+      '<script setup lang="ts">',
+      '<script lang="ts">\nexport const label = "user";\n</script>\n\n<script setup lang="ts">',
+    );
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const diagnostics = collectBrowserDiagnostics(page);
+
+    try {
+      writeFileSync(pageFile, withScript);
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, { expectBody: '<h1>Alice</h1>' });
+      await prepareForViteHmr(page);
+      await page.goto(`${DEV_BASE}/users/1`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await waitForViteHmr(page);
+      await page.evaluate(() => {
+        window.__hmr_marker = true;
+      });
+
+      const hotUpdate = () =>
+        page.waitForEvent('console', (message) =>
+          message.text().includes('hot updated: /pages/users/[id].vue'),
+        );
+      try {
+        let updated = hotUpdate();
+        const plainEdit = withScript.replace(
+          'export const label = "user";',
+          'export const label = "user";\nconst unused = 1;',
+        );
+        writeFileSync(pageFile, plainEdit);
+        await updated;
+        expect(await page.textContent('h1')).toBe('Alice');
+
+        updated = hotUpdate();
+        writeFileSync(
+          pageFile,
+          plainEdit
+            .replace(
+              'const props = defineProps<Props>();',
+              'const props = defineProps<Props>();\nconst unused = 2;',
+            )
+            .replace('<p>Email:', '<p data-label="updated">Email:'),
+        );
+        await updated;
+        await page.waitForSelector('p[data-label="updated"]');
+        expect(await page.textContent('h1')).toBe('Alice');
+        expect(await page.evaluate(() => window.__hmr_marker === true)).toBe(true);
+      } catch (error) {
+        console.error(diagnostics());
+        throw error;
+      }
+    } finally {
+      await context.close();
+      writeFileSync(pageFile, original);
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, { expectBody: '<h1>Alice</h1>' });
+    }
+  });
+
   defineSharedIslandHmrTests({
     getBase: () => DEV_BASE,
     getBrowser: () => browser,
