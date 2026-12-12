@@ -188,8 +188,10 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     plugin would set up a client build. A room that needs a user plugin to compile won't
     build. On the websockets playground the env took 752 ms to create cold and 274 ms warm,
     against 103 ms without rooms.
-  - The generated entry imports the app's `env.ts` and validates the env before connects
-    and actions, as the app's Worker does before forwarding to a room. Rooms get D1, KV,
+  - The generated entry imports the app's `env.ts` and prepares the env before connects and
+    actions with `_prepareEnv`, as a framework Worker does, so defaults and conversions
+    apply. Unlike the app Worker's boot validation, a value the test left out fails only the
+    read of that key, so a test needn't supply every production secret. Rooms get D1, KV,
     R2 and plain `vars`; other bindings, such as queues, aren't created.
   - The generated Worker exports each room class wrapped in a test-only subclass. With
     auth, its `resolveAuthState` reads the user and session the test passes, in place of

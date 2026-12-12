@@ -174,7 +174,7 @@ it('turns away signed-out users', async () => {
 
 Room code runs in the Workers runtime, not in the test's process. `vi.mock()`, spies and fake timers don't reach it, and the debugger and coverage don't see it. To mock a module that a room imports, test the module on its own.
 
-Rooms see your `env.ts` values, your D1, KV and R2 bindings, and `vars` that are strings, numbers or booleans. Other bindings, such as queues, aren't available to them. The build uses the `resolve` and `define` settings from your Vite config but not its plugins, so a room that depends on a Vite plugin to compile won't build. Middleware doesn't run, so the test sets the user.
+Rooms see your `env.ts` values, your D1, KV and R2 bindings, and `vars` that are strings, numbers or booleans. Pass the values a room reads in `vars`; reading an `env.ts` value with no default and no var throws. Other bindings, such as queues, aren't available to them. The build uses the `resolve` and `define` settings from your Vite config but not its plugins, so a room that depends on a Vite plugin to compile won't build. Middleware doesn't run, so the test sets the user.
 
 ## Email {#email}
 

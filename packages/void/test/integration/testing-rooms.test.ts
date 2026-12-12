@@ -17,6 +17,7 @@ declare module 'void/routes' {
       server: { type: 'pong' };
       actions: {
         limit: (context: RoomActionContext) => number;
+        token: (context: RoomActionContext) => string;
       };
     };
     '/testing/[room]': {
@@ -357,7 +358,7 @@ describe('rooms in an app without auth', () => {
     writeFileSync(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
     writeFileSync(
       join(plainRoot, 'env.ts'),
-      "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
+      "import { defineEnv, number, string } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10), TOKEN: string() });\n",
     );
     writeFileSync(
       join(plainRoot, 'routes/testing-plain.ws.ts'),
@@ -369,6 +370,7 @@ export default defineRoom({
   messages: { client: object({ type: literal('ping') }), server: object({ type: literal('pong') }) },
   actions: {
     limit: () => env.LIMIT,
+    token: () => env.TOKEN,
   },
 });
 `,
@@ -382,6 +384,13 @@ export default defineRoom({
 
   it('converts vars through env.ts', async () => {
     expect(await plain.room('/testing-plain').actions.limit()).toBe(7);
+  });
+
+  it('fails only the reads of env values the test left out', async () => {
+    const room = plain.room('/testing-plain');
+
+    expect((await room.connect()).response).toBeNull();
+    await expect(room.actions.token()).rejects.toThrow(/TOKEN/);
   });
 
   it('refuses a user, which the room could never see', async () => {
