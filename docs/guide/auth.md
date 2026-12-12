@@ -178,6 +178,28 @@ Local development needs no secret setup. To preview a production build locally, 
 
 Responses to signed-in requests get `Cache-Control: no-store`, so neither the browser cache nor a shared cache keeps a user's data. A route keeps its own policy when it sets `no-store`, or `private` together with `no-cache`. To answer repeat requests with `304`, use `private, no-cache` with Hono's [`etag()`](https://hono.dev/docs/middleware/builtin/etag) middleware. If you set the `ETag` yourself, make it differ per user, so the `304` doesn't reuse another account's page. The browser cache keeps a copy of a `private, no-cache` page, so the Back button can show it again after the user signs out. Keep the default `no-store` for pages that must not stay in the browser cache.
 
+`public` with `max-age` means the response is the same for every user, such as a versioned avatar. On a signed-in request, Void keeps that freshness in the browser only: `public, max-age=31536000, immutable` becomes `private, max-age=31536000, immutable`, and `s-maxage` and CDN cache headers are dropped. A response that sets a cookie, including a refreshed session cookie, still gets `no-store`:
+
+```ts
+// routes/opensearch.xml.ts
+import { defineHandler } from 'void';
+
+const description = `<?xml version="1.0"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Example</ShortName>
+  <Url type="text/html" template="https://example.com/search?q={searchTerms}"/>
+</OpenSearchDescription>`;
+
+export const GET = defineHandler((c) =>
+  c.body(description, 200, {
+    'Content-Type': 'application/opensearchdescription+xml',
+    'Cache-Control': 'public, max-age=86400',
+  }),
+);
+```
+
+Only send `public` when every user gets the same response. `private, max-age` still gets `no-store`, because the browser could show the cached copy to the next account that signs in. For a response that differs per user, use `private, no-cache` with an `ETag` that differs per user.
+
 Static files from your build and `public/` keep their own cache policy for signed-in requests, so the browser reuses cached JavaScript and CSS. When your app handles the request, the policy is marked `private`, and a request that refreshes the session cookie gets `no-store`.
 
 `POST`, `PUT`, `PATCH` and `DELETE` requests and WebSocket connections from another origin don't use the signed-in session unless that origin is in `trustedOrigins`. If a separate frontend calls your app, add its origin there (see [Customization](#customization)). If your routes use their own cookies, check the request `Origin` yourself, for example with Hono's [`csrf()`](https://hono.dev/docs/middleware/builtin/csrf) middleware.
