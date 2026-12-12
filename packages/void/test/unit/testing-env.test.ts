@@ -151,26 +151,77 @@ export const GET = () => Response.json({ db, kv, storage });
     expect(t.env.KV).toBe(fake);
   });
 
-  it('reset() empties every binding and applies migrations again', async () => {
+  it('reset() empties every binding in place and applies migrations again', async () => {
     const t = await start(
       project({
         ...NOTES_MIGRATIONS,
-        'routes/index.ts': "import { kv } from 'void/kv';\nexport const GET = () => kv;\n",
+        'db/migrations/0003_tags.sql': `CREATE TABLE tags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_id INTEGER NOT NULL REFERENCES notes (id)
+);
+--> statement-breakpoint
+CREATE VIEW tagged AS SELECT notes.text FROM notes JOIN tags ON tags.note_id = notes.id;
+`,
+        'routes/index.ts': `import { kv } from 'void/kv';
+import { storage } from 'void/storage';
+export const GET = () => [kv, storage];
+`,
       }),
     );
+    const database = t.env.DB as D1Database;
     await t.run(async () => {
       await db.run(sql`insert into notes (text) values ('second')`);
+      await db.run(sql`insert into tags (note_id) values (2)`);
       await kv.put('visits', '1');
+      await storage.put('a.txt', 'a');
     });
 
     await t.reset();
 
+    expect(t.env.DB).toBe(database);
     expect(
       await t.run(async () => ({
         notes: await db.all(sql`select text from notes`),
+        tagged: await db.all(sql`select * from tagged`),
         visits: await kv.get('visits'),
+        files: (await storage.list()).objects.length,
       })),
-    ).toEqual({ notes: [{ text: 'first' }], visits: null });
+    ).toEqual({ notes: [{ text: 'first' }], tagged: [], visits: null, files: 0 });
+    // A captured binding still works after a reset.
+    await database.prepare('insert into tags (note_id) values (1)').run();
+    expect((await database.prepare('select id from tags').all()).results).toEqual([{ id: 1 }]);
+  });
+
+  it('creates bindings declared in a Wrangler config', async () => {
+    const t = await start(
+      project({
+        'wrangler.jsonc': `{
+  // Declared by hand, not inferred from source.
+  "kv_namespaces": [{ "binding": "CACHE", "id": "local" }],
+  "r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "uploads" }]
+}
+`,
+      }),
+    );
+
+    expect(Object.keys(t.env).sort()).toEqual(['CACHE', 'UPLOADS']);
+    await (t.env.CACHE as KVNamespace).put('k', 'v');
+    expect(await (t.env.CACHE as KVNamespace).get('k')).toBe('v');
+  });
+
+  it('creates the Better Auth tables when auth is configured', async () => {
+    const t = await start(project({ 'void.config.ts': 'export default { auth: {} };\n' }));
+    const tables = await (t.env.DB as D1Database)
+      .prepare("select name from sqlite_master where type = 'table' order by name")
+      .all<{ name: string }>();
+
+    expect(tables.results.map((row) => row.name)).toEqual(
+      expect.arrayContaining(['account', 'session', 'user', 'verification']),
+    );
+    await t.reset();
+    expect(
+      (await (t.env.DB as D1Database).prepare('select count(*) as n from user').first())?.n,
+    ).toBe(0);
   });
 
   it('reports a failed migration and stops after dispose', async () => {
