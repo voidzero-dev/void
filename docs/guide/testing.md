@@ -1,5 +1,5 @@
 ---
-description: 'Run tests with Vitest and Vite+, mock Cloudflare bindings, and test email with the built-in harnesses.'
+description: 'Run tests with Vitest and Vite+, use local D1, KV and R2 bindings, and test email with the built-in harnesses.'
 outline: deep
 ---
 
@@ -19,7 +19,77 @@ Put tests in `tests/` or beside the code they test in `src/`. Keep them out of [
 
 ## Bindings {#bindings}
 
-Tests run in Node.js without starting a Worker or applying local migrations. To test code that uses D1, KV, R2, or another binding, mock the module with [`vi.mock()`](https://vitest.dev/api/vi#vi-mock).
+Tests run in Node.js without starting a Worker or applying local migrations. To run code that uses `void/db`, `void/kv` or `void/storage` against real local resources, create a test env with `createTestEnv()` from `void/testing`.
+
+For example, this function adds a user:
+
+```ts
+// src/users.ts
+import { users } from '@schema';
+import { db } from 'void/db';
+
+export async function addUser(name: string, email: string) {
+  await db.insert(users).values({ name, email });
+  return db.select().from(users);
+}
+```
+
+Call it inside `t.run()`:
+
+```ts
+// src/users.test.ts
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+import { addUser } from './users';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv();
+});
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('adds a user', async () => {
+  const rows = await t.run(() => addUser('Ada', 'ada@example.com'));
+  expect(rows).toHaveLength(1);
+});
+```
+
+`createTestEnv()` creates the D1, KV and R2 bindings that your app uses, the same ones `vp dev` creates, under your configured binding names. It applies `db/migrations/*.sql` to D1. Bindings live in memory, so each test file starts empty. `t.reset()` empties them again and reapplies migrations.
+
+Each `t.run()` call runs like one request. Inside it, `void/db`, `void/kv` and `void/storage` reach the test bindings, and `setSession()` and `getBookmark()` work. Use `t.env` to reach the bindings directly, for example `t.env.DB` to prepare rows.
+
+Pass `user` to make `getUser()` return a signed-in user for one call, or `session` for `getSession()`. This doesn't run Better Auth.
+
+```ts
+import { getUser } from 'void/auth';
+
+const ada = {
+  id: 'u1',
+  name: 'Ada',
+  email: 'ada@example.com',
+  emailVerified: true,
+  image: null,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
+
+it('reads the signed-in user', async () => {
+  expect(await t.run(() => getUser()?.id, { user: ada })).toBe('u1');
+});
+```
+
+To add other env values, or to replace a binding with your own fake, pass `vars`:
+
+```ts
+const t = await createTestEnv({ vars: { STRIPE_KEY: 'sk_test_123' } });
+```
+
+The test env provides D1 for SQLite apps. PostgreSQL and MySQL apps pass their own `DATABASE_URL` in `vars`.
+
+### Mock a module {#mock-a-module}
+
+For a unit test that needs no local resources, mock the module with [`vi.mock()`](https://vitest.dev/api/vi#vi-mock).
 
 For example, this function counts visits in KV:
 

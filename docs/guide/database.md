@@ -293,6 +293,10 @@ If you prefer raw SQL, keep using `db/seed.sql`:
 INSERT INTO messages (text) VALUES ('Hello from SQL');
 ```
 
+## Testing {#testing}
+
+To run queries against a migrated local D1 database in Vitest, use `createTestEnv()` from `void/testing`. See [Bindings](./testing.md#bindings) in Testing.
+
 ## Schema-Derived Validators
 
 Derive request validators from your tables with `void/drizzle-zod`, `void/drizzle-valibot`, or `void/drizzle-arktype`. Add the validator after your table definition:

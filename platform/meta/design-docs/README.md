@@ -6,7 +6,7 @@ Keep a record here when changing one part of Void could break an assumption else
 
 - How apps are compiled: [shared application analysis](./0086-shared-application-analysis.md), [typed routing runtime](./0089-typed-routing-runtime.md), [Pages error recovery](./0093-pages-error-boundaries.md).
 - What must survive an upgrade: [persistent resource names](./0087-persistent-resource-names.md), [migration execution](./0072-migration-runner-stability.md), [Cloudflare transport compatibility](./0088-typed-cloudflare-transport.md).
-- Testing apps: [app test harness](./0100-app-test-harness.md) (proposed).
+- Testing apps: [app test harness](./0100-app-test-harness.md).
 
 ## Deployments and routing
 
