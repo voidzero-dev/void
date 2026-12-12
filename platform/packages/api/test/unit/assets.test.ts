@@ -2,13 +2,14 @@ import { extname } from 'node:path';
 import { hash as blake3hash } from 'blake3-jit';
 import { afterEach, describe, it, expect, vi } from 'vite-plus/test';
 import {
+  AssetDigestError,
   computeAssetHash,
   computeAssetStreamHashes,
   createAssetUploadSession,
   deleteUnreferencedAssets,
   deleteWorkerBundle,
   normalizeForCfAssetSession,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
   scanProjectAssetOrphanCandidates,
   uploadAssetBuckets,
 } from '../../src/assets.ts';
@@ -90,27 +91,32 @@ describe('asset hash compatibility', () => {
   });
 });
 
-describe('asset content-type indexing', () => {
+describe('asset upload type indexing', () => {
   it('keeps the first matching path, requested order, and the unknown-type sentinel', () => {
     const manifest = {
       '/first.js': { hash: 'same', size: 1 },
       '/later.css': { hash: 'same', size: 1 },
       '/image.png': { hash: 'image', size: 2 },
     };
-    expect([...resolveAssetContentTypes(manifest, ['image', 'same', 'missing'])]).toEqual([
-      ['image', 'image/png'],
-      ['same', 'text/javascript; charset=utf-8'],
-      ['missing', 'application/null'],
+    const typeOf = resolveAssetTypes(manifest, ['image', 'same', 'missing']);
+    expect(['image', 'same', 'missing'].map(typeOf)).toEqual([
+      { contentType: 'image/png', extension: 'png' },
+      { contentType: 'text/javascript; charset=utf-8', extension: 'js' },
+      { contentType: 'application/null', extension: '' },
     ]);
-    expect(resolveAssetContentTypes(manifest, [])).toEqual(new Map());
   });
 });
 function entry(content: string | Uint8Array, contentType: string): AssetEntry {
   return {
     bytes: typeof content === 'string' ? enc.encode(content) : content,
     contentType,
+    extension: '',
   };
 }
+
+/** The asset hash of `content` at a path without an extension. */
+const hashOf = (content: string) => computeAssetHash(enc.encode(content).buffer, 'asset');
+const [HASH1, HASH2, H1, H2, H3] = ['hello', 'b', 'a', 'b', 'c'].map(hashOf);
 
 function createMockKV() {
   const store = new Map<string, ArrayBuffer>();
@@ -400,7 +406,7 @@ describe('scanProjectAssetOrphanCandidates', () => {
 
 describe('uploadAssetBuckets', () => {
   const loadFrom = (assets: Map<string, AssetEntry>) => async (hash: string) => assets.get(hash);
-  const singleAssetMap = loadFrom(new Map([['hash1', entry('hello', 'text/plain')]]));
+  const singleAssetMap = loadFrom(new Map([[HASH1, entry('hello', 'text/plain')]]));
   const opts = { retryDelayMs: 0, gatewayDelayMs: 0 };
 
   it('returns session JWT directly when buckets are empty (all cached)', async () => {
@@ -436,7 +442,7 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1']],
+      [[HASH1]],
       singleAssetMap,
       opts,
     );
@@ -474,7 +480,7 @@ describe('uploadAssetBuckets', () => {
   });
 
   it('streams base64 multipart asset bodies with correct headers and encoded content', async () => {
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
       expect(init?.headers).toMatchObject({
         Authorization: 'Bearer session-jwt',
       });
@@ -482,7 +488,9 @@ describe('uploadAssetBuckets', () => {
         'Content-Type': expect.stringContaining('multipart/form-data; boundary='),
       });
       const body = await readBodyText(init?.body);
-      expect(body).toContain('Content-Disposition: form-data; name="hash1"; filename="hash1"');
+      expect(body).toContain(
+        `Content-Disposition: form-data; name="${HASH1}"; filename="${HASH1}"`,
+      );
       expect(body).toContain('Content-Type: text/plain');
       expect(body).toContain('aGVsbG8=');
       return Response.json({ result: { jwt: 'completion-jwt' } });
@@ -492,7 +500,7 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1']],
+      [[HASH1]],
       singleAssetMap,
       opts,
     );
@@ -538,7 +546,7 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1']],
+      [[HASH1]],
       singleAssetMap,
       opts,
     );
@@ -563,11 +571,11 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1'], ['hash2']],
+      [[HASH1], [HASH2]],
       loadFrom(
         new Map<string, AssetEntry>([
-          ['hash1', entry('a', 'text/plain')],
-          ['hash2', entry('b', 'text/plain')],
+          [HASH1, entry('hello', 'text/plain')],
+          [HASH2, entry('b', 'text/plain')],
         ]),
       ),
       opts,
@@ -586,11 +594,11 @@ describe('uploadAssetBuckets', () => {
     await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1'], ['hash2']],
+      [[HASH1], [HASH2]],
       loadFrom(
         new Map<string, AssetEntry>([
-          ['hash1', entry('a', 'text/plain')],
-          ['hash2', entry('b', 'text/plain')],
+          [HASH1, entry('hello', 'text/plain')],
+          [HASH2, entry('b', 'text/plain')],
         ]),
       ),
       opts,
@@ -618,7 +626,7 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1']],
+      [[HASH1]],
       singleAssetMap,
       opts,
     );
@@ -632,7 +640,7 @@ describe('uploadAssetBuckets', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
-      uploadAssetBuckets('acct', 'session-jwt', [['hash1']], singleAssetMap, opts),
+      uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow('no completion JWT received');
 
     // Valid response — no retries burned, just 1 call
@@ -644,7 +652,7 @@ describe('uploadAssetBuckets', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
-      uploadAssetBuckets('acct', 'session-jwt', [['hash1']], singleAssetMap, opts),
+      uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow('asset upload failed (401)');
 
     // 4xx errors are retried just like 5xx (matching Wrangler's behavior)
@@ -666,7 +674,7 @@ describe('uploadAssetBuckets', () => {
     const completionJwt = await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['hash1']],
+      [[HASH1]],
       singleAssetMap,
       opts,
     );
@@ -685,7 +693,7 @@ describe('uploadAssetBuckets', () => {
 
     // Rethrows the original AssetUploadError (matching Wrangler's `throw e;`)
     await expect(
-      uploadAssetBuckets('acct', 'session-jwt', [['hash1']], singleAssetMap, opts),
+      uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow('asset upload failed (524)');
 
     // 4 free gateway errors (gwErr 1-4, attempts stays 0)
@@ -713,12 +721,12 @@ describe('uploadAssetBuckets', () => {
     await uploadAssetBuckets(
       'acct',
       'session-jwt',
-      [['h1'], ['h2'], ['h3']],
+      [[H1], [H2], [H3]],
       loadFrom(
         new Map<string, AssetEntry>([
-          ['h1', entry('a', 'text/plain')],
-          ['h2', entry('b', 'text/plain')],
-          ['h3', entry('c', 'text/plain')],
+          [H1, entry('a', 'text/plain')],
+          [H2, entry('b', 'text/plain')],
+          [H3, entry('c', 'text/plain')],
         ]),
       ),
       opts,
@@ -736,7 +744,7 @@ describe('uploadAssetBuckets', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(
-      uploadAssetBuckets('acct', expiredJwt, [['hash1']], singleAssetMap, opts),
+      uploadAssetBuckets('acct', expiredJwt, [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow(/upload session has expired/);
   });
 
@@ -748,8 +756,34 @@ describe('uploadAssetBuckets', () => {
 
     // Original AssetUploadError is rethrown (matching Wrangler's `throw e;`)
     await expect(
-      uploadAssetBuckets('acct', validJwt, [['hash1']], singleAssetMap, opts),
+      uploadAssetBuckets('acct', validJwt, [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow('asset upload failed (500)');
+  });
+  it('stops the body at a part whose bytes differ from its hash, without retrying', async () => {
+    let sent = '';
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+      for (let read = await reader.read(); !read.done; read = await reader.read()) {
+        sent += new TextDecoder().decode(read.value);
+      }
+      return Response.json({ result: { jwt: 'completion-jwt' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const load = loadFrom(
+      new Map([
+        [HASH1, entry('hello', 'text/plain')],
+        [HASH2, entry('tampered', 'text/plain')],
+      ]),
+    );
+
+    const upload = uploadAssetBuckets('acct', 'session-jwt', [[HASH1, HASH2]], load, opts);
+
+    await expect(upload).rejects.toEqual(new AssetDigestError(HASH2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('aGVsbG8=');
+    expect(sent).toContain(btoa('tampered'));
+    // Neither the part nor the body ends, so Cloudflare cannot accept it.
+    expect(sent.endsWith(btoa('tampered'))).toBe(true);
   });
 });
 

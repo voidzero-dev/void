@@ -855,6 +855,7 @@ export async function runDeploymentPipeline(input: {
           assetsByHash.set(bustHash, {
             bytes: bustBytes,
             contentType: 'text/plain; charset=utf-8',
+            extension: 'txt',
           });
         }
 

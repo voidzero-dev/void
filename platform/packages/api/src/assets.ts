@@ -31,16 +31,22 @@ export type AssetManifestEntry = Readonly<{
 export type AssetEntry = Readonly<{
   bytes: Uint8Array;
   contentType: string;
+  /** The extension Cloudflare's asset hash covers, without the dot. */
+  extension: string;
 }>;
 
-/** Resolve upload metadata using the first manifest path for each content hash. */
-export function resolveAssetContentTypes(
+/** An asset's bytes differ from its hash. */
+export class AssetDigestError extends Error {
+  constructor(readonly hash: string) {
+    super(`Asset ${hash} in storage differs from its hash.`);
+  }
+}
+
+/** Upload metadata for each content hash, from the first manifest path that has it. */
+export function resolveAssetTypes(
   manifest: Readonly<Record<string, AssetManifestEntry>>,
   hashes: ReadonlyArray<string>,
-): Map<string, string> {
-  if (hashes.length === 0) {
-    return new Map();
-  }
+): (hash: string) => Omit<AssetEntry, 'bytes'> {
   const pending = new Set(hashes);
   const paths = new Map<string, string>();
   for (const [path, entry] of Object.entries(manifest)) {
@@ -51,7 +57,10 @@ export function resolveAssetContentTypes(
       }
     }
   }
-  return new Map(hashes.map((hash) => [hash, getContentType(paths.get(hash) ?? '')]));
+  return (hash) => {
+    const path = paths.get(hash) ?? '';
+    return { contentType: getContentType(path), extension: extname(path).slice(1) };
+  };
 }
 
 type UploadSessionResponse = Readonly<{
@@ -289,9 +298,13 @@ export async function uploadAssetBuckets(
           reads.signal,
         );
         const postStartedAt = Date.now();
-        const { body, contentType } = createBase64MultipartBody(parts);
+        const { body, contentType, mismatch } = createBase64MultipartBody(parts);
 
-        const result = await postAssetUpload(accountId, jwt, body, contentType);
+        const result = await postAssetUpload(accountId, jwt, body, contentType).catch(
+          (error: unknown) => {
+            throw mismatch() ?? error;
+          },
+        );
         if (result) {
           completionJwt = result;
         }
@@ -309,8 +322,8 @@ export async function uploadAssetBuckets(
         });
         return;
       } catch (err) {
-        // A missing hash or a failed load is not retried.
-        if (!parts) {
+        // A missing hash, a failed load or bytes that differ are not retried.
+        if (!parts || err instanceof AssetDigestError) {
           // A failed source read cannot be retried as an HTTP upload. Prevent
           // other buckets from opening new reads while their siblings finish.
           reads.abort(err);
@@ -498,12 +511,15 @@ async function resolveAssetUploadParts(
 type AssetUploadBody = {
   body: ReadableStream<Uint8Array>;
   contentType: string;
+  /** The part whose bytes differed from its hash, once the body stopped there. */
+  mismatch: () => AssetDigestError | undefined;
 };
 
 function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): AssetUploadBody {
   const boundary = `----void-assets-${Math.random().toString(36).slice(2)}`;
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
+  let mismatch: AssetDigestError | undefined;
 
   void (async () => {
     try {
@@ -515,7 +531,17 @@ function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): Asset
               `Content-Type: ${entry.contentType}\r\n\r\n`,
           ),
         );
-        await writeBase64Bytes(writer, entry.bytes);
+        // Check Cloudflare's hash before the part ends, so a body with
+        // differing bytes stops before its closing boundary.
+        const hasher = createHasher();
+        for (const chunk of base64Chunks(entry.bytes)) {
+          hasher.update(chunk);
+          await writer.write(chunk);
+        }
+        hasher.update(textEncoder.encode(entry.extension));
+        if (digestToAssetHash(hasher.finalize()) !== hash) {
+          throw (mismatch = new AssetDigestError(hash));
+        }
         await writer.write(textEncoder.encode('\r\n'));
       }
       await writer.write(textEncoder.encode(`--${boundary}--\r\n`));
@@ -525,7 +551,11 @@ function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): Asset
     }
   })();
 
-  return { body: readable, contentType: `multipart/form-data; boundary=${boundary}` };
+  return {
+    body: readable,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    mismatch: () => mismatch,
+  };
 }
 
 const BASE64_CHUNK_BYTES = 48 * 1024; // 48 KiB raw → 64 KiB of base64 output
@@ -536,15 +566,6 @@ const BASE64_CHUNK_BYTES = 48 * 1024; // 48 KiB raw → 64 KiB of base64 output
 function* base64Chunks(bytes: Uint8Array): Generator<Uint8Array> {
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
     yield textEncoder.encode(bytesToBase64(bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)));
-  }
-}
-
-async function writeBase64Bytes(
-  writer: WritableStreamDefaultWriter<Uint8Array>,
-  bytes: Uint8Array,
-): Promise<void> {
-  for (const chunk of base64Chunks(bytes)) {
-    await writer.write(chunk);
   }
 }
 

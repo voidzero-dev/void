@@ -6,7 +6,7 @@ import {
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
@@ -929,7 +929,7 @@ async function restoreObject(
         normalizeForCfAssetSession(assetManifest),
       );
       const hashes = [...new Set(session.buckets.flat())];
-      const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
+      const typeOf = resolveAssetTypes(assetManifest, hashes);
       // The upload reads each bucket as it reaches it. Reads end at the
       // release deadline rather than spending the Worker upload's time.
       const controller = new AbortController();
@@ -981,7 +981,7 @@ async function restoreObject(
               if (!bytes) {
                 throw new Error('Custom Durable Object release asset is missing.');
               }
-              return { bytes, contentType: contentTypes.get(hash) ?? 'application/octet-stream' };
+              return { bytes, ...typeOf(hash) };
             } catch (error) {
               // The first failure is the one reported; stop the other reads.
               controller.abort(error);
