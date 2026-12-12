@@ -90,11 +90,11 @@ function rewriteSourceUrl(source: string): string | undefined {
  * A `.dev` + `.prod` pair accepts inputs valid in both environments and can
  * return either environment's output.
  */
-function pageQueryEntry(importPath: string) {
+function pageQueryEntry(importPath: string, clientProps = false) {
   const module = `typeof import(${JSON.stringify(importPath)})`;
   return {
     input: `PageQueryInputOf<PageQuerySchema<${module}>>`,
-    output: `PageQueryOutputForPage<${module}>`,
+    output: `PageQueryOutputForPage<${module}>${clientProps ? ' | RawPageQuery' : ''}`,
   };
 }
 
@@ -123,7 +123,7 @@ function pageQueryLines(
     // A side of a `.dev` + `.prod` pair without a loader validates nothing.
     const entry =
       page.serverPath !== null && page.methods.includes('loader')
-        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`))
+        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`), page.clientProps)
         : { input: 'unknown', output: 'RawPageQuery' };
     const entries = entriesByPattern.get(page.pattern);
     if (entries) {

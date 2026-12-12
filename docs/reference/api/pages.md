@@ -202,7 +202,7 @@ export const clientProps: PageClientProps<'/people/[username]'> = ({ params, que
 
 Return `undefined` to run the loader for that navigation. `clientProps` must return synchronously. It runs on every prefetch of the page and again on the visit, so don't start requests in it: return a deferred prop's promise from a client cache that the page's [`prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data) export warms. Void calls `clientProps` after it has called `prefetch`, without waiting for `prefetch` to settle, or for a prefetch context that is still loading. If it throws, the visit fails, or renders the nearest [error component](#error-components) when there is one.
 
-The loader's query schema doesn't run either. On a page that sets `exposeQuery`, `usePageQuery()` returns the URL's raw query after these navigations: strings, without the schema's defaults.
+When a page exports `clientProps` and sets `exposeQuery`, its generated `PageQuery` type includes both the loader's validated output and the raw URL query. Navigations that skip the loader receive strings or arrays of strings, and omit the schema's defaults.
 
 The browser's route match is final. A URL that matches the page renders from `clientProps` even if the server would answer it with a server route, a public file or a middleware rewrite, so return `undefined` for URLs the page doesn't serve.
 
