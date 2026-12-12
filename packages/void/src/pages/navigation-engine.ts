@@ -116,6 +116,11 @@ export type VoidRouterAdapter = {
 export type PageNavigationEngineConfig<Component = unknown> = {
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  /**
+   * Dev only: the newest version of a page module after a hot update. Client entries pass it
+   * only under `import.meta.env.DEV`, so builds leave it out.
+   */
+  hotPageModule?: (id: string) => PageComponentModule<Component> | undefined;
   adapter: VoidRouterAdapter;
   components: Record<string, () => Promise<PageComponentModule<Component>>>;
   layoutTree: Record<string, Array<string>>;
@@ -424,6 +429,8 @@ type PagePrefetchEntry = {
   staleAt: number;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
+  /** Dev only: the hot-updated page module the call used. A newer one makes the entry stale. */
+  hotModule: unknown;
 };
 
 function pagePrefetchKey(match: PageRouteMatch, url: string): string {
@@ -529,6 +536,17 @@ export async function createPageNavigationEngine<Component>(
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
 
+  /**
+   * The module whose exports in `PAGE_HOT_EXPORTS` the router reads. In dev, a hot update
+   * delivers them in a newer module than the one `components` imports.
+   */
+  function newestPageModule(
+    id: string,
+    loaded: PageComponentModule<Component>,
+  ): PageComponentModule<Component> {
+    return config.hotPageModule?.(id) ?? loaded;
+  }
+
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
     if (!loader) {
@@ -568,10 +586,12 @@ export async function createPageNavigationEngine<Component>(
   }
 
   /** Whether the page `prefetch` for `key` was called within its `cacheFor`. `router.isPrefetched()` reads the same answer. */
-  function isPagePrefetchCurrent(key: string): boolean {
+  function isPagePrefetchCurrent(match: PageRouteMatch, key: string): boolean {
     const entry = _pagePrefetches.get(key);
     return (
-      entry !== undefined && ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
+      entry !== undefined &&
+      entry.hotModule === config.hotPageModule?.(match.id) &&
+      ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
     );
   }
 
@@ -595,7 +615,9 @@ export async function createPageNavigationEngine<Component>(
     intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
   ): void {
     const key = pagePrefetchKey(match, url);
-    const current = _pagePrefetches.get(key);
+    const hotModule = config.hotPageModule?.(match.id);
+    const cached = _pagePrefetches.get(key);
+    const current = cached?.hotModule === hotModule ? cached : undefined;
     if (intent === 'visit' && current?.singleUse) {
       if (current.loading) {
         // The click consumes the pending hover. Run its hook once when ready.
@@ -605,7 +627,7 @@ export async function createPageNavigationEngine<Component>(
       }
       return;
     }
-    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(key))) {
+    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(match, key))) {
       return;
     }
     // Claim the destination before either import. A flush invalidates the pending call too.
@@ -614,18 +636,29 @@ export async function createPageNavigationEngine<Component>(
       // An earlier call remains fresh through the start of its refresh.
       staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
       singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
+      hotModule,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
-      const { prefetch } = await pageModule;
-      if (typeof prefetch !== 'function' || _pagePrefetches.get(key) !== entry) {
-        removePagePrefetch(key, entry);
-        return;
-      }
-      const context = await loadPagePrefetchContext();
+      const loaded = await pageModule;
       if (_pagePrefetches.get(key) !== entry) {
         return;
       }
+      const context =
+        typeof newestPageModule(match.id, loaded).prefetch === 'function'
+          ? await loadPagePrefetchContext()
+          : undefined;
+      if (_pagePrefetches.get(key) !== entry) {
+        return;
+      }
+      // An edit can replace or remove the hook while its context is loading.
+      const latest = config.hotPageModule?.(match.id);
+      const { prefetch } = latest ?? loaded;
+      if (!context || typeof prefetch !== 'function') {
+        removePagePrefetch(key, entry);
+        return;
+      }
+      entry.hotModule = latest;
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
         if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
@@ -1797,7 +1830,7 @@ export async function createPageNavigationEngine<Component>(
         return false;
       }
       const key = pagePrefetchKey(match, path);
-      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(key);
+      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(match, key);
     },
 
     setPopStateHandler(handler) {
