@@ -162,6 +162,8 @@ const socket = connect('/notifications', {
 
 `connect()` calls `createWebSocket` with the resolved `ws:` or `wss:` URL on every connect and reconnect, so read short-lived tokens inside it. The socket it returns must implement the standard WebSocket API.
 
+If the factory throws on the first call, `connect()` throws. During reconnects, the socket reports the error to `socket.on('error', handler)` and retries using the configured delay and attempt limit.
+
 ## Typed messages
 
 Define schemas for messages sent by the client and server:

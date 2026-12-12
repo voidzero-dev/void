@@ -297,7 +297,16 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
   }
 
   private connect(): void {
-    this.socket = this.createSocket();
+    try {
+      this.socket = this.createSocket();
+    } catch (error) {
+      if (this.reconnectAttempts === 0) {
+        throw error;
+      }
+      this.emit('error', error);
+      this.scheduleReconnect();
+      return;
+    }
     this.socket.addEventListener('open', () => {
       this.reconnectAttempts = 0;
       const queued = this.buffer.splice(0);
@@ -328,23 +337,22 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
           wasClean: event.wasClean,
         });
 
-        if (this.closedByUser || this.options.reconnect === false) {
-          return;
-        }
-        const { maxReconnectAttempts } = this.options;
-        if (
-          maxReconnectAttempts !== null &&
-          maxReconnectAttempts !== undefined &&
-          this.reconnectAttempts >= maxReconnectAttempts
-        ) {
-          return;
-        }
-
-        this.reconnectAttempts += 1;
-        const delay = this.options.reconnectDelayMs ?? 1000;
-        this.reconnectTimer = setTimeout(() => this.connect(), delay);
+        this.scheduleReconnect();
       },
     );
+  }
+
+  private scheduleReconnect(): void {
+    const { reconnect, maxReconnectAttempts, reconnectDelayMs } = this.options;
+    if (
+      this.closedByUser ||
+      reconnect === false ||
+      this.reconnectAttempts >= (maxReconnectAttempts ?? Infinity)
+    ) {
+      return;
+    }
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => this.connect(), reconnectDelayMs ?? 1000);
   }
 
   send(event: ClientEventOf<P>): void {

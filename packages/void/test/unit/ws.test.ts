@@ -184,6 +184,53 @@ describe('typed websocket client', () => {
       );
       expect(MockWebSocket.instances).toHaveLength(2);
     });
+
+    it('reports a reconnect factory error and delivers buffered messages after recovery', () => {
+      const socket = connect('/notifications', { reconnectDelayMs: 50, createWebSocket });
+      const onError = vi.fn();
+      socket.on('error', onError);
+      const error = new Error('Token temporarily unavailable');
+      createWebSocket.mockImplementationOnce(() => {
+        throw error;
+      });
+      MockWebSocket.instances[0].emit('close');
+      socket.send({ type: 'notifications.ack', id: '1' });
+
+      vi.advanceTimersByTime(50);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(error);
+      vi.advanceTimersByTime(50);
+      const replacement = MockWebSocket.instances[1];
+      replacement.emit('open');
+      expect(replacement.sent).toEqual([JSON.stringify({ type: 'notifications.ack', id: '1' })]);
+    });
+
+    it('throws an initial factory error to the caller', () => {
+      const error = new Error('Invalid socket configuration');
+      createWebSocket.mockImplementationOnce(() => {
+        throw error;
+      });
+      expect(() => connect('/notifications', { createWebSocket })).toThrow(error);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('counts factory errors toward the reconnect limit', () => {
+      const socket = connect('/notifications', {
+        reconnectDelayMs: 50,
+        maxReconnectAttempts: 2,
+        createWebSocket,
+      });
+      const onError = vi.fn();
+      socket.on('error', onError);
+      const fail = () => {
+        throw new Error('Token unavailable');
+      };
+      createWebSocket.mockImplementationOnce(fail).mockImplementationOnce(fail);
+      MockWebSocket.instances[0].emit('close');
+
+      vi.advanceTimersByTime(500);
+      expect(onError).toHaveBeenCalledTimes(2);
+      expect(createWebSocket).toHaveBeenCalledTimes(3);
+    });
   });
 
   describe('reconnect', () => {
