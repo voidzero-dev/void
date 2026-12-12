@@ -1,7 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import { isProjectId } from '@voidcloud/api/id';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
-import { admitMetered } from './metered.ts';
+import { admitMetered, isUsageBlocked } from './metered.ts';
 import type { MeteredCapability } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import type { Env } from './types.ts';
@@ -40,6 +40,23 @@ const IMAGES_METERING: MeteredCapability = {
   limitedEvent: 'images_transformation_limited',
 };
 
+/** Documented, so apps can tell a monthly limit from other failures. */
+export const IMAGES_USAGE_LIMIT_MESSAGE =
+  'Cloudflare Images usage limit exceeded for this billing month.';
+
+/** `ImagesError.code` does not cross RPC, so it travels in the message. */
+async function withImagesErrorCode<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    const code = isRecord(error) && typeof error.code === 'number' ? error.code : undefined;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(code === undefined ? message : `Cloudflare Images error ${code}: ${message}`, {
+      cause: error,
+    });
+  }
+}
+
 /** The account binding a project may use, or the reason it may not. */
 export async function admitImages(env: Env, projectId: unknown): Promise<ImagesBinding> {
   if (typeof projectId !== 'string' || !isProjectId(projectId)) {
@@ -69,14 +86,15 @@ export async function runImageTransformation(
     throw new Error(
       admission.reason === 'metering_unavailable'
         ? 'Usage metering is not initialized. Check the platform API /health endpoint.'
-        : 'Cloudflare Images usage limit exceeded for this billing month.',
+        : IMAGES_USAGE_LIMIT_MESSAGE,
     );
   }
   let transformer = images.input(transformation.stream, transformation.input);
   for (const transform of transformation.transforms) {
     transformer = transformer.transform(transform);
   }
-  const result = await transformer.output(transformation.output);
+  const output = transformer.output(transformation.output);
+  const result = await withImagesErrorCode(() => output);
   admission.bill(waitUntil, (callId) => ({ imagesCallId: callId }), {});
   return result;
 }
@@ -154,7 +172,12 @@ export class Images extends WorkerEntrypoint<Env, ImagesProps> {
     stream: ReadableStream<Uint8Array>,
     options?: ImageInputOptions,
   ): Promise<ImageInfoResponse> {
-    return (await admitImages(this.env, this.ctx.props?.projectId)).info(stream, options);
+    const images = await admitImages(this.env, this.ctx.props?.projectId);
+    // Unbilled, like Cloudflare's own info(), but still refused while the project is blocked.
+    if (await isUsageBlocked(this.env, 'images', String(this.ctx.props?.projectId))) {
+      throw new Error(IMAGES_USAGE_LIMIT_MESSAGE);
+    }
+    return withImagesErrorCode(() => images.info(stream, options));
   }
 
   input(stream: ReadableStream<Uint8Array>, options?: ImageInputOptions): ImageTransformer {

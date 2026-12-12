@@ -131,6 +131,8 @@ Existing plans gain these defaults on upgrade. If you copied a plan, review its 
 
 On a platform with [Images](/guide/images#void-platform), each `output()` call counts as one transformation. Cloudflare bills a repeated transformation once a month, so the platform counts more than Cloudflare bills. Existing plans gain these defaults on upgrade: `free` 1,000, `solo` 10,000, `pro` 50,000, and `sponsored` and `custom` unlimited. Other saved plans get 1,000.
 
+Every project's transformations run on the platform's Cloudflare account and share its Images allowance. Images Free includes 5,000 unique transformations a month across all projects, so a few `free` accounts at the default limit can use it up for everyone. New transformations then fail until the month ends. [Upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/), or lower the limits, before turning Images on.
+
 ## AI Gateway Logging {#ai-gateway-logging}
 
 Set a plan's AI logging default to control what AI Gateway records for its projects. In the dashboard, edit the plan's **AI Gateway logging default**. From the CLI, add `aiLogging` to a plan file:

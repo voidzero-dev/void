@@ -82,7 +82,7 @@ Use `upgrade --control-plane-domain <hostname>` to move an installed API from wo
 
 Use the installation slug shown beside its name in `void platform list`. Installation IDs and saved connection IDs also work. Lifecycle commands require local installation records; use `discover` to restore them on another machine. Omit `id` when only one installation is configured, or choose from the interactive picker. Non-interactive commands need a slug or ID when several installations exist. Commands that make changes also require `--yes`; `--plan` only previews changes.
 
-`upgrade --images` or `repair --images` lets projects bind [Cloudflare Images](../../guide/images.md#void-platform). Each plan sets a monthly transformation limit. Once on, Images stays on.
+`upgrade --images` or `repair --images` lets projects bind [Cloudflare Images](../../guide/images.md#void-platform), except `draw()` and `text()`. Transformations run on the platform account and share its allowance: Images Free includes 5,000 unique transformations a month for all projects together. For more, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/). Each plan sets a monthly [transformation limit](../../guide/platform/administration/plans.md). Once on, Images stays on.
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/setup.md#runtime-logs).
 

@@ -1,6 +1,10 @@
 import { USAGE_SIGNING_KEY_KV_KEY, verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { admitImages, runImageTransformation } from '../../src/images.ts';
+import {
+  admitImages,
+  IMAGES_USAGE_LIMIT_MESSAGE,
+  runImageTransformation,
+} from '../../src/images.ts';
 import { usageBlockKey } from '../../src/metered.ts';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '../../src/platform-lifecycle.ts';
 import type { Env } from '../../src/types.ts';
@@ -99,7 +103,7 @@ describe('Images metering', () => {
 
   it('refuses a project over its monthly limit without transforming', async () => {
     const { env, images, send } = createEnv({ kv: { [usageBlockKey('images', PROJECT_ID)]: '1' } });
-    await expect(run(env)).rejects.toThrow('usage limit exceeded');
+    await expect(run(env)).rejects.toThrow(IMAGES_USAGE_LIMIT_MESSAGE);
     expect(images.input).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
@@ -110,10 +114,12 @@ describe('Images metering', () => {
     expect(images.input).not.toHaveBeenCalled();
   });
 
-  it('does not bill a transformation that fails', async () => {
+  it('does not bill a transformation that fails, and keeps its Images error code', async () => {
     const { env, transformer, send } = createEnv();
-    transformer.output.mockRejectedValueOnce(new Error('ERROR 9412: bad input'));
-    await expect(run(env)).rejects.toThrow('9412');
+    transformer.output.mockRejectedValueOnce(
+      Object.assign(new Error('Input is not an image'), { code: 9412 }),
+    );
+    await expect(run(env)).rejects.toThrow('Cloudflare Images error 9412: Input is not an image');
     expect(send).not.toHaveBeenCalled();
   });
 });

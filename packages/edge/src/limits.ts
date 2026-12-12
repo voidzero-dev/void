@@ -3,7 +3,7 @@ import { isRecord } from '@void/deploy-core';
 /** Shared between the SDK, edge admission and Pages clients. */
 export type UsageLimitData = {
   code: 'usage_limit';
-  resource: 'ai' | 'browser' | 'images' | 'sandbox' | 'requests' | 'execution';
+  resource: 'ai' | 'browser' | 'sandbox' | 'requests' | 'execution';
   reason: 'monthly_quota' | 'rate_limit' | 'concurrency' | 'runtime_budget' | 'cpu';
   message: string;
   retryAt?: string;
@@ -19,7 +19,6 @@ export function readUsageLimit(value: unknown): UsageLimitData | null {
     typeof message !== 'string' ||
     (resource !== 'ai' &&
       resource !== 'browser' &&
-      resource !== 'images' &&
       resource !== 'sandbox' &&
       resource !== 'requests' &&
       resource !== 'execution') ||

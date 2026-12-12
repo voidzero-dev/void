@@ -60,6 +60,17 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
 
-The binding goes through the platform, so each method returns a promise. Await `info()`, `output()` and the result's methods, as in the example above. `transform()` chains as on Cloudflare. `draw()` is not available.
+The binding goes through the platform, so these calls return promises: `info()`, `output()`, and the result's `response()`, `image()` and `contentType()`. Await each one. `input()` and `transform()` chain without `await`. `c.env.IMAGES` keeps the `ImagesBinding` type, so TypeScript does not flag a missing `await` on `image()` or `contentType()`:
 
-Each `output()` call counts as one transformation, even for an image transformed before. Your plan sets a monthly limit for each account. Past it, `output()` throws until the next billing month.
+```ts
+const result = await c.env.IMAGES.input(file.stream())
+  .transform({ width: 128 })
+  .output({ format: 'image/webp' });
+return new Response(await result.image(), {
+  headers: { 'Content-Type': await result.contentType() },
+});
+```
+
+`draw()` and `text()` are not available.
+
+Each `output()` call counts as one transformation, even for an image transformed before. Your plan sets a monthly limit for each account. Past it, `output()` and `info()` throw an error whose message starts with `Cloudflare Images usage limit exceeded`, until the next billing month. Other errors keep Cloudflare's error code in the message, such as `Cloudflare Images error 9412: …`.

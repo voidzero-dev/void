@@ -15,6 +15,7 @@ type LocalKV = {
   get(key: string, type: 'json'): Promise<unknown>;
   list(): Promise<{ keys: Array<{ name: string }> }>;
   put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
 };
 
 const SIGNING_KEY = 'usage-signing-key';
@@ -249,6 +250,24 @@ describe('Images proxy entrypoint over RPC', () => {
     const response = await post('/draw');
     expect(response.status).toBe(500);
     expect(await response.text()).toContain('draw() is not available on Void platform deploys');
+  });
+
+  it('keeps the Cloudflare Images error code across RPC', async () => {
+    const response = await post('/response', new TextEncoder().encode('not an image'));
+    expect(response.status).toBe(500);
+    expect(await response.text()).toMatch(/Cloudflare Images error \d+:/);
+  });
+
+  it('refuses info() while the project is over its monthly limit', async () => {
+    const routing = await runtime.getKVNamespace('ROUTING', 'proxy');
+    await routing.put('images-block:proj_abc123def456', '1');
+    try {
+      const response = await post('/info');
+      expect(response.status).toBe(500);
+      expect(await response.text()).toContain('Cloudflare Images usage limit exceeded');
+    } finally {
+      await routing.delete('images-block:proj_abc123def456');
+    }
   });
 
   it('refuses a binding without a project identity', async () => {
