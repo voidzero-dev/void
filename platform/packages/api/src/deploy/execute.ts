@@ -1344,7 +1344,6 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     incomingAssetManifest,
     currentLiveDeployment,
     incomingManifest,
-    isDeployArtifact: Boolean(oauthApproval) || body.artifactVersion !== undefined,
     hasWorkerFiles,
     source,
     commit,

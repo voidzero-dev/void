@@ -1,3 +1,4 @@
+import { createDeployArtifact, createDeployUploadPayload } from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -4163,46 +4164,48 @@ describe('POST /projects/:id/deploy', () => {
       },
     );
 
-    it.each(['unversioned', 'artifact'])(
-      'deploys a healthy %s framework Worker packaged with the legacy Void type',
-      async (kind) => {
-        const user = await createTestUser(env.db);
-        const project = await createTestProject(env.db, user.id, 'legacy-artifact');
-        mockCfApi();
-        mockSetTimeout();
-        const previous = env.DISPATCH;
-        const fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
-        env.DISPATCH = { get: () => ({ fetch }) } as unknown as DispatchNamespace;
-        try {
-          const data = await buildDeployRequest(env, project.id, user.jwt, {
-            manifest: { version: 3, type: 'void', bindings: {} },
-            workers: {
-              'index.js':
-                'export default {fetch(req){return new URL(req.url).pathname === "/" ? new Response("home") : new Response("Not Found",{status:404})}}',
-            },
-          });
-          const request =
-            kind === 'artifact'
-              ? new Request(data.url, {
-                  method: 'POST',
-                  headers: data.headers,
-                  body: JSON.stringify({
-                    ...(await data.json<Record<string, unknown>>()),
-                    artifactVersion: 1,
-                  }),
-                })
-              : data;
-          if (kind === 'artifact') {
-            request.headers.set('x-void-cli-version', '0.20.0');
-          }
-          const events = parseDeployStream(await (await app.fetch(request, env)).text());
-          expect(events.at(-1)).toMatchObject({ event: 'done' });
-          expect(fetch).not.toHaveBeenCalled();
-        } finally {
-          env.DISPATCH = previous;
-        }
-      },
-    );
+    it('accepts a prepared framework artifact sent through the upload payload helper with a CLI version', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'legacy-artifact');
+      mockCfApi();
+      mockSetTimeout();
+      const previous = env.DISPATCH;
+      const fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+      env.DISPATCH = { get: () => ({ fetch }) } as unknown as DispatchNamespace;
+      try {
+        const artifact = createDeployArtifact({
+          manifest: { version: 3, type: 'void', assetManifestVersion: 2, bindings: {} },
+          assetManifest: {},
+          workerFiles: {
+            'index.js': btoa(
+              'export default { fetch(req) { return new URL(req.url).pathname === "/" ? new Response("home") : new Response("Not Found", {status: 404}) } }',
+            ),
+          },
+        });
+        const payload = createDeployUploadPayload(artifact, {
+          source: null,
+          commit: null,
+          repositoryUrl: null,
+          commitUrl: null,
+          gitRef: null,
+          preflight: null,
+        });
+        const request = new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
+            'x-void-cli-version': '0.20.0',
+          },
+          body: JSON.stringify(payload),
+        });
+        const events = parseDeployStream(await (await app.fetch(request, env)).text());
+        expect(events.at(-1)).toMatchObject({ event: 'done' });
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        env.DISPATCH = previous;
+      }
+    });
 
     it('does not cut over to a candidate without pending migrations that fails readiness', async () => {
       const user = await createTestUser(env.db);
@@ -4234,10 +4237,9 @@ describe('POST /projects/:id/deploy', () => {
       } as unknown as DispatchNamespace;
       try {
         const request = await buildDeployRequest(env, project.id, user.jwt, {
-          manifest: { version: 3, bindings: {} },
+          manifest: { version: 3, bindings: {}, workerReadiness: true },
           workers: { 'index.js': 'export default {fetch(){throw new Error("STRIPE_KEY")}}' },
         });
-        request.headers.set('x-void-cli-version', '0.20.0');
         const res = await app.fetch(request, env);
         expect(res.status).toBe(200);
         const events = parseDeployStream(await res.text());

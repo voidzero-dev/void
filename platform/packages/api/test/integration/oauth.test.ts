@@ -638,62 +638,75 @@ describe('registered OAuth applications', () => {
     ).toBe(401);
     delete (env as unknown as ApiEnv['Bindings']).PREVIEW_DISPATCH;
   });
-  it('deploys previews with the normal receipt and keeps their replayed routing private', async () => {
-    await setOAuthPreviewPermission(env.db, registration.client.id, true);
-    const { token } = await connect({ scope: 'profile preview:deploy' });
-    const headers = {
-      Authorization: 'Bearer ' + token.access_token,
-      'Content-Type': 'application/json',
-    };
-    const preview = await (
-      await request('/oauth/previews', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ workspace: 'deployed-preview' }),
-      })
-    ).json<{ project_id: string }>();
-    const issued = await (
-      await request('/oauth/preview-deployment-requests', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ project_id: preview.project_id, checkpoint: 'head', artifact }),
-      })
-    ).json<{ access_token: string; approval_id: string }>();
-    mockCfApi();
-    const init = {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer ' + issued.access_token,
+  it.each([false, true])(
+    'deploys and replays private previews with readiness capability %s',
+    async (ready) => {
+      const prepared = createDeployArtifact({
+        ...artifact,
+        manifest: { ...artifact.manifest, ...(ready && { workerReadiness: true }) },
+      });
+      await setOAuthPreviewPermission(env.db, registration.client.id, true);
+      const { token } = await connect({ scope: 'profile preview:deploy' });
+      const headers = {
+        Authorization: 'Bearer ' + token.access_token,
         'Content-Type': 'application/json',
-        'x-void-deploy-idempotency-key': issued.approval_id,
-        'x-void-cli-version': '0.20.0',
-      },
-      body: JSON.stringify({
-        manifest: artifact.manifest,
-        assetManifest: artifact.assetManifest,
-        workerFiles: artifact.workerFiles,
-        source: 'connected-app',
-        commit: 'head',
-      }),
-    };
-    const deployed = await request('/projects/' + preview.project_id + '/deploy', init);
-    expect(deployed.status, await deployed.clone().text()).toBe(200);
-    const events = await readAllEvents(deployed);
-    expect(events).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(events).not.toContainEqual(expect.objectContaining({ event: 'worker_readiness' }));
-    const [project] = await env.db
-      .select()
-      .from(projects)
-      .where(eq(projects.id, preview.project_id));
-    const routing = JSON.parse((await env.ROUTING.get('preview:' + project.slug))!);
-    expect(routing.privatePreview).toBe(true);
-    expect(routing.projectId).toBe(preview.project_id);
-    const retry = await request('/projects/' + preview.project_id + '/deploy', init);
-    expect(await readAllEvents(retry)).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(JSON.parse((await env.ROUTING.get('preview:' + project.slug))!).privatePreview).toBe(
-      true,
-    );
-  });
+      };
+      const preview = await (
+        await request('/oauth/previews', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ workspace: 'deployed-preview' }),
+        })
+      ).json<{ project_id: string }>();
+      const issued = await (
+        await request('/oauth/preview-deployment-requests', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            project_id: preview.project_id,
+            checkpoint: 'head',
+            artifact: prepared,
+          }),
+        })
+      ).json<{ access_token: string; approval_id: string }>();
+      mockCfApi();
+      const init = {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + issued.access_token,
+          'Content-Type': 'application/json',
+          'x-void-deploy-idempotency-key': issued.approval_id,
+          'x-void-cli-version': '0.20.0',
+        },
+        body: JSON.stringify({
+          manifest: prepared.manifest,
+          assetManifest: prepared.assetManifest,
+          workerFiles: prepared.workerFiles,
+          source: 'connected-app',
+          commit: 'head',
+        }),
+      };
+      const deployed = await request('/projects/' + preview.project_id + '/deploy', init);
+      expect(deployed.status, await deployed.clone().text()).toBe(200);
+      const events = await readAllEvents(deployed);
+      expect(events).toContainEqual(expect.objectContaining({ event: 'done' }));
+      expect(
+        events.filter((event) => (event as { event: string }).event === 'worker_readiness'),
+      ).toHaveLength(ready ? 1 : 0);
+      const [project] = await env.db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, preview.project_id));
+      const routing = JSON.parse((await env.ROUTING.get('preview:' + project.slug))!);
+      expect(routing.privatePreview).toBe(true);
+      expect(routing.projectId).toBe(preview.project_id);
+      const retry = await request('/projects/' + preview.project_id + '/deploy', init);
+      expect(await readAllEvents(retry)).toContainEqual(expect.objectContaining({ event: 'done' }));
+      expect(JSON.parse((await env.ROUTING.get('preview:' + project.slug))!).privatePreview).toBe(
+        true,
+      );
+    },
+  );
   it('invalidates derived grants when the upstream human session is revoked', async () => {
     await importLegacyAuthentication(env.db, env);
     const human = await createHumanSession(env.db, env.JWT_SECRET, {

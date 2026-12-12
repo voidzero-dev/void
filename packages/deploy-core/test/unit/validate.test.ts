@@ -381,3 +381,15 @@ describe('managed Workflows', () => {
     expect(validateManifestShape(input)).toContain('workflow');
   });
 });
+
+describe('worker readiness capability', () => {
+  it('accepts a v3 manifest with or without the capability', () => {
+    expect(validateManifestShape({ version: 3, bindings: {}, workerReadiness: true })).toBeNull();
+    expect(validateManifestShape({ version: 3, bindings: {} })).toBeNull();
+  });
+  it('rejects malformed declarations', () => {
+    expect(validateManifestShape({ version: 3, bindings: {}, workerReadiness: 'true' })).toContain(
+      'workerReadiness',
+    );
+  });
+});

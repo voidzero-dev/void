@@ -99,6 +99,7 @@ describe('explicit deployment migration opt-out', () => {
         }
         expect(upload).toHaveBeenCalledOnce();
         expect(upload.mock.calls[0][0].manifest).toMatchObject({
+          ...(kind === 'framework' && { workerReadiness: true }),
           migrationMode: 'skip',
           migrations: { pending: 1 },
         });

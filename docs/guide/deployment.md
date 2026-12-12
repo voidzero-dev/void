@@ -120,7 +120,7 @@ void deploy --platform void --project my-app
 
 Sign in and confirm project creation when asked. To use an existing project, run `void project link`. Later deploys use the saved destination.
 
-When you deploy with the Void CLI, the platform checks that the new Worker starts before switching traffic if the CLI packaged a readiness endpoint. Void apps and framework apps with jobs, queues, or migrations support this check. If the Worker fails to start, for example because a required secret is missing, the deploy stops and the live deployment stays as it was. Check `void secret list`, then deploy again. Prepared artifacts, including connected-app previews and publishes, require the readiness endpoint only when running pending migrations.
+The platform checks that a new Worker starts before switching traffic when its deployment manifest declares a readiness endpoint. Void records the endpoint in the built Worker’s Vite manifest. Framework Workers wrapped by the CLI for jobs, queues, or migrations also declare it. Older or custom artifacts can still deploy without this metadata. Pending migrations always require a successful readiness check. If startup fails because a required secret is missing, check `void secret list`, then deploy again.
 
 Project owners can [share access](./project-collaboration.md). To install a platform for your team, start with [Install a Void Platform](./self-hosted-platform.md), which also compares the deployment features of both targets.
 

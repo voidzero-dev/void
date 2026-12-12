@@ -6,7 +6,6 @@ import { updateDeploymentStatus, setAppliedMigrations, appendProjectMigrations }
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
-import { compareVersions } from '../middleware/cli-version.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import type { DeployManifest, DeployEvent, Deployment, DeploymentStatus } from '../types.ts';
@@ -26,20 +25,9 @@ import type { UserWorkerMigrationResult } from './migrations.ts';
 import { requireActiveDeployAccess } from './recovery.ts';
 import { CF_READINESS_RETRY } from './shared.ts';
 
-const atLeast = (v: string | null, min: string) =>
-  v !== null && (compareVersions(v, min) ?? -1) >= 0;
-
-/**
- * Whether a candidate without pending migrations answers `/__void/ready`. Void
- * runtime builds do, unless an SPA asset config from a CLI before 0.10.5 serves
- * the shell for `/__void/*`. Framework builds do only through the CLI wrapper:
- * cron jobs or migrations from 0.7.7, queues alone from 0.20.0.
- */
-export function candidateServesReadiness(manifest: DeployManifest, cliVersion: string | null) {
-  // The CLI version identifies the packaging path that generated the Worker.
-  // Prepared artifacts can contain a framework Worker marked as type "void"
-  // without the CLI wrapper, regardless of the version submitting the request.
-  if (cliVersion === null) {
+/** Check the packaged Worker's capability and whether SPA assets intercept its endpoint. */
+export function candidateServesReadiness(manifest: DeployManifest) {
+  if (manifest.workerReadiness !== true) {
     return false;
   }
   const config = manifest.assetConfig;
@@ -55,16 +43,7 @@ export function candidateServesReadiness(manifest: DeployManifest, cliVersion: s
       return false;
     }
   }
-  const type = manifest.type ?? (manifest.framework ? 'framework' : 'void');
-  if (type !== 'framework') {
-    return type === 'void';
-  }
-  return (
-    atLeast(cliVersion, '0.7.7') &&
-    ((manifest.schedules?.length ?? 0) > 0 ||
-      manifest.migrations !== undefined ||
-      ((manifest.queues?.length ?? 0) > 0 && atLeast(cliVersion, '0.20.0')))
-  );
+  return true;
 }
 
 export async function migrateDeploymentWorker(input: {
@@ -83,7 +62,6 @@ export async function migrateDeploymentWorker(input: {
   readonly actor: ApiEnv['Variables']['user'];
   /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
   readonly deadline: number | undefined;
-  readonly cliVersion: string | null;
 }) {
   const {
     manifest,
@@ -98,13 +76,12 @@ export async function migrateDeploymentWorker(input: {
     workerName,
     actor,
     deadline,
-    cliVersion,
   } = input;
 
   let migrationsApplied = 0;
   const pending = (manifest.migrations?.pending ?? 0) > 0;
   // Every candidate that can answer the probe must start before cutover.
-  if (pending || candidateServesReadiness(manifest, cliVersion)) {
+  if (pending || candidateServesReadiness(manifest)) {
     input.currentStep = pending ? 'migration' : 'readiness';
     markPhase(pending ? 'migrate' : 'readiness');
     if (pending && !cutoverProtected) {

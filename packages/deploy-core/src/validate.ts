@@ -161,6 +161,9 @@ export function validateManifestShape(manifest: unknown): string | null {
       return 'invalid manifest shape: storage.locationHint must be a supported R2 location hint';
     }
   }
+  if (manifest.workerReadiness !== undefined && manifest.workerReadiness !== true) {
+    return 'invalid manifest shape: workerReadiness must be true when present';
+  }
   if (manifest.emailProtocolVersion !== undefined && manifest.emailProtocolVersion !== 1) {
     return 'invalid manifest shape: emailProtocolVersion must be 1';
   }

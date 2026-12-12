@@ -22,8 +22,10 @@ import {
 } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
 import type { ProjectRole } from '../../src/cli/client.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { prepareDeployArtifact } from '../../src/deploy.ts';
 import type { DetectedFramework } from '../../src/plugin-inference.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
@@ -314,7 +316,7 @@ describe('managed deployment manifests (built Worker)', () => {
       }),
     );
 
-    expect(captured.finalizeBody).not.toBeNull();
+    expect(captured.finalizeBody?.manifest).toMatchObject({ workerReadiness: true });
     const pages = captured.finalizeBody!.manifest?.pages as
       | Array<{ pattern: string; revalidate?: number }>
       | undefined;
@@ -333,6 +335,29 @@ describe('managed deployment manifests (built Worker)', () => {
     const docsRefEntry = pages!.find((p) => p.pattern === '/docs/ref');
     expect(docsEntry).not.toHaveProperty('revalidate');
     expect(docsRefEntry).not.toHaveProperty('revalidate');
+  });
+
+  it('keeps readiness on prepared Void builds and drops it when the built entry is replaced', async () => {
+    const prepared = await prepareDeployArtifact(fixture);
+    expect(prepared.artifact.manifest.workerReadiness).toBe(true);
+    expect(Object.keys(prepared.artifact.workerFiles ?? {})).not.toContain('.vite/manifest.json');
+
+    const dist = resolveDistDir(fixture);
+    const entry = join(
+      dist,
+      resolveWorkerDirName(dist),
+      prepared.artifact.manifest.workerMain ?? 'index.js',
+    );
+    const original = readFileSync(entry);
+    onTestFinished(() => writeFileSync(entry, original));
+    writeFileSync(entry, 'export default { fetch() { return new Response("other"); } }');
+    expect(
+      (await prepareDeployArtifact(fixture)).artifact.manifest.workerReadiness,
+    ).toBeUndefined();
+
+    const captured = installPlatformMocks();
+    await runDeploy(fixture, { skipBuild: true });
+    expect(captured.finalizeBody?.manifest).not.toHaveProperty('workerReadiness');
   });
 
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {

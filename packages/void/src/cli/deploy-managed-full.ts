@@ -22,6 +22,7 @@ import { hasEmailHandlers } from '../router/email.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
+import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
@@ -491,12 +492,11 @@ export async function runFullDeploy(
     };
     if (needsWrapper(wrapperFeatures)) {
       log.step('Generating wrapper...');
-      await generateDeployWrapperIfNeeded(
-        root,
-        workerDir,
-        fwPreset?.workerMain ?? 'index.js',
-        wrapperFeatures,
-      );
+      const wrapperMain = fwPreset?.workerMain ?? 'index.js';
+      await generateDeployWrapperIfNeeded(root, workerDir, wrapperMain, wrapperFeatures);
+      if (wrapperMain === (workerMain ?? 'index.js')) {
+        manifest.workerReadiness = true;
+      }
       log.info('Wrapper generated');
     }
   }
@@ -504,6 +504,9 @@ export async function runFullDeploy(
     excludePrecompressed: isNodeTarget(voidConfig.target),
   });
   assertWorkerMainUploaded(workerFiles, workerMain);
+  if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
+    manifest.workerReadiness = true;
+  }
   cliLog?.info('package_end', {
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,

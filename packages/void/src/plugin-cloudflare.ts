@@ -32,6 +32,7 @@ import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-p
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
+import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
 
@@ -362,6 +363,9 @@ export function cloudflare(options: {
           });
         }
         writeFileAtomic(join(destination, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
+        if (native.worker?.entrypoint === join(root, '.void', 'entry.ts')) {
+          recordWorkerReadiness(destination, worker.config.manifest.mainModule);
+        }
         if (options.finalizeAssets) {
           options.finalizeAssets(client, builder.environments.client);
           const finalized = JSON.parse(

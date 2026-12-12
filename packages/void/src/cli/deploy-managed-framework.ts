@@ -182,7 +182,8 @@ export async function runFrameworkDeploy(
   }
 
   // Wrap in place, without re-bundling, when internal deploy endpoints are needed.
-  if (needsWrapper(wrapperFeatures)) {
+  const wrapped = needsWrapper(wrapperFeatures);
+  if (wrapped) {
     log.step('Generating wrapper...');
     await generateDeployWrapperIfNeeded(root, actualWorkerDir, actualWorkerMain, wrapperFeatures);
     log.info('Wrapper generated');
@@ -256,6 +257,9 @@ export async function runFrameworkDeploy(
     fallbackRules,
     dialect,
   });
+  if (wrapped) {
+    manifest.workerReadiness = true;
+  }
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }

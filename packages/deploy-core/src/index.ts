@@ -321,6 +321,8 @@ export type DeployManifest = {
   prerender?: Array<string>;
   assetConfig?: AssetConfig;
   vars?: Record<string, string>;
+  /** The packaged Worker answers GET /__void/ready. Older platforms ignore this hint. */
+  workerReadiness?: true;
   workerMain?: string;
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;

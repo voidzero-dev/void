@@ -31,6 +31,7 @@ import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
+import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
@@ -225,6 +226,9 @@ export async function prepareDeployArtifact(
     config.routing?.revalidate,
     config.routing?.isr !== false,
   );
+  if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
+    manifest.workerReadiness = true;
+  }
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir);
   return {
     artifact: createDeployArtifact({
