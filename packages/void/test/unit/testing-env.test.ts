@@ -302,6 +302,63 @@ export const GET = () => [kv, storage];
     expect(await counts(database, ['authors', 'user'])).toEqual([0, 0]);
   });
 
+  it('reset() rebuilds a schema with triggers', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_invoices.sql': `CREATE TABLE invoices (id INTEGER PRIMARY KEY);
+--> statement-breakpoint
+CREATE TABLE audit (invoice_id INTEGER NOT NULL);
+--> statement-breakpoint
+CREATE TRIGGER invoices_deleted AFTER DELETE ON invoices BEGIN
+  INSERT INTO audit (invoice_id) VALUES (old.id);
+END;
+`,
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    await database.prepare('insert into invoices (id) values (1)').run();
+
+    await t.reset();
+
+    // Deleting rows would run the trigger and leave an audit row behind.
+    expect(await counts(database, ['invoices', 'audit'])).toEqual([0, 0]);
+  });
+
+  it('reset() restores AUTOINCREMENT counters to where the migrations left them', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_tickets.sql': `CREATE TABLE tickets (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT);
+--> statement-breakpoint
+INSERT INTO tickets (id, title) VALUES (1024, 'reserved');
+--> statement-breakpoint
+DELETE FROM tickets;
+`,
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    const next = async () =>
+      (await database.prepare("insert into tickets (title) values ('x') returning id").first())?.id;
+    expect(await next()).toBe(1025);
+
+    await t.reset();
+
+    expect(await next()).toBe(1025);
+  });
+
+  it('reset() empties app tables whose names look internal', async () => {
+    const t = await start(
+      project({
+        'db/migrations/0001_events.sql': 'CREATE TABLE _void_events (id INTEGER PRIMARY KEY);\n',
+      }),
+    );
+    const database = t.env.DB as D1Database;
+    await database.prepare('insert into _void_events (id) values (1)').run();
+
+    await t.reset();
+
+    expect(await counts(database, ['_void_events'])).toEqual([0]);
+  });
+
   it('creates bindings declared in a Wrangler config', async () => {
     const t = await start(
       project({
