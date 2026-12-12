@@ -95,4 +95,22 @@ describe('optional capabilities in deployment manifests', () => {
     );
     expect(() => roundTrip({ ...off, schemaVersion: 8 })).toThrow('schema version 8');
   });
+
+  it.each([false, true])('version-gates Images with feature flags %s', (flagship) => {
+    const off = createPlatformDeploymentManifest({ ...input, capabilities: { flagship } });
+    expect(off.schemaVersion).toBe(flagship ? 8 : 1);
+    const { images: _images, ...olderCapabilities } = off.capabilities;
+    expect(roundTrip({ ...off, capabilities: olderCapabilities })).toEqual(off);
+
+    const on = createPlatformDeploymentManifest({
+      ...input,
+      capabilities: { images: true, flagship },
+    });
+    expect(on.schemaVersion).toBe(9);
+    expect(roundTrip(on)).toEqual(on);
+    expect(() => roundTrip({ ...on, schemaVersion: off.schemaVersion })).toThrow(
+      'schema version 9',
+    );
+    expect(() => roundTrip({ ...off, schemaVersion: 9 })).toThrow('schema version 9');
+  });
 });

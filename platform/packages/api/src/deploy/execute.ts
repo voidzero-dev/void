@@ -684,6 +684,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
+  if (
+    incomingManifest.bindings.images !== undefined &&
+    !getPlatformCapabilities(context.env).images
+  ) {
+    return capabilityUnavailable(context, 'images');
+  }
 
   // Reject worker files for static manifest types. Without this check a
   // malformed CLI could send `workerFiles` for a `'spa'` / `'static'`

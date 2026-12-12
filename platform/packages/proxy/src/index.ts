@@ -12,7 +12,7 @@ import { email } from './email.ts';
 import { flags } from './flags.ts';
 import { guardHumanStream } from './human-stream.ts';
 import { kv } from './kv.ts';
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
+import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
 import { r2 } from './r2.ts';
 import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
@@ -29,13 +29,7 @@ app.use('/*', async (context, next) => {
     healthProbeToken !== '' &&
     context.req.path === '/health' &&
     context.req.header('X-Void-Platform-Probe') === healthProbeToken;
-  if (
-    !installerProbe &&
-    (context.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
-      context.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-      (context.env.PLATFORM_INSTALLATION_ID &&
-        (await context.env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE))
-  ) {
+  if (!installerProbe && (await isPlatformDisabled(context.env))) {
     return context.json({ error: 'Platform disabled' }, 503);
   }
   await next();
@@ -60,6 +54,7 @@ app.get('/health', (context) =>
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
       browser: !!context.env.BROWSER,
+      images: !!context.env.IMAGES,
       emailDomain: !!context.env.EMAIL_SENDER_DOMAIN,
     },
   }),
@@ -328,6 +323,7 @@ app.route('/email', email);
 
 export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
+export { Images } from './images.ts';
 
 // --- JWT verification ---
 

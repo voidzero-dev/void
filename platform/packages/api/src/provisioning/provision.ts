@@ -235,6 +235,17 @@ export async function provisionBindings(
     }
   }
 
+  // Images works the same way: the proxy's Images entrypoint holds the account binding.
+  if (manifest.bindings.images) {
+    bindings.push({
+      type: 'service',
+      name: manifest.bindings.images,
+      service: aiProxyService,
+      entrypoint: 'Images',
+      props: { projectId },
+    });
+  }
+
   return bindings;
 }
 
