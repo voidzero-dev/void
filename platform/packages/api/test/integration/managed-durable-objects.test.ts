@@ -15,6 +15,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
@@ -253,6 +254,11 @@ async function deploy(...args: Parameters<typeof deployBody>) {
   }>;
   const done = events.find((event) => event.event === 'done');
   return { response, events, id: done?.deployment };
+}
+
+/** Cloudflare's asset hash, which the upload checks every asset against. */
+function assetHash(bytes: Uint8Array, path: string): string {
+  return computeAssetHash(bytes.slice().buffer, path);
 }
 
 /** The content-addressed store key of one module's source. */
@@ -3315,7 +3321,7 @@ describe('managed native Durable Objects', () => {
   });
 
   it('refreshes script-scoped assets when publishing and rolling back class code', async () => {
-    const hash = 'a'.repeat(32);
+    const hash = assetHash(new Uint8Array([1]), '/app.js');
     await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
     const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     const first = await deploy('one', [binding], {}, assetManifest);
@@ -3340,7 +3346,7 @@ describe('managed native Durable Objects', () => {
     const keys: Array<string> = [];
     // More assets than the pool runs at once, so it refills several times.
     for (let index = 0; index < 4 * R2_CONCURRENCY; index++) {
-      const hash = index.toString(16).padStart(32, '0');
+      const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
       keys.push(`assets/${project.id}/${hash}`);
       await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
@@ -3392,11 +3398,9 @@ describe('managed native Durable Objects', () => {
       const budget = 3 * assetSize;
       const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
       for (let index = 0; index < 10; index++) {
-        const hash = (0xa5_00 + index).toString(16).padStart(32, '0');
-        await env.STATIC_ASSETS_R2.put(
-          `assets/${project.id}/${hash}`,
-          new Uint8Array(assetSize).fill(index),
-        );
+        const bytes = new Uint8Array(assetSize).fill(index);
+        const hash = assetHash(bytes, `/asset-${index}.js`);
+        await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, bytes);
         assetManifest[`/asset-${index}.js`] = {
           blake3: hash,
           md5: 'b'.repeat(32),
@@ -3425,7 +3429,7 @@ describe('managed native Durable Objects', () => {
   );
 
   it('ends a restored host’s asset reads at the release deadline', async () => {
-    const hash = 'a'.repeat(32);
+    const hash = assetHash(new Uint8Array([1]), '/app.js');
     await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([1]));
     const assetManifest = { '/app.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     const first = await deploy('one', [binding], {}, assetManifest);
@@ -3468,7 +3472,7 @@ describe('managed native Durable Objects', () => {
   });
 
   it('aborts an asset body that stalls after R2 returns its headers', async () => {
-    const hash = 'a'.repeat(32);
+    const hash = assetHash(new Uint8Array([1]), '/asset.js');
     const key = `assets/${project.id}/${hash}`;
     const manifest = { '/asset.js': { blake3: hash, md5: 'b'.repeat(32), size: 1 } };
     await env.STATIC_ASSETS_R2.put(key, new Uint8Array([1]));
@@ -3515,7 +3519,7 @@ describe('managed native Durable Objects', () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     // Fill the pool, so every other read is in flight when one fails.
     for (let index = 0; index < R2_CONCURRENCY; index++) {
-      const hash = index.toString(16).padStart(32, '0');
+      const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
       await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
     }

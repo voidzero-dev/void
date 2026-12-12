@@ -984,10 +984,14 @@ describe('POST /projects/:id/deploy', () => {
       expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({ workerName, type });
       expect((await getProject(env.db, project.id))?.type).toBe(type);
       expect(workerUploads()).toBe(uploadsBeforeRollback);
-      expect(put.mock.calls.some(([key]) => key.startsWith('worker-bundles/'))).toBe(false);
-      expect(
-        (await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/` })).objects,
-      ).toEqual([]);
+      // Only the asset packs (design doc 0099) live under the bundle prefix.
+      const bundled = (key: string) =>
+        key.startsWith('worker-bundles/') && !key.endsWith('/assets.pack');
+      expect(put.mock.calls.some(([key]) => bundled(key))).toBe(false);
+      const { objects } = await env.STATIC_ASSETS_R2.list({
+        prefix: `worker-bundles/${project.id}/`,
+      });
+      expect(objects.filter(({ key }) => bundled(key))).toEqual([]);
     },
   );
 
