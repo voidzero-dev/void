@@ -551,6 +551,7 @@ const app = new Hono<ApiEnv>()
       d1ReadReplication: true,
       browserRun: true,
       flagship: getPlatformCapabilities(context.env).flagship === true,
+      images: getPlatformCapabilities(context.env).images === true,
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),

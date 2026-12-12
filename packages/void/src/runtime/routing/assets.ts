@@ -113,11 +113,11 @@ const script = (url: string): string =>
   `<script type="module" src="${escapeAttribute(url)}"></script>`;
 function collectManifestFiles(
   manifest: ClientManifest,
-  entryId: string,
+  roots: Array<string>,
   depthFirst: boolean,
 ): Array<string> {
   const seen = new Set<string>();
-  const pending = [entryId];
+  const pending = [...roots];
   for (let index = 0; depthFirst ? pending.length > 0 : index < pending.length;) {
     const id = depthFirst ? pending.pop() : pending[index++];
     if (id === undefined) {
@@ -196,13 +196,20 @@ export function createClientAssetTags(
     if (!entry || typeof entry !== 'object' || typeof entry.file !== 'string') {
       return empty;
     }
-    const ids = collectManifestFiles(manifest, options.entryId, options.kind === 'ssr');
+    // A hydrating route loads its layout and page chunks by dynamic import from the entry.
+    // Preload them with the HTML. Islands pages render on the server only.
+    const routeRoots = options.kind === 'pages' ? (options.pageCssKeys?.[componentId] ?? []) : [];
+    const ids = collectManifestFiles(
+      manifest,
+      [options.entryId, ...routeRoots],
+      options.kind === 'ssr',
+    );
     const extraEntryId = options.extraEntryId;
     const extraEntry = extraEntryId ? manifest[extraEntryId] : undefined;
     const extraFile = extraEntry?.file;
     const hasExtra = extraEntryId && typeof extraFile === 'string';
     if (hasExtra) {
-      ids.push(...collectManifestFiles(manifest, extraEntryId, false));
+      ids.push(...collectManifestFiles(manifest, [extraEntryId], false));
     }
     const css =
       options.kind === 'ssr'
@@ -227,7 +234,12 @@ export function createClientAssetTags(
           css.add(file);
         }
       }
-      if (id !== options.entryId && id !== options.extraEntryId && typeof chunk.file === 'string') {
+      if (
+        id !== options.entryId &&
+        id !== options.extraEntryId &&
+        typeof chunk.file === 'string' &&
+        chunk.file !== entry.file
+      ) {
         preloads.add(chunk.file);
       }
     }

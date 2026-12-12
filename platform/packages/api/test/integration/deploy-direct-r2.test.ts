@@ -19,6 +19,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { cancelDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -74,6 +75,9 @@ function mockSetTimeout() {
 // bytes into our R2 mock at that exact key — no real BLAKE3 needed.
 const HASH = (n: number): string => n.toString(16).padStart(32, '0');
 const MD5 = HASH;
+/** Cloudflare's asset hash, which the upload checks every asset against. */
+const ASSET_HASH = (bytes: Uint8Array, path: string): string =>
+  computeAssetHash(bytes.slice().buffer, path);
 
 /**
  * Pre-stage asset bytes in R2 under the direct-to-R2 storage key. Mirrors
@@ -417,14 +421,15 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         [`assets/${project.id}/${reusedHash}`],
         [`assets/${project.id}/${missingHash}`],
       ]);
-      expect(list).not.toHaveBeenCalled();
+      // Only the removed-asset markers are listed, never the asset prefix.
+      expect(list.mock.calls).toEqual([[{ prefix: `revoked-assets/${project.id}/` }]]);
     },
   );
 
   it('finalizes an unchanged Worker asset without scanning the R2 prefix', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-finalize-reuse');
-    const hash = HASH(0x43);
+    const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
     const liveId = 'dpl_worker_finalize_reuse';
     await env.db.insert(deployments).values({
@@ -502,7 +507,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
   it('protects reused Worker assets from GC before verifying their presence', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-reuse-protected');
-    const hash = HASH(8);
+    const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
     mockCfApi();
     const head = env.STATIC_ASSETS_R2.head.bind(env.STATIC_ASSETS_R2);
@@ -841,8 +846,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
           await remove(keys);
         });
       }
-      const newHash = HASH(0x4a_51);
       const bytes = new TextEncoder().encode('current asset');
+      const newHash = ASSET_HASH(bytes, '/index.html');
       await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, newHash, bytes);
       const originalDispatch = env.DISPATCH;
       env.DISPATCH = {
@@ -1000,7 +1005,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     mockCfApi();
 
     const assetBytes = new TextEncoder().encode('export const helper = 1;');
-    const assetHash = HASH(0xb1_b1);
+    const assetHash = ASSET_HASH(assetBytes, '/static/helper.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
     await env.STATIC_ASSETS_R2.put(`assets/${assetHash}`, new TextEncoder().encode('legacy bytes'));
     const r2Get = vi.spyOn(env.STATIC_ASSETS_R2, 'get');
@@ -1145,13 +1150,9 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       const budget = 3 * assetSize;
       const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
       for (let index = 0; index < 10; index++) {
-        const hash = HASH(0xa5_00 + index);
-        await stageAssetInR2(
-          env.STATIC_ASSETS_R2,
-          project.id,
-          hash,
-          new Uint8Array(assetSize).fill(index),
-        );
+        const bytes = new Uint8Array(assetSize).fill(index);
+        const hash = ASSET_HASH(bytes, `/static/asset-${index}.js`);
+        await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, bytes);
         assetManifest[`/static/asset-${index}.js`] = {
           blake3: hash,
           md5: MD5(index),
@@ -1900,7 +1901,7 @@ describe('CF asset-upload-session body never carries v2 manifest extras', () => 
     const fetchMock = mockCfApi();
 
     const assetBytes = new TextEncoder().encode('export const x = 1;');
-    const assetHash = HASH(0xfe_ed);
+    const assetHash = ASSET_HASH(assetBytes, '/static/x.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
 
     const originalDispatch = env.DISPATCH;

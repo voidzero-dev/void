@@ -12,6 +12,12 @@ export type VoidReactOptions = Readonly<{
   prefetch?: PrefetchConfig;
   scrollRestoration?: boolean;
   deployRecovery?: boolean;
+  /**
+   * React's `progressiveChunkSize`: once the page passes this many bytes, finished
+   * `<Suspense>` boundaries over 500 bytes stream after the shell instead of inline.
+   * Defaults to `Infinity`, so only boundaries still waiting on data stream later.
+   */
+  progressiveChunkSize?: number;
 }>;
 
 export function voidReact(options?: VoidReactOptions): Array<Plugin> {

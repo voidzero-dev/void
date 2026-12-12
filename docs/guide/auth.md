@@ -78,7 +78,7 @@ To allow unauthenticated access, use `getUser()` and return the nullable user. F
 await auth.signOut();
 ```
 
-Signing in or out, or any other call that changes the session, clears the page data that [Pages](./pages-routing/overview.md#prefetching) prefetched or cached in this tab. A client from `createAuthClient` does the same.
+Signing in or out, or any other call that changes the session, clears the page data that [Pages](./pages-routing/overview.md#prefetching) prefetched or cached in this tab. A client from `createAuthClient` does the same. The next navigation to a page with [`clientProps`](./pages-routing/loaders.md#client-props) also asks the server, so middleware runs for the new session and the layout gets its shared data.
 
 ## Config
 

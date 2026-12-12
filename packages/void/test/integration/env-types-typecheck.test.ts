@@ -55,6 +55,7 @@ describe('generated env types in a consumer project', () => {
         cloudflare: {
           ratelimits: [{ name: 'MY_RATE_LIMITER' }],
           services: [{ binding: 'AUTH' }],
+          images: { binding: 'IMAGES' },
         },
       })!,
     );
@@ -75,6 +76,15 @@ describe('generated env types in a consumer project', () => {
         '  // @ts-expect-error undeclared bindings remain unknown\n' +
         '  c.env.MISSING.fetch(c.req.raw);\n' +
         '  return {};\n' +
+        '});\n' +
+        'export const OPTIONS = defineHandler(async (c) => {\n' +
+        '  const result = await c.env.IMAGES.input(c.req.raw.body!).transform({ width: 64 }).output({ format: "image/webp" });\n' +
+        '  // @ts-expect-error a Void platform returns a promise, so the response needs await\n' +
+        '  if (result.response().status !== 200) throw new Error("unreachable");\n' +
+        '  // @ts-expect-error Cloudflare returns a Response, which has no then()\n' +
+        '  void result.response().then((response) => response.status);\n' +
+        '  const { format } = await c.env.IMAGES.info(c.req.raw.body!);\n' +
+        '  return new Response(await result.image(), { status: (await result.response()).status, headers: { "Content-Type": await result.contentType(), "X-Source-Format": format } });\n' +
         '});\n' +
         'export const rate = (env: CloudBindings) => env.MY_RATE_LIMITER.limit({ key: "me" });\n' +
         '// @ts-expect-error Node, Bun and Deno targets fetch assets only by Request.\n' +

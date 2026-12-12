@@ -40,6 +40,8 @@ export type PageDefinition = {
   island?: boolean;
   /** Frontmatter metadata extracted from .md files (title, description) */
   metadata?: { title?: string; description?: string };
+  /** Whether the page component exports `clientProps`, so client navigations skip its loader */
+  clientProps?: boolean;
   /** Named layout selection: "name", "!name", or false */
   layout?: string | false;
   /** Environment from a `.dev` / `.prod` file suffix. Unset means both. */

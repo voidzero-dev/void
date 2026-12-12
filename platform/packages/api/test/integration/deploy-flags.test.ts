@@ -295,6 +295,46 @@ describe('managed feature flag deployments', () => {
       expect(bindings).toContainEqual({ type: 'flagship', name: 'FLAGS', app_id: APP_ID });
     }
   });
+
+  it('a v9 deployment with Images keeps its feature flags', async () => {
+    const test = await fixture();
+    const provider = mockFlagship(async (url, init) =>
+      (init?.method ?? 'GET') === 'GET'
+        ? Response.json({ success: true, result: [], result_info: { cursor: null } })
+        : cfSuccess({ id: APP_ID, name: test.project.id.replaceAll('_', '-') + '-flags' }),
+    );
+    const response = await request(
+      `/projects/${test.project.id}/deploy`,
+      test.jwt,
+      'POST',
+      {
+        manifest: {
+          assetManifestVersion: 2,
+          version: 9,
+          bindings: { flagship: true, images: 'IMAGES' },
+        },
+        assetManifest: {},
+        workerFiles: {
+          'index.js': btoa('export default { fetch() { return new Response("ok"); } }'),
+        },
+      },
+      {
+        ...env,
+        PLATFORM_CAPABILITIES: JSON.stringify({
+          ...BASE_CAPABILITIES,
+          flagship: true,
+          images: true,
+        }),
+      },
+    );
+    expect(await response.text()).toContain('"event":"done"');
+    const uploads = await uploadedBindings(provider);
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toContainEqual({ type: 'flagship', name: 'FLAGS', app_id: APP_ID });
+    expect(uploads[0]).toContainEqual(
+      expect.objectContaining({ type: 'service', name: 'IMAGES', entrypoint: 'Images' }),
+    );
+  });
 });
 
 it('rejects duplicate Flagship app names across pages', async () => {
