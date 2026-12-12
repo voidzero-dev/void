@@ -49,11 +49,17 @@ nothing if it ends early, and a failed write that drops the pack and never the d
 Buckets read in parallel, so bytes can arrive out of order. The writer writes each entry once, in
 order, holding entries that arrive early until the gap before them fills. A bucket that retries
 reads its files again, and the writer ignores the second copy. If the asset step ends with entries
-missing, for example because a read failed, the writer aborts and nothing is stored. The deploy
-does not wait for the PUT. It ends shortly after the last bucket's reads, and one that never lands
-only costs the next deploy its base. The PUT holds one of the six connections while the asset
-step runs, so a deploy without a base reads the store about a sixth slower. With a base, matched
-assets need no connection.
+missing, for example because a read failed, the writer aborts and nothing is stored.
+
+The deploy does not wait for the PUT, and no `waitUntil` is needed. The PUT is a subrequest of the
+executor's invocation, which goes on to the Worker upload, the Durable Object hosts and the
+routing switch, tens of seconds after the last asset byte is written. If the invocation ends
+first, the PUT is cancelled before its fixed length is reached and R2 stores nothing. Even an
+object cut short could not be used: the reader rejects a pack whose size differs from the total
+its header lists. One that never lands only costs the next deploy its base.
+
+The PUT holds one of the six connections while the asset step runs, so a deploy without a base
+reads the store about a sixth slower. With a base, matched assets need no connection.
 
 ### Index placement
 
@@ -65,8 +71,8 @@ assets need no connection.
 
 The header keeps the pack self-describing: one GET returns the index and the bytes, and a pack
 whose header disagrees with its size is rejected without trusting anything else. Holding early
-entries is bounded by the cap below, because only packs within the cap are written. Most held
-entries are slices of the base pack, already in memory. A sidecar avoids the holding but adds an
+entries is bounded by the memory budget below. Most held entries are slices of the base pack,
+already in memory. A sidecar avoids the holding but adds an
 object and a GET, and has to be written after the pack is stored. The persisted asset manifest
 can't serve as the index, because Cloudflare picks the bucket order.
 
@@ -120,12 +126,16 @@ hash. The DO host restore fails closed without deleting, since it replays saved 
 The pack is read whole into memory, so it is only written, and only read, while the requested
 bytes are within `ASSET_PACK_MAX_BYTES`. Above it, deploys read the store as today.
 
-Peak memory in the asset step is the base pack, plus the store reads of up to three buckets in
-flight, plus entries the writer holds. Held entries are slices of the base pack or store reads not
-yet written, so the bound is about cap + new bytes + three buckets, against a 128 MiB isolate.
-Cloudflare doesn't document bucket sizes (#1161).
+The base pack and the new pack share one memory budget, the cap. The new pack keeps two kinds of
+bytes alive until R2 takes them: slices of the base pack, which cost nothing more, and assets read
+from the store, which are copies. The writer counts the copies it holds or has queued, and gives up
+(storing nothing) once they and the base pack together would pass the cap. Peak memory in the asset
+step is then at most the cap plus the three buckets in flight that the upload already holds
+(#1161), against a 128 MiB isolate. The writer's copies are the buckets' own store reads, not
+further bytes, and the multipart body encodes base64 in 64 KiB chunks. Cloudflare
+doesn't document bucket sizes.
 
-Proposed: **32 MiB**, not decided. What supports a value today:
+Proposed, not decided: **32 MiB**. What supports a value today:
 
 - One measured site, 16 MB. Hosted code before #1161 held all of its requested bytes in memory at
   once, and the deploy succeeded.
@@ -172,4 +182,7 @@ deploys have no asset session and are unaffected. Native Cloudflare deploys don'
 - Missing, truncated, oversized and malformed packs fall back to the store.
 - A tampered store object and a tampered pack slice both fail the deploy before Cloudflare accepts
   the body, and the bad object or pack is deleted.
-- Deploys above the cap write and read no pack.
+- Deploys above the cap write and read no pack, and a writer past its budget stores nothing.
+- A write that fails part way leaves nothing the reader accepts.
+- Fixed Cloudflare asset hash vectors, computed with an independent BLAKE3, pass both the hash
+  function and the upload body's check, so a hash bug can't delete good objects.

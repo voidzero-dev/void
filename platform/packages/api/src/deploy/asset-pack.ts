@@ -26,6 +26,10 @@ export type AssetPackEntry = readonly [hash: string, size: number];
  * Write unique `entries` to `key`, in order, as their bytes arrive in any
  * order. Bytes that arrive early wait for the entries before them. Nothing is
  * written above the cap. A pack missing entries at `end` stores nothing.
+ *
+ * `add` says whether its bytes are a copy only the pack keeps alive, unlike a
+ * slice of the base pack, and how many such bytes the pack may keep. Copies
+ * count until R2 takes them; past that budget the pack gives up.
  */
 export function writeAssetPack(
   bucket: Pick<R2Bucket, 'put'>,
@@ -44,28 +48,41 @@ export function writeAssetPack(
   void pack.write(prefix);
   void pack.write(header);
   const order = new Map(entries.map(([hash], index) => [hash, index]));
-  const held = new Map<number, Uint8Array>();
+  const held = new Map<number, Readonly<{ bytes: Uint8Array; copy: boolean }>>();
   let next = 0;
+  let copies = 0;
+  let open = true;
+  const stop = () => {
+    open = false;
+    held.clear();
+    pack.abort();
+  };
   return {
-    add(hash: string, bytes: Uint8Array) {
+    add(hash: string, bytes: Uint8Array, copy: boolean, spare: number) {
       const index = order.get(hash);
       // A bucket that retries reads its assets again.
-      if (index === undefined || index < next || held.has(index)) {
+      if (!open || index === undefined || index < next || held.has(index)) {
         return;
       }
-      held.set(index, bytes);
-      for (let chunk = held.get(next); chunk; chunk = held.get(++next)) {
+      held.set(index, { bytes, copy });
+      copies += copy ? bytes.byteLength : 0;
+      for (let part = held.get(next); part; part = held.get(++next)) {
         held.delete(next);
-        void pack.write(chunk);
+        const { bytes: chunk, copy: owned } = part;
+        void pack.write(chunk).then(() => {
+          copies -= owned ? chunk.byteLength : 0;
+        });
       }
-      if (next === entries.length) {
+      if (copies > spare) {
+        stop();
+      } else if (next === entries.length) {
+        open = false;
         pack.close();
       }
     },
     end() {
-      if (next < entries.length) {
-        held.clear();
-        pack.abort();
+      if (open) {
+        stop();
       }
     },
   };
@@ -77,7 +94,8 @@ export async function readAssetPack(
   key: string,
 ): Promise<
   Readonly<
-    { slices: ReadonlyMap<string, Uint8Array> } | { fallback: 'missing' | 'size' | 'unreadable' }
+    | { slices: ReadonlyMap<string, Uint8Array>; size: number }
+    | { fallback: 'missing' | 'size' | 'unreadable' }
   >
 > {
   try {
@@ -100,7 +118,9 @@ export async function readAssetPack(
     for (const [hash, size] of index.entries) {
       slices.set(hash, bytes.subarray(offset, (offset += size)));
     }
-    return index.v === 1 && offset === bytes.byteLength ? { slices } : { fallback: 'size' };
+    return index.v === 1 && offset === bytes.byteLength
+      ? { slices, size: offset }
+      : { fallback: 'size' };
   } catch {
     // A pack that can't be read or parsed only costs its reads.
     return { fallback: 'unreadable' };

@@ -65,7 +65,7 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
-import { assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
+import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
 import {
   buildWebSocketUploadBindings,
   buildSandboxUploadBindings,
@@ -428,7 +428,8 @@ export async function uploadDeploymentWorker(input: {
         ? readAssetPack(context.env.STATIC_ASSETS_R2, baseKey)
         : Promise.resolve({ fallback: 'missing' as const });
       const read = await base;
-      let bytes = 'slices' in read ? read.slices.get(hash) : undefined;
+      const basePack = 'slices' in read ? read : undefined;
+      let bytes = basePack?.slices.get(hash);
       if (bytes) {
         fromPack.add(hash);
       } else {
@@ -438,7 +439,8 @@ export async function uploadDeploymentWorker(input: {
         }
         bytes = new Uint8Array(await object.arrayBuffer());
       }
-      pack?.add(hash, bytes);
+      // The base pack and the copies the new pack holds share one budget.
+      pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
       return { bytes, ...typeOf(hash) };
     };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
