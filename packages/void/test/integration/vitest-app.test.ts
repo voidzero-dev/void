@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -212,7 +213,8 @@ it.fails('tells the room when a member leaves', async () => {
     const { code, output } = await runAppTests(playground.root);
 
     expect(code, output).toBe(0);
-    expect(output).toMatch(/1 passed \| 1 expected fail/);
+    // CI forces color, which splits the summary with escape codes.
+    expect(stripVTControlCharacters(output)).toMatch(/1 passed \| 1 expected fail/);
     console.log(output.match(/createTestEnv with rooms: \d+ ms/)?.[0]);
   }, 120_000);
 });
