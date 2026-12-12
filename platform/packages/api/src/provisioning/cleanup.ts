@@ -47,7 +47,7 @@ import {
 } from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
-import { projectRouteKey } from '../routing.ts';
+import { projectRouteKey, projectUsageBlockKey } from '../routing.ts';
 import {
   deployments as deploymentsTable,
   projectCleanupJobs,
@@ -57,6 +57,7 @@ import {
 import { cancelProjectSecurityScans } from '../security/scheduler.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
 import type { Build, DeployManifest, Project, ProjectOwnershipPeriod, Resource } from '../types.ts';
+import { METERED_USAGE_KINDS } from '../usage-metered.ts';
 import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
   CloudflareApiError,
@@ -622,8 +623,9 @@ async function cleanupBestEffortResources(
     ...projectIngressJobs(context.env, projectId, project),
     cleanupJob(projectId, 'cron', projectId, { projectId }),
     cleanupJob(projectId, 'routing-key', `ai-block:${projectId}`, { key: `ai-block:${projectId}` }),
-    cleanupJob(projectId, 'routing-key', `browser-block:${projectId}`, {
-      key: `browser-block:${projectId}`,
+    ...METERED_USAGE_KINDS.map((kind) => {
+      const key = projectUsageBlockKey(kind, projectId);
+      return cleanupJob(projectId, 'routing-key', key, { key });
     }),
     cleanupJob(projectId, 'routing-key', `browser-rate:${projectId}`, {
       key: `browser-rate:${projectId}`,

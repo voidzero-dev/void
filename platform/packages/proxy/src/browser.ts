@@ -1,8 +1,8 @@
 import { isRecord } from '@void/deploy-core';
-import { usageLimitResponse } from '@void/edge';
 import { isProjectId } from '@voidcloud/api/id';
-import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import { WorkerEntrypoint } from 'cloudflare:workers';
+import { admitMetered, usageBlockKey } from './metered.ts';
+import type { MeteredCapability } from './metered.ts';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
 import type { Env } from './types.ts';
 
@@ -37,7 +37,7 @@ export const BROWSER_SESSIONS_UNAVAILABLE =
 const BROWSER_REQUEST_TYPE = 'browser';
 
 export function browserBlockKey(projectId: string): string {
-  return `browser-block:${projectId}`;
+  return usageBlockKey('browser', projectId);
 }
 
 /**
@@ -48,11 +48,6 @@ export function browserRateKey(projectId: string): string {
   return `browser-rate:${projectId}`;
 }
 
-/** A call refused before it reached Browser Run; `browser_quick_action` logs the rest. */
-function logLimited(projectId: string, action: string, reason: string): void {
-  console.log(JSON.stringify({ event: 'browser_quick_action_limited', projectId, action, reason }));
-}
-
 /** The `BrowserRunErrorResponse` shape native Quick Actions return. */
 function browserError(status: number, message: string): Response {
   return Response.json({ success: false, errors: [{ message }] }, { status });
@@ -60,6 +55,27 @@ function browserError(status: number, message: string): Response {
 
 /** Seconds in one window of the proxy's `BROWSER_RATE_LIMIT` and `BROWSER_RATE_LIMIT_FREE` bindings. */
 export const BROWSER_RATE_LIMIT_PERIOD_SECONDS = 10;
+
+// The Quick Action rates Cloudflare gives an account, applied per project: Workers
+// Free (1 per 10 seconds) or Workers Paid (300). The standard rate applies until the
+// API publishes one. The bindings count per location and are approximate.
+const BROWSER_METERING: MeteredCapability = {
+  resource: 'browser',
+  source: 'proxy-browser',
+  label: 'Browser Run',
+  limitedEvent: 'browser_quick_action_limited',
+  rate: {
+    key: browserRateKey,
+    binding: (env, rate) =>
+      rate === '0'
+        ? undefined
+        : rate === '1'
+          ? // An installation without the Free binding still limits the project.
+            (env.BROWSER_RATE_LIMIT_FREE ?? env.BROWSER_RATE_LIMIT)
+          : env.BROWSER_RATE_LIMIT,
+    periodSeconds: BROWSER_RATE_LIMIT_PERIOD_SECONDS,
+  },
+};
 
 /**
  * Browser time the native binding reports on Quick Action responses below 500,
@@ -98,38 +114,6 @@ function recordBrowserUsage(
     });
   } catch (error) {
     console.error(JSON.stringify({ event: 'browser_usage_unreported', ...data }), error);
-  }
-}
-
-async function enqueueBrowserUsage(
-  env: Env,
-  signingKey: string,
-  projectId: string,
-  action: string,
-  browserMs: number,
-): Promise<void> {
-  const callId = crypto.randomUUID();
-  try {
-    if (!env.USAGE_QUEUE) {
-      throw new Error('usage queue binding is unavailable');
-    }
-    // The consumer resolves the owner and slug from PostgreSQL; these are hints.
-    await env.USAGE_QUEUE.send(
-      await signUsageEvent(signingKey, 'proxy-browser', `browser:${callId}`, {
-        projectId,
-        userId: '',
-        slug: '',
-        requests: 0,
-        responseBytes: 0,
-        browserCallId: callId,
-        browserMs,
-      }),
-    );
-  } catch (error) {
-    console.error(
-      JSON.stringify({ event: 'browser_usage_unrecorded', projectId, action, browserMs }),
-      error,
-    );
   }
 }
 
@@ -190,43 +174,15 @@ export async function runBrowserQuickAction(
   if (!env.BROWSER) {
     return browserError(501, 'This Void platform does not enable Browser Run.');
   }
-  if (await env.ROUTING.get(browserBlockKey(projectId), { cacheTtl: 60 })) {
-    logLimited(projectId, action, 'monthly_quota');
-    return usageLimitResponse({
-      code: 'usage_limit',
-      resource: 'browser',
-      reason: 'monthly_quota',
-      message: 'Browser Run usage limit exceeded',
-    });
-  }
-  // The Quick Action rates Cloudflare gives an account, applied per project: Workers
-  // Free (1 per 10 seconds) or Workers Paid (300). The standard rate applies until the
-  // API publishes one. The bindings count per location and are approximate.
-  const rate = await env.ROUTING.get(browserRateKey(projectId), { cacheTtl: 60 });
-  const rateLimit =
-    rate === '0'
-      ? undefined
-      : rate === '1'
-        ? // An installation without the Free binding still limits the project.
-          (env.BROWSER_RATE_LIMIT_FREE ?? env.BROWSER_RATE_LIMIT)
-        : env.BROWSER_RATE_LIMIT;
-  if (rateLimit && !(await rateLimit.limit({ key: projectId })).success) {
-    logLimited(projectId, action, 'rate_limit');
-    return usageLimitResponse({
-      code: 'usage_limit',
-      resource: 'browser',
-      reason: 'rate_limit',
-      message: 'Browser Run rate limit exceeded',
-      retryAt: new Date(Date.now() + BROWSER_RATE_LIMIT_PERIOD_SECONDS * 1000).toISOString(),
-    });
-  }
-  // Fail closed before spending browser time that could not be billed.
-  const signingKey = await readUsageSigningKey(env.ROUTING);
-  if (!signingKey) {
-    return browserError(
-      503,
-      'Usage metering is not initialized. Check the platform API /health endpoint.',
-    );
+  const admission = await admitMetered(env, BROWSER_METERING, projectId, { action });
+  if (!admission.ok) {
+    // Fail closed before spending browser time that could not be billed.
+    return admission.reason === 'metering_unavailable'
+      ? browserError(
+          503,
+          'Usage metering is not initialized. Check the platform API /health endpoint.',
+        )
+      : admission.response;
   }
 
   const startedAt = Date.now();
@@ -258,7 +214,10 @@ export async function runBrowserQuickAction(
   );
   if (browserMs > 0) {
     recordBrowserUsage(env, { projectId, action, status: response.status, durationMs, browserMs });
-    waitUntil(enqueueBrowserUsage(env, signingKey, projectId, action, browserMs));
+    admission.bill(waitUntil, (callId) => ({ browserCallId: callId, browserMs }), {
+      action,
+      browserMs,
+    });
   }
   return response;
 }

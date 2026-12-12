@@ -8,6 +8,7 @@ import type { ApiEnv } from './env.ts';
 import type { RoutingEntry } from './routing-records.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
+import type { MeteredUsageKind } from './usage-metered.ts';
 import {
   assertRouteBelongsToProject,
   resolveProjectZeroTrustRoutingForPublication,
@@ -54,7 +55,7 @@ export async function verifyActiveProjectOwner(
 }
 
 /** Per-project monthly-quota blocks the proxy checks before calling a metered service. */
-export type ProjectUsageBlock = 'ai' | 'browser';
+export type ProjectUsageBlock = 'ai' | MeteredUsageKind;
 
 export function projectUsageBlockKey(kind: ProjectUsageBlock, projectId: string): string {
   return `${kind}-block:${projectId}`;
@@ -114,7 +115,7 @@ export async function setProjectBrowserRate(
 }
 
 /**
- * Make a project's usage-policy keys match its counter: the AI and browser
+ * Make a project's usage-policy keys match its counter: the AI and metered usage
  * blocks and its Quick Action rate (its own override, else `planRate`). Unlike
  * the setters above it reads each key and writes only those that differ, so the
  * counter's periodic refresh leaves converged keys alone. Returns the published
@@ -125,15 +126,13 @@ export async function syncProjectUsageKeys(
   db: Db,
   projectId: string,
   expectedOwnerUserId: string,
-  desired: Readonly<{ aiBlocked: boolean; browserBlocked: boolean; planRate: number }>,
+  desired: Readonly<{ blocked: Readonly<Record<ProjectUsageBlock, boolean>>; planRate: number }>,
 ): Promise<number | null> {
   let rate: number | null = null;
   await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
-    const blocks = [
-      ['ai', desired.aiBlocked],
-      ['browser', desired.browserBlocked],
-    ] as const;
-    for (const [kind, blocked] of blocks) {
+    for (const [kind, blocked] of Object.entries(desired.blocked) as Array<
+      [ProjectUsageBlock, boolean]
+    >) {
       const key = projectUsageBlockKey(kind, projectId);
       if (((await routing.get(key)) !== null) !== blocked) {
         await (blocked ? routing.put(key, '1') : routing.delete(key));

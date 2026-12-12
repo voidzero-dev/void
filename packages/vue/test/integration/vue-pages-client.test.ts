@@ -23,6 +23,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 
@@ -423,6 +424,14 @@ describe('vue-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.vue'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.vue'),
     hmrKeepsState: true,
+    prepareHmr: prepareForViteHmr,
+    waitForHmr: waitForViteHmr,
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/users/[id].vue'),
     prepareHmr: prepareForViteHmr,
     waitForHmr: waitForViteHmr,
   });

@@ -24,6 +24,7 @@ export default function ScrollRestorationPage({ requestId, page }: Props) {
       <Form form={anchorForm}>
         <button type="submit">Submit to anchor</button>
       </Form>
+      <Link href="/scroll-restoration?page=late#late-details">Late anchor</Link>
       {Array.from({ length: 80 }, (_, index) => {
         const row = index + 1;
         return (

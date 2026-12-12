@@ -1,5 +1,4 @@
 import { isRecord } from '@void/deploy-core';
-import { usageLimitResponse } from '@void/edge';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
 import { Hono } from 'hono';
@@ -12,6 +11,7 @@ import { email } from './email.ts';
 import { flags } from './flags.ts';
 import { guardHumanStream } from './human-stream.ts';
 import { kv } from './kv.ts';
+import { checkUsageBlock } from './metered.ts';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
 import { r2 } from './r2.ts';
@@ -287,13 +287,9 @@ app.post('/ai/*', async (context, next) => {
       501,
     );
   }
-  if (await context.env.ROUTING.get(`ai-block:${context.get('projectId')}`, { cacheTtl: 60 })) {
-    return usageLimitResponse({
-      code: 'usage_limit',
-      resource: 'ai',
-      reason: 'monthly_quota',
-      message: 'AI usage limit exceeded',
-    });
+  const blocked = await checkUsageBlock(context.env, 'ai', context.get('projectId'), 'AI');
+  if (blocked) {
+    return blocked;
   }
   await next();
 });
