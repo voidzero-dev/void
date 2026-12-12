@@ -32,6 +32,12 @@ import { D1_PREVIEW_FILE, withLocalPreviewBindings } from './plugin-cloudflare-p
 import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
+import {
+  collectScanSources,
+  pendingScanSourcesDir,
+  workerScanSourcesPath,
+} from './shared/scan-sources.ts';
+import type { WorkerScanSourceMap, WorkerScanSources } from './shared/scan-sources.ts';
 import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
@@ -63,9 +69,14 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
 
 /**
  * Cloudflare's plugin 2.0 emits Worker source maps only when Workers Observability is on. Void
- * needs them for readable stack traces and for platform security scans, which review the original
- * files. Turn them on for each Worker environment the plugin configures, unless the config gives
- * that environment a build.sourcemap value.
+ * needs them for readable stack traces. Turn them on for each Worker environment the plugin
+ * configures, unless the config gives that environment a build.sourcemap value.
+ *
+ * Cloudflare remaps stacks from a map's sources, names and mappings, not its sourcesContent, which
+ * is most of a large map. So the maps leave out the original text, unless the app sets
+ * sourcemapExcludeSources itself. Platform security scans review that text, so it goes to
+ * `workerScanSourcesPath` beside the Worker directory instead. Rolldown drops the text before
+ * plugins see it when sourcemapExcludeSources is on, so the last generateBundle step moves it.
  *
  * The plugin copies the app's top-level value, or its observability default, into each Worker
  * environment, where it would outrank a later top-level build.sourcemap. So drop that copy unless
@@ -81,6 +92,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
     throw new Error('The Cloudflare plugin no longer exposes its environment configuration hook.');
   }
   let workerEnvironments = new Set<string>();
+  const sourcesSetByApp = new Set<string>();
   const hook = typeof config === 'function' ? config : config.handler;
   const handler: typeof hook = async function (userConfig, environment) {
     const result = await hook.call(this, userConfig, environment);
@@ -105,9 +117,50 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
     {
       name: 'void:worker-sourcemaps',
       configEnvironment(name, options) {
-        if (workerEnvironments.has(name) && options.build?.sourcemap === undefined) {
+        if (!workerEnvironments.has(name)) {
+          return;
+        }
+        const build = options.build;
+        const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
+        if (outputs.some((output) => output?.sourcemapExcludeSources !== undefined)) {
+          sourcesSetByApp.add(name);
+        }
+        if (build?.sourcemap === undefined) {
           return { build: { sourcemap: true } };
         }
+      },
+      generateBundle: {
+        order: 'post',
+        handler(_options, bundle) {
+          const { name, config } = this.environment;
+          if (!workerEnvironments.has(name)) {
+            return;
+          }
+          const maps: WorkerScanSources['maps'] = {};
+          for (const file of Object.values(bundle)) {
+            if (file.type !== 'asset' || !file.fileName.endsWith('.map')) {
+              continue;
+            }
+            const text =
+              typeof file.source === 'string' ? file.source : new TextDecoder().decode(file.source);
+            const map = JSON.parse(text) as Partial<WorkerScanSourceMap>;
+            if (!Array.isArray(map.sources) || !Array.isArray(map.sourcesContent)) {
+              continue;
+            }
+            const { sources, sourcesContent, sourceRoot } = map;
+            maps[file.fileName] = { sources, sourcesContent, ...(sourceRoot && { sourceRoot }) };
+            if (!sourcesSetByApp.has(name)) {
+              delete map.sourcesContent;
+              file.source = JSON.stringify(map);
+            }
+          }
+          // Each environment builds with its own plugin instances, so the Worker's buildApp step
+          // reads these files to write the artifact.
+          const pending = pendingScanSourcesDir(config.root);
+          mkdirSync(pending, { recursive: true });
+          const outDir = resolve(config.root, config.build.outDir);
+          writeFileAtomic(join(pending, `${name}.json`), JSON.stringify({ outDir, maps }));
+        },
       },
     },
   ];
@@ -320,6 +373,10 @@ export function cloudflare(options: {
         }
         mkdirSync(destination, { recursive: true });
         cpSync(worker.bundleDir, destination, { recursive: true });
+        writeFileAtomic(
+          workerScanSourcesPath(destination),
+          JSON.stringify(collectScanSources(root, worker.bundleDir)),
+        );
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });
