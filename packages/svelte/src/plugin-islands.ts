@@ -344,6 +344,7 @@ export async function renderIslandPage(pageObj, assetTags) {
   );
 
   const { html, head } = render(App, {
+    csp: { nonce: assetTags.nonce },
     props: {
       page: PageComponent,
       layouts: layoutComponents,
@@ -363,7 +364,7 @@ export async function renderIslandPage(pageObj, assetTags) {
     ? islandFrontmatterScript(__pageModule.frontmatter)
     : "";
   const __mdScriptAttr = __mdClientScriptIds.has(pageObj.component) ? \` data-md-script="\${escapeAttr(pageObj.component)}"\` : "";
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : "";
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
 

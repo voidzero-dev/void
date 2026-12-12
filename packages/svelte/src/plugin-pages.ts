@@ -114,6 +114,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   );
 
   const { html, head } = render(App, {
+    csp: { nonce: assetTags.nonce },
     props: {
       page: PageComponent,
       pageId: pageObj.component, boundaryManifest, components, server: true,
@@ -129,7 +130,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   });
 
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : "";
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
 

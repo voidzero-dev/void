@@ -33,8 +33,8 @@ export const ISLAND_COMPONENT_EXTENSIONS = ['.tsx', '.jsx', '.ts', '.js'] as con
 
 // SSR HTML bypasses transformIndexHtml, so @vitejs/plugin-react cannot inject
 // its Fast Refresh preamble. Without it, the dev client entry fails to load.
-export const REACT_REFRESH_PREAMBLE: string = `
-<script type="module">
+// The renderer wraps it in a module script with the request's CSP nonce.
+const REACT_REFRESH_PREAMBLE = `
   import RefreshRuntime from "/@react-refresh"
   RefreshRuntime.injectIntoGlobalHook(window)
   window.$RefreshReg$ = () => {}
@@ -46,7 +46,13 @@ export const REACT_REFRESH_PREAMBLE: string = `
     const ignored = previousIgnoredExports?.call(window, options) ?? []
     return window.${PAGE_HOT_GLOBAL}?.files.has(options.id) ? [...ignored, ...${JSON.stringify(PAGE_HOT_EXPORTS)}] : ignored
   }
-</script>`;
+`;
+
+/** Generated code for `preamble(nonce)`, which renders the dev preamble script. */
+export function preambleFunction(isDev: boolean): string {
+  return `const PREAMBLE = ${JSON.stringify(isDev ? REACT_REFRESH_PREAMBLE : '')};
+const preamble = (nonce) => PREAMBLE && \`<script type="module"\${nonceAttr(nonce)}>\${PREAMBLE}</script>\`;`;
+}
 
 export type ReactPagesPluginOptions = PagesPluginOptions & {
   /**
@@ -219,7 +225,6 @@ function generateRendererModule(
   isDev: boolean,
   progressiveChunkSize?: number,
 ): string {
-  const preambleScript = isDev ? REACT_REFRESH_PREAMBLE : '';
   // String(), not JSON: JSON writes Infinity as null.
   const chunkSizeOption =
     progressiveChunkSize === undefined
@@ -228,11 +233,12 @@ function generateRendererModule(
 
   return `
 import { renderReactPage } from "@void/react/pages-server";
+import { nonceAttr } from "void/pages-head";
 
 ${generateComponentManifest(scan, pagesDir)}
 
-	const PREAMBLE_SCRIPT = ${JSON.stringify(preambleScript)};
-	
+${preambleFunction(isDev)}
+
 	export async function renderPage(pageObj, assetTags, requestUrl) {
 	  return renderReactPage({
 	    pageObj,
@@ -240,10 +246,10 @@ ${generateComponentManifest(scan, pagesDir)}
 	    components,
 	    layoutTree,
 	    requestUrl,
-	    preambleScript: PREAMBLE_SCRIPT,${chunkSizeOption}
+	    preambleScript: preamble(assetTags.nonce),${chunkSizeOption}
 	  });
 }
-renderPage.preambleScript = PREAMBLE_SCRIPT;
+renderPage.preamble = preamble;
 `;
 }
 

@@ -1,4 +1,6 @@
 import type { Context } from 'hono';
+import { nonceAttr } from '../../pages/head.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import { renderDefaultErrorPage } from './error-pages/index.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -21,6 +23,7 @@ export type ErrorRenderer = {
     status: ErrorPageStatus,
     title: string,
     error?: unknown,
+    nonce?: string,
   ) => Response;
   serveCustomPage: (
     context: Context,
@@ -335,7 +338,12 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     return chain;
   }
 
-  function renderDevErrorOverlay(status: number, title: string, error: unknown): string {
+  function renderDevErrorOverlay(
+    status: number,
+    title: string,
+    error: unknown,
+    nonce: string | undefined,
+  ): string {
     const chain = collectErrorChain(error);
     const errorCountLabel = chain.length + (chain.length === 1 ? ' Error' : ' Errors');
     const sections = chain
@@ -349,7 +357,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
         return `<section class="__void-error-section"><div class="__void-error-kicker">${escapeHtml(entry.label)}</div><h2>${escapeHtml(heading)}</h2><p>${escapeHtml(message)}</p>${stack}</section>`;
       })
       .join('');
-    return `<style>
+    return `<style${nonceAttr(nonce)}>
     .__void-error-overlay {
       position: fixed;
       inset: 0;
@@ -577,14 +585,19 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
       }
     }
   </style>
-<aside class="__void-error-overlay" data-void-error-overlay role="dialog" aria-label="Void dev error overlay"><div class="__void-error-backdrop" data-void-error-backdrop></div><section class="__void-error-panel"><button type="button" class="__void-error-close" data-void-error-close aria-label="Minimize error overlay"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.757 3.757 12.243 12.243M12.243 3.757 3.757 12.243" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button><header class="__void-error-header"><p class="__void-error-status">${escapeHtml(String(status) + ': ' + title)}</p></header>${sections}</section><button type="button" class="__void-error-minimized" data-void-error-toggle aria-label="Show dev error overlay" aria-expanded="true">${escapeHtml(errorCountLabel)}</button><script>(function(){const script=document.currentScript;if(!(script instanceof HTMLScriptElement))return;const root=script.closest("[data-void-error-overlay]");if(!(root instanceof HTMLElement))return;const backdrop=root.querySelector("[data-void-error-backdrop]");const closeButton=root.querySelector("[data-void-error-close]");const toggle=root.querySelector("[data-void-error-toggle]");const setMinimized=(minimized)=>{root.classList.toggle("is-minimized", minimized);if(toggle instanceof HTMLElement)toggle.setAttribute("aria-expanded", minimized ? "false" : "true");};if(backdrop instanceof HTMLElement)backdrop.addEventListener("click",()=>setMinimized(true));if(closeButton instanceof HTMLElement)closeButton.addEventListener("click",()=>setMinimized(true));if(toggle instanceof HTMLElement)toggle.addEventListener("click",()=>setMinimized(false));})();</script></aside>`;
+<aside class="__void-error-overlay" data-void-error-overlay role="dialog" aria-label="Void dev error overlay"><div class="__void-error-backdrop" data-void-error-backdrop></div><section class="__void-error-panel"><button type="button" class="__void-error-close" data-void-error-close aria-label="Minimize error overlay"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.757 3.757 12.243 12.243M12.243 3.757 3.757 12.243" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></button><header class="__void-error-header"><p class="__void-error-status">${escapeHtml(String(status) + ': ' + title)}</p></header>${sections}</section><button type="button" class="__void-error-minimized" data-void-error-toggle aria-label="Show dev error overlay" aria-expanded="true">${escapeHtml(errorCountLabel)}</button><script${nonceAttr(nonce)}>(function(){const script=document.currentScript;if(!(script instanceof HTMLScriptElement))return;const root=script.closest("[data-void-error-overlay]");if(!(root instanceof HTMLElement))return;const backdrop=root.querySelector("[data-void-error-backdrop]");const closeButton=root.querySelector("[data-void-error-close]");const toggle=root.querySelector("[data-void-error-toggle]");const setMinimized=(minimized)=>{root.classList.toggle("is-minimized", minimized);if(toggle instanceof HTMLElement)toggle.setAttribute("aria-expanded", minimized ? "false" : "true");};if(backdrop instanceof HTMLElement)backdrop.addEventListener("click",()=>setMinimized(true));if(closeButton instanceof HTMLElement)closeButton.addEventListener("click",()=>setMinimized(true));if(toggle instanceof HTMLElement)toggle.addEventListener("click",()=>setMinimized(false));})();</script></aside>`;
   }
 
-  function renderErrorPage(status: ErrorPageStatus, title: string, error?: unknown): string {
-    const page = renderDefaultErrorPage(status);
+  function renderErrorPage(
+    status: ErrorPageStatus,
+    title: string,
+    error: unknown,
+    nonce: string | undefined,
+  ): string {
+    const page = renderDefaultErrorPage(status, nonce);
     const html = injectErrorAssetCss(page, getErrorAssetCss(error));
     return dev && status === 500 && error
-      ? injectDevErrorOverlay(html, renderDevErrorOverlay(status, title, error))
+      ? injectDevErrorOverlay(html, renderDevErrorOverlay(status, title, error, nonce))
       : html;
   }
 
@@ -593,11 +606,13 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     status: ErrorPageStatus,
     title: string,
     error?: unknown,
+    nonce?: string,
   ): Response {
     if (!shouldServeHtmlErrorPage(request)) {
       return new Response(title, { status });
     }
-    return new Response(request.method === 'HEAD' ? null : renderErrorPage(status, title, error), {
+    const html = request.method === 'HEAD' ? null : renderErrorPage(status, title, error, nonce);
+    return new Response(html, {
       status,
       headers: { 'content-type': 'text/html; charset=utf-8' },
     });
@@ -609,6 +624,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     fallbackText: string,
     error?: unknown,
   ): Promise<Response> {
+    const nonce = requestNonce(c);
     try {
       const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
       if (assets && typeof assets.fetch === 'function') {
@@ -621,7 +637,10 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
           if (assetCss || showOverlay) {
             const html = injectErrorAssetCss(await response.text(), assetCss);
             const body = showOverlay
-              ? injectDevErrorOverlay(html, renderDevErrorOverlay(status, fallbackText, error))
+              ? injectDevErrorOverlay(
+                  html,
+                  renderDevErrorOverlay(status, fallbackText, error, nonce),
+                )
               : html;
             return new Response(c.req.method === 'HEAD' ? null : body, {
               status,
@@ -637,7 +656,7 @@ export function createErrorRenderer(options: ErrorRendererOptions): ErrorRendere
     } catch {
       /* Asset failure falls back to the built-in page. */
     }
-    return createErrorResponse(c.req.raw, status, fallbackText, error);
+    return createErrorResponse(c.req.raw, status, fallbackText, error, nonce);
   }
   return {
     createResponse: createErrorResponse,

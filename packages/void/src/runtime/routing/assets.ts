@@ -1,5 +1,6 @@
 import { isClientManifest } from '@void/edge';
 import type { ClientManifest } from '@void/edge';
+import { nonceAttr } from '../../pages/head.ts';
 import type { DevCssAsset } from '../../pages/types.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 
@@ -100,17 +101,14 @@ export type ClientAssetOptions = {
     options: { kind: 'pages' | 'islands'; componentId: string; rootPhases: Array<Array<string>> },
   ) => Promise<Array<DevCssAsset>>;
 };
-const BINDING_HINT_SCRIPT = '<script type="module" src="/@id/virtual:void/binding-hint"></script>';
-const REACT_REFRESH_SCRIPT = `<script type="module">
+const REACT_REFRESH_SCRIPT = `
 import RefreshRuntime from "/@react-refresh";
 RefreshRuntime.injectIntoGlobalHook(window);
 window.$RefreshReg$ = () => {};
 window.$RefreshSig$ = () => (type) => type;
 window.__vite_plugin_react_preamble_installed__ = true;
-</script>`;
+`;
 const escapeAttribute = (value: string): string => String(value).replaceAll('"', '&quot;');
-const script = (url: string): string =>
-  `<script type="module" src="${escapeAttribute(url)}"></script>`;
 function collectManifestFiles(
   manifest: ClientManifest,
   roots: Array<string>,
@@ -166,17 +164,30 @@ function collectRouteCss(manifest: ClientManifest, roots: Array<string>): Set<st
 export function createClientAssetTags(
   options: ClientAssetOptions,
   loadManifest: ManifestLoader = createManifestLoader(),
-): (request: Request, env: RuntimeEnvironment, componentId?: string) => Promise<ClientAssetTags> {
-  return async (request, env, componentId = '') => {
+): (
+  request: Request,
+  env: RuntimeEnvironment,
+  componentId?: string,
+  nonce?: string,
+) => Promise<ClientAssetTags> {
+  return async (request, env, componentId = '', nonce) => {
+    // Under 'strict-dynamic', scripts and module preloads need the request's CSP nonce too.
+    const attr = nonceAttr(nonce);
+    const script = (url: string, content = ''): string =>
+      `<script type="module"${url ? ` src="${escapeAttribute(url)}"` : ''}${attr}>${content}</script>`;
     const empty = { css: '', preloads: '', body: '' };
     const manifest = await loadManifest(request, env);
     if (!manifest || typeof manifest !== 'object') {
       if (!options.dev) {
         return empty;
       }
-      const preloads = [script('/@vite/client'), BINDING_HINT_SCRIPT];
+      const preloads = [script('/@vite/client'), script('/@id/virtual:void/binding-hint')];
+      if (nonce) {
+        // Vite's client reads it to add the nonce to the styles it injects.
+        preloads.unshift(`<meta property="csp-nonce"${attr}>`);
+      }
       if (options.kind === 'ssr' && options.reactRefresh) {
-        preloads.push(REACT_REFRESH_SCRIPT);
+        preloads.push(script('', REACT_REFRESH_SCRIPT));
       }
       let body = script(options.entryUrl);
       if (options.extraEntryUrl) {
@@ -252,7 +263,7 @@ export function createClientAssetTags(
         .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
         .join('\n'),
       preloads: [...preloads]
-        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}">`)
+        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`)
         .join('\n'),
       body,
     };

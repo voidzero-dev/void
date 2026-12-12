@@ -159,6 +159,57 @@ This works in config, middleware, and page head data, including client-side navi
 
 Absolute URLs and other tags keep the values you provide. For prerendered pages, provide an absolute URL such as `https://example.com/og-image.jpg`: the build does not know your site's origin and leaves relative paths as written.
 
+## Content Security Policy
+
+To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
+
+```ts
+// middleware/01.csp.ts
+import { NONCE, secureHeaders } from 'hono/secure-headers';
+
+export default secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'", NONCE],
+    styleSrc: ["'self'", NONCE],
+    // Page data, actions, prefetching, `void/ws` and the dev server's HMR socket.
+    connectSrc: ["'self'"],
+    // Markdown code blocks color tokens with `style` attributes and can embed `data:` images.
+    styleSrcAttr: ["'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    objectSrc: ["'none'"],
+    baseUri: ["'none'"],
+  },
+});
+```
+
+Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
+
+The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
+
+```ts
+scriptSrc: ["'self'", NONCE, "'sha256-…'"],
+```
+
+If your middleware writes the header itself, generate a nonce for each request and set it as `secureHeadersNonce`, the key `secureHeaders` uses, before calling `next()`:
+
+```ts
+// middleware/01.csp.ts
+import { defineMiddleware } from 'void';
+
+export default defineMiddleware(async (c, next) => {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  c.set('secureHeadersNonce', nonce);
+  c.header(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
+  );
+  await next();
+});
+```
+
+The nonce changes on every request, so it doesn't suit [prerendered](../edge/prerendering.md) or [ISR](../edge/revalidation.md) pages, which replay stored HTML. Use hashes in the policy for those pages.
+
 ## HeadDescriptor
 
 Page `head()`, middleware `headDefaults` and the `head` config also accept `titleTemplate?: string` (the `HeadConfig` type).

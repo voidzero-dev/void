@@ -10,13 +10,18 @@ function replaceAssetBlock(html: string, name: 'css' | 'js', content: string): s
   return html.slice(0, start) + content + html.slice(end + closing.length);
 }
 
-export function inlineErrorPageAssets(html: string, stylesheet: string, script: string): string {
+export function inlineErrorPageAssets(
+  html: string,
+  stylesheet: string,
+  script: string,
+  nonceAttr = '',
+): string {
   if (html.split(closing).length !== 3) {
     throw new Error('Expected two endinject markers in the default error page.');
   }
   for (const [name, content] of [
-    ['css', `<style>\n${stylesheet}</style>`],
-    ['js', `<script>\n${script}</script>`],
+    ['css', `<style${nonceAttr}>\n${stylesheet}</style>`],
+    ['js', `<script${nonceAttr}>\n${script}</script>`],
   ] as const) {
     html = replaceAssetBlock(html, name, content);
   }

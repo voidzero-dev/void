@@ -25,6 +25,7 @@ import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
   applyTitleTemplate,
+  nonceAttr,
   resolveHead,
   resolveTitleTemplate,
   renderBodyAttrs,
@@ -32,6 +33,7 @@ import {
   renderHtmlAttrs,
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
+import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import {
   hasDocumentProps,
@@ -137,6 +139,8 @@ type AssetTags = {
   body: string;
   devCss?: Array<DevCssAsset>;
   devCssNonce?: string;
+  /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
+  nonce?: string;
 };
 type RenderPage = (
   pageObj: PageObject,
@@ -145,9 +149,14 @@ type RenderPage = (
   request: CloudContext['req'],
 ) => Promise<PageRenderResult>;
 type RenderPageWithMetadata = RenderPage & {
-  preambleScript?: string;
+  preamble?: (nonce: string | undefined) => string;
 };
-type GetAssetTags = (req: Request, env: CloudBindings, componentId: string) => Promise<AssetTags>;
+type GetAssetTags = (
+  req: Request,
+  env: CloudBindings,
+  componentId: string,
+  nonce: string | undefined,
+) => Promise<AssetTags>;
 
 function isPagesRequest(c: CloudContext): boolean {
   return c.req.header('x-voidpages') === 'true';
@@ -305,15 +314,19 @@ function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | unde
   return headers;
 }
 
-function prepareAssetTags(assetTags: AssetTags): AssetTags {
+function prepareAssetTags(assetTags: AssetTags, nonce: string | undefined): AssetTags {
   if (!assetTags.devCss || assetTags.devCss.length === 0) {
-    return assetTags;
+    return { ...assetTags, nonce };
   }
-  const nonce = crypto.randomUUID().replaceAll('-', '');
+  const styleNonce = nonce ?? crypto.randomUUID().replaceAll('-', '');
   return {
     ...assetTags,
-    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, nonce)].filter(Boolean).join('\n'),
-    devCssNonce: nonce,
+    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, styleNonce)]
+      .filter(Boolean)
+      .join('\n'),
+    // The app's CSP already allows its own nonce. A generated one goes into the policy.
+    devCssNonce: nonce ? undefined : styleNonce,
+    nonce,
   };
 }
 
@@ -346,10 +359,10 @@ function renderClientOnlyPage(
   renderFn: RenderPageWithMetadata,
 ): string {
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : '';
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : '';
-  const preambleScript = typeof renderFn.preambleScript === 'string' ? renderFn.preambleScript : '';
+  const preambleScript = renderFn.preamble?.(assetTags.nonce) ?? '';
 
   return `<!doctype html>
 <html${htmlAttrs}>
@@ -370,7 +383,11 @@ async function renderPageHtml(
   renderFn: RenderPageWithMetadata,
   getAssetTags: GetAssetTags,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
-  const assetTags = prepareAssetTags(await getAssetTags(c.req.raw, c.env, componentId));
+  const nonce = requestNonce(c);
+  const assetTags = prepareAssetTags(
+    await getAssetTags(c.req.raw, c.env, componentId, nonce),
+    nonce,
+  );
   // Keep the request origin in render context, rather than serialized navigation URLs.
   const html =
     renderMode === 'client'
@@ -1007,10 +1024,15 @@ function resolveRequestHead(
   middlewareHead: HeadConfig | undefined,
   pageHead: HeadConfig | undefined,
 ): HeadConfig | undefined {
-  const head = absolutizeHead(
+  let head = absolutizeHead(
     resolveHead(configHead, middlewareHead, pageHead),
     isPrerender() ? undefined : (c.originalUrl?.()?.href ?? c.req.url),
   );
+  // The renderer adds the request's nonce to head scripts. Keep it out of the page
+  // data, where injected markup could read it.
+  if (head?.script && requestNonce(c)) {
+    head = { ...head, script: head.script.map(({ nonce: _, ...script }) => script) };
+  }
   const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, pageHead);
   return titleTemplate ? { ...head, titleTemplate } : head;
 }
@@ -1192,11 +1214,11 @@ async function runPageGet(
           options?.dev === true,
           (group, data) => {
             const g = safeJsonStringify(group);
-            return `\n<script>(function(d){window.__resolveDeferred?window.__resolveDeferred(${g},d,true):(window.__deferredQueue??=[]).push([${g},d,0,true])})(${serializePageData(data)})</script>`;
+            return `\n<script${nonceAttr(assetTags.nonce)}>(function(d){window.__resolveDeferred?window.__resolveDeferred(${g},d,true):(window.__deferredQueue??=[]).push([${g},d,0,true])})(${serializePageData(data)})</script>`;
           },
           (group, error) => {
             const g = safeJsonStringify(group);
-            return `\n<script>(function(e){window.__rejectDeferred?window.__rejectDeferred(${g},e):(window.__deferredQueue??=[]).push([${g},0,e])})(${safeJsonStringify(error)})</script>`;
+            return `\n<script${nonceAttr(assetTags.nonce)}>(function(e){window.__rejectDeferred?window.__rejectDeferred(${g},e):(window.__deferredQueue??=[]).push([${g},0,e])})(${safeJsonStringify(error)})</script>`;
           },
           assetTags,
         );
