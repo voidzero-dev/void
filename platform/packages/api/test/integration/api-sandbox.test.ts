@@ -502,6 +502,56 @@ describe('per-deploy sandbox integration', () => {
     expect(containerDeletes.length).toBeGreaterThanOrEqual(1);
   });
 
+  it('deletes the tenant Worker before its Sandbox controller when a failed cutover is compensated', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'sb-compensate-order');
+    const originalPut = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation((async (
+      key: string,
+      value: string | ArrayBuffer | ArrayBufferView | ReadableStream,
+      options?: KVNamespacePutOptions,
+    ) => {
+      if (key === project.slug) {
+        throw new Error('forced ROUTING.put failure for test');
+      }
+      return originalPut(key, value as never, options);
+    }) as typeof env.ROUTING.put);
+    // Cloudflare refuses to delete a Worker that another script's service
+    // binding still references, as the tenant's __VOID_SANDBOX does.
+    const cf = mockCfApi({
+      deleteWorker: (url) => {
+        const name = new URL(url).pathname.split('/').at(-1)!;
+        const referenced = Array.from(cf.state.hostScripts.values()).some((script) =>
+          script.bindings?.some(
+            (binding) => binding.type === 'service' && binding.service === name,
+          ),
+        );
+        if (referenced) {
+          return Response.json(
+            { errors: [{ message: 'Worker is still referenced by a service binding' }] },
+            { status: 400 },
+          );
+        }
+        cf.state.hostScripts.delete(name);
+        return new Response(null, { status: 200 });
+      },
+    });
+
+    const events = await readAllEvents(await deploy(project.id, user.jwt));
+    expect(getDoneEvent(events)).toBeUndefined();
+
+    const [failed] = await env.db
+      .select()
+      .from(deployments)
+      .where(eq(deployments.project_id, project.id));
+    expect(failed.status).toBe('failed');
+    expect(cf.state.hostScripts.has(`user-${project.slug}-${failed.id}`)).toBe(false);
+    expect(cf.state.hostScripts.has(sandboxControllerWorkerName(project.id, failed.id))).toBe(
+      false,
+    );
+    expect(JSON.parse(failed.manifest!).sandbox.runtime.cleanupComplete).toBe(true);
+  });
+
   // ----------------------------------------------------------------------
   // Post-routing teardown race: rollback branch deletes the container app
   // ----------------------------------------------------------------------
