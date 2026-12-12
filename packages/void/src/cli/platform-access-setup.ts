@@ -683,6 +683,9 @@ export async function preparePlatformAccessSetup(input: {
       ? [input.plan.apiUrl, input.plan.proxyUrl, ...(input.additionalOrigins ?? [])]
       : [],
     mode: spec.mode,
+    ...(input.protection && spec.mode === 'create'
+      ? { mayReplacePublicAccessApplications: true }
+      : {}),
   };
   console.log(JSON.stringify({ accessPlan: reviewed }, null, 2));
   if (!input.yes) {

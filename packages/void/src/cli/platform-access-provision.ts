@@ -56,6 +56,7 @@ export type PlatformAccessProvisionInput = {
 export type PlatformAccessProvisionResult = {
   login?: { configuration: PlatformLoginConfiguration; clientSecret: string };
   protection?: PlatformAccessProtection;
+  replacedPublicAccessHostnames?: ReadonlyArray<string>;
   credentials?: Record<string, { CF_ACCESS_CLIENT_ID: string; CF_ACCESS_CLIENT_SECRET: string }>;
   resources: ReadonlyArray<{ key: string; id: string; name: string; adopted: boolean }>;
 };
@@ -842,6 +843,11 @@ export async function provisionPlatformAccess(
       throw new Error('platform: The Access protection configuration is missing.');
     }
     output.protection = protection;
+    if (replacedPublicAccess.length) {
+      output.replacedPublicAccessHostnames = replacedPublicAccess.map(
+        ({ destination }) => destination,
+      );
+    }
     output.credentials = Object.fromEntries(
       origins.map((origin) => [
         origin,

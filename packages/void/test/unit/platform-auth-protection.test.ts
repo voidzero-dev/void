@@ -454,6 +454,24 @@ describe('platform protection configuration', () => {
     expect(process.env.VOID_ACCESS_CREDENTIALS).toBe(humanCredentials);
   });
 
+  it('shows that creating protection may replace public Access applications in the plan', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runPlatformProtectionConfig(
+      parsePlatformConfigArgs([
+        'auth',
+        'protection',
+        'enable',
+        '--installation',
+        manifest.id,
+        '--plan',
+      ]),
+    );
+    expect(JSON.parse(String(log.mock.calls.at(-1)?.[0]))).toMatchObject({
+      dryRun: true,
+      mayReplacePublicAccessApplications: true,
+    });
+  });
+
   it('replaces the public Access applications Void created for Default-Deny with the protection application', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -477,6 +495,10 @@ describe('platform protection configuration', () => {
       ]),
     );
 
+    expect(JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)?.[0]))).toMatchObject({
+      retainedAccessApplications: false,
+      replacedPublicAccessHostnames: ['api.example.com', 'proxy.example.com'],
+    });
     const beforeFirstDelete = env.calls.slice(
       0,
       env.calls.findIndex((call) => call.method === 'DELETE'),
