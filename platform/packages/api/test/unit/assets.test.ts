@@ -428,6 +428,12 @@ describe('scanProjectAssetOrphanCandidates', () => {
 describe('uploadAssetBuckets', () => {
   const loadFrom = (assets: Map<string, AssetEntry>) => async (hash: string) => assets.get(hash);
   const singleAssetMap = loadFrom(new Map([[HASH1, entry('hello', 'text/plain')]]));
+  // Cloudflare reads the whole body before it answers.
+  const stubReceiver = (respond: (url: string, init: RequestInit) => Promise<Response>) =>
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      await new Response(init.body).arrayBuffer();
+      return respond(url, init);
+    });
   const opts = { retryDelayMs: 0, gatewayDelayMs: 0 };
 
   it('returns session JWT directly when buckets are empty (all cached)', async () => {
@@ -458,7 +464,7 @@ describe('uploadAssetBuckets', () => {
 
   it('uses the returned jwt when Cloudflare responds with JSON', async () => {
     const fetchMock = vi.fn(async () => Response.json({ result: { jwt: 'completion-jwt' } }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     const completionJwt = await uploadAssetBuckets(
       'acct',
@@ -473,10 +479,7 @@ describe('uploadAssetBuckets', () => {
   });
 
   it('logs each bucket and the whole upload for deploy timing', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => Response.json({ result: { jwt: 'completion-jwt' } })),
-    );
+    stubReceiver(vi.fn(async () => Response.json({ result: { jwt: 'completion-jwt' } })));
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
     const world = hashOf('world!');
     const assets = loadFrom(
@@ -569,7 +572,7 @@ describe('uploadAssetBuckets', () => {
       }
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     const completionJwt = await uploadAssetBuckets(
       'acct',
@@ -594,7 +597,7 @@ describe('uploadAssetBuckets', () => {
       // Second bucket (final): 200 with completion JWT
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     const completionJwt = await uploadAssetBuckets(
       'acct',
@@ -617,7 +620,7 @@ describe('uploadAssetBuckets', () => {
     const fetchMock = vi.fn(async () => {
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     await uploadAssetBuckets(
       'acct',
@@ -649,7 +652,7 @@ describe('uploadAssetBuckets', () => {
       }
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     const completionJwt = await uploadAssetBuckets(
       'acct',
@@ -665,7 +668,7 @@ describe('uploadAssetBuckets', () => {
 
   it('throws when no bucket returns a completion JWT', async () => {
     const fetchMock = vi.fn(async () => Response.json({ result: {} }, { status: 202 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     await expect(
       uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
@@ -677,7 +680,7 @@ describe('uploadAssetBuckets', () => {
 
   it('retries 4xx errors before throwing (matches Wrangler)', async () => {
     const fetchMock = vi.fn(async () => new Response('Unauthorized', { status: 401 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     await expect(
       uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
@@ -697,7 +700,7 @@ describe('uploadAssetBuckets', () => {
       }
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     const completionJwt = await uploadAssetBuckets(
       'acct',
@@ -717,7 +720,7 @@ describe('uploadAssetBuckets', () => {
   it('throws after exhausting gateway + regular retries', async () => {
     // Always return 524 — eventually should exhaust all retries
     const fetchMock = vi.fn(async () => new Response('A timeout occurred', { status: 524 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     // Rethrows the original AssetUploadError (matching Wrangler's `throw e;`)
     await expect(
@@ -744,7 +747,7 @@ describe('uploadAssetBuckets', () => {
       currentConcurrent--;
       return Response.json({ result: { jwt: 'completion-jwt' } });
     });
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     await uploadAssetBuckets(
       'acct',
@@ -769,7 +772,7 @@ describe('uploadAssetBuckets', () => {
     // JWT that expired 1 hour ago
     const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 3600);
     const fetchMock = vi.fn(async () => new Response('Server Error', { status: 500 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     await expect(
       uploadAssetBuckets('acct', expiredJwt, [[HASH1]], singleAssetMap, opts),
@@ -780,7 +783,7 @@ describe('uploadAssetBuckets', () => {
     // JWT that expires in 1 hour
     const validJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600);
     const fetchMock = vi.fn(async () => new Response('Server Error', { status: 500 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubReceiver(fetchMock);
 
     // Original AssetUploadError is rethrown (matching Wrangler's `throw e;`)
     await expect(
@@ -841,6 +844,45 @@ describe('uploadAssetBuckets', () => {
     expect(sent).toContain(btoa('tampered'));
     // Neither the part nor the body ends, so Cloudflare cannot accept it.
     expect(sent.endsWith(btoa('tampered'))).toBe(true);
+  });
+
+  it('fails on bytes that differ from their hash even when the receiver accepts the body', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      // A receiver that treats the aborted body as complete.
+      await new Response(init.body).text().catch(() => '');
+      return Response.json({ result: { jwt: 'completion-jwt' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const load = loadFrom(
+      new Map([
+        [HASH1, entry('hello', 'text/plain')],
+        [HASH2, entry('tampered', 'text/plain')],
+      ]),
+    );
+
+    const upload = uploadAssetBuckets('acct', 'session-jwt', [[HASH1, HASH2]], load, opts);
+
+    await expect(upload).rejects.toEqual(new AssetDigestError(HASH2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not accept a success response before every part was checked', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      // Answer after the first chunk, before the tampered part is hashed.
+      await (init.body as ReadableStream<Uint8Array>).getReader().read();
+      return Response.json({ result: { jwt: 'completion-jwt' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const load = loadFrom(
+      new Map([
+        [HASH1, entry('hello', 'text/plain')],
+        [HASH2, entry('tampered', 'text/plain')],
+      ]),
+    );
+
+    const upload = uploadAssetBuckets('acct', 'session-jwt', [[HASH1, HASH2]], load, opts);
+
+    await expect(upload).rejects.toThrow('The asset upload ended before its body was sent.');
   });
 });
 

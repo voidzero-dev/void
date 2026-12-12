@@ -323,13 +323,18 @@ export async function uploadAssetBuckets(
           reads.signal,
         );
         const postStartedAt = Date.now();
-        const { body, contentType, mismatch } = createBase64MultipartBody(parts);
-
-        const result = await postAssetUpload(accountId, jwt, body, contentType).catch(
-          (error: unknown) => {
-            throw mismatch() ?? error;
+        const upload = createBase64MultipartBody(parts);
+        // Bytes that differ from their hash fail the bucket, whatever the
+        // receiver answers.
+        const result = await postAssetUpload(accountId, jwt, upload.body, upload.contentType).catch(
+          async (error: unknown) => {
+            throw await upload.end().then(
+              () => error,
+              (ended: unknown) => (ended instanceof AssetDigestError ? ended : error),
+            );
           },
         );
+        await upload.end();
         if (result) {
           completionJwt = result;
         }
@@ -530,17 +535,24 @@ async function resolveAssetUploadParts(
 type AssetUploadBody = {
   body: ReadableStream<Uint8Array>;
   contentType: string;
-  /** The part whose bytes differed from its hash, once the body stopped there. */
-  mismatch: () => AssetDigestError | undefined;
+  /**
+   * Stop the body if the receiver answered before reading all of it. Rejects
+   * with the part whose bytes differed from its hash, or because the body did
+   * not end, so no part goes unchecked.
+   */
+  end: () => Promise<void>;
 };
 
 function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): AssetUploadBody {
   const boundary = `----void-assets-${Math.random().toString(36).slice(2)}`;
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  let stream!: TransformStreamDefaultController<Uint8Array>;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    start: (controller) => {
+      stream = controller;
+    },
+  });
   const writer = writable.getWriter();
-  let mismatch: AssetDigestError | undefined;
-
-  void (async () => {
+  const done = (async () => {
     try {
       for (const { hash, entry } of parts) {
         await writer.write(
@@ -559,7 +571,7 @@ function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): Asset
         }
         hasher.update(textEncoder.encode(entry.extension));
         if (digestToAssetHash(hasher.finalize()) !== hash) {
-          throw (mismatch = new AssetDigestError(hash));
+          throw new AssetDigestError(hash);
         }
         await writer.write(textEncoder.encode('\r\n'));
       }
@@ -567,13 +579,21 @@ function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): Asset
       await writer.close();
     } catch (err) {
       await writer.abort(err);
+      throw err;
     }
   })();
+  // `end` reports the failure; the body may fail before it is called.
+  done.catch(() => {});
 
   return {
     body: readable,
     contentType: `multipart/form-data; boundary=${boundary}`,
-    mismatch: () => mismatch,
+    end: async () => {
+      // A body that already ended ignores this. Unlike an abort, it releases
+      // a write waiting on a receiver that stopped reading.
+      stream.error(new Error('The asset upload ended before its body was sent.'));
+      await done;
+    },
   };
 }
 
