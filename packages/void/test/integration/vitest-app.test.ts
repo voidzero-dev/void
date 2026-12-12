@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -153,6 +154,66 @@ it('sets the user for one run', async () => {
     expect(output).toContain('3 passed');
     expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
   });
+});
+
+describe('vp test with rooms in a Void app', () => {
+  let playground: IsolatedPlayground;
+
+  beforeAll(() => {
+    playground = createIsolatedPlayground(repository, 'playground/websockets');
+    writeTest(
+      playground.root,
+      `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv({ rooms: true });
+}, 60_000);
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('relays a chat message to everyone in the room', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.send({ type: 'chat.message', text: 'hi' });
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.message', name: 'Ada', text: 'hi' }),
+  );
+});
+
+// onClose broadcasts to every socket, including the one closing, and workerd throws on send()
+// to it. Expected to fail until broadcast() skips closed sockets.
+it.fails('tells the room when a member leaves', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.close();
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby' }),
+  );
+});
+`,
+      'rooms.test.ts',
+    );
+  });
+
+  afterAll(() => {
+    playground?.cleanup();
+  });
+
+  it('runs the app room as a Durable Object', async () => {
+    const { code, output } = await runAppTests(playground.root);
+
+    expect(code, output).toBe(0);
+    // CI forces color, which splits the summary with escape codes.
+    expect(stripVTControlCharacters(output)).toMatch(/1 passed \| 1 expected fail/);
+  }, 120_000);
 });
 
 describe('vp test in a framework app', () => {
