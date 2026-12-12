@@ -97,15 +97,20 @@ export interface PagePropsMap {}
  * value, such as `Promise.resolve(cached)`, whether the loader types it as a promise
  * (`void`, `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte`
  * and `@void/solid`, which carries a type-only `~deferred` brand. Each member of a
- * union maps on its own, so other members, `null` and `undefined` keep their type.
+ * union maps on its own, so other members, `null` and `undefined` keep their type, as do
+ * `any` and index signatures, whose keys include the brand's.
  */
-export type PageClientProp<T> = T extends unknown
-  ? '~deferred' extends keyof T
-    ? PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>
-    : T extends PromiseLike<infer V>
-      ? PromiseLike<V>
-      : T
-  : never;
+export type PageClientProp<T> = 0 extends 1 & T
+  ? T
+  : T extends unknown
+    ? '~deferred' extends keyof T
+      ? string extends keyof T
+        ? T
+        : PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>
+      : T extends PromiseLike<infer V>
+        ? PromiseLike<V>
+        : T
+    : never;
 
 /**
  * Loader props as `clientProps` returns them. A page without a loader takes no props.

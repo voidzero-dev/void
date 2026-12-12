@@ -470,12 +470,14 @@ export function generateRouteTypes(
     // A deferred prop must be a promise of its value. It is typed as a promise (`void`,
     // `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte` and
     // `@void/solid`, recognized by its type-only `~deferred` brand (not its shape). Each
-    // union member maps on its own.
-    '  export type PageClientProp<T> = T extends unknown',
-    "    ? '~deferred' extends keyof T",
-    "      ? PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>",
-    '      : T extends PromiseLike<infer V> ? PromiseLike<V> : T',
-    '    : never;',
+    // union member maps on its own. `any` and index signatures, whose keys include the
+    // brand's, keep their type.
+    '  export type PageClientProp<T> = 0 extends 1 & T ? T',
+    '    : T extends unknown',
+    "      ? '~deferred' extends keyof T",
+    "        ? string extends keyof T ? T : PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>",
+    '        : T extends PromiseLike<infer V> ? PromiseLike<V> : T',
+    '      : never;',
     '  export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };',
     '  export type PageClientProps<P extends PagePath | void = void> = (',
     '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',

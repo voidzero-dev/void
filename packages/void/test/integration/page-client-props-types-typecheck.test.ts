@@ -205,6 +205,43 @@ it('keeps the type of a plain prop shaped like a deferred state', () => {
   expect(result.status).toBe(0);
 });
 
+it('keeps the type of any, unknown and index-signature props', () => {
+  const result = typecheck(
+    {
+      '/loose': [
+        "import { defineHandler } from 'void';",
+        '',
+        'declare const props: {',
+        '  json: any;',
+        '  meta: unknown;',
+        '  counts: Record<string, number>;',
+        '  bag: { [key: string]: unknown };',
+        '};',
+        'export const loader = defineHandler(async () => props);',
+      ].join('\n'),
+    },
+    [
+      "export const loose: PageClientProps<'/loose'> = () => ({",
+      '  json: 24,',
+      '  meta: 24,',
+      '  counts: { x: 1 },',
+      '  bag: { x: 1 },',
+      '});',
+      "export const wrongCount: PageClientProps<'/loose'> = () => ({",
+      '  json: 24,',
+      '  meta: 24,',
+      '  counts: {',
+      '    // @ts-expect-error an index signature keeps its value type',
+      "    x: 'one',",
+      '  },',
+      '  bag: {},',
+      '});',
+    ],
+  );
+  expect(result.output).toBe('');
+  expect(result.status).toBe(0);
+});
+
 it('reads the props of a loader not wrapped in defineHandler()', () => {
   const result = typecheck(
     {

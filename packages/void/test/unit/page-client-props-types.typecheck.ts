@@ -21,6 +21,11 @@ declare module 'void/routes' {
       status?: { loading: boolean; value: string; error: null };
       updated?: { loading: false; value: number; error: null; updatedAt: string };
       either?: number | Deferred<number>;
+      // oxlint-disable-next-line typescript/no-explicit-any -- a loader prop typed as any, such as untyped JSON
+      json?: any;
+      meta?: unknown;
+      counts?: Record<string, number>;
+      bag?: { [key: string]: unknown };
     };
     '/client-props-static': Record<string, never>;
   }
@@ -98,6 +103,18 @@ export const promisedUpdated: PageClientProps<'/client-props/[username]'> = () =
   updated: Promise.resolve(24),
   // Each member of a union maps on its own.
   either: Promise.resolve(24),
+});
+
+// `any` and index signatures keep their type.
+export const looseProps: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  json: 24,
+  meta: 24,
+  counts: { x: 1 },
+  bag: { x: 1 },
 });
 
 // Returning undefined runs the loader for this navigation.
