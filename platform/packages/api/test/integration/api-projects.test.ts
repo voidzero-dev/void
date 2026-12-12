@@ -4283,6 +4283,34 @@ describe('POST /projects — owner email destination auto-add', () => {
     expect(row.verified_by_user_id).toBeNull();
   });
 
+  it('returns the project URL when it registers the owner address', async () => {
+    const user = await createTestUser(env.db);
+    const ownerEmail = await withEmail(user.id, 'url-owner@example.com');
+    mockCfApi();
+    stubEmailRouting(() =>
+      Response.json({
+        success: true,
+        errors: [],
+        messages: [],
+        result: { tag: 'cf-tag-url', email: ownerEmail, verified: null },
+      }),
+    );
+    const bindings = {
+      ...emailEnv(),
+      PLATFORM_APPLICATION: JSON.stringify({
+        baseDomain: 'void.example',
+        zoneName: 'void.example',
+        dedicatedZone: true,
+      }),
+    } as TestEnv;
+
+    const res = await createProjectAs(user, 'url-owner-app', bindings);
+    expect(res.status).toBe(201);
+    const project = await res.json<{ url?: string; owner_email_destination?: unknown }>();
+    expect(project.owner_email_destination).toEqual({ address: ownerEmail });
+    expect(project.url).toBe('https://url-owner-app.void.example');
+  });
+
   it('reuses the tag and verified status when CF already has the address', async () => {
     // Second-or-later project for the same owner. Without the already-exists
     // recovery this project would start with an empty allowlist.
