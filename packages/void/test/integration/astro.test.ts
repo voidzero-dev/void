@@ -40,6 +40,38 @@ function readWranglerConfig(root: string): WranglerFixtureConfig {
   ) as WranglerFixtureConfig;
 }
 
+it('builds the Astro Worker after void init handles a trailing comment and a plugin spread', () => {
+  const playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+  const { root } = playground;
+  try {
+    writeFileSync(join(root, 'shared.mjs'), "export const plugins = [{ name: 'shared' }];\n");
+    writeFileSync(
+      join(root, 'astro.config.mjs'),
+      `import { plugins } from './shared.mjs';
+import { defineConfig } from 'astro/config'; /*
+  Site settings
+*/ export default defineConfig({
+  site: 'https://example.com',
+  vite: { plugins: [...plugins] },
+});
+`,
+    );
+    execFileSync(
+      process.execPath,
+      [join(ROOT, 'packages/void/dist/cli/cli.mjs'), 'init', '--deploy', 'none', '--no-install'],
+      { cwd: root, stdio: 'pipe' },
+    );
+    execFileSync(process.execPath, [join(root, 'node_modules/astro/bin/astro.mjs'), 'build'], {
+      cwd: root,
+      stdio: 'pipe',
+      env: { ...process.env, ASTRO_DISABLE_UPDATE_CHECK: 'true', VOID_INSPECTOR_PORT: 'false' },
+    });
+    expect(existsSync(join(root, 'dist/server/entry.mjs'))).toBe(true);
+  } finally {
+    playground.cleanup();
+  }
+});
+
 describe('playground/astro dev', () => {
   const sourceGitignorePath = join(ROOT, PLAYGROUND, '.gitignore');
   const sourceGitignore = readFileSync(sourceGitignorePath, 'utf8');
