@@ -525,6 +525,29 @@ describe('platform protection configuration', () => {
     expect(state.events).toContain(`post:${state.currentLifecycleVersion}:apply`);
   });
 
+  it('reports only this run’s replacements when resuming after a lost Access create response', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');
+    vi.stubEnv(
+      'VOID_ACCESS_CREDENTIALS',
+      JSON.stringify({ [origins[0]]: { CF_ACCESS_TOKEN: 'human-access-token' } }),
+    );
+    const env = platformAccessFixture();
+    seedPublicAccess(env);
+    state.expectedProtection = expect.objectContaining({ teamDomain: protection.teamDomain });
+    env.loseNextApplicationResponse();
+    await expect(enableProtection()).rejects.toThrow('response lost');
+    expect(env.apps.has('bypass-api')).toBe(false);
+    expect(env.apps.has('bypass-proxy')).toBe(false);
+    Object.assign(state.recovery, vi.mocked(writePendingInstallationSecrets).mock.lastCall![1]);
+
+    await enableProtection();
+    const result = JSON.parse(String(log.mock.lastCall?.[0]));
+    expect(result.replacedPublicAccessHostnames).toEqual([]);
+    expect(result).not.toHaveProperty('retainedAccessApplications');
+  });
+
   it('checks the original hostname of each recorded public Access application before preparing any changes', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubEnv('VOID_PLATFORM_ACCESS_SETUP_TOKEN', '');

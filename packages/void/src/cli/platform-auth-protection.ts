@@ -400,7 +400,8 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
         {
           ...result,
           protection,
-          retainedAccessApplications: !replacedPublicAccessHostnames.length,
+          ...(args.target === 'disable' && { retainedAccessApplications: true }),
+          ...(replacedPublicAccessHostnames.length > 0 && { retainedAccessApplications: false }),
           replacedPublicAccessHostnames,
         },
         null,
@@ -409,10 +410,10 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
     );
     if (!args.json) {
       printSuccess(
-        'Platform protection updated. Sign in again with void platform auth login. ' +
+        'Platform protection updated. Sign in again with void platform auth login.' +
           (replacedPublicAccessHostnames.length
-            ? `Replaced the public Access applications for ${replacedPublicAccessHostnames.join(', ')}.`
-            : 'Existing Access applications and policies were retained.'),
+            ? ` This run replaced the public Access applications for ${replacedPublicAccessHostnames.join(', ')}.`
+            : ''),
       );
     }
   } finally {
