@@ -297,7 +297,7 @@ app.get('/logout', async (context) => {
   const token = getCookie(context, 'admin_token');
   const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'admin') : null;
   if (payload?.sid) {
-    // Clear the cookie even if the database is unavailable.
+    // Clear the browser cookie even if the session revocation write fails.
     await revokeHumanSession(context.get('db'), {
       sid: payload.sid,
       sub: payload.sub,
