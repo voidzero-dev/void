@@ -216,10 +216,13 @@ export function matchPage(href: string | URL, options?: MatchPageOptions): PageM
 export type RouterPage = PageMatch & { id: string };
 
 /**
- * The page the router matches for `url`, without `matchPage()`'s origin check,
- * since the router only holds its own URLs. Null before a matcher is registered.
+ * The page the router matches for `url`, or null before registration. Pass the
+ * app origin for pending visits, which can point outside the app.
  */
-export function matchRouterPage(url: URL): RouterPage | null {
+export function matchRouterPage(url: URL, origin?: string): RouterPage | null {
+  if (origin !== undefined && !isSameOrigin(url, origin)) {
+    return null;
+  }
   const registration = (globalThis as RegistrationHolder)[REGISTRATION];
   const match = registration && matchPageUrl(url, registration.match, registration.rules);
   return match ? { ...toPageMatch(match), id: match.id } : null;

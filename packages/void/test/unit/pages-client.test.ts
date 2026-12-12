@@ -16,6 +16,7 @@ import {
   initIslands,
   mergeDataIntoHref,
   readPageQuery,
+  registerPageMatcher,
   ssrProxy,
   submitIslandAction,
   submitAction,
@@ -3173,6 +3174,22 @@ describe('createVoidRouter other-origin visits', () => {
     });
     return { router, fetchMock, applyUpdate };
   }
+
+  it('keeps the pending page empty for an external destination with a local pathname', async () => {
+    stubClientGlobals();
+    vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+    registerPageMatcher((path) => ({ id: 'users', pattern: path, captures: [] }), []);
+    const onNavigationChange = vi.fn();
+    const { router } = await createTestRouter({ onNavigationChange });
+    await router.visit('https://other.example/users');
+    expect(onNavigationChange).toHaveBeenCalledWith({
+      state: 'loading',
+      method: 'GET',
+      location: new URL('https://other.example/users'),
+      page: null,
+    });
+    expect(window.location.href).toBe('https://other.example/users');
+  });
 
   it.each([
     ['GET', '/users'],

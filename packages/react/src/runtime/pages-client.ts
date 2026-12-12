@@ -243,7 +243,7 @@ function navigationForResource(resource: PageNavigationResource): NavigationStat
   return {
     state: isSubmitting ? 'submitting' : 'loading',
     location,
-    page: matchRouterPage(location),
+    page: matchRouterPage(location, window.location.origin),
     method:
       method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         ? method

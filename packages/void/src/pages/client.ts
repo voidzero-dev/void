@@ -203,7 +203,7 @@ function navigationStateFor(url: string, method: string): NavigationState {
     state: normalized === 'GET' ? 'loading' : 'submitting',
     location,
     method: normalized,
-    page: matchRouterPage(location),
+    page: matchRouterPage(location, getUrlOrigin()),
   };
 }
 
