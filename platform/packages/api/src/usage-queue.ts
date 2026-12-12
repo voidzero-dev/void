@@ -211,6 +211,7 @@ export async function processUsageEventBatch(
 
   const grouped = [...groupEventsByUser(events).entries()];
 
+  const recordedUsers = new Set<string>();
   const results = await Promise.allSettled(
     grouped.map(async ([userId, userEvents]) => {
       // Resolve every account so request and sandbox accounting share the same ledger.
@@ -238,6 +239,7 @@ export async function processUsageEventBatch(
       if (!res.ok) {
         throw new Error(`DO /record failed for user ${userId}: ${res.status}`);
       }
+      recordedUsers.add(userId);
     }),
   );
 
@@ -247,14 +249,14 @@ export async function processUsageEventBatch(
   const failedUsers = new Set(
     grouped.flatMap(([userId], index) => (results[index].status === 'rejected' ? [userId] : [])),
   );
-  if (failedUsers.size < grouped.length) {
+  if (recordedUsers.size) {
     // Best-effort: route project 5xx events to ErrorAlertMonitor (failures
     // don't block ack). Platform-owned static storage failures remain billed
     // and visible in request analytics, but do not tell users that their
     // application returned an error.
     const errorRecords = records.filter(
       ({ event }) =>
-        !failedUsers.has(event.userId) &&
+        recordedUsers.has(event.userId) &&
         event.status !== undefined &&
         event.status >= 500 &&
         !(event.failureKind !== undefined && PLATFORM_STATIC_ASSET_FAILURES.has(event.failureKind)),

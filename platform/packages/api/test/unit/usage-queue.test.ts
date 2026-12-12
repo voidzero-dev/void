@@ -537,7 +537,7 @@ describe('processUsageEventBatch — per-user settlement', () => {
       slug: projectId,
       requests: 1,
       responseBytes: 0,
-      status: projectId.startsWith('unknown') ? 200 : 503,
+      status: 503,
     });
     const projects = ['pa', 'pb', 'pa', 'pb', 'unknown-project', 'unknown-user'];
     const envelopes = await Promise.all(
