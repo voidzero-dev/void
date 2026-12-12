@@ -239,6 +239,8 @@ For the full set of available options, see the official [Better Auth options ref
 
 If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login.
 
+Access isn't one of the `auth.providers`. Those start a sign-in flow, but Access has already signed the visitor in before the request reaches your app. Void only verifies the token Access attached, so you add it as a plugin in `auth.ts`.
+
 ```ts
 // auth.ts
 import { defineAuth } from 'void/auth';
