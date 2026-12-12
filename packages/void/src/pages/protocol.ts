@@ -73,6 +73,12 @@ export type PageObject = {
   errors: Record<string, string> | null;
   /** The resolved head, with the `titleTemplate` its title used for client-side titles. */
   head?: HeadConfig;
+  /**
+   * The head without the page's own `head()`: site and middleware defaults. Sent when
+   * it differs from `head` in apps with `clientProps` pages, which render without a
+   * request and reset the head to it.
+   */
+  defaultHead?: HeadConfig;
   deferred?: Array<string>;
   deferredKeys?: Record<string, string>;
   /** Error message per failed deferred group in a prefetch payload. */
@@ -115,6 +121,8 @@ type PageRenderOptions = {
    */
   exposeQuery?: boolean;
   querySchema?: StandardSchemaV1;
+  /** Send `defaultHead` with the page, for client navigations that render without a request. */
+  defaultHead?: boolean;
   boundaries?: {
     notFound?: string;
     notFoundErrors?: Array<string>;
@@ -731,6 +739,7 @@ async function renderPageFailure(
             ? message
             : 'Internal Server Error',
       ),
+      ...(options?.defaultHead && { defaultHead: head ?? {} }),
     };
     try {
       let response: Response;
@@ -986,6 +995,26 @@ function resolveRequestHead(
   return titleTemplate ? { ...head, titleTemplate } : head;
 }
 
+/**
+ * The page's head and, when `options.defaultHead` is set and the page adds its own,
+ * the head without it.
+ */
+function resolveRequestHeads(
+  c: CloudContext,
+  configHead: HeadConfig | undefined,
+  middlewareHead: HeadConfig | undefined,
+  pageHead: HeadConfig | undefined,
+  options: PageRenderOptions | undefined,
+): Pick<PageObject, 'head' | 'defaultHead'> {
+  const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+  // An empty head stands for "no defaults", so the client still drops the page's.
+  const defaultHead =
+    options?.defaultHead && pageHead
+      ? (resolveRequestHead(c, configHead, middlewareHead, undefined) ?? {})
+      : undefined;
+  return { ...(head && { head }), ...(defaultHead && { defaultHead }) };
+}
+
 async function runPageGet(
   handler: PageHandler,
   headFn: PageHeadHandler,
@@ -1023,7 +1052,7 @@ async function runPageGet(
         const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
         const pageHead = headFn ? headFn(c, props) : undefined;
         const middlewareHead = c.get('headDefaults');
-        const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+        const heads = resolveRequestHeads(c, configHead, middlewareHead, pageHead, options);
         if (renderMode !== 'island') {
           varyPagesResponse(c);
         }
@@ -1051,7 +1080,7 @@ async function runPageGet(
           shared,
           url,
           errors: null,
-          ...(head && { head }),
+          ...heads,
           ...(hasDocumentProps(c) && { documentProps: true as const }),
           ...(hasDeferred && {
             deferred: Object.keys(deferredMap),
@@ -1253,7 +1282,7 @@ async function runPageMutation(
     const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
     const middlewareHead = c.get('headDefaults');
     const pageHead = headFn ? headFn(c, props) : undefined;
-    const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+    const heads = resolveRequestHeads(c, configHead, middlewareHead, pageHead, options);
     const url = requestPathWithSearch(c, hasActionKey(c.req.raw));
     const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
     const page: PageObject = {
@@ -1264,7 +1293,7 @@ async function runPageMutation(
       shared,
       url,
       errors,
-      ...(head && { head }),
+      ...heads,
     };
     if (options?.dev && query) {
       assertSerializableQuery(componentId, query);

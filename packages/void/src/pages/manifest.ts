@@ -112,6 +112,9 @@ for (const [regex, id, load, chain, pattern] of __voidDynamicRoutes) {
     if (page.prerender === false) {
       flags.push('prerender: false');
     }
+    if (page.clientProps) {
+      flags.push('clientProps: true');
+    }
     if (flags.length > 0) {
       lines.push(`  ${JSON.stringify(page.componentId)}: { ${flags.join(', ')} },`);
     }

@@ -504,7 +504,7 @@ const config = defineConfig({
         'error',
         {
           allowWithName:
-            '^(RoutePathMap|PagePathMap|EncodedRoutePathMap|RewriteSourceUrlMap|RouteTypesConfig|RouteMap|WebSocketRouteMap|PageActionMap|PageQueryMap|PagePrefetchContext|VoidAuthTypes|QueueMap)$',
+            '^(RoutePathMap|PagePathMap|EncodedRoutePathMap|RewriteSourceUrlMap|RouteTypesConfig|RouteMap|WebSocketRouteMap|PageActionMap|PageQueryMap|PagePropsMap|PagePrefetchContext|VoidAuthTypes|QueueMap)$',
         },
       ],
       // Framework callback and JSX types use void for handlers that may be async.

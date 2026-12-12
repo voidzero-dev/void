@@ -48,6 +48,8 @@ type PageResponse = {
   shared?: Record<string, unknown>;
   deferred?: Array<string>;
   deferredKeys?: Record<string, string>;
+  head?: Record<string, unknown>;
+  defaultHead?: Record<string, unknown>;
 };
 
 async function json<T>(response: Response): Promise<T> {
@@ -583,6 +585,33 @@ describe('handlePageGet', () => {
 
     const body = await json<PageResponse>(response);
     expect(body.shared).toEqual({ auth: { user: { name: 'Test' } } });
+  });
+
+  it.each([
+    [{ defaultHead: true }, { title: 'Site | Site', titleTemplate: '%s | Site' }],
+    [{}, undefined],
+  ])('sends the head without the page head() when asked (%o)', async (options, defaultHead) => {
+    const request = async (head?: () => { title: string }) =>
+      json<PageResponse>(
+        await handlePageGet(
+          () => ({}),
+          head,
+          await createTestContext('GET', '/', {
+            headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          }),
+          'index',
+          mockRenderFn,
+          mockGetAssetTags,
+          { title: 'Site', titleTemplate: '%s | Site' },
+          options,
+        ),
+      );
+
+    const page = await request(() => ({ title: 'Post' }));
+    expect(page.head).toEqual({ title: 'Post | Site', titleTemplate: '%s | Site' });
+    expect(page.defaultHead).toEqual(defaultHead);
+    // Without a page head(), the head is already the default.
+    expect((await request()).defaultHead).toBeUndefined();
   });
 
   it('uses shared data the loader updates', async () => {

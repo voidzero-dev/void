@@ -8,6 +8,7 @@ import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { resolveLayoutIds } from '../../src/pages/layout-resolution.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import {
+  componentExports,
   scanPages,
   resolveLayoutChain,
   resolveNamedLayout,
@@ -839,6 +840,99 @@ export { handler as action, type actions };`,
       expect(result.namedLayouts[0].island).toBe(true);
     });
 
+    it.each([
+      [
+        'React const',
+        'a.tsx',
+        'export const clientProps = () => ({});\nexport default () => null;',
+      ],
+      [
+        'React function',
+        'b.tsx',
+        'export function clientProps() { return {}; }\nexport default () => null;',
+      ],
+      [
+        'an export list',
+        'c.tsx',
+        'const clientProps = () => ({});\nexport { clientProps };\nexport default () => null;',
+      ],
+      [
+        'a re-export',
+        'd.tsx',
+        "export { clientProps } from './_props';\nexport default () => null;",
+      ],
+      [
+        'a Vue script',
+        'e.vue',
+        '<script lang="ts">export const clientProps = () => ({});</script>\n<script setup lang="ts"></script>\n<template><div /></template>',
+      ],
+      [
+        'a Svelte module script',
+        'f.svelte',
+        '<script module lang="ts">export const clientProps = () => ({});</script>\n<div />',
+      ],
+    ])('detects a clientProps export in %s', async (_case, file, source) => {
+      writeFile(file, source);
+      const [page] = (await scanPages(TMP)).pages;
+      expect(page.clientProps).toBe(true);
+      expect(
+        generateComponentManifest({ pages: [page], layouts: [], namedLayouts: [] }, '/p'),
+      ).toContain(`${JSON.stringify(page.componentId)}: { clientProps: true }`);
+    });
+
+    it.each([
+      ['a type export', 'a.tsx', 'export type clientProps = {};\nexport default () => null;'],
+      [
+        'a comment',
+        'b.tsx',
+        '// export const clientProps = () => ({});\nexport default () => null;',
+      ],
+      [
+        'a Svelte instance script',
+        'c.svelte',
+        '<script>export const clientProps = 1;</script>\n<div />',
+      ],
+      [
+        'an island page',
+        'd.island.tsx',
+        'export const clientProps = () => ({});\nexport default () => null;',
+      ],
+    ])('does not detect clientProps in %s', async (_case, file, source) => {
+      writeFile(file, source);
+      const [page] = (await scanPages(TMP)).pages;
+      expect(page.clientProps).toBeUndefined();
+    });
+
+    it.each([
+      ['a.tsx', 'export const clientProps = () => ({\nexport default () => null;', true],
+      ['b.svelte', '<script module>export const clientProps = (</script>\n<div />', true],
+      [
+        'c.vue',
+        '<script>export const clientProps = (</script>\n<template><div /></template>',
+        true,
+      ],
+      ['d.tsx', 'export const clientProps = () => ({});\nexport default () => null;', false],
+      [
+        'e.vue',
+        '<script lang="tsx">export const clientProps = () => ({ icon: <i /> });</script>\n<script setup lang="tsx">const Icon = () => <span />;</script>',
+        false,
+      ],
+      [
+        'f.vue',
+        "<script lang='jsx'>export const clientProps = () => ({ icon: <i /> });</script>",
+        false,
+      ],
+    ])(
+      'reports parse errors in the script that declares clientProps in %s',
+      (file, source, errors) => {
+        // Each Vue block parses with the extension its `lang` names, so JSX in a tsx block reads.
+        expect(componentExports(source, file)).toMatchObject({
+          parseErrors: errors,
+          ...(!errors && { clientProps: true }),
+        });
+      },
+    );
+
     it('extracts layout from Vue SFC export const', async () => {
       writeFile('_layouts/home.vue', '<template><slot /></template>');
       writeFile(
@@ -1127,11 +1221,16 @@ const example = 'export const layout = "home"';
       [
         "export * from './_shared';",
         'star-layout.tsx',
-        'uses `export * from`. Void does not read a layout export through it',
+        'uses `export * from`. Void does not read a layout or clientProps export through it',
       ],
       [
         "export /* shared */ * from './_shared';",
         'commented-star-layout.tsx',
+        'uses `export * from`. Void does not read a layout or clientProps export through it',
+      ],
+      [
+        "export * from './_shared';",
+        'star-layout.island.tsx',
         'uses `export * from`. Void does not read a layout export through it',
       ],
     ])('warns and keeps the default layouts for %s', async (declaration, file, message) => {
@@ -1145,7 +1244,7 @@ const example = 'export const layout = "home"';
       expect(warnings()).toEqual([expect.stringContaining(message)]);
     });
 
-    it('reads a layout declared beside export * without a warning', async () => {
+    it('reads a layout declared beside export *, and warns only about clientProps', async () => {
       writeFile('_layouts/landing.tsx', 'export default () => null;');
       writeFile(
         'local-layout.tsx',
@@ -1153,6 +1252,23 @@ const example = 'export const layout = "home"';
       );
 
       expect((await scanPages(TMP)).pages[0].layout).toBe('landing');
+      expect(warnings()).toEqual([
+        expect.stringContaining(
+          'uses `export * from`. Void does not read a clientProps export through it',
+        ),
+      ]);
+    });
+
+    it('reads a layout and clientProps declared beside export * without a warning', async () => {
+      writeFile('_layouts/landing.tsx', 'export default () => null;');
+      writeFile(
+        'local-layout.tsx',
+        "export * from './_shared';\nexport const layout = 'landing';\nexport const clientProps = () => undefined;\nexport default () => null;",
+      );
+
+      const [page] = (await scanPages(TMP)).pages;
+      expect(page.layout).toBe('landing');
+      expect(page.clientProps).toBe(true);
       expect(warnings()).toEqual([]);
     });
 
