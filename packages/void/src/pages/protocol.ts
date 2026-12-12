@@ -236,11 +236,24 @@ function serializeDevCssAssets(assets: Array<DevCssAsset>, nonce: string): strin
     .join('\n');
 }
 
-function hasCompatibleStyleSource(value: string, nonceSource: string): boolean {
-  return value === "'unsafe-inline'" || value === nonceSource;
+// Browsers ignore 'unsafe-inline' once a directive lists a nonce or hash.
+function allowsDevStyles(sources: Array<string>, nonceSource: string): boolean {
+  return (
+    sources.includes(nonceSource) ||
+    (sources.some((source) => source.toLowerCase() === "'unsafe-inline'") &&
+      !sources.some((source) => /^'(nonce|sha256|sha384|sha512)-[\w+/-]+={0,2}'$/i.test(source)))
+  );
 }
 
+// A header can hold several comma-separated policies, each enforced on its own.
 function adjustCspValue(value: string, nonce: string): string {
+  return value
+    .split(',')
+    .map((policy) => adjustCspPolicy(policy.trim(), nonce))
+    .join(', ');
+}
+
+function adjustCspPolicy(value: string, nonce: string): string {
   const nonceSource = `'nonce-${nonce}'`;
   const directives = value
     .split(';')
@@ -251,37 +264,43 @@ function adjustCspValue(value: string, nonce: string): string {
     return { name: name.toLowerCase(), originalName: name, sources };
   });
 
+  // The directive that governs <style> elements. Without one, styles are
+  // unrestricted, and adding a nonce source would block every other stylesheet.
+  // A nonce also makes browsers ignore 'unsafe-inline', so leave that alone too.
   const style =
     parsed.find((directive) => directive.name === 'style-src-elem') ??
-    parsed.find((directive) => directive.name === 'style-src');
-  if (style) {
-    if (!style.sources.some((source) => hasCompatibleStyleSource(source, nonceSource))) {
-      style.sources.push(nonceSource);
-    }
-  } else {
-    const defaultSrc = parsed.find((directive) => directive.name === 'default-src');
+    parsed.find((directive) => directive.name === 'style-src') ??
+    parsed.find((directive) => directive.name === 'default-src');
+  if (!style || allowsDevStyles(style.sources, nonceSource)) {
+    return value;
+  }
+  if (style.name === 'default-src') {
     parsed.push({
       name: 'style-src',
       originalName: 'style-src',
-      sources: [...(defaultSrc?.sources ?? []), nonceSource],
+      sources: [...style.sources, nonceSource],
     });
+  } else {
+    style.sources.push(nonceSource);
   }
   return parsed
     .map((directive) => [directive.originalName, ...directive.sources].join(' '))
     .join('; ');
 }
 
-function adjustDevCssCsp(headers: Headers, nonce: string | undefined): Headers {
+function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | undefined): Headers {
   if (!nonce) {
     return headers;
   }
-  const csp = headers.get('content-security-policy');
-  if (csp) {
-    headers.set('content-security-policy', adjustCspValue(csp, nonce));
-  }
-  const cspReportOnly = headers.get('content-security-policy-report-only');
-  if (cspReportOnly) {
-    headers.set('content-security-policy-report-only', adjustCspValue(cspReportOnly, nonce));
+  for (const name of ['content-security-policy', 'content-security-policy-report-only']) {
+    const policy = headers.get(name);
+    if (policy) {
+      const adjusted = adjustCspValue(policy, nonce);
+      headers.set(name, adjusted);
+      // Hono copies the context's headers over the returned Response when it
+      // finalizes it, so the context needs the rewritten policy too.
+      c.header(name, adjusted);
+    }
   }
   return headers;
 }
@@ -882,6 +901,7 @@ function renderedResponse(
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L652-L659
     status: c.newResponse(null).status,
     headers: adjustDevCssCsp(
+      c,
       pageResponseHeaders(c, {
         'content-type': contentType,
         // ISR copies the page data out of this document into its JSON cache, and
