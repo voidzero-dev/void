@@ -827,14 +827,17 @@ export async function streamDirectR2Deploy({
           // Modules left the store between the upload URLs and admission.
           // Upload them again once and resubmit the same input.
           const missing = new Set(err.missing);
-          const modules = workerInput?.store
-            ? workerInput.modules.filter((module) => missing.has(module.sha256))
-            : [];
           const scan =
             workerInput?.scanSources && missing.has(workerInput.scanSources.sha256)
               ? scanSourcesUpload
               : undefined;
-          if (reuploaded || !workerFiles || (modules.length === 0 && !scan)) {
+          // A request names at least one module, and the store issues no URL for stored ones.
+          const modules = !workerInput?.store
+            ? []
+            : scan
+              ? workerInput.modules
+              : workerInput.modules.filter((module) => missing.has(module.sha256));
+          if (reuploaded || !workerFiles || modules.length === 0) {
             s.error('Deploy failed');
             throw formatStreamDeployError(err, null, cliLog?.path ?? null);
           }

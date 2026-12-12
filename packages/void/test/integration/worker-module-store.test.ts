@@ -73,6 +73,7 @@ afterEach(async () => {
 async function deploy(
   workerModuleStore: FakeWorkerModuleStore | undefined,
   files: Map<string, Buffer> = workerFiles(),
+  scanSources?: Buffer,
 ): Promise<{ fake: FakePlatform; messages: Array<string> }> {
   const fake = await startFakePlatform({
     scenario: { ...successScenario(), workerModuleStore },
@@ -96,6 +97,7 @@ async function deploy(
     needed: [],
     preflightUsed: false,
     workerFiles: files,
+    scanSources,
     spinner,
   });
   return { fake, messages };
@@ -182,6 +184,56 @@ it('fails when admission finds modules missing again after the upload', async ()
   expect(platform?.workerUploadRequests).toHaveLength(2);
   expect(platform?.deployRequests).toHaveLength(2);
   expect(files.size).toBe(0);
+});
+
+const scanSources = Buffer.from('{"version":1,"maps":{}}');
+
+it('stores the scan sources beside the modules and names them in the Worker input', async () => {
+  const { fake } = await deploy(
+    { stored: [sha256(entry), sha256(shared), sha256(route)] },
+    workerFiles(),
+    scanSources,
+  );
+
+  expect(fake.workerUploadRequests[0]).toHaveProperty('scanSources', {
+    size: scanSources.length,
+    sha256: sha256(scanSources),
+    md5: md5(scanSources),
+  });
+  expect(putStatuses(fake)).toEqual({ [sha256(scanSources)]: 200 });
+  expect(fake.deployRequests[0]).toHaveProperty('workerInput', {
+    id: 'wup_fake',
+    modules: modules(),
+    store: true,
+    scanSources: { size: scanSources.length, sha256: sha256(scanSources) },
+  });
+});
+
+it('uploads the scan sources again when admission finds them missing', async () => {
+  const { fake } = await deploy(
+    { lostBeforeAdmission: [sha256(scanSources)] },
+    workerFiles(),
+    scanSources,
+  );
+
+  expect(fake.workerUploadRequests).toHaveLength(2);
+  expect(fake.workerUploadRequests[1]).toEqual({
+    modules: (fake.workerUploadRequests[0] as { modules: unknown }).modules,
+    store: true,
+    scanSources: { size: scanSources.length, sha256: sha256(scanSources), md5: md5(scanSources) },
+  });
+  expect(fake.workerPuts.filter(({ key }) => key === sha256(scanSources))).toHaveLength(2);
+  // The modules were stored, so only the scan sources went up again.
+  expect(fake.workerPuts).toHaveLength(5);
+  expect(fake.deployRequests).toHaveLength(2);
+  expect(fake.deployRequests[1]).toEqual(fake.deployRequests[0]);
+});
+
+it('sends no scan sources to a platform without a module store', async () => {
+  const { fake } = await deploy(undefined, workerFiles(), scanSources);
+
+  expect(fake.workerUploadRequests).toEqual([{ modules: modules() }]);
+  expect(fake.deployRequests[0]).not.toHaveProperty('workerInput.scanSources');
 });
 
 it('uses one upload URL per module when the platform has no module store', async () => {
