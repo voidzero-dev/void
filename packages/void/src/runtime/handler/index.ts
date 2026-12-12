@@ -620,3 +620,5 @@ export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
+export { matchPage } from '../../pages/match.ts';
+export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

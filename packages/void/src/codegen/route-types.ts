@@ -4,25 +4,11 @@ import type { PageDefinition } from '../pages/types.ts';
 import type { RouteDefinition } from '../router/parse-filename.ts';
 import type { ScanResult } from '../router/scan.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
-import { parseRouteSegment } from '../shared/route-segment.ts';
+import { parseRouteSegment, publicRoutePattern } from '../shared/route-segment.ts';
 
 export type RouteTypesResult = {
   dts: string;
 };
-
-/** Present bracket parameters without changing the router's compiled patterns. */
-function publicRoutePattern(pattern: string): string {
-  return pattern
-    .split('/')
-    .map((segment) => {
-      if (segment === '*') {
-        return '[...]';
-      }
-      const param = segment.match(/^:([^/{}]+)(\{\.\+\})?$/);
-      return param ? `[${param[2] ? '...' : ''}${param[1]}]` : segment;
-    })
-    .join('/');
-}
 
 /** Legacy keys stay indexable and carry the exact same contract as the public key. */
 function legacyRouteAlias(lines: Array<string>, map: string, pattern: string): void {

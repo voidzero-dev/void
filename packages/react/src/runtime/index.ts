@@ -15,7 +15,10 @@ export {
   isLinkActive,
   isLinkPending,
   isVoidActionError,
+  matchPage,
   type ActionResult,
+  type MatchPageOptions,
+  type PageMatch,
   type VoidActionError,
 } from 'void/pages-client';
 export {
