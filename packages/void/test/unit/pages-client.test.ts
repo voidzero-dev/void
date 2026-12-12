@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -4183,10 +4183,22 @@ describe('page client prefetch', () => {
     '/project/pages',
   );
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-  const manifest = new Function(`${source}\nreturn { matchRoute, matchRouteParams };`)() as Pick<
-    VoidRouterConfig,
-    'matchRoute' | 'matchRouteParams'
-  >;
+  const { matchRoute, __voidMatchRoute } = new Function(
+    `${source}\nreturn { matchRoute, __voidMatchRoute };`,
+  )() as Pick<VoidRouterConfig, 'matchRoute'> & {
+    __voidMatchRoute: Parameters<typeof registerPageMatcher>[0];
+  };
+  const manifest = { matchRoute };
+  // The generated client entry registers the manifest's matcher; it supplies the params.
+  beforeEach(() => {
+    registerPageMatcher(
+      __voidMatchRoute,
+      clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    );
+  });
+  afterEach(() => {
+    registerPageMatcher(() => null, []);
+  });
 
   async function createRouter(prefetch: (args: unknown) => unknown, config: TestRouterConfig = {}) {
     stubClientGlobals();
@@ -4524,10 +4536,22 @@ describe('router.isPrefetched()', () => {
     '/project/pages',
   );
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-  const manifest = new Function(`${source}\nreturn { matchRoute, matchRouteParams };`)() as Pick<
-    VoidRouterConfig,
-    'matchRoute' | 'matchRouteParams'
-  >;
+  const { matchRoute, __voidMatchRoute } = new Function(
+    `${source}\nreturn { matchRoute, __voidMatchRoute };`,
+  )() as Pick<VoidRouterConfig, 'matchRoute'> & {
+    __voidMatchRoute: Parameters<typeof registerPageMatcher>[0];
+  };
+  const manifest = { matchRoute };
+  // The generated client entry registers the manifest's matcher; it supplies the params.
+  beforeEach(() => {
+    registerPageMatcher(
+      __voidMatchRoute,
+      clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    );
+  });
+  afterEach(() => {
+    registerPageMatcher(() => null, []);
+  });
 
   async function createRouter(page: Record<string, unknown>, chunk?: Promise<void>) {
     stubClientGlobals();
@@ -4703,6 +4727,29 @@ describe('router.isPrefetched()', () => {
 
     await router.visit('/~me');
     expect(router.isPrefetched('/~me')).toBe(false);
+  });
+
+  it('drops the first page load mark when the prefetches are flushed', async () => {
+    stubClientGlobals();
+    // The server rendered /~ada as the home page.
+    Object.assign(window.location, { pathname: '/~ada' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => peoplePage(url)),
+    );
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': async () => ({ default: {}, prefetch: () => Promise.resolve() }),
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    });
+
+    router.flushAll();
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
   });
 
   it('is false during SSR', () => {
