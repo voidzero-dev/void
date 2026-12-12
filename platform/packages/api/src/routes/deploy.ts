@@ -371,7 +371,7 @@ async function storeWorkerUploadUrls(
   }
   // Admission checks again under the project lock; this only skips uploads.
   const r2 = context.env.STATIC_ASSETS_R2;
-  const stored = await listStoredWorkerModules(r2, projectId);
+  const stored = await listStoredWorkerModules(r2, projectId, 'worker_upload_urls');
   // A missing hash gets a PUT that cannot overwrite. An object whose size or
   // ETag (its MD5) differs is read once, and only wrong bytes get a PUT that
   // replaces that exact object. Nothing is deleted here.
@@ -722,6 +722,7 @@ export async function executeQueuedDeployment(
   if (!ownerId) {
     throw new Error('Queued deployment has no recorded owner.');
   }
+  const startedAt = Date.now();
   const actor = await getUser(db, operation.actor_id);
   if (!actor) {
     await updateDeploymentStatus(
@@ -767,34 +768,35 @@ export async function executeQueuedDeployment(
   }
   // One listing confirms every staged module and its size before execution
   // touches provider state, and supplies sizes for inputs staged before they
-  // were recorded. Modules in the content-addressed store (design doc 0097)
-  // are confirmed by one listing of the store. Bytes stream from R2 during
-  // the Cloudflare upload and are checked against their digests there.
+  // were recorded. Store modules (design doc 0097) are not listed again:
+  // admission confirmed them under the project lock, their recorded sizes
+  // come with the input, and the collector keeps every hash an admitted
+  // operation references. Bytes stream from R2 during the Cloudflare upload
+  // and are checked against their digests there, so a store object lost out
+  // of band still fails the deployment before cutover.
   const workerFiles: Array<WorkerModule> = [];
   const modules = operation.payload.modules;
-  const fromStore = modules.some((module) => isWorkerModuleStoreKey(module.key));
+  const inputStartedAt = Date.now();
   const staged = modules.some((module) => !isWorkerModuleStoreKey(module.key))
     ? await listR2Objects(env.STATIC_ASSETS_R2, operation.input_prefix)
     : new Map<string, { size: number }>();
-  const stored = fromStore
-    ? new Map(
-        [
-          ...(await listStoredWorkerModules(env.STATIC_ASSETS_R2, operation.project_id)).values(),
-        ].map((object) => [object.key, object]),
-      )
-    : new Map<string, StoredWorkerModule>();
   for (const module of modules) {
-    const object = (isWorkerModuleStoreKey(module.key) ? stored : staged).get(module.key);
-    if (!object) {
+    const size = isWorkerModuleStoreKey(module.key) ? module.size : staged.get(module.key)?.size;
+    if (size === undefined) {
       throw new Error('Durable deployment input is missing');
     }
-    if (module.size !== undefined && module.size !== object.size) {
-      // A store object of the wrong size stays: the next deploy's
-      // worker-upload-urls replaces it with an If-Match PUT (design doc 0097).
+    if (module.size !== undefined && module.size !== size) {
       throw new Error('Durable deployment input digest mismatch');
     }
-    workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, object.size));
+    workerFiles.push(deploymentInputModule(env.STATIC_ASSETS_R2, module, size));
   }
+  console.info('[deployment-execution] input ready', {
+    deploymentId: operation.id,
+    authorizeMs: inputStartedAt - startedAt,
+    inputMs: Date.now() - inputStartedAt,
+    modules: modules.length,
+    stagedListed: staged.size > 0,
+  });
   const executor = new Hono<ApiEnv>()
     .onError((error) => {
       throw error;
