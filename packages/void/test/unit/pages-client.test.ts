@@ -1123,6 +1123,178 @@ describe('createVoidRouter', () => {
     expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
   });
 
+  describe('late hash targets', () => {
+    function stubLateHashTarget(id: string) {
+      const documentStub = stubClientGlobals();
+      const observers: Array<{ callback: () => void; disconnected: boolean }> = [];
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          entry: { callback: () => void; disconnected: boolean };
+          constructor(callback: () => void) {
+            this.entry = { callback, disconnected: false };
+            observers.push(this.entry);
+          }
+          observe() {}
+          disconnect() {
+            this.entry.disconnected = true;
+          }
+        },
+      );
+      const listeners = new Map<string, EventListener>();
+      Object.assign(window, {
+        addEventListener: vi.fn(
+          (type: string, listener: EventListener, options?: AddEventListenerOptions) => {
+            listeners.set(type, listener);
+            options?.signal?.addEventListener('abort', () => {
+              if (listeners.get(type) === listener) {
+                listeners.delete(type);
+              }
+            });
+          },
+        ),
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          pageJson({ component: 'home', props: {}, url: url.split('#')[0], errors: null }),
+        ),
+      );
+      const scrollIntoView = vi.fn();
+      let rendered = false;
+      const getElementById = documentStub.getElementById;
+      documentStub.getElementById = vi.fn((elementId: string) =>
+        rendered && elementId === id ? { scrollIntoView } : getElementById(elementId),
+      ) as typeof getElementById;
+      return {
+        observers,
+        listeners,
+        cancelListeners: () =>
+          ['wheel', 'keydown', 'pointerdown'].filter((type) => listeners.has(type)),
+        scrollIntoView,
+        render() {
+          rendered = true;
+          for (const observer of observers) {
+            if (!observer.disconnected) {
+              observer.callback();
+            }
+          }
+        },
+      };
+    }
+
+    it('scrolls to a hash target that renders after the navigation commits', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+
+      // The target is not there yet, so the page starts at the top.
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+      expect(late.cancelListeners()).toEqual([]);
+    });
+
+    it('scrolls to a late target of a same-page hash visit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('#details');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+    });
+
+    it.each(['wheel', 'keydown', 'pointerdown'])(
+      'stops waiting for a late hash target after %s',
+      async (type) => {
+        const late = stubLateHashTarget('details');
+        const { router } = await createTestRouter();
+
+        await router.visit('/next#details');
+        late.listeners.get(type)!(new Event(type));
+        late.render();
+
+        expect(late.scrollIntoView).not.toHaveBeenCalled();
+        expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+        expect(late.cancelListeners()).toEqual([]);
+      },
+    );
+
+    it('stops waiting for a late hash target when another visit starts', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      await router.visit('/other');
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target while the next visit is still loading', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      const response = controlledPromise<Response>();
+      vi.mocked(fetch).mockImplementationOnce(() => response.promise);
+      const slow = router.visit('/slow');
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/slow', expect.anything()));
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      response.resolve(pageJson({ component: 'home', props: {}, url: '/slow', errors: null }));
+      await slow;
+    });
+
+    it('does not start waiting from a frame queued before a newer visit', async () => {
+      const late = stubLateHashTarget('details');
+      const frames: Array<FrameRequestCallback> = [];
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      const { router } = await createTestRouter();
+
+      await router.visit('/a#details');
+      const next = router.visit('/b', { preserveScroll: true });
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/b', expect.anything()));
+      // The first visit's scroll frame runs after the second visit has started.
+      for (const frame of frames.splice(0)) {
+        frame(0);
+      }
+      await next;
+      late.render();
+
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target after the time limit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await router.visit('/next#details');
+        vi.advanceTimersByTime(9999);
+        expect(late.observers.some((observer) => !observer.disconnected)).toBe(true);
+        vi.advanceTimersByTime(1);
+        late.render();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      expect(late.cancelListeners()).toEqual([]);
+    });
+  });
+
   it('exposes the default prefetch strategy to Links', async () => {
     stubClientGlobals();
     const { router } = await createTestRouter({ prefetchDefaultStrategy: ['hover', 'click'] });

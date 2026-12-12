@@ -468,6 +468,41 @@ export function registerSharedClientTests({
     },
   );
 
+  it('scrolls to a hash target that renders after a client navigation', async ({ expect }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/scroll-restoration');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+      await page.getByRole('link', { name: 'Late anchor', exact: true }).click();
+      await expect.poll(() => page.getByTestId('scroll-page').textContent()).toBe('late');
+      // Let the scroll that follows the commit run and find no target.
+      await page.evaluate(async () => {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
+        });
+      });
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+
+      // Stands in for Suspense or client-fetched content that commits after the route.
+      await page.getByTestId('scroll-row-60').evaluate((row) => {
+        row.insertAdjacentHTML('beforeend', '<h3 id="late-details">Late details</h3>');
+      });
+      await page.waitForFunction(() => {
+        const target = document.getElementById('late-details');
+        return target !== null && Math.abs(target.getBoundingClientRect().top) < 1;
+      });
+      expect(page.url()).toBe(BASE + '/scroll-restoration?page=late#late-details');
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('keeps the page query and scroll for actions and forms, with resets for overrides and redirects', async ({
     expect,
   }) => {
