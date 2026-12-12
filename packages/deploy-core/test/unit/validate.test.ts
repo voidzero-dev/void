@@ -287,6 +287,21 @@ describe('Images binding', () => {
   });
 });
 
+describe('feature flags', () => {
+  // An app that adds Images moves to v9 and must keep its flags.
+  it('validates flags in v9 as in v8', () => {
+    expect(
+      validateManifestShape({ version: 9, bindings: { flagship: true, images: 'IMAGES' } }),
+    ).toBeNull();
+    expect(validateManifestShape({ version: 9, bindings: { flagship: false } })).toContain(
+      'bindings.flagship must be true',
+    );
+    expect(
+      validateManifestShape({ version: 9, bindings: { flagship: true }, type: 'spa' }),
+    ).toContain('feature flags require a Worker deployment');
+  });
+});
+
 function manifestWithMigration(migration: unknown): DeployManifest {
   return {
     version: 3,

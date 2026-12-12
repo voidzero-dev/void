@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isWorkerManifestWithFlags, validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { PlatformClient } from '../../src/cli/client.ts';
 import { runFrameworkDeploy } from '../../src/cli/deploy-managed-framework.ts';
@@ -290,6 +291,20 @@ describe.each(['void', 'framework'] as const)('managed %s deployment with Images
     ).rejects.toThrow('does not enable Cloudflare Images');
     expect(existsSync(join(root, 'built'))).toBe(false);
     expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('keeps feature flags when an app that imports void/flags adds Images', async () => {
+    const manifest = await deployedManifest(
+      kind,
+      { cloudflare: { images: { binding: 'IMAGES' } } },
+      "import 'void/flags'; export const GET = () => 'ok';",
+    );
+    expect(manifest).toMatchObject({
+      version: 9,
+      bindings: { flagship: true, images: 'IMAGES' },
+    });
+    expect(validateManifestShape(manifest)).toBeNull();
+    expect(isWorkerManifestWithFlags(manifest)).toBe(true);
   });
 
   it('does not ask the platform about Images for an app without the binding', async () => {

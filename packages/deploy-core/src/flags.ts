@@ -3,10 +3,12 @@ import { FLAGS_MANIFEST_VERSION } from './manifest-version.ts';
 
 export const FLAGS_BINDING = 'FLAGS';
 
+/** Flags start at v8; v3–v7 ignore the field. Later versions, such as v9 for Images, keep them. */
 export function isWorkerManifestWithFlags(manifest: unknown): boolean {
   return (
     isRecord(manifest) &&
-    manifest.version === FLAGS_MANIFEST_VERSION &&
+    typeof manifest.version === 'number' &&
+    manifest.version >= FLAGS_MANIFEST_VERSION &&
     manifest.type !== 'static' &&
     manifest.type !== 'spa' &&
     manifest.static === undefined &&

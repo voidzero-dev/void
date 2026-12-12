@@ -3,6 +3,12 @@ import { createDeployResourcePlan } from '../../src/index.ts';
 import type { DeployManifest } from '../../src/index.ts';
 
 describe('createDeployResourcePlan', () => {
+  it.each([8, 9])('provisions the Flagship binding in v%i', (version) => {
+    expect(
+      createDeployResourcePlan({ version, bindings: { flagship: true, images: 'IMAGES' } })
+        .resources,
+    ).toContainEqual({ type: 'flagship', bindingName: 'FLAGS' });
+  });
   it.each([undefined, false, true])(
     'carries explicit D1 replication setting %s',
     (readReplication) => {

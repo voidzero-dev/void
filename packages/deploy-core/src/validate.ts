@@ -720,7 +720,7 @@ export function validateManifestShape(manifest: unknown): string | null {
       classes.add(binding.className);
     }
   }
-  if (version === FLAGS_MANIFEST_VERSION && bindings.flagship !== undefined) {
+  if (version >= FLAGS_MANIFEST_VERSION && bindings.flagship !== undefined) {
     if (bindings.flagship !== true) {
       return 'invalid manifest shape: bindings.flagship must be true';
     }
