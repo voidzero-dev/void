@@ -4,6 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readConfig } from '../../src/config.ts';
+import { getSession, getUser } from '../../src/runtime/auth/index.ts';
+import type { AuthState } from '../../src/runtime/auth/index.ts';
 import type { RoomActionContext } from '../../src/runtime/ws/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
 import type { TestEnv, TestRoomPath } from '../../src/testing/index.ts';
@@ -28,6 +30,7 @@ declare module 'void/routes' {
         kick: (context: RoomActionContext, userId: string) => { closed: number };
         whoami: (context: RoomActionContext) => string | null;
         names: (context: RoomActionContext) => Array<string | null>;
+        sessions: (context: RoomActionContext) => Array<string | null>;
         limit: (context: RoomActionContext) => number;
         sawTestHeaders: (context: RoomActionContext) => boolean;
         stats: (context: RoomActionContext) => Promise<{
@@ -49,7 +52,7 @@ const packageRoot = join(import.meta.dirname, '../..');
 
 // The room runs in workerd from the built package, as it does in an app.
 const room = `import { literal, nullable, object, string } from 'valibot';
-import { getUser } from 'void/auth';
+import { getSession, getUser } from 'void/auth';
 import { env } from 'void/env';
 import { db, getBookmark, setSession, sql } from 'void/db';
 import { defineRoom } from 'void/ws';
@@ -66,6 +69,9 @@ export default defineRoom({
     if (new URL(ctx.request.url).searchParams.has('banned')) {
       return new Response('Banned', { status: 403 });
     }
+    if (new URL(ctx.request.url).searchParams.has('empty')) {
+      return new Response(null, { status: 204 });
+    }
   },
   async onConnect(ctx) {
     if (new URL(ctx.request.url).searchParams.has('explode')) {
@@ -74,6 +80,7 @@ export default defineRoom({
     ctx.connection.setState({
       userId: ctx.user?.id ?? null,
       name: ctx.user?.name ?? null,
+      sessionId: getSession()?.session.id ?? null,
       seen: [...ctx.request.headers.keys()].some((name) => name.startsWith('x-void-test-')),
     });
     await ctx.storage.put('joins', ((await ctx.storage.get('joins')) ?? 0) + 1);
@@ -112,6 +119,9 @@ export default defineRoom({
     },
     names(ctx) {
       return ctx.room.getConnections().map((connection) => connection.state?.name);
+    },
+    sessions(ctx) {
+      return ctx.room.getConnections().map((connection) => connection.state?.sessionId);
     },
     async stats(ctx) {
       const rows = await db.all(sql\`SELECT text FROM notes WHERE room = \${ctx.id} ORDER BY id\`);
@@ -241,6 +251,10 @@ describe('TestEnv.room()', () => {
     expect(rejected.response?.status).toBe(403);
     expect(await rejected.response?.text()).toBe('Banned');
     expect(await lobby.actions.stats()).toMatchObject({ joins: undefined });
+
+    const empty = await lobby.connect({ request: new Request('https://example.com/?empty') });
+    expect(empty.response?.status).toBe(204);
+    expect(empty.response?.body).toBeNull();
   });
 
   it('runs actions without the caller’s user', async () => {
@@ -342,6 +356,20 @@ describe('TestEnv.room()', () => {
 
       expect(await lobby().actions.stats()).toMatchObject({ closes: 1 });
     }, 15_000);
+  });
+
+  it('gives a user without a session, as t.run() does', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    const signedIn = t.room('/testing/[room]', { params: { room: 'signed-in' } });
+    await lobby.connect({ user: ada });
+    await signedIn.connect({
+      session: { user: ada, session: { id: 's1' } } as unknown as AuthState,
+    });
+
+    expect(await lobby.actions.names()).toEqual(['Ada']);
+    expect(await lobby.actions.sessions()).toEqual([null]);
+    expect(await signedIn.actions.sessions()).toEqual(['s1']);
+    expect(await t.run(() => [getUser()?.id, getSession()], { user: ada })).toEqual(['u1', null]);
   });
 
   it('passes a user with any name to the room', async () => {
