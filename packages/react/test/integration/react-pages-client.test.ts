@@ -22,6 +22,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -1421,6 +1422,12 @@ describe('react-pages client (dev)', () => {
     counterFile: () => join(REACT_PAGES_ROOT, 'pages/blog/_Counter.tsx'),
     islandFile: () => join(REACT_PAGES_ROOT, 'pages/blog/index.island.tsx'),
     hmrKeepsState: true,
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(REACT_PAGES_ROOT, 'pages/users/[id].tsx'),
   });
 });
 

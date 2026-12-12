@@ -251,3 +251,97 @@ export function defineSharedIslandHmrTests({
     }
   });
 }
+
+type PrefetchHmrWindow = HmrWindow & { __userPrefetches?: Array<{ id: string; path: string }> };
+
+/**
+ * Editing a page's `prefetch` hot-updates the page, and the router calls the edited
+ * `prefetch` on the next client navigation instead of the one it first imported.
+ */
+export function defineSharedPagePrefetchHmrTest({
+  getBase,
+  getBrowser,
+  pageFile: getPageFile,
+  prepareHmr,
+  waitForHmr,
+  pending = false,
+}: {
+  getBase: () => string;
+  getBrowser: () => Browser;
+  /** The `users/[id]` page, which exports `prefetch`. */
+  pageFile: () => string;
+  /** Skips the test until the adapter can hot-update this page's script. */
+  pending?: boolean;
+  /** Runs before the page loads. */
+  prepareHmr?: (page: Page) => Promise<void>;
+  /** Runs once the page hydrates, before the edit. */
+  waitForHmr?: (page: Page) => Promise<void>;
+}): void {
+  it.skipIf(pending)('calls the edited prefetch after a hot update', { retry: 2 }, async () => {
+    const base = getBase();
+    const pageFile = getPageFile();
+    const original = readFileSync(pageFile, 'utf8');
+    assert(original.includes('Email:'), 'The users/[id] page shows "Email:".');
+    assert(original.includes('id: params.id'), 'The users/[id] prefetch records params.id.');
+
+    const context = await getBrowser().newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const prefetchedIds = (path: string) =>
+      page.evaluate(
+        (path) =>
+          ((window as PrefetchHmrWindow).__userPrefetches ?? [])
+            .filter((call) => call.path === path)
+            .map((call) => call.id),
+        path,
+      );
+
+    try {
+      // Links prefetch when visible. Keep them still so only the visits call `prefetch`.
+      await page.addInitScript(() => {
+        window.IntersectionObserver = class {
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+          takeRecords() {
+            return [];
+          }
+        } as unknown as typeof IntersectionObserver;
+      });
+      await prepareHmr?.(page);
+      await page.goto(`${base}/users`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await waitForHmr?.(page);
+      // A full page reload drops this marker.
+      await page.evaluate(() => {
+        (window as HmrWindow).__hmr_marker = true;
+      });
+
+      // The router imports the page and calls its `prefetch`.
+      await page.click('a[href="/users/1"]');
+      await page.waitForFunction(() => document.body.textContent?.includes('Email: '));
+      await expect.poll(() => prefetchedIds('/users/1'), { timeout: 5000 }).toEqual(['1']);
+
+      writeFileSync(
+        pageFile,
+        original.replace('Email:', 'Mail:').replace('id: params.id', "id: 'edited-' + params.id"),
+      );
+      await page.waitForFunction(() => document.body.textContent?.includes('Mail: '), undefined, {
+        timeout: 15_000,
+      });
+
+      // The old prefetch ran for this URL within its cacheFor. The edited one runs anyway.
+      await page.click('a[href="/users"]');
+      await page.click('a[href="/users/1"]');
+      await page.waitForFunction(() => document.body.textContent?.includes('Mail: '));
+      await expect
+        .poll(() => prefetchedIds('/users/1'), { timeout: 5000 })
+        .toEqual(['1', 'edited-1']);
+      expect(await page.evaluate(() => (window as HmrWindow).__hmr_marker === true)).toBe(true);
+    } finally {
+      await page.context().close();
+      writeFileSync(pageFile, original);
+      await waitForServer(`${base}/users/1`, 10_000, { expectBody: 'Email:' });
+    }
+  });
+}
