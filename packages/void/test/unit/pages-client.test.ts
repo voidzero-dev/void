@@ -4158,6 +4158,12 @@ it('settles result-only actions without a page commit and preserves newer visits
   expect(fetch).toHaveBeenCalledOnce();
 });
 
+/** The people page's response for `url`, with the params the server matched. */
+function peoplePage(url: string, component = 'people/[username]'): Response {
+  const username = /(?:~|\/people\/)([^/?#]+)/.exec(url)?.[1];
+  return pageJson({ component, props: {}, url, query: {}, params: username ? { username } : {} });
+}
+
 describe('page client prefetch', () => {
   const people: PageDefinition = {
     componentId: 'people/[username]',
@@ -4185,11 +4191,7 @@ describe('page client prefetch', () => {
   async function createRouter(prefetch: (args: unknown) => unknown, config: TestRouterConfig = {}) {
     stubClientGlobals();
     const response = { current: null as Promise<Response> | null };
-    const fetch = vi.fn(
-      async (url: string) =>
-        (await response.current) ??
-        pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
-    );
+    const fetch = vi.fn(async (url: string) => (await response.current) ?? peoplePage(url));
     vi.stubGlobal('fetch', fetch);
     const pagePrefetch = vi.fn(prefetch);
     const { router } = await createTestRouter({
@@ -4394,9 +4396,7 @@ describe('page client prefetch', () => {
     stubClientGlobals();
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) =>
-        pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
-      ),
+      vi.fn(async (url: string) => peoplePage(url)),
     );
     const prefetchContext = vi.fn(async () => [{ default: () => ({}) }]);
     const { router } = await createTestRouter({
@@ -4478,6 +4478,19 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
   });
 
+  it("calls it on every visit with cacheFor '0s'", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
   it("lets a visit use up a pending prefetch with cacheFor '0s'", async () => {
     const call = controlledPromise<void>();
     const { router, pagePrefetch } = await createRouter(() => call.promise);
@@ -4520,9 +4533,7 @@ describe('router.isPrefetched()', () => {
     stubClientGlobals();
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string) =>
-        pageJson({ component: 'people/[username]', props: {}, url, query: {} }),
-      ),
+      vi.fn(async (url: string) => peoplePage(url)),
     );
     const { router } = await createTestRouter({
       components: {
@@ -4637,12 +4648,7 @@ describe('router.isPrefetched()', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) =>
-        pageJson({
-          component: rewritten.current ? 'home' : 'people/[username]',
-          props: {},
-          url,
-          query: {},
-        }),
+        peoplePage(url, rewritten.current ? 'home' : 'people/[username]'),
       ),
     );
 
@@ -4661,6 +4667,42 @@ describe('router.isPrefetched()', () => {
     await settle();
     await router.visit('/~ada');
     expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('checks the page that renders after a redirect', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    await router.prefetch('/people/grace');
+    await settle();
+    // /people/ada redirects to /people/grace, which middleware renders as the home page.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const response = peoplePage('/people/grace', 'home');
+        Object.defineProperties(response, {
+          redirected: { value: true },
+          url: { value: 'http://localhost/people/grace' },
+        });
+        return response;
+      }),
+    );
+
+    await router.visit('/people/ada');
+    expect(router.isPrefetched('/people/grace')).toBe(false);
+  });
+
+  it('is false when the response renders the page with other params', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    // Middleware rewrites /~me to the signed-in user's page.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => peoplePage('/people/ada')),
+    );
+    await router.prefetch('/~me');
+    await settle();
+    expect(router.isPrefetched('/~me')).toBe(true);
+
+    await router.visit('/~me');
+    expect(router.isPrefetched('/~me')).toBe(false);
   });
 
   it('is false during SSR', () => {
