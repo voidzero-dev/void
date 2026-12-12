@@ -320,10 +320,16 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
         }
       } finally {
         try {
+          const updatedAt = new Date().toISOString();
+          // Enabling may restore Void's public applications under new IDs.
           currentManifest = checkpointPlatformAccessResources(
-            currentManifest,
-            checkpoint.accessProvisioningJson,
-            new Date().toISOString(),
+            checkpointPlatformAccessResources(
+              currentManifest,
+              checkpoint.accessProvisioningJson,
+              updatedAt,
+            ),
+            checkpoint.accessHealthProvisioningJson,
+            updatedAt,
           );
           writeInstallationManifest(currentManifest);
           await releaseDatabase.checkpoint?.(currentManifest);
