@@ -172,13 +172,16 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
 - **Reset.** `reset()` empties the bindings in place and deletes every KV key and R2
   object. A captured binding keeps working. Restarting workerd took about 430 ms.
-  - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`.
-    A reset deletes the rows of every app and auth table in one batch with foreign keys
-    deferred, and empties `sqlite_sequence` so AUTOINCREMENT IDs restart as after a fresh
-    migrate. The migration records stay.
+  - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`
+    and `sqlite_sequence`. A reset deletes the rows of every app and auth table in one
+    batch with foreign keys deferred, and restores `sqlite_sequence`, so AUTOINCREMENT IDs
+    continue as after a fresh migrate. It keeps Void's migration tables and `d1_migrations`
+    by name, and tables with the `sqlite_` and `_cf_` prefixes, which SQLite and D1
+    reserve. An app table such as `_void_events` is emptied.
   - A reset rebuilds instead (drop everything, migrate again) when the schema differs from
-    the recorded one, when migrations inserted rows, or when the database has virtual
-    tables, whose data lives in shadow tables a `DELETE` doesn't keep consistent.
+    the recorded one, when migrations inserted rows, when the schema has triggers, whose
+    `DELETE` side effects can write rows, or when the database has virtual tables, whose
+    data lives in shadow tables a `DELETE` doesn't keep consistent.
   - Other D1 bindings have no migrations and are dropped.
   - A reset expects no binding work in flight. A multipart R2 upload started before it can
     still complete after it and bring the object back. The R2 binding can't list open

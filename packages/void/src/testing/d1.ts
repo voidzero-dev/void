@@ -10,8 +10,17 @@ import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
-// SQLite's own tables, D1's, and the migration records that say the schema is in place.
-const INTERNAL_TABLE = /^(?:sqlite_|_cf_|_void_)|^d1_migrations$/;
+// Tables a reset keeps: SQLite and D1 reserve their prefixes, so no app table has them, and
+// the migration records say the schema is in place.
+const RESERVED_PREFIX = /^(?:sqlite_|_cf_)/;
+const MIGRATION_TABLES = new Set([
+  '_void_migrations',
+  '_void_migration_attempts',
+  '_void_migration_lock',
+  '_void_migration_fences',
+  'd1_migrations',
+]);
+const isInternalTable = (name: string) => RESERVED_PREFIX.test(name) || MIGRATION_TABLES.has(name);
 // Tables that FTS and R*Tree virtual tables keep their data in.
 const SHADOW_SUFFIXES = [
   '_config',
@@ -34,11 +43,12 @@ export type D1Baseline = {
   schema: string;
   /** App tables to empty, in a fast reset. */
   tables: Array<string>;
-  /** Whether an AUTOINCREMENT table keeps counters in `sqlite_sequence`. */
-  sequence: boolean;
+  /** AUTOINCREMENT counters after migrating, or null without `sqlite_sequence`. */
+  sequence: Array<{ name: string; seq: number }> | null;
   /**
-   * A fast reset can't restore rows the migrations inserted, or empty a virtual table
-   * consistently with its shadow tables, so those databases are rebuilt instead.
+   * A fast reset can't restore rows the migrations inserted, empty a virtual table
+   * consistently with its shadow tables, or delete rows without firing triggers, so those
+   * databases are rebuilt instead.
    */
   rebuild: boolean;
 };
@@ -61,7 +71,7 @@ export async function readBaseline(database: D1Database): Promise<D1Baseline> {
     .filter((row) => row.type === 'table' && row.sql?.startsWith('CREATE VIRTUAL TABLE'))
     .map((row) => row.name);
   const tables = rows
-    .filter((row) => row.type === 'table' && !INTERNAL_TABLE.test(row.name))
+    .filter((row) => row.type === 'table' && !isInternalTable(row.name))
     .map((row) => row.name)
     .filter(
       (name) => !virtual.some((table) => SHADOW_SUFFIXES.some((suffix) => name === table + suffix)),
@@ -78,14 +88,21 @@ export async function readBaseline(database: D1Database): Promise<D1Baseline> {
   return {
     schema: appSchema(rows),
     tables,
-    sequence: rows.some((row) => row.name === 'sqlite_sequence'),
-    rebuild: seeded || virtual.length > 0,
+    sequence: rows.some((row) => row.name === 'sqlite_sequence')
+      ? (
+          await database
+            .prepare('SELECT name, seq FROM sqlite_sequence')
+            .all<{ name: string; seq: number }>()
+        ).results
+      : null,
+    // Deleting rows would fire triggers, which can write rows of their own.
+    rebuild: seeded || virtual.length > 0 || rows.some((row) => row.type === 'trigger'),
   };
 }
 
 /**
- * Delete every app row in one transaction, with foreign keys checked at the end, and restart
- * AUTOINCREMENT counters as a fresh migrate would. Returns false when the schema differs from
+ * Delete every app row in one transaction, with foreign keys checked at the end, and put
+ * AUTOINCREMENT counters back where the migrations left them. Returns false when the schema differs from
  * the baseline, so the caller rebuilds it.
  */
 export async function clearRows(database: D1Database, baseline: D1Baseline): Promise<boolean> {
@@ -95,7 +112,16 @@ export async function clearRows(database: D1Database, baseline: D1Baseline): Pro
   await database.batch([
     database.prepare('PRAGMA defer_foreign_keys = ON'),
     ...baseline.tables.map((table) => database.prepare(`DELETE FROM ${quote(table)}`)),
-    ...(baseline.sequence ? [database.prepare('DELETE FROM sqlite_sequence')] : []),
+    ...(baseline.sequence
+      ? [
+          database.prepare('DELETE FROM sqlite_sequence'),
+          ...baseline.sequence.map((row) =>
+            database
+              .prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)')
+              .bind(row.name, row.seq),
+          ),
+        ]
+      : []),
   ]);
   return true;
 }
