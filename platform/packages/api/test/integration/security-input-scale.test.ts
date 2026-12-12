@@ -87,7 +87,7 @@ function trackedR2(r2: R2Bucket, delayMs: number) {
   return { bucket, stats };
 }
 
-async function stagedScan(modules: Record<string, string>, scanSources?: string) {
+async function stagedScan(modules: Record<string, string>, originalSources?: string) {
   const user = await createTestUser(env.db, `owner-${crypto.randomUUID()}`);
   const project = await createTestProject(env.db, user.id);
   const deployment = await createTestDeployment(env.db, project.id, 'live');
@@ -95,7 +95,13 @@ async function stagedScan(modules: Record<string, string>, scanSources?: string)
     .update(deployments)
     .set({ manifest: JSON.stringify({ type: 'void', workerMain: 'index.js' }) })
     .where(eq(deployments.id, deployment.id));
-  const prefix = await stageDeploymentInput(env, project.id, deployment.id, modules, scanSources);
+  const prefix = await stageDeploymentInput(
+    env,
+    project.id,
+    deployment.id,
+    modules,
+    originalSources,
+  );
   await insertRunningScan(env, 'ss_many', project.id, deployment.id, { input_prefix: prefix });
   return { projectId: project.id, deploymentId: deployment.id };
 }
@@ -106,30 +112,30 @@ function sourcePaths(index: ReadonlyMap<string, string>): Array<string> {
 }
 
 describe('scan input of maps built without their text', () => {
-  it('reads the original files from the scan sources and keeps them with the snapshot', async () => {
+  it('reads the original files from the original sources and keeps them with the snapshot', async () => {
     const full = appModules('export default function Users() {}');
-    const { modules, scanSources } = withoutSourcesContent(full);
-    const { projectId, deploymentId } = await stagedScan(modules, scanSources);
+    const { modules, originalSources } = withoutSourcesContent(full);
+    const { projectId, deploymentId } = await stagedScan(modules, originalSources);
     const scanEnv = securityBindings(env);
 
     const first = await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_many', 1);
     expect(sourcePaths(first!.built.sourceIndex)).toEqual(['src/routes/users.ts', 'src/server.ts']);
     expect(first!.built.notes.join(' ')).not.toContain('source map');
     const snapshot = `security-scans/${projectId}/${deploymentId}/`;
-    expect(await (await env.STATIC_ASSETS_R2.get(`${snapshot}scan-sources.json`))?.text()).toBe(
-      scanSources,
+    expect(await (await env.STATIC_ASSETS_R2.get(`${snapshot}original-sources.json`))?.text()).toBe(
+      originalSources,
     );
 
     // A retry reads the snapshot, after the staged input and store object are gone.
-    await env.STATIC_ASSETS_R2.delete(`worker-modules/${projectId}/${sha256Hex(scanSources)}`);
+    await env.STATIC_ASSETS_R2.delete(`worker-modules/${projectId}/${sha256Hex(originalSources)}`);
     const retry = await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_many', 1);
     expect(sourcePaths(retry!.built.sourceIndex)).toEqual(['src/routes/users.ts', 'src/server.ts']);
   });
 
-  it('ends the scan input_missing when the scan sources are gone', async () => {
-    const { modules, scanSources } = withoutSourcesContent(appModules('export {}'));
-    const { projectId } = await stagedScan(modules, scanSources);
-    await env.STATIC_ASSETS_R2.delete(`worker-modules/${projectId}/${sha256Hex(scanSources)}`);
+  it('ends the scan input_missing when the original sources are gone', async () => {
+    const { modules, originalSources } = withoutSourcesContent(appModules('export {}'));
+    const { projectId } = await stagedScan(modules, originalSources);
+    await env.STATIC_ASSETS_R2.delete(`worker-modules/${projectId}/${sha256Hex(originalSources)}`);
 
     expect(
       await prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_many', 1),

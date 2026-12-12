@@ -784,7 +784,7 @@ describe('security smoke diagnosis', () => {
     expect(log).toContain('Canceled scan ss_1: it cannot report the planted bug.');
     expect(block(log)).toContain('  sessions: unknown (no runner status for this scan)');
     expect(log).toContain(
-      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules and a scan sources file beside the Worker directory, which the CLI uploads with them.`,
+      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules and an original sources file beside the Worker directory, which the CLI uploads with them.`,
     );
   });
 

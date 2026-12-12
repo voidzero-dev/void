@@ -12,7 +12,7 @@ import {
   SECURITY_BUILT_PREFIX,
   securityModuleFile,
   sha256Hex,
-  withScanSources,
+  withOriginalSources,
 } from '../../src/security/input/t2.ts';
 import type { SecurityModuleFile } from '../../src/security/input/t2.ts';
 import { tarStream } from '../../src/security/input/tar.ts';
@@ -130,8 +130,8 @@ function changedSince(modules: Array<SecurityModuleFile>) {
 
 const MIB = 1024 * 1024;
 
-describe('withScanSources', () => {
-  /** REACT as a build now ships it: maps without text, the text in the scan sources file. */
+describe('withOriginalSources', () => {
+  /** REACT as a build now ships it: maps without text, the text in the original sources file. */
   function strippedReact() {
     const maps: Record<string, unknown> = {};
     const files = REACT.map((file) => {
@@ -142,14 +142,14 @@ describe('withScanSources', () => {
       maps[file.name] = { sources: rest.sources, sourcesContent };
       return securityModuleFile(file.name, file.sha256, JSON.stringify(rest));
     });
-    return { files, scanSources: JSON.stringify({ version: 1, maps }) };
+    return { files, originalSources: JSON.stringify({ version: 1, maps }) };
   }
 
   it('maps a bundle to the same paths and text as maps that carry their sources', () => {
-    const { files, scanSources } = strippedReact();
+    const { files, originalSources } = strippedReact();
     expect(bundleSources(files, 'index.js').noSourceMaps).toBe(2);
     const full = bundleSources(REACT, 'index.js');
-    const scanned = bundleSources(withScanSources(files, scanSources), 'index.js');
+    const scanned = bundleSources(withOriginalSources(files, originalSources), 'index.js');
     expect(scanned.noSourceMaps).toBe(0);
     expect(scanned.files).toEqual(full.files);
   });
@@ -160,10 +160,10 @@ describe('withScanSources', () => {
       version: 1,
       maps: { 'index.js.map': { sources: ['other.ts'], sourcesContent: ['other'] } },
     });
-    expect(withScanSources(own, other)).toEqual(own);
+    expect(withOriginalSources(own, other)).toEqual(own);
     const { files } = strippedReact();
-    expect(withScanSources(files, 'not json')).toEqual(files);
-    expect(withScanSources(files, '{"version":1,"maps":{"__proto__":{}}}')).toEqual(files);
+    expect(withOriginalSources(files, 'not json')).toEqual(files);
+    expect(withOriginalSources(files, '{"version":1,"maps":{"__proto__":{}}}')).toEqual(files);
   });
 });
 

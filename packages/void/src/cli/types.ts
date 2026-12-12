@@ -6,7 +6,7 @@ export type {
   DeployAssetUploadRequest,
   DeployEvent,
   DeployManifest,
-  DeployScanSources,
+  DeployOriginalSources,
   DeployTarget,
   DeployTargetAdapter,
   DeployUploadPayload,

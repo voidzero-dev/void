@@ -1,8 +1,8 @@
 /**
  * T2 built-output diff (spec §7.1, §7.4), pure functions. Changed modules (by sha256) are
- * mapped back to source through `sourcesContent`, from the map or the build's scan sources
- * file (`withScanSources`); a module with no usable map is scanned
- * as built code (`no-source-maps`). Priority follows the import graph from main.
+ * mapped back to source through `sourcesContent`, from the map or the deployment's original
+ * sources (`withOriginalSources`); a module with no usable map is scanned as built code
+ * (`no-source-maps`). Priority follows the import graph from main.
  */
 import { createHash } from 'node:crypto';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
@@ -177,11 +177,11 @@ function readSourceMapValue(mapName: string, value: unknown): Array<SecurityMapS
 }
 
 /**
- * Fill in the text of maps built without `sourcesContent` from the build's scan sources file
+ * Fill in the text of maps built without `sourcesContent` from the deployment's original sources
  * (`{ version: 1, maps: { [map module]: { sources, sourcesContent, sourceRoot? } } }`), so
  * their paths come out as they did when the maps carried the text. Unreadable text changes nothing.
  */
-export function withScanSources(
+export function withOriginalSources(
   files: ReadonlyArray<SecurityModuleFile>,
   text: string,
 ): Array<SecurityModuleFile> {

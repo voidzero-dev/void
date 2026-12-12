@@ -1809,7 +1809,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect((await again.json<{ uploads: object }>()).uploads).toEqual({});
   });
 
-  it('stores the scan sources outside the Worker and keeps them referenced for scans', async () => {
+  it('stores the original sources outside the Worker and keeps them referenced for scans', async () => {
     const worker = 'export default { fetch() { return new Response("scanned"); } }';
     const uploadedNames: Array<string> = [];
     mockCfApi({
@@ -1823,7 +1823,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     const [module] = describeModules({ 'index.js': worker });
     const text = JSON.stringify({ version: 1, maps: {} });
     const [scan] = describeModules({ scan: text });
-    const scanSources = { size: scan.size, sha256: scan.sha256, md5: scan.md5 };
+    const originalSources = { size: scan.size, sha256: scan.sha256, md5: scan.md5 };
     const urls = async (body: Record<string, unknown>) =>
       app.fetch(
         new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
@@ -1833,13 +1833,15 @@ describe('durable execution of modules in the content-addressed store', () => {
         }),
         queuedEnv,
       );
-    // Scan sources do not count toward Cloudflare's Worker size limit.
-    const large = { ...scanSources, size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1 };
-    expect((await urls({ modules: [module], store: true, scanSources: large })).status).toBe(200);
-    expect((await urls({ modules: [module], store: true, scanSources: { size: 1 } })).status).toBe(
-      400,
+    // Original sources do not count toward Cloudflare's Worker size limit.
+    const large = { ...originalSources, size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1 };
+    expect((await urls({ modules: [module], store: true, originalSources: large })).status).toBe(
+      200,
     );
-    const response = await urls({ modules: [module], store: true, scanSources });
+    expect(
+      (await urls({ modules: [module], store: true, originalSources: { size: 1 } })).status,
+    ).toBe(400);
+    const response = await urls({ modules: [module], store: true, originalSources });
     const { id: uploadId, uploads } = await response.json<{
       id: string;
       uploads: Record<string, { headers: Record<string, string> }>;
@@ -1851,14 +1853,14 @@ describe('durable execution of modules in the content-addressed store', () => {
       id: uploadId,
       modules: [{ name: 'index.js', size: module.size, sha256: module.sha256 }],
       store: true as const,
-      scanSources: { size: scan.size, sha256: scan.sha256 },
+      originalSources: { size: scan.size, sha256: scan.sha256 },
     };
 
     const unstored = await post(crypto.randomUUID(), {
       ...workerPayload({ ...workerInput, store: undefined }),
     });
     expect(unstored.status).toBe(400);
-    // Scan sources not stored by admission are asked for like a module.
+    // Original sources not stored by admission are asked for like a module.
     const missing = await app.fetch(
       new Request(`https://api.test/projects/${project.id}/deploy`, {
         method: 'POST',
@@ -1882,7 +1884,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(admitted.status).toBe(200);
     const id = admitted.headers.get('x-void-deployment-id')!;
     const operation = await getDeploymentOperation(env.db, id);
-    expect(operation?.payload.scanSources).toEqual({
+    expect(operation?.payload.originalSources).toEqual({
       key: storeKey(scan.sha256),
       digest: scan.sha256,
       size: scan.size,

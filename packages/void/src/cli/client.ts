@@ -44,7 +44,7 @@ import type {
 import type {
   DeployAssetUploadRequest,
   DeployEvent,
-  DeployScanSources,
+  DeployOriginalSources,
   DeployUploadPayload,
   DeployWorkerModule,
   DeployWorkerStoreModule,
@@ -1768,19 +1768,19 @@ export class PlatformClient {
   async requestWorkerStoreUploadUrls(
     projectId: string,
     modules: Array<DeployWorkerStoreModule>,
-    scanSources?: DeployScanSources & { md5: string },
+    originalSources?: DeployOriginalSources & { md5: string },
   ): Promise<DeployWorkerStoreUploadResponse> {
     const res = await this.postWorkerUploadRequest(projectId, {
       modules,
       store: true,
-      ...(scanSources && { scanSources }),
+      ...(originalSources && { originalSources }),
     });
 
     // Each URL is signed for one hash, so an entry for a hash the CLI did not
     // ask for, or one without a URL, must not start.
     const json = await res.json<Partial<DeployWorkerStoreUploadResponse> | null>();
     const requested = new Set(
-      [...modules, ...(scanSources ? [scanSources] : [])].map((module) => module.sha256),
+      [...modules, ...(originalSources ? [originalSources] : [])].map((module) => module.sha256),
     );
     const uploads = json?.uploads;
     if (

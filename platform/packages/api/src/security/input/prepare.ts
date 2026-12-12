@@ -10,8 +10,9 @@
  * Modules are read `R2_CONCURRENCY` at a time and their bytes counted (over 50 MB is
  * input_missing). The caller's `signal` stops the work when it gives up waiting.
  * Snapshot `security-scans/{project}/{deployment}/`: modules/{i}, modules.json,
- * scan-sources.json (the build's map text), sources.json, assets.json, never-sent.json (the next scan's base). Per scan
- * (`…/scans/{scan}/`): backlog.json, server-leads.json, scope.json, for ingest.
+ * original-sources.json (the deployment's original sources), sources.json, assets.json,
+ * never-sent.json (the next scan's base). Per scan (`…/scans/{scan}/`): backlog.json,
+ * server-leads.json, scope.json, for ingest.
  */
 import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
@@ -78,7 +79,7 @@ import {
   securityModuleFile,
   sha256Hex,
   sourceMapFor,
-  withScanSources,
+  withOriginalSources,
 } from './t2.ts';
 import type {
   SecurityBundleSources,
@@ -394,13 +395,17 @@ async function readModules(
   return { modules, files };
 }
 
-/** Where the snapshot keeps the build's scan sources file. */
-function scanSourcesKey(prefix: string): string {
-  return `${prefix}scan-sources.json`;
+/** Where the snapshot keeps the build's original sources file. */
+function originalSourcesKey(prefix: string): string {
+  return `${prefix}original-sources.json`;
 }
 
-/** The build's scan sources file, counted with the modules against the scan input limit. */
-async function readScanSources(r2: R2Bucket, key: string, head: HeadInput): Promise<string | null> {
+/** The build's original sources file, counted with the modules against the scan input limit. */
+async function readOriginalSources(
+  r2: R2Bucket,
+  key: string,
+  head: HeadInput,
+): Promise<string | null> {
   const object = await r2.get(key);
   if (!object) {
     return null;
@@ -439,12 +444,12 @@ async function loadHeadModules(
       null,
       signal,
     );
-    const text = await readScanSources(r2, scanSourcesKey(scan.inputR2Key), head);
-    return text === null ? head : { ...head, files: withScanSources(head.files, text) };
+    const text = await readOriginalSources(r2, originalSourcesKey(scan.inputR2Key), head);
+    return text === null ? head : { ...head, files: withOriginalSources(head.files, text) };
   }
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   let sources: Array<ModuleSource>;
-  let scanSources: DeploymentInput['scanSources'];
+  let originalSources: DeploymentInput['originalSources'];
   if (scan.inputPrefix !== null) {
     const [operation] = await db
       .select({ payload: deploymentOperations.payload })
@@ -461,7 +466,7 @@ async function loadHeadModules(
     if (staged.length === 0) {
       throw new SecurityInputMissing('the staged deploy input is gone');
     }
-    scanSources = operation?.payload.scanSources;
+    originalSources = operation?.payload.originalSources;
     sources = staged.map((module) => ({
       name: module.name,
       type: module.type,
@@ -503,14 +508,14 @@ async function loadHeadModules(
     throw new SecurityInputMissing('the deployment has no stored Worker input');
   }
   let copied = await readModules(r2, sources, prefix, signal);
-  if (scanSources) {
-    const text = await readScanSources(r2, scanSources.key, copied);
+  if (originalSources) {
+    const text = await readOriginalSources(r2, originalSources.key, copied);
     if (text === null) {
-      throw new SecurityInputMissing('the scan sources file is missing');
+      throw new SecurityInputMissing('the original sources file is missing');
     }
     signal?.throwIfAborted();
-    await r2.put(scanSourcesKey(prefix), text);
-    copied = { ...copied, files: withScanSources(copied.files, text) };
+    await r2.put(originalSourcesKey(prefix), text);
+    copied = { ...copied, files: withOriginalSources(copied.files, text) };
   }
   const released = await db
     .update(securityScans)

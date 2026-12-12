@@ -548,13 +548,16 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const body = JSON.parse((await readBody(req)).toString()) as {
         modules: Array<{ sha256: string; size: number; md5?: string }>;
         store?: boolean;
-        scanSources?: { sha256: string; size: number; md5: string };
+        originalSources?: { sha256: string; size: number; md5: string };
       };
       workerUploadRequests.push(body);
       if (moduleStore && body.store === true) {
         // Like the platform: one conditional PUT per hash the store does not hold.
         const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
-        for (const module of [...body.modules, ...(body.scanSources ? [body.scanSources] : [])]) {
+        for (const module of [
+          ...body.modules,
+          ...(body.originalSources ? [body.originalSources] : []),
+        ]) {
           if (storedModules.has(module.sha256) || uploads[module.sha256]) {
             continue;
           }
@@ -618,7 +621,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         workerInput?: {
           modules: Array<{ sha256: string }>;
           store?: boolean;
-          scanSources?: { sha256: string };
+          originalSources?: { sha256: string };
         };
       };
       deployRequests.push(body);
@@ -633,7 +636,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
           ...new Set(
             [
               ...body.workerInput.modules,
-              ...(body.workerInput.scanSources ? [body.workerInput.scanSources] : []),
+              ...(body.workerInput.originalSources ? [body.workerInput.originalSources] : []),
             ].flatMap((module) => (storedModules.has(module.sha256) ? [] : [module.sha256])),
           ),
         ];

@@ -102,7 +102,7 @@ export default defineConfig({
 
 To deploy without source maps, set `build: { sourcemap: false }` there instead. As with minification, use `ssr` for React Router, TanStack Start, or vinext, and both `ssr` and `rsc` for vinext App Router.
 
-The build writes the source text next to the Worker output, in `dist/ssr.scan-sources.json`, for [security scans](./platform/administration/security-audits.md) on a Void platform. It isn't deployed to Cloudflare. With `sourcemapExcludeSources: true`, the build keeps no source text, and security scans review the bundled code instead.
+The build keeps the deployment's original sources next to the Worker output, in `dist/ssr.original-sources.json`. It isn't deployed to Cloudflare. A Void platform stores the file with the deployment, and [security scans](./platform/administration/security-audits.md) review the original files from it. With `sourcemapExcludeSources: true`, the build keeps no original sources, and security scans review the bundled code instead.
 
 ## Deploy from GitHub {#github}
 

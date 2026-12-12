@@ -454,7 +454,7 @@ async function uploadWorkerModules(
   client: PlatformClient,
   projectId: string,
   workerFiles: Map<string, Buffer>,
-  scanSources: ScanSourcesUpload | undefined,
+  originalSources: OriginalSourcesUpload | undefined,
   { s, cliLog, progress }: UploadContext,
 ): Promise<DeployWorkerInput> {
   const modules = Array.from(workerFiles, ([name, body]) => ({
@@ -476,14 +476,16 @@ async function uploadWorkerModules(
       projectId,
       workerFiles,
       modules,
-      scanSources,
+      originalSources,
       { s, cliLog, progress },
     );
     return {
       id,
       modules,
       store: true,
-      ...(scanSources && { scanSources: { size: scanSources.size, sha256: scanSources.sha256 } }),
+      ...(originalSources && {
+        originalSources: { size: originalSources.size, sha256: originalSources.sha256 },
+      }),
     };
   }
   const presignStartedAt = Date.now();
@@ -518,7 +520,7 @@ async function uploadToWorkerModuleStore(
   projectId: string,
   workerFiles: Map<string, Buffer>,
   modules: ReadonlyArray<DeployWorkerModule>,
-  scanSources: ScanSourcesUpload | undefined,
+  originalSources: OriginalSourcesUpload | undefined,
   { s, cliLog, progress }: UploadContext,
 ): Promise<string> {
   const storeModules = modules.map((module) => ({
@@ -529,10 +531,10 @@ async function uploadToWorkerModuleStore(
   const { id, uploads } = await client.requestWorkerStoreUploadUrls(
     projectId,
     storeModules,
-    scanSources && {
-      size: scanSources.size,
-      sha256: scanSources.sha256,
-      md5: createHash('md5').update(scanSources.body).digest('hex'),
+    originalSources && {
+      size: originalSources.size,
+      sha256: originalSources.sha256,
+      md5: createHash('md5').update(originalSources.body).digest('hex'),
     },
   );
   const hashes = Object.keys(uploads);
@@ -556,11 +558,11 @@ async function uploadToWorkerModuleStore(
   }
   const items: Array<DirectR2PutItem> = hashes.map((sha256) => {
     const name = names.get(sha256);
-    const scan = name === undefined && sha256 === scanSources?.sha256;
+    const scan = name === undefined && sha256 === originalSources?.sha256;
     return {
-      path: scan ? SCAN_SOURCES_PATH : (name ?? ''),
+      path: scan ? ORIGINAL_SOURCES_PATH : (name ?? ''),
       hash: sha256,
-      body: scan ? scanSources.body : workerBuffer(workerFiles, name ?? ''),
+      body: scan ? originalSources.body : workerBuffer(workerFiles, name ?? ''),
       url: uploads[sha256].url,
       headers: uploads[sha256].headers,
       existingIsUploaded: true,
@@ -571,10 +573,10 @@ async function uploadToWorkerModuleStore(
   return id;
 }
 
-/** The build's map text for security scans, uploaded beside the Worker modules. */
-type ScanSourcesUpload = Readonly<{ body: Buffer; size: number; sha256: string }>;
+/** The deployment's original sources, uploaded beside the Worker modules. */
+type OriginalSourcesUpload = Readonly<{ body: Buffer; size: number; sha256: string }>;
 
-const SCAN_SOURCES_PATH = 'scan sources';
+const ORIGINAL_SOURCES_PATH = 'original sources';
 
 function workerBuffer(workerFiles: Map<string, Buffer>, name: string): Buffer {
   const body = workerFiles.get(name);
@@ -626,7 +628,7 @@ export async function streamDirectR2Deploy({
   gitMetadata,
   preflightUsed,
   workerFiles,
-  scanSources,
+  originalSources,
   root,
   spinner: s,
   cliLog,
@@ -642,8 +644,8 @@ export async function streamDirectR2Deploy({
   /** Whether preflight let the server reuse any stored asset. */
   preflightUsed: boolean;
   workerFiles?: Map<string, Buffer>;
-  /** The build's scan sources file, which a module store platform keeps for security scans. */
-  scanSources?: Buffer;
+  /** The build's original sources file, which a module store platform keeps with the deployment. */
+  originalSources?: Buffer;
   /** The project folder: its nearest lockfile gives the security package claims. */
   root?: string;
   spinner: SpinnerResult;
@@ -669,14 +671,14 @@ export async function streamDirectR2Deploy({
       ? readSecurityPackageClaims(root, workerFiles)
       : null;
   progress?.start('upload');
-  const scanSourcesUpload = scanSources && {
-    body: scanSources,
-    size: scanSources.length,
-    sha256: createHash('sha256').update(scanSources).digest('hex'),
+  const originalSourcesUpload = originalSources && {
+    body: originalSources,
+    size: originalSources.length,
+    sha256: createHash('sha256').update(originalSources).digest('hex'),
   };
   const workerInput =
     workerFiles && workerFiles.size > 0
-      ? await uploadWorkerModules(client, projectId, workerFiles, scanSourcesUpload, {
+      ? await uploadWorkerModules(client, projectId, workerFiles, originalSourcesUpload, {
           s,
           cliLog,
           progress,
@@ -828,8 +830,8 @@ export async function streamDirectR2Deploy({
           // Upload them again once and resubmit the same input.
           const missing = new Set(err.missing);
           const scan =
-            workerInput?.scanSources && missing.has(workerInput.scanSources.sha256)
-              ? scanSourcesUpload
+            workerInput?.originalSources && missing.has(workerInput.originalSources.sha256)
+              ? originalSourcesUpload
               : undefined;
           // A request names at least one module, and the store issues no URL for stored ones.
           const modules = !workerInput?.store

@@ -28,11 +28,11 @@ export function appModules(routeSource: string): Record<string, string> {
 }
 
 /**
- * A build's maps without their text, and the scan sources file that holds it instead.
+ * A build's maps without their text, and the original sources file that holds it instead.
  */
 export function withoutSourcesContent(modules: Record<string, string>): {
   modules: Record<string, string>;
-  scanSources: string;
+  originalSources: string;
 } {
   const maps: Record<string, unknown> = {};
   const out: Record<string, string> = {};
@@ -45,30 +45,34 @@ export function withoutSourcesContent(modules: Record<string, string>): {
     maps[name] = { sources: map.sources, sourcesContent };
     out[name] = JSON.stringify(map);
   }
-  return { modules: out, scanSources: JSON.stringify({ version: 1, maps }) };
+  return { modules: out, originalSources: JSON.stringify({ version: 1, maps }) };
 }
 
 /**
  * Stages the modules the way a CLI upload does and records the terminal deployment
- * operation, with `scanSources` in the project's module store. Returns the staged input prefix.
+ * operation, with `originalSources` in the project's module store. Returns the staged input prefix.
  */
 export async function stageDeploymentInput(
   env: TestEnv,
   projectId: string,
   deploymentId: string,
   modules: Record<string, string>,
-  scanSources?: string,
+  originalSources?: string,
 ): Promise<string> {
   const prefix = `deployment-inputs/${projectId}/${deploymentId}/`;
   const payload: Record<string, unknown> & { modules: Array<Record<string, unknown>> } = {
     body: {},
     modules: [],
   };
-  if (scanSources !== undefined) {
-    const digest = sha256Hex(scanSources);
+  if (originalSources !== undefined) {
+    const digest = sha256Hex(originalSources);
     const key = `worker-modules/${projectId}/${digest}`;
-    await env.STATIC_ASSETS_R2.put(key, scanSources);
-    payload.scanSources = { key, digest, size: new TextEncoder().encode(scanSources).length };
+    await env.STATIC_ASSETS_R2.put(key, originalSources);
+    payload.originalSources = {
+      key,
+      digest,
+      size: new TextEncoder().encode(originalSources).length,
+    };
   }
   for (const [index, [name, text]] of Object.entries(modules).entries()) {
     const key = `${prefix}${index}`;

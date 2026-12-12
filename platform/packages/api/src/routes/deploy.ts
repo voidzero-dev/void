@@ -13,7 +13,7 @@ import {
   HEX_32_REGEX,
   MAX_UPLOAD_URLS_BATCH,
   moduleContentType,
-  scanSourcesProblem,
+  originalSourcesProblem,
   workerUploadModulesProblem,
 } from '../deploy/shared.ts';
 import type { UploadUrlsRequestAsset, WorkerUploadModule } from '../deploy/shared.ts';
@@ -303,13 +303,13 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
       return context.json({ error: 'store must be true when present' }, 400);
     }
     const problem =
-      body.scanSources !== undefined &&
-      scanSourcesProblem(body.scanSources, 'scanSources', { md5: true });
+      body.originalSources !== undefined &&
+      originalSourcesProblem(body.originalSources, 'originalSources', { md5: true });
     if (problem) {
       return context.json({ error: problem.message }, problem.status);
     }
-    const scanSources = body.scanSources as StoreObject | undefined;
-    return await storeWorkerUploadUrls(context, request, modules, id, scanSources);
+    const originalSources = body.originalSources as StoreObject | undefined;
+    return await storeWorkerUploadUrls(context, request, modules, id, originalSources);
   }
 
   logger.info('worker_upload_urls', 'request', { moduleCount: modules.length });
@@ -354,7 +354,7 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
 type StoreObject = Readonly<{ size: number; sha256: string; md5: string }>;
 
 /**
- * Presign the Worker modules a project's module store lacks, and the build's scan sources
+ * Presign the Worker modules a project's module store lacks, and the build's original sources
  * file, which goes to the same store but is not part of the Worker.
  */
 async function storeWorkerUploadUrls(
@@ -362,7 +362,7 @@ async function storeWorkerUploadUrls(
   request: Readonly<{ projectId: string; logger: DeployLogger; startedAt: number }>,
   modules: ReadonlyArray<WorkerUploadModule>,
   id: string,
-  scanSources: StoreObject | undefined,
+  originalSources: StoreObject | undefined,
 ): Promise<Response> {
   const { projectId, logger, startedAt } = request;
   const byHash = new Map<string, Readonly<{ size: number; md5: string }>>();
@@ -370,8 +370,8 @@ async function storeWorkerUploadUrls(
     at: `modules[${index}]`,
     ...module,
   }));
-  if (scanSources) {
-    objects.push({ at: 'scanSources', name: '', ...scanSources });
+  if (originalSources) {
+    objects.push({ at: 'originalSources', name: '', ...originalSources });
   }
   for (const { at, ...module } of objects) {
     const md5 = (module as { md5?: unknown }).md5;

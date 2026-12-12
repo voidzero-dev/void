@@ -378,7 +378,7 @@ INSERT INTO users VALUES ('${name}');`,
     },
     { name: 'when the app excludes sources', exclude: true, mapsKeepText: false, captured: false },
   ])(
-    'moves Worker map text to the scan sources file $name',
+    'moves Worker map text to the original sources file $name',
     async ({ exclude, mapsKeepText, captured }) => {
       const root = project();
       writeFileSync(
@@ -390,7 +390,7 @@ INSERT INTO users VALUES ('${name}');`,
       // Stale text from an earlier build must not survive.
       mkdirSync(join(root, 'dist'), { recursive: true });
       writeFileSync(
-        join(root, 'dist/ssr.scan-sources.json'),
+        join(root, 'dist/ssr.original-sources.json'),
         '{"version":1,"maps":{"old.js.map":{}}}',
       );
       const builder = await createBuilder({
@@ -413,7 +413,7 @@ INSERT INTO users VALUES ('${name}');`,
             load: (id) => (id === 'virtual:greeting' ? "export default 'hello ';" : undefined),
           },
           ...cloudflare({
-            config: () => ({ name: 'scan-sources', main: './worker.js' }),
+            config: () => ({ name: 'original-sources', main: './worker.js' }),
             viteEnvironment: { name: 'ssr' },
           }),
         ],
@@ -424,7 +424,9 @@ INSERT INTO users VALUES ('${name}');`,
         .map((file) => normalizePath(String(file)))
         .filter((file) => file.endsWith('.map'));
       expect(maps.length).toBeGreaterThan(1);
-      const scan = JSON.parse(readFileSync(join(root, 'dist/ssr.scan-sources.json'), 'utf8')) as {
+      const scan = JSON.parse(
+        readFileSync(join(root, 'dist/ssr.original-sources.json'), 'utf8'),
+      ) as {
         version: number;
         maps: Record<string, { sources: Array<string>; sourcesContent: Array<string | null> }>;
       };
@@ -453,7 +455,7 @@ INSERT INTO users VALUES ('${name}');`,
           "export default 'chunk';",
         ]);
       }
-      expect(existsSync(join(root, '.void/scan-sources'))).toBe(false);
+      expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
     },
   );
 

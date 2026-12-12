@@ -45,10 +45,11 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
 };
 
 /**
- * The text a Worker build left out of its source maps, which the platform's security scans
- * read. It goes to the module store but is never part of the Worker.
+ * The deployment's original sources: the files its Worker source maps list, with their text.
+ * The platform keeps them in the module store for security scans and later checks such as
+ * build verification. They are never part of the Worker.
  */
-export type DeployScanSources = { size: number; sha256: string };
+export type DeployOriginalSources = { size: number; sha256: string };
 
 /**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
@@ -61,7 +62,7 @@ export type DeployWorkerUploadRequest =
   | {
       modules: Array<DeployWorkerStoreModule>;
       store: true;
-      scanSources?: DeployScanSources & { md5: string };
+      originalSources?: DeployOriginalSources & { md5: string };
     };
 
 /** One presigned R2 PUT and the headers it must be sent with. */
@@ -93,7 +94,7 @@ export type DeployWorkerInput = {
   id: string;
   modules: Array<DeployWorkerModule>;
   store?: true;
-  scanSources?: DeployScanSources;
+  originalSources?: DeployOriginalSources;
 };
 
 /**
@@ -157,10 +158,10 @@ export function createDeployUploadPayload(
             id: workerInput.id,
             modules: workerInput.modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
             ...(workerInput.store && { store: true as const }),
-            ...(workerInput.scanSources && {
-              scanSources: {
-                size: workerInput.scanSources.size,
-                sha256: workerInput.scanSources.sha256,
+            ...(workerInput.originalSources && {
+              originalSources: {
+                size: workerInput.originalSources.size,
+                sha256: workerInput.originalSources.sha256,
               },
             }),
           },

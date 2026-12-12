@@ -729,14 +729,17 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     durable && uploadPrefix !== null
       ? await uploadedDeploymentInput(uploadPrefix, body, uploadedModules, inputOptions)
       : null;
-  // Security scans read the build's map text from the store; the input digest leaves it out.
-  const scanSources = storeInput ? workerInput?.scanSources : undefined;
-  const storeObjects = [...(workerInput?.modules ?? []), ...(scanSources ? [scanSources] : [])];
-  if (uploadedInput && scanSources) {
-    uploadedInput.input.scanSources = {
-      key: workerModuleKey(projectId, scanSources.sha256),
-      digest: scanSources.sha256,
-      size: scanSources.size,
+  // The original sources stay in the store with the deployment; the input digest leaves them out.
+  const originalSources = storeInput ? workerInput?.originalSources : undefined;
+  const storeObjects = [
+    ...(workerInput?.modules ?? []),
+    ...(originalSources ? [originalSources] : []),
+  ];
+  if (uploadedInput && originalSources) {
+    uploadedInput.input.originalSources = {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
     };
   }
   if (uploadedInput) {

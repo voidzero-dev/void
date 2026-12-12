@@ -33,11 +33,11 @@ import { isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from './shared/env.ts';
 import {
-  collectScanSources,
-  pendingScanSourcesDir,
-  workerScanSourcesPath,
-} from './shared/scan-sources.ts';
-import type { WorkerScanSourceMap, WorkerScanSources } from './shared/scan-sources.ts';
+  collectOriginalSources,
+  pendingOriginalSourcesDir,
+  workerOriginalSourcesPath,
+} from './shared/original-sources.ts';
+import type { WorkerOriginalSourceMap, WorkerOriginalSources } from './shared/original-sources.ts';
 import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
@@ -74,9 +74,10 @@ function skipOnVitestServer(plugins: Array<Plugin>): Array<Plugin> {
  *
  * Cloudflare remaps stacks from a map's sources, names and mappings, not its sourcesContent, which
  * is most of a large map. So the maps leave out the original text, unless the app sets
- * sourcemapExcludeSources itself. Platform security scans review that text, so it goes to
- * `workerScanSourcesPath` beside the Worker directory instead. Rolldown drops the text before
- * plugins see it when sourcemapExcludeSources is on, so the last generateBundle step moves it.
+ * sourcemapExcludeSources itself. The text is kept as the deployment's original sources instead,
+ * in `workerOriginalSourcesPath` beside the Worker directory, which a managed deploy stores with
+ * the deployment. Rolldown drops the text before plugins see it when sourcemapExcludeSources is
+ * on, so the last generateBundle step moves it.
  *
  * The plugin copies the app's top-level value, or its observability default, into each Worker
  * environment, where it would outrank a later top-level build.sourcemap. So drop that copy unless
@@ -136,14 +137,14 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
           if (!workerEnvironments.has(name)) {
             return;
           }
-          const maps: WorkerScanSources['maps'] = {};
+          const maps: WorkerOriginalSources['maps'] = {};
           for (const file of Object.values(bundle)) {
             if (file.type !== 'asset' || !file.fileName.endsWith('.map')) {
               continue;
             }
             const text =
               typeof file.source === 'string' ? file.source : new TextDecoder().decode(file.source);
-            const map = JSON.parse(text) as Partial<WorkerScanSourceMap>;
+            const map = JSON.parse(text) as Partial<WorkerOriginalSourceMap>;
             if (!Array.isArray(map.sources) || !Array.isArray(map.sourcesContent)) {
               continue;
             }
@@ -156,7 +157,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
           }
           // Each environment builds with its own plugin instances, so the Worker's buildApp step
           // reads these files to write the artifact.
-          const pending = pendingScanSourcesDir(config.root);
+          const pending = pendingOriginalSourcesDir(config.root);
           mkdirSync(pending, { recursive: true });
           const outDir = resolve(config.root, config.build.outDir);
           writeFileAtomic(join(pending, `${name}.json`), JSON.stringify({ outDir, maps }));
@@ -374,8 +375,8 @@ export function cloudflare(options: {
         mkdirSync(destination, { recursive: true });
         cpSync(worker.bundleDir, destination, { recursive: true });
         writeFileAtomic(
-          workerScanSourcesPath(destination),
-          JSON.stringify(collectScanSources(root, worker.bundleDir)),
+          workerOriginalSourcesPath(destination),
+          JSON.stringify(collectOriginalSources(root, worker.bundleDir)),
         );
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
