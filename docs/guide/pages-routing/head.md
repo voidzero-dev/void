@@ -159,6 +159,34 @@ This works in config, middleware, and page head data, including client-side navi
 
 Absolute URLs and other tags keep the values you provide. For prerendered pages, provide an absolute URL such as `https://example.com/og-image.jpg`: the build does not know your site's origin and leaves relative paths as written.
 
+## Content Security Policy
+
+To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to every inline script and style it renders: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
+
+```ts
+// middleware/01.csp.ts
+import { NONCE, secureHeaders } from 'hono/secure-headers';
+
+export default secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'", NONCE],
+    styleSrc: ["'self'", NONCE],
+    // Page data, actions, prefetching, `void/ws` and the dev server's HMR socket.
+    connectSrc: ["'self'"],
+    // Markdown code blocks color tokens with `style` attributes and can embed `data:` images.
+    styleSrcAttr: ["'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    objectSrc: ["'none'"],
+    baseUri: ["'none'"],
+  },
+});
+```
+
+Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
+
+The nonce changes on every request, so it doesn't suit [prerendered](../edge/prerendering.md) or [ISR](../edge/revalidation.md) pages, which replay stored HTML. Use hashes in the policy for those pages.
+
 ## HeadDescriptor
 
 Page `head()`, middleware `headDefaults` and the `head` config also accept `titleTemplate?: string` (the `HeadConfig` type).
