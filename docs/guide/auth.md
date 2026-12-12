@@ -235,6 +235,45 @@ If an auth hook uses a helper that imports `@auth-schema`, load that helper insi
 
 For the full set of available options, see the official [Better Auth options reference](https://www.better-auth.com/docs/reference/options).
 
+## Cloudflare Access {#cloudflare-access}
+
+If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login.
+
+```ts
+// auth.ts
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      audience: 'your-application-aud-tag',
+      devUser: { email: 'dev@example.com', name: 'Local Dev' },
+    }),
+  ],
+}));
+```
+
+Find the team domain under **Settings** in Cloudflare One, and the audience on the Access application's page as **Application Audience (AUD) Tag**. Pass an array when more than one Access application covers the app. If the audience is empty, nobody can sign in, and Void logs an error.
+
+On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
+
+- A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
+- If Access's signing keys can't be fetched, the request is signed out but the session is kept.
+- Void ignores the unsigned `Cf-Access-Authenticated-User-Email` header.
+- The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
+- `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
+- A `POST` or WebSocket connection from another origin doesn't start a session unless that origin is in `trustedOrigins`.
+- `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
+
+This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
+
+::: warning Shared audience on a Void platform
+On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md), all protected projects currently share one Access application and one audience. A token that verifies for your project also verifies for every other protected project on that platform. The owner of another project could replay a visitor's token against your app and be signed in as that visitor. Only rely on this plugin there if you trust every project owner on the platform.
+:::
+
 ## Database and Migrations
 
 Auth tables live alongside your app's tables. During local development, Void creates them automatically. While the dev server runs, saving `auth.ts`, or a local file it imports, updates the auth schema Void generates for your app. New auth tables and columns are created in the local database the next time the dev server starts.
