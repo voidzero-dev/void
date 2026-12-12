@@ -16,6 +16,7 @@ import { matchSegmentPattern } from './pattern.ts';
 export {
   extractPageDataFromHtml,
   isFrameworkDocumentRequest,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isSharedCacheableResponse,
@@ -30,6 +31,7 @@ export {
   shouldBypassIsr,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   unpackIsrValue,
   usesCspNonce,

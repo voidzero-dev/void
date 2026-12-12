@@ -36,9 +36,11 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isSharedCacheableResponse,
+  markPagesJsonCachePolicy,
   usesCspNonce,
   SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
@@ -193,7 +195,7 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
-  markSharedCachePolicy(response.headers);
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -1406,7 +1408,7 @@ const dispatcher = {
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
           const jsonCached = await cache.match(jsonCacheKey);
-          if (jsonCached && hasCurrentSharedCachePolicy(jsonCached)) {
+          if (jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached)) {
             // A payload rendered by another build carries props this client cannot
             // render. Fall through so the app answers and reloads the tab, and keep
             // the entry: it is still right for clients of its own build.

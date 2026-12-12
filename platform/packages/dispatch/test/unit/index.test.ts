@@ -12,6 +12,7 @@ import {
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   isrCacheKey,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   unpackIsrValue,
 } from '../../src/isr.ts';
@@ -90,6 +91,11 @@ function getSetCookies(headers: Headers): Array<string> {
 
 function currentSharedCacheResponse(response: Response): Response {
   markSharedCachePolicy(response.headers);
+  return response;
+}
+
+function currentPagesJsonCacheResponse(response: Response): Response {
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -957,7 +963,7 @@ describe('ISR (stale-while-revalidate)', () => {
       const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
       edgeCacheStore.set(
         jsonKey,
-        currentSharedCacheResponse(Response.json({ component: 'Dashboard', props: {} })),
+        currentPagesJsonCacheResponse(Response.json({ component: 'Dashboard', props: {} })),
       );
       const { env, workerFetch, kvStore } = createEnv({
         routing,
@@ -993,6 +999,35 @@ describe('ISR (stale-while-revalidate)', () => {
       );
       expect(await next.text()).toBe('<html>v2</html>');
       expect(workerFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders a navigation live instead of serving a JSON entry from an older dispatch', async () => {
+      // Dispatch before this policy stamped JSON entries like every other entry,
+      // including ones filled by a page with a nonce.
+      edgeCacheStore.set(
+        'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
+        currentSharedCacheResponse(
+          new Response('{"component":"Dashboard","props":{"v":1}}', {
+            headers: { 'content-type': 'application/json', 'X-VoidPages': 'true' },
+          }),
+        ),
+      );
+      const { env, workerFetch } = createEnv({
+        routing,
+        workerResponse: Response.json(
+          { component: 'Dashboard', props: { v: 2 } },
+          { headers: { 'X-VoidPages': 'true' } },
+        ),
+      });
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/dashboard', {
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        }),
+        env,
+        createCtx(),
+      );
+      expect(await response.json()).toEqual({ component: 'Dashboard', props: { v: 2 } });
+      expect(workerFetch).toHaveBeenCalledOnce();
     });
 
     it('renders live instead of serving a KV entry stored with a nonce', async () => {
@@ -3533,7 +3568,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     // Pre-populate JSON edge cache
     edgeCacheStore.set(
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
-      currentSharedCacheResponse(
+      currentPagesJsonCacheResponse(
         new Response(pageData, {
           headers: { 'content-type': 'application/json', 'x-isr-cache': 'HIT' },
         }),
@@ -3559,7 +3594,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
   it('pages request ignores a JSON edge entry rendered by another build', async () => {
     edgeCacheStore.set(
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
-      currentSharedCacheResponse(
+      currentPagesJsonCacheResponse(
         new Response(pageData, {
           headers: {
             'content-type': 'application/json',
@@ -7875,7 +7910,7 @@ describe('page-view fields on the usage row', () => {
   it('counts an ISR JSON cache hit as a nav view', async () => {
     edgeCacheStore.set(
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
-      currentSharedCacheResponse(
+      currentPagesJsonCacheResponse(
         new Response('{"component":"Dashboard","props":{},"url":"/dashboard"}', {
           // Same headers jsonCacheResponse stores with a page-data entry.
           headers: {

@@ -9,6 +9,7 @@ import {
   buildVariantOriginalUrl,
   decodeIsrCacheEntry,
   extractPageDataFromHtml,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   hasUnlistedQueryParams,
@@ -18,6 +19,7 @@ import {
   isStale,
   normalizePageDataForJsonCache,
   packIsrValue,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   resolvePageTtl,
   resolveRevalidateTtl,
@@ -32,6 +34,7 @@ import { isrCacheKey, isrCachePrefix, isrCacheVariantPrefix, isrEdgeCacheUrl } f
 
 export {
   extractPageDataFromHtml,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isSharedCacheableResponse,
@@ -39,6 +42,7 @@ export {
   isStale,
   normalizePageDataForJsonCache,
   packIsrValue,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   resolvePathTtl,
   resolveRevalidateTtl,
@@ -353,7 +357,7 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
-  markSharedCachePolicy(response.headers);
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -599,7 +603,7 @@ async function handleIsrInternal(
     } catch {
       return null; // fail open → caller renders live
     }
-    if (jsonCached && hasCurrentSharedCachePolicy(jsonCached)) {
+    if (jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached)) {
       // A cached payload from another build would hand this client page props it
       // has no components for. Let the app answer below, which reloads a stale
       // tab, and keep the entry: it is still right for clients of its own build.

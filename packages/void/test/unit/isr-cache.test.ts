@@ -10,6 +10,7 @@ import {
   isStale,
   jsonEdgeKey,
   listIsrHosts,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   normalizeIsrPath,
   packIsrValue,
@@ -909,7 +910,7 @@ describe('handleIsr', () => {
       });
       const jsonKey = jsonEdgeKey(HOST, '/blog/post', DPL);
       const json = Response.json({ component: 'Post', props: {} });
-      markSharedCachePolicy(json.headers);
+      markPagesJsonCachePolicy(json.headers);
       edge.store.set(jsonKey, json);
       const render = nonceRender('Content-Security-Policy-Report-Only');
 
@@ -925,6 +926,33 @@ describe('handleIsr', () => {
       const next = await handleIsr(htmlRequest(), env, createCtx().ctx, OPTS, render);
       expect(await next!.text()).toContain('<script nonce=');
       expect(render).toHaveBeenCalledTimes(2);
+    });
+
+    it('renders a navigation live instead of serving a JSON entry from an older writer', async () => {
+      const { kv } = createKvMock();
+      // Writers before this policy stamped JSON entries like every other entry,
+      // including ones filled by a page with a nonce.
+      const json = Response.json({ component: 'Post', props: { v: 1 } });
+      markSharedCachePolicy(json.headers);
+      edge.store.set(jsonEdgeKey(HOST, '/blog/post', DPL), json);
+      const { render, spy } = createRender(() =>
+        Response.json(
+          { component: 'Post', props: { v: 2 } },
+          { headers: { 'X-VoidPages': 'true' } },
+        ),
+      );
+      const response = await handleIsr(
+        htmlRequest('/blog/post', {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        }),
+        makeEnv(kv),
+        createCtx().ctx,
+        OPTS,
+        render,
+      );
+      expect(await response!.json()).toEqual({ component: 'Post', props: { v: 2 } });
+      expect(spy).toHaveBeenCalledOnce();
     });
 
     it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {
