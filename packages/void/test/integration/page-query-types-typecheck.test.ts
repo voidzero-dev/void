@@ -352,6 +352,8 @@ it('includes raw query values only on exposed pages that can skip the loader', (
         "declare const count: PageQuery<'/count'>;",
         '// @ts-expect-error the client can render raw URL values without running the loader',
         'count.page.toFixed();',
+        '// @ts-expect-error a client navigation can omit a key that has a server default',
+        'count.page.toString();',
         "if (typeof count.page === 'number') count.page.toFixed();",
         "const repeated: PageQuery<'/count'> = { page: ['1', '2'] };",
         "declare const total: PageQuery<'/total'>;",

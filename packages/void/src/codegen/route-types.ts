@@ -94,7 +94,7 @@ function pageQueryEntry(importPath: string, clientProps = false) {
   const module = `typeof import(${JSON.stringify(importPath)})`;
   return {
     input: `PageQueryInputOf<PageQuerySchema<${module}>>`,
-    output: `PageQueryOutputForPage<${module}>${clientProps ? ' | RawPageQuery' : ''}`,
+    output: `PageQueryOutputForPage<${module}>${clientProps ? ' | Partial<RawPageQuery>' : ''}`,
   };
 }
 
