@@ -28,6 +28,7 @@ import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
+import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
@@ -680,6 +681,9 @@ export function createRoutingRuntime(
           continue;
         }
         c.header(name, value, { append: key === 'set-cookie' });
+        if (key === 'cache-control' && !asset) {
+          markRuleCachePolicy(c);
+        }
       }
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth
@@ -789,9 +793,14 @@ export function createHttpRouteHandler(
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
-  return markRouteHandler(async (c: Context) =>
-    convertReturnValue(await (await load())[method](c as CloudContext)),
-  );
+  return markRouteHandler(async (c: Context) => {
+    // Hono merges a Cache-Control that middleware set before `next()` into the
+    // handler's response, so it isn't the handler's own. Reading `c.res` here
+    // would create Hono's response early and let middleware headers win.
+    const inherited = c.newResponse(null).headers.has('cache-control');
+    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    return markRouteResponse(c, response, inherited);
+  });
 }
 
 export {

@@ -18,6 +18,7 @@ import {
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
+import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
@@ -67,6 +68,7 @@ function withBoundaryHeads(
 // Register that route without the slash, then enforce the public URL and exclude
 // the final separator from the parameter before invoking application code.
 function preparePageRequest(c: Context, options: PageRouteOptions): boolean {
+  markPageResponse(c);
   if (!options.trailingSlash) {
     return true;
   }
