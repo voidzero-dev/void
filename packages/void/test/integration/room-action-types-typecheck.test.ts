@@ -201,6 +201,41 @@ const devOnly: Promise<'dev'> = room.actions.revoke('session_1', 4001);
     expect(result.status).toBe(0);
   });
 
+  it('types a room route pattern params with WebSocketParams', () => {
+    const result = typecheck(
+      {
+        'hosts/[host].ws.ts': `import { defineRoom, type WebSocketParams } from 'void/ws';
+${schema}
+type Params = WebSocketParams<'/hosts/[host]'>;
+export default defineRoom({
+  messages: { client: schema, server: schema },
+  onConnect(ctx) {
+    const host: string = (ctx.params as Params).host;
+    // @ts-expect-error parameter names come from the route
+    (ctx.params as Params).hots;
+  },
+  actions: {
+    host(ctx) {
+      const host: string = (ctx.params as Params).host;
+      return host;
+    },
+  },
+});
+`,
+        'plain.ws.ts': plainRoute,
+      },
+      {
+        'check.ts': `import type { WebSocketParams } from 'void/ws';
+const plain: Record<string, never> = {} as WebSocketParams<'/plain'>;
+// @ts-expect-error only WebSocket route patterns are accepted
+type Missing = WebSocketParams<'/missing/[host]'>;
+`,
+      },
+    );
+    expect(result.stdout + result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  });
+
   it('catches a declaration that drops the generated actions', () => {
     const result = typecheck(
       {

@@ -13,6 +13,11 @@ export type WebSocketInstanceKey = (context: { params: ParamsRecord }) => string
 type WsEntry<P extends keyof WebSocketRouteMap> = WebSocketRouteMap[P];
 type ParamsOf<P extends keyof WebSocketRouteMap> =
   WsEntry<P> extends { params: infer T } ? T : Record<string, never>;
+/**
+ * The params of WebSocket route pattern `P`, such as `{ host: string }` for `/hosts/[host]`.
+ * Hook and action contexts type `ctx.params` loosely; cast it to read the route's params.
+ */
+export type WebSocketParams<P extends keyof WebSocketRouteMap> = ParamsOf<P>;
 type ClientEventOf<P extends keyof WebSocketRouteMap> =
   WsEntry<P> extends { client: infer T } ? T : never;
 type ServerEventOf<P extends keyof WebSocketRouteMap> =
