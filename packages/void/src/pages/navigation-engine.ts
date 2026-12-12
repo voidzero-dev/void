@@ -419,8 +419,9 @@ function getStaticPageDataUrl(pathname: string): string {
  * the query. A rewritten URL and the page path it rewrites to share a key.
  */
 type PagePrefetchEntry = {
-  /** Null while the page module or its context is loading. */
-  staleAt: number | null;
+  /** True while the page module or its context is loading. */
+  loading: boolean;
+  staleAt: number;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
 };
@@ -570,9 +571,7 @@ export async function createPageNavigationEngine<Component>(
   function isPagePrefetchCurrent(key: string): boolean {
     const entry = _pagePrefetches.get(key);
     return (
-      entry !== undefined &&
-      entry.staleAt !== null &&
-      (entry.singleUse || Date.now() < entry.staleAt)
+      entry !== undefined && ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
     );
   }
 
@@ -598,7 +597,7 @@ export async function createPageNavigationEngine<Component>(
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
     if (intent === 'visit' && current?.singleUse) {
-      if (current.staleAt === null) {
+      if (current.loading) {
         // The click consumes the pending hover. Run its hook once when ready.
         current.singleUse = false;
       } else {
@@ -606,12 +605,14 @@ export async function createPageNavigationEngine<Component>(
       }
       return;
     }
-    if (intent !== 'refresh' && (current?.staleAt === null || isPagePrefetchCurrent(key))) {
+    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(key))) {
       return;
     }
     // Claim the destination before either import. A flush invalidates the pending call too.
     const entry: PagePrefetchEntry = {
-      staleAt: null,
+      loading: true,
+      // An earlier call remains fresh through the start of its refresh.
+      staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
       singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
     };
     _pagePrefetches.set(key, entry);
@@ -627,10 +628,11 @@ export async function createPageNavigationEngine<Component>(
       }
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
-        if (!staleEntry.singleUse && staleEntry.staleAt !== null && now >= staleEntry.staleAt) {
+        if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
           _pagePrefetches.delete(staleKey);
         }
       }
+      entry.loading = false;
       entry.staleAt = now + ttl.stale;
       const args: PagePrefetchArgs = {
         params: match.params,

@@ -4593,6 +4593,18 @@ describe('page client prefetch', () => {
     expect(pagePrefetch).not.toHaveBeenCalled();
   });
 
+  it('keeps an already fresh prefetch visible while a refresh starts', async () => {
+    const { router, pagePrefetch } = await createRouter(() => {});
+    Object.assign(window.location, { pathname: '/~ada' });
+    await router.prefetch('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const refresh = router.refresh();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+    await refresh;
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
   it("doesn't call it for an action, which clears every page prefetch", async () => {
     const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
 
