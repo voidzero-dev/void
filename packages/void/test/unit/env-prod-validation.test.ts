@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { PlatformClient } from '../../src/cli/client.ts';
+import { assertEnvSchemaValid } from '../../src/cli/deploy-helpers.ts';
 import { formatEnvReport, validateProdEnv } from '../../src/cli/env-validation.ts';
 import { number, string } from '../../src/runtime/env/helpers.ts';
 import { defineEnv } from '../../src/runtime/env/public.ts';
@@ -214,4 +216,19 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
       );
     },
   );
+});
+
+describe('assertEnvSchemaValid', () => {
+  it('surfaces a failed secrets read instead of reporting the secrets as missing', async () => {
+    const root = createTempProject();
+    defineEnv({ ADMIN_TOKEN: string() });
+    const failure = new Error('Failed to list secrets: 503');
+    const client = {
+      listSecrets: vi.fn(async () => {
+        throw failure;
+      }),
+    } as unknown as PlatformClient;
+
+    await expect(assertEnvSchemaValid(root, client, 'proj_1', undefined)).rejects.toBe(failure);
+  });
 });
