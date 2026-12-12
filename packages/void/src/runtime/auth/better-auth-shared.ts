@@ -506,6 +506,35 @@ function createCookieForwarder(): CookieForwarder {
   };
 }
 
+/** `request` with its `Cookie` header updated by `setCookies`, as a browser would send it next. */
+function withSetCookies(request: Request, setCookies: Array<string>): Request {
+  const cookies = new Map<string, string>();
+  for (const pair of request.headers.get('cookie')?.split(';') ?? []) {
+    const equals = pair.indexOf('=');
+    if (equals > 0) {
+      cookies.set(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim());
+    }
+  }
+  for (const cookie of setCookies) {
+    const [pair = '', ...attributes] = cookie.split(';');
+    const value = pair.slice(pair.indexOf('=') + 1).trim();
+    if (
+      value === '' ||
+      attributes.some((attribute) => /^\s*max-age\s*=\s*0\s*$/i.test(attribute))
+    ) {
+      cookies.delete(cookieName(cookie));
+    } else {
+      cookies.set(cookieName(cookie), value);
+    }
+  }
+  const headers = new Headers(request.headers);
+  headers.delete('cookie');
+  if (cookies.size > 0) {
+    headers.set('cookie', Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; '));
+  }
+  return new Request(request, { headers });
+}
+
 function cookieName(cookie: string): string {
   const pair = cookie.split(';', 1)[0] ?? '';
   const equals = pair.indexOf('=');
@@ -744,6 +773,14 @@ export function createVoidAuthRuntime(
     const state = result.response ?? null;
     c.set('user', state?.user ?? null);
     c.set('session', state?.session ?? null);
+
+    // A WebSocket route's Durable Object resolves the session again from the forwarded
+    // upgrade. Give it the cookies this lookup set, such as a session a plugin just started,
+    // so it finds the same session instead of starting another.
+    const lookupCookies = result.headers?.getSetCookie() ?? [];
+    if (lookupCookies.length > 0 && c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+      c.req.raw = withSetCookies(c.req.raw, lookupCookies);
+    }
 
     const authEndpoint = c.req.path === '/api/auth' || c.req.path.startsWith('/api/auth/');
     if (authEndpoint) {

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -105,7 +105,8 @@ export default defineAuth(({ defaults, env, request }) => ({
           ? env.ACCESS_OUTAGE_TEAM_DOMAIN
           : env.ACCESS_TEAM_DOMAIN,
       ),
-      audience: String(env.ACCESS_AUD),
+      // An empty audience is a disabled config: nobody signs in, not even devUser.
+      audience: new URL(request.url).pathname.startsWith('/no-audience/') ? '' : String(env.ACCESS_AUD),
       devUser: { email: ${JSON.stringify(DEV_EMAIL)}, name: 'Dev User' },
     }),
   ],
@@ -119,6 +120,23 @@ export const POST = GET;
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   write('routes/me.ts', route);
   write('routes/outage/me.ts', route);
+  write('routes/no-audience/me.ts', route);
+  // Accepts any message, so the fixture needs no schema library.
+  const anything =
+    "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
+  write(
+    'routes/socket.ws.ts',
+    `import { defineWebSocket } from 'void/ws';
+export default defineWebSocket({
+  messages: { client: ${anything}, server: ${anything} },
+  onBeforeConnect(ctx) {
+    if (!ctx.user) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+  },
+});
+`,
+  );
   write(
     'routes/user-fields.ts',
     "import { getUser } from 'void/auth';\nexport const GET = () => Response.json(Object.keys(getUser() ?? {}).sort());\n",
@@ -337,6 +355,51 @@ function describeApp(mode: 'dev' | 'production') {
 
       await me(new CookieJar(), { token: await sign() });
       expect(await sessionCount()).toBe(before + 2);
+    });
+
+    it('creates one session row for a WebSocket connection without a session cookie', async () => {
+      const before = await sessionCount();
+      const token = await sign({ email: 'socket@example.test' });
+      // The Worker resolves the upgrade, then forwards it to the Durable Object, which resolves
+      // it again for the connection.
+      const upgraded = await new Promise<{ status: number; cookies: Array<string> }>(
+        (resolve, reject) => {
+          const req = httpRequest(`${server.base}/socket`, {
+            headers: {
+              connection: 'Upgrade',
+              upgrade: 'websocket',
+              'sec-websocket-version': '13',
+              'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'cf-access-jwt-assertion': token,
+            },
+          });
+          req.on('upgrade', (response, socket) => {
+            socket.destroy();
+            resolve({
+              status: response.statusCode ?? 0,
+              cookies: response.headers['set-cookie'] ?? [],
+            });
+          });
+          req.on('response', (response) => {
+            response.resume();
+            resolve({ status: response.statusCode ?? 0, cookies: [] });
+          });
+          req.on('error', reject);
+          req.end();
+        },
+      );
+      expect(upgraded.status).toBe(101);
+      expect(upgraded.cookies.some((cookie) => cookie.includes('better-auth.session_token='))).toBe(
+        true,
+      );
+      expect(await sessionCount()).toBe(before + 1);
+    });
+
+    it('signs nobody in when the audience is empty, devUser included', async () => {
+      const withToken = await me(new CookieJar(), { path: '/no-audience/me', token: await sign() });
+      expect(withToken.body.email).toBeNull();
+      const withoutToken = await me(new CookieJar(), { path: '/no-audience/me' });
+      expect(withoutToken.body.email).toBeNull();
     });
 
     it('keeps fields marked returned: false out of getUser() on the first request', async () => {
