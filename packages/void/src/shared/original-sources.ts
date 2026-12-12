@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join, relative } from 'pathslash';
 
 /**
@@ -40,7 +40,8 @@ export function collectOriginalSources(root: string, bundleDir: string): WorkerO
   const maps: WorkerOriginalSources['maps'] = {};
   let names: Array<string> = [];
   try {
-    names = readdirSync(pending);
+    // Sorted, so the file and its hash are the same on every machine.
+    names = readdirSync(pending).sort();
   } catch {
     // No environment emitted source maps.
   }
@@ -50,7 +51,8 @@ export function collectOriginalSources(root: string, bundleDir: string): WorkerO
     ) as { outDir: string; maps: WorkerOriginalSources['maps'] };
     for (const [fileName, map] of Object.entries(environmentMaps)) {
       const path = relative(bundleDir, join(outDir, fileName));
-      if (!path.startsWith('../') && !isAbsolute(path)) {
+      // A file left by an earlier build names a map this build may not have.
+      if (!path.startsWith('../') && !isAbsolute(path) && existsSync(join(bundleDir, path))) {
         maps[path] = map;
       }
     }

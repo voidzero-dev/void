@@ -368,7 +368,17 @@ INSERT INTO users VALUES ('${name}');`,
     },
   );
 
-  it.each<{ name: string; exclude?: boolean; mapsKeepText: boolean; captured: boolean }>([
+  const excludeSources = (exclude: boolean) => ({
+    rolldownOptions: { output: { sourcemapExcludeSources: exclude } },
+  });
+
+  it.each<{
+    name: string;
+    exclude?: boolean;
+    viaPlugin?: boolean;
+    mapsKeepText: boolean;
+    captured: boolean;
+  }>([
     { name: 'by default', mapsKeepText: false, captured: true },
     {
       name: 'when the app keeps sourcesContent',
@@ -376,10 +386,17 @@ INSERT INTO users VALUES ('${name}');`,
       mapsKeepText: true,
       captured: true,
     },
+    {
+      name: 'when a later plugin keeps sourcesContent',
+      exclude: false,
+      viaPlugin: true,
+      mapsKeepText: true,
+      captured: true,
+    },
     { name: 'when the app excludes sources', exclude: true, mapsKeepText: false, captured: false },
   ])(
     'moves Worker map text to the original sources file $name',
-    async ({ exclude, mapsKeepText, captured }) => {
+    async ({ exclude, viaPlugin, mapsKeepText, captured }) => {
       const root = project();
       writeFileSync(
         join(root, 'worker.js'),
@@ -397,16 +414,20 @@ INSERT INTO users VALUES ('${name}');`,
         root,
         configFile: false,
         logLevel: 'silent',
-        ...(exclude === undefined
+        ...(exclude === undefined || viaPlugin
           ? {}
-          : {
-              environments: {
-                ssr: {
-                  build: { rolldownOptions: { output: { sourcemapExcludeSources: exclude } } },
-                },
-              },
-            }),
+          : { environments: { ssr: { build: excludeSources(exclude) } } }),
         plugins: [
+          ...(viaPlugin
+            ? [
+                {
+                  name: 'test:keep-sources',
+                  enforce: 'post' as const,
+                  configEnvironment: (name: string) =>
+                    name === 'ssr' ? { build: excludeSources(exclude!) } : undefined,
+                },
+              ]
+            : []),
           {
             name: 'test:virtual-greeting',
             resolveId: (id) => (id === 'virtual:greeting' ? id : undefined),

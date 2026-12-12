@@ -93,7 +93,6 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
     throw new Error('The Cloudflare plugin no longer exposes its environment configuration hook.');
   }
   let workerEnvironments = new Set<string>();
-  const sourcesSetByApp = new Set<string>();
   const hook = typeof config === 'function' ? config : config.handler;
   const handler: typeof hook = async function (userConfig, environment) {
     const result = await hook.call(this, userConfig, environment);
@@ -118,15 +117,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
     {
       name: 'void:worker-sourcemaps',
       configEnvironment(name, options) {
-        if (!workerEnvironments.has(name)) {
-          return;
-        }
-        const build = options.build;
-        const outputs = [build?.rolldownOptions?.output, build?.rollupOptions?.output].flat();
-        if (outputs.some((output) => output?.sourcemapExcludeSources !== undefined)) {
-          sourcesSetByApp.add(name);
-        }
-        if (build?.sourcemap === undefined) {
+        if (workerEnvironments.has(name) && options.build?.sourcemap === undefined) {
           return { build: { sourcemap: true } };
         }
       },
@@ -137,6 +128,14 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
           if (!workerEnvironments.has(name)) {
             return;
           }
+          // Read from the resolved config, so a value any plugin set counts as the app's.
+          const outputs = [
+            config.build.rolldownOptions?.output,
+            config.build.rollupOptions?.output,
+          ];
+          const setByApp = outputs
+            .flat()
+            .some((output) => output?.sourcemapExcludeSources !== undefined);
           const maps: WorkerOriginalSources['maps'] = {};
           for (const file of Object.values(bundle)) {
             if (file.type !== 'asset' || !file.fileName.endsWith('.map')) {
@@ -150,7 +149,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
             }
             const { sources, sourcesContent, sourceRoot } = map;
             maps[file.fileName] = { sources, sourcesContent, ...(sourceRoot && { sourceRoot }) };
-            if (!sourcesSetByApp.has(name)) {
+            if (!setByApp) {
               delete map.sourcesContent;
               file.source = JSON.stringify(map);
             }
