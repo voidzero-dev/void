@@ -13,8 +13,8 @@ import {
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
-import { hasRuleCachePolicy, isPageResponse } from '../routing/cache-policy-source.ts';
-import { hasStaticAssetMark, isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
+import { hasRuleCachePolicy, isUnchangedRouteResponse } from '../routing/cache-policy-source.ts';
+import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from './response.ts';
@@ -269,6 +269,10 @@ function resolveSocialProviders(
   return Object.keys(providers).length > 0 ? providers : undefined;
 }
 
+// Bodies an inner auth pass already gave a browser-only policy, so the outer
+// pass keeps it when `c.rewrite()` returns the same response.
+const sharedPolicyBodies = new WeakMap<ReadableStream, string>();
+
 function appendAuthHeaders(
   c: Context,
   source: Headers | undefined,
@@ -310,25 +314,28 @@ function appendAuthHeaders(
     routeDirectives.has('no-store') ||
     (routeDirectives.has('private') && routeDirectives.has('no-cache'));
   // A route handler that sends `public` with a max-age says the response is the
-  // same for every user, so the browser may keep reusing it. A response that
-  // sets a cookie is not. A Pages response also carries shared data and
-  // layouts, a header rule covers every matching response, and a file's policy
-  // no longer describes a body or status that middleware changed.
+  // same for every user, so the browser may keep reusing it. That no longer
+  // holds once middleware replaces the body (Hono keeps the old headers), for a
+  // header rule, which covers every matching response, or with a cookie. A
+  // Pages response never counts: it also carries shared data and layouts.
+  const body = c.res.body;
   const sharedRoutePolicy =
     includeCachePolicy &&
-    !isPageResponse(c) &&
-    !hasRuleCachePolicy(c) &&
-    !hasStaticAssetMark(c) &&
     !keepRoutePolicy &&
-    routeDirectives.has('public') &&
-    !routeDirectives.has('private') &&
-    splitCacheDirectives(routePolicy ?? '').some((directive) =>
-      /^max-age\s*=\s*(?:\d+|"\d+")$/i.test(directive),
-    ) &&
+    !hasRuleCachePolicy(c) &&
     !source.has('set-cookie') &&
-    !c.res.headers.has('set-cookie');
-  if (sharedRoutePolicy) {
-    c.header('Cache-Control', privateCachePolicy(routePolicy));
+    !c.res.headers.has('set-cookie') &&
+    ((body !== null && sharedPolicyBodies.get(body) === routePolicy) ||
+      (isUnchangedRouteResponse(c) &&
+        routeDirectives.has('public') &&
+        !routeDirectives.has('private') &&
+        splitCacheDirectives(routePolicy ?? '').some((directive) =>
+          /^max-age\s*=\s*(?:\d+|"\d+")$/i.test(directive),
+        )));
+  if (sharedRoutePolicy && body) {
+    const policy = privateCachePolicy(routePolicy);
+    c.header('Cache-Control', policy);
+    sharedPolicyBodies.set(body, policy);
   }
   source.forEach((value, key) => {
     // getSession's response policy belongs to the session endpoint. An anonymous

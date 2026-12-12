@@ -35,8 +35,3 @@ export function isUnchangedStaticAsset(c: Context): boolean {
     !c.res.headers.has('set-cookie')
   );
 }
-
-/** True when the fallback served a file, even if later middleware changed the response. */
-export function hasStaticAssetMark(c: Context): boolean {
-  return c.get(STATIC_ASSET_KEY) !== undefined;
-}

@@ -2,16 +2,30 @@ import type { Context } from 'hono';
 
 // Where a response's Cache-Control came from, for auth to decide whether a
 // `public` policy describes the whole response.
-const PAGE_RESPONSE_KEY = '__voidPageResponse';
+const ROUTE_RESPONSE_KEY = '__voidRouteResponse';
 const RULE_CACHE_POLICY_KEY = '__voidRuleCachePolicy';
 
-/** Records a Pages request. Its response also carries shared data and layouts. */
-export function markPageResponse(c: Context): void {
-  c.set(PAGE_RESPONSE_KEY, true);
+type RouteResponseMark = { status: number; body: ReadableStream | null };
+
+/**
+ * Records the response a route handler returned. `c.header()` rebuilds `c.res`
+ * but keeps the body stream, while middleware that replaces the body does not.
+ */
+export function markRouteResponse(c: Context, response: Response): Response {
+  const mark: RouteResponseMark = { status: response.status, body: response.body };
+  c.set(ROUTE_RESPONSE_KEY, mark);
+  return response;
 }
 
-export function isPageResponse(c: Context): boolean {
-  return c.get(PAGE_RESPONSE_KEY) === true;
+/** True when the final response still has the route handler's body and status. */
+export function isUnchangedRouteResponse(c: Context): boolean {
+  const mark = c.get(ROUTE_RESPONSE_KEY) as RouteResponseMark | undefined;
+  return (
+    mark !== undefined &&
+    mark.body !== null &&
+    c.res.body === mark.body &&
+    c.res.status === mark.status
+  );
 }
 
 /** Records that a header rule set Cache-Control, which applies to every matching response. */

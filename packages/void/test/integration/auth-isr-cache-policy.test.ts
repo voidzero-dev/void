@@ -10,8 +10,9 @@ import { createVoidAuthRuntime } from '../../src/runtime/auth/better-auth-shared
 import { getUser } from '../../src/runtime/auth/index.ts';
 import type { VoidAuthConfig } from '../../src/runtime/auth/index.ts';
 import { defineHandler } from '../../src/runtime/handler/index.ts';
+import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
-import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
+import { createHttpRouteHandler, createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingHeaderRule } from '../../src/runtime/routing/index.ts';
 import {
   createAssetNotFound,
@@ -300,11 +301,13 @@ describe('real authenticated Better Auth session cache policy', () => {
       fallback,
       userConfig,
       rules,
+      replaceBody = false,
     }: {
       withEtag?: boolean;
       fallback?: (app: Hono) => NotFoundHandler;
       userConfig?: VoidAuthConfig;
       rules?: Array<RoutingHeaderRule>;
+      replaceBody?: boolean;
     } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
@@ -314,9 +317,18 @@ describe('real authenticated Better Auth session cache policy', () => {
     if (fallback) {
       app.notFound(fallback(app));
     }
+    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(routing.contextMiddleware);
     app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, authOptions, database));
     if (rules) {
-      app.use(createRoutingRuntime(app, { nodeTarget: true }).headerMiddleware(rules));
+      app.use(routing.headerMiddleware(rules));
+    }
+    if (replaceBody) {
+      // Hono copies the previous response's headers onto the replacement.
+      app.use('/api/report', async (c, next) => {
+        await next();
+        c.res = new Response(`Signed in as ${getUser()?.email}`);
+      });
     }
     // The documented way to give every page the signed-in user.
     app.use('/report', async (c, next) => {
@@ -329,7 +341,17 @@ describe('real authenticated Better Auth session cache policy', () => {
     if (withEtag) {
       app.use('/api/report', etag());
     }
-    app.get('/api/report', (c) => c.text('report', 200, routeHeaders));
+    // Handlers in routes/ are registered through createHttpRouteHandler.
+    const route = (handler: (c: CloudContext) => unknown) =>
+      createHttpRouteHandler(async () => ({ GET: handler }), 'GET');
+    app.get(
+      '/api/report',
+      route((c) => c.text('report', 200, routeHeaders)),
+    );
+    app.get(
+      '/api/feed',
+      route((c) => (c as unknown as RoutingContext).rewrite('/api/report')),
+    );
     app.get(
       '/report',
       createPageGetHandler({
@@ -467,6 +489,27 @@ describe('real authenticated Better Auth session cache policy', () => {
       expect(response.status).toBe(200);
       expect(response.headers.getSetCookie()).toEqual(['theme=dark; Path=/']);
       expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it('keeps the policy through c.rewrite()', async () => {
+      const { app, cookie } = await signedInApp({ 'cache-control': 'public, max-age=90' });
+      const response = await app.request('https://app.test/api/feed', { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('private, max-age=90');
+      expect(response.headers.has('pragma')).toBe(false);
+      await expect(response.text()).resolves.toBe('report');
+    });
+
+    it('applies no-store when middleware replaces the body', async () => {
+      const { app, cookie } = await signedInApp(
+        { 'cache-control': 'public, max-age=3600' },
+        { replaceBody: true },
+      );
+      const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      await expect(response.text()).resolves.toBe('Signed in as cache-user@example.test');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
     });
 
     it('applies no-store to a public header rule', async () => {

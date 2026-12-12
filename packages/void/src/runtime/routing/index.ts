@@ -28,7 +28,7 @@ import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
-import { markRuleCachePolicy } from './cache-policy-source.ts';
+import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
@@ -794,7 +794,7 @@ export function createHttpRouteHandler(
   method: string,
 ): (c: Context) => Promise<Response> {
   return markRouteHandler(async (c: Context) =>
-    convertReturnValue(await (await load())[method](c as CloudContext)),
+    markRouteResponse(c, convertReturnValue(await (await load())[method](c as CloudContext))),
   );
 }
 
