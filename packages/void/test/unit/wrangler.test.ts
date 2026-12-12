@@ -435,6 +435,13 @@ describe('ensureWranglerNodejsAlsFlag', () => {
 });
 
 describe('unparseable project Wrangler config', () => {
+  it('reports the filesystem error when the config cannot be read', () => {
+    mkdirSync(join(tmpDir, 'wrangler.jsonc'), { recursive: true });
+    expect(() => ensureWranglerNodejsAlsFlag(tmpDir)).toThrow(
+      expect.objectContaining({ code: 'EISDIR' }),
+    );
+  });
+
   const counter = {
     filePath: join(tmpDir, 'durable-objects', 'counter.ts'),
     bindingName: 'COUNTER',

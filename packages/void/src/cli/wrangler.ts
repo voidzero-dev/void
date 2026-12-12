@@ -65,8 +65,9 @@ function writeProjectWranglerFile(configPath: string, text: string): void {
 function readOrCreateProjectWranglerConfig(root: string) {
   const configPath = projectWranglerPaths(root).find((path) => existsSync(path));
   if (configPath) {
+    const text = readFileSync(configPath, 'utf8');
     try {
-      return { configPath, parsed: parseJsonc(readFileSync(configPath, 'utf8')), created: false };
+      return { configPath, parsed: parseJsonc(text), created: false };
     } catch (error) {
       throw new Error(
         `cannot update "${configPath}" — it is not valid JSON/JSONC. ` +
