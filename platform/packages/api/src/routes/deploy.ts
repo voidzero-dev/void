@@ -13,6 +13,7 @@ import {
   HEX_32_REGEX,
   MAX_UPLOAD_URLS_BATCH,
   moduleContentType,
+  scanSourcesProblem,
   workerUploadModulesProblem,
 } from '../deploy/shared.ts';
 import type { UploadUrlsRequestAsset, WorkerUploadModule } from '../deploy/shared.ts';
@@ -301,7 +302,14 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
     if (body.store !== true) {
       return context.json({ error: 'store must be true when present' }, 400);
     }
-    return await storeWorkerUploadUrls(context, request, modules, id);
+    const problem =
+      body.scanSources !== undefined &&
+      scanSourcesProblem(body.scanSources, 'scanSources', { md5: true });
+    if (problem) {
+      return context.json({ error: problem.message }, problem.status);
+    }
+    const scanSources = body.scanSources as StoreObject | undefined;
+    return await storeWorkerUploadUrls(context, request, modules, id, scanSources);
   }
 
   logger.info('worker_upload_urls', 'request', { moduleCount: modules.length });
@@ -343,27 +351,37 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   return context.json({ id, urls });
 });
 
-/** Presign the Worker modules a project's module store lacks. */
+type StoreObject = Readonly<{ size: number; sha256: string; md5: string }>;
+
+/**
+ * Presign the Worker modules a project's module store lacks, and the build's scan sources
+ * file, which goes to the same store but is not part of the Worker.
+ */
 async function storeWorkerUploadUrls(
   context: Context<ApiEnv>,
   request: Readonly<{ projectId: string; logger: DeployLogger; startedAt: number }>,
   modules: ReadonlyArray<WorkerUploadModule>,
   id: string,
+  scanSources: StoreObject | undefined,
 ): Promise<Response> {
   const { projectId, logger, startedAt } = request;
   const byHash = new Map<string, Readonly<{ size: number; md5: string }>>();
-  for (const [index, module] of modules.entries()) {
+  const objects = [...modules.entries()].map(([index, module]) => ({
+    at: `modules[${index}]`,
+    ...module,
+  }));
+  if (scanSources) {
+    objects.push({ at: 'scanSources', name: '', ...scanSources });
+  }
+  for (const { at, ...module } of objects) {
     const md5 = (module as { md5?: unknown }).md5;
     if (typeof md5 !== 'string' || !HEX_32_REGEX.test(md5)) {
-      return context.json(
-        { error: `modules[${index}].md5 must be 32 lowercase hex characters` },
-        400,
-      );
+      return context.json({ error: `${at}.md5 must be 32 lowercase hex characters` }, 400);
     }
     const seen = byHash.get(module.sha256);
     if (seen && (seen.size !== module.size || seen.md5 !== md5)) {
       return context.json(
-        { error: `modules[${index}] has the sha256 of another module but a different size or md5` },
+        { error: `${at} has the sha256 of another module but a different size or md5` },
         400,
       );
     }

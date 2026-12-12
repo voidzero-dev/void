@@ -239,7 +239,11 @@ export type WorkerInput = Readonly<{
   id: string;
   modules: ReadonlyArray<WorkerUploadModule>;
   store?: true;
+  /** The build's map text for security scans, a store object outside the Worker. */
+  scanSources?: WorkerScanSources;
 }>;
+
+export type WorkerScanSources = Readonly<{ size: number; sha256: string }>;
 
 export type WorkerUploadProblem = Readonly<{
   status: 400 | 413;
@@ -311,12 +315,36 @@ export function workerUploadModulesProblem(
   return null;
 }
 
+/** Explain why a store request's `scanSources` cannot be accepted, or return null. */
+export function scanSourcesProblem(
+  value: unknown,
+  label: string,
+  { md5 }: Readonly<{ md5: boolean }>,
+): WorkerUploadProblem | null {
+  const fields = (typeof value === 'object' && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  const { size, sha256 } = fields;
+  if (
+    typeof size !== 'number' ||
+    !Number.isSafeInteger(size) ||
+    size < 0 ||
+    typeof sha256 !== 'string' ||
+    !SHA256_HEX_REGEX.test(sha256) ||
+    (md5 && (typeof fields.md5 !== 'string' || !HEX_32_REGEX.test(fields.md5)))
+  ) {
+    return { status: 400, message: `${label} must be { size, sha256${md5 ? ', md5' : ''} }` };
+  }
+  return null;
+}
+
 /** Explain why a deploy body's `workerInput` cannot be accepted, or return null. */
 export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
     return { status: 400, message: 'workerInput must be an object with id and modules' };
   }
-  const { id, modules, store } = value as Record<string, unknown>;
+  const { id, modules, store, scanSources } = value as Record<string, unknown>;
   if (typeof id !== 'string' || !UUID_REGEX.test(id)) {
     return {
       status: 400,
@@ -325,6 +353,15 @@ export function workerInputProblem(value: unknown): WorkerUploadProblem | null {
   }
   if (store !== undefined && store !== true) {
     return { status: 400, message: 'workerInput.store must be true when present' };
+  }
+  if (scanSources !== undefined) {
+    if (store !== true) {
+      return { status: 400, message: 'workerInput.scanSources needs store: true' };
+    }
+    const problem = scanSourcesProblem(scanSources, 'workerInput.scanSources', { md5: false });
+    if (problem) {
+      return problem;
+    }
   }
   return workerUploadModulesProblem(modules, 'workerInput.modules');
 }

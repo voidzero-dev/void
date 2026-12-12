@@ -4,6 +4,8 @@ export type DeploymentInput = {
   body: Record<string, unknown>;
   /** `size` is absent on inputs staged before it was recorded. */
   modules: Array<{ name: string; key: string; digest: string; type: string; size?: number }>;
+  /** The build's map text for security scans, in the module store; never sent to Cloudflare. */
+  scanSources?: { key: string; digest: string; size: number };
   credentialId?: string;
   oauthApproval?: string;
 };

@@ -729,6 +729,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     durable && uploadPrefix !== null
       ? await uploadedDeploymentInput(uploadPrefix, body, uploadedModules, inputOptions)
       : null;
+  // Security scans read the build's map text from the store; the input digest leaves it out.
+  const scanSources = storeInput ? workerInput?.scanSources : undefined;
+  const storeObjects = [...(workerInput?.modules ?? []), ...(scanSources ? [scanSources] : [])];
+  if (uploadedInput && scanSources) {
+    uploadedInput.input.scanSources = {
+      key: workerModuleKey(projectId, scanSources.sha256),
+      digest: scanSources.sha256,
+      size: scanSources.size,
+    };
+  }
   if (uploadedInput) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
@@ -1180,9 +1190,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         );
         const missing = [
           ...new Set(
-            workerInput.modules
-              .filter((module) => stored.get(module.sha256)?.size !== module.size)
-              .map((module) => module.sha256),
+            storeObjects.flatMap((object) =>
+              stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
+            ),
           ),
         ];
         if (missing.length > 0) {
@@ -1217,7 +1227,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           context.env.STATIC_ASSETS_R2,
           projectId,
           deployment.id,
-          workerInput.modules.map((module) => module.sha256),
+          storeObjects.map((object) => object.sha256),
         );
       }
       return {

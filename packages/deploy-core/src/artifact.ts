@@ -45,6 +45,12 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
 };
 
 /**
+ * The text a Worker build left out of its source maps, which the platform's security scans
+ * read. It goes to the module store but is never part of the Worker.
+ */
+export type DeployScanSources = { size: number; sha256: string };
+
+/**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
  * `store: true`, sent only to platforms that advertise `workerModuleStore`,
  * every module carries its MD5 and the platform answers with a
@@ -52,7 +58,11 @@ export type DeployWorkerStoreModule = DeployWorkerModule & {
  */
 export type DeployWorkerUploadRequest =
   | { modules: Array<DeployWorkerModule>; store?: undefined }
-  | { modules: Array<DeployWorkerStoreModule>; store: true };
+  | {
+      modules: Array<DeployWorkerStoreModule>;
+      store: true;
+      scanSources?: DeployScanSources & { md5: string };
+    };
 
 /** One presigned R2 PUT and the headers it must be sent with. */
 export type DeployWorkerUploadUrl = { url: string; headers: Record<string, string> };
@@ -83,6 +93,7 @@ export type DeployWorkerInput = {
   id: string;
   modules: Array<DeployWorkerModule>;
   store?: true;
+  scanSources?: DeployScanSources;
 };
 
 /**
@@ -146,6 +157,12 @@ export function createDeployUploadPayload(
             id: workerInput.id,
             modules: workerInput.modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
             ...(workerInput.store && { store: true as const }),
+            ...(workerInput.scanSources && {
+              scanSources: {
+                size: workerInput.scanSources.size,
+                sha256: workerInput.scanSources.sha256,
+              },
+            }),
           },
         }
       : {}),
