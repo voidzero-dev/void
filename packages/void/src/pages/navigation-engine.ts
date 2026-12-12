@@ -596,8 +596,13 @@ export async function createPageNavigationEngine<Component>(
   ): void {
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
-    if (visit && current?.singleUse && current.staleAt !== null) {
-      _pagePrefetches.delete(key);
+    if (visit && current?.singleUse) {
+      if (current.staleAt === null) {
+        // The click consumes the pending hover. Run its hook once when ready.
+        current.singleUse = false;
+      } else {
+        _pagePrefetches.delete(key);
+      }
       return;
     }
     if (current?.staleAt === null || isPagePrefetchCurrent(key)) {

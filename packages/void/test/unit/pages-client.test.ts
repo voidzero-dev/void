@@ -4690,6 +4690,22 @@ describe('router.isPrefetched()', () => {
     expect(router.isPrefetched('/~ada')).toBe(true);
   });
 
+  it('consumes a one-shot prefetch when the link is clicked before its chunk arrives', async () => {
+    const chunk = controlledPromise<void>();
+    const prefetch = vi.fn();
+    const router = await createRouter({ prefetch }, chunk.promise);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    const visit = router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    chunk.resolve();
+    await visit;
+    expect(prefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    expect(prefetch).toHaveBeenCalledTimes(2);
+  });
+
   it('is true after a visit starts the page prefetch', async () => {
     const router = await createRouter({ prefetch: () => Promise.resolve() });
 
