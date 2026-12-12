@@ -18,6 +18,23 @@ export type HeadConfig = HeadDescriptor & {
   titleTemplate?: string;
 };
 
+/** Replace the first `%s` in a title template; an empty or missing template keeps the title. */
+export function applyTitleTemplate(template: string | undefined, title: string): string {
+  return template ? template.replace('%s', () => title) : title;
+}
+
+/** The title template from the page, else middleware, else config; `""` drops the ones below. */
+export function resolveTitleTemplate(
+  configHead: HeadConfig | undefined,
+  middlewareHead: HeadConfig | undefined,
+  pageHead: HeadConfig | undefined,
+): string | undefined {
+  return (
+    (pageHead?.titleTemplate ?? middlewareHead?.titleTemplate ?? configHead?.titleTemplate) ||
+    undefined
+  );
+}
+
 /**
  * Merge head descriptors with precedence: page > middleware > config.
  *
@@ -41,9 +58,10 @@ export function resolveHead(
 
   const title = pageHead?.title ?? middlewareHead?.title ?? configHead?.title;
   if (title !== undefined) {
-    const template =
-      pageHead?.titleTemplate ?? middlewareHead?.titleTemplate ?? configHead?.titleTemplate;
-    result.title = template ? template.replace('%s', () => title) : title;
+    result.title = applyTitleTemplate(
+      resolveTitleTemplate(configHead, middlewareHead, pageHead),
+      title,
+    );
   }
 
   // Meta entries dedupe by charset/property/name; later layers win but keep

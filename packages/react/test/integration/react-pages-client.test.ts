@@ -18,6 +18,7 @@ import {
   assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
+  writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
@@ -245,6 +246,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   </NavigationContext.Provider>{children}</>;
 }`,
   );
+  writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
   browser = await launchPagesBrowser();
 });
 

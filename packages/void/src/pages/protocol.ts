@@ -23,12 +23,14 @@ import type { ResolvedDeferredGroup } from './defer.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
+  applyTitleTemplate,
   resolveHead,
+  resolveTitleTemplate,
   renderBodyAttrs,
   renderHeadToString,
   renderHtmlAttrs,
 } from './head.ts';
-import type { HeadDescriptor, HeadConfig } from './head.ts';
+import type { HeadConfig } from './head.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
@@ -57,7 +59,8 @@ export type PageObject = {
   shared: Record<string, unknown>;
   url: string;
   errors: Record<string, string> | null;
-  head?: HeadDescriptor;
+  /** The resolved head, with the `titleTemplate` its title used for client-side titles. */
+  head?: HeadConfig;
   deferred?: Array<string>;
   deferredKeys?: Record<string, string>;
   /** Error message per failed deferred group in a prefetch payload. */
@@ -577,15 +580,20 @@ async function boundaryPageHead(
   props: Parameters<BoundaryHeadHandler>[1],
   configHead: HeadConfig | undefined,
   middlewareHead: HeadConfig | undefined,
-  defaultHead: HeadDescriptor | undefined,
+  defaultHead: HeadConfig | undefined,
   defaultTitle: string,
-): Promise<HeadDescriptor> {
-  const build = (declared: HeadConfig | undefined, resolved = defaultHead): HeadDescriptor => ({
-    ...resolved,
-    title:
-      resolved?.title ??
-      resolveHead(configHead, middlewareHead, { ...declared, title: defaultTitle })?.title,
-  });
+): Promise<HeadConfig> {
+  const build = (declared: HeadConfig | undefined, resolved = defaultHead): HeadConfig => {
+    if (resolved?.title !== undefined) {
+      return { ...resolved };
+    }
+    const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, declared);
+    return {
+      ...resolved,
+      title: applyTitleTemplate(titleTemplate, defaultTitle),
+      ...(titleTemplate && { titleTemplate }),
+    };
+  };
   if (load) {
     try {
       const declared = (await load()).head?.(c, props);
@@ -655,7 +663,7 @@ async function renderPageFailure(
   }
   const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
   const middlewareHead = c.get('headDefaults');
-  let head: HeadDescriptor | undefined;
+  let head: HeadConfig | undefined;
   // Invalid shared/head input is not repairable by trying another component.
   try {
     head = resolveRequestHead(c, configHead, middlewareHead, undefined);
@@ -943,18 +951,20 @@ export async function handlePageGet(
 /**
  * Resolve the head for this request and make the crawler-only tags absolute.
  * A prerender renders on a placeholder origin, so it keeps relative values.
+ * The title template stays on the page payload so the client can wrap a `useHead` title.
  */
 function resolveRequestHead(
   c: CloudContext,
   configHead: HeadConfig | undefined,
   middlewareHead: HeadConfig | undefined,
   pageHead: HeadConfig | undefined,
-): HeadDescriptor | undefined {
-  const head = resolveHead(configHead, middlewareHead, pageHead);
-  return absolutizeHead(
-    head,
+): HeadConfig | undefined {
+  const head = absolutizeHead(
+    resolveHead(configHead, middlewareHead, pageHead),
     c.env?.__VOID_PRERENDER === '1' ? undefined : (c.originalUrl?.()?.href ?? c.req.url),
   );
+  const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, pageHead);
+  return titleTemplate ? { ...head, titleTemplate } : head;
 }
 
 async function runPageGet(

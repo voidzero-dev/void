@@ -199,3 +199,92 @@ This produces `<title>Getting Started</title>` and `<meta name="description" con
 Titles, meta tags, and links update automatically on client-side navigation.
 
 `script`, `htmlAttrs`, and `bodyAttrs` are SSR-only.
+
+### Setting the head from a component {#use-head}
+
+Some head content is only known once the page renders in the browser, such as a name read from a client-side cache. Call `useHead()` to set the title, meta tags, or links while the component is mounted. In Vue, Svelte, and Solid, pass a function so the head follows your reactive state:
+
+::: code-group
+
+```tsx [React]
+// pages/users/[id].tsx
+import { useHead } from '@void/react';
+
+export default function Profile() {
+  const user = useCachedUser(); // { handle, name, avatarUrl } once loaded
+
+  useHead({
+    title: user ? `~${user.handle} · ${user.name}` : undefined,
+    link: user ? [{ rel: 'icon', href: user.avatarUrl }] : [],
+  });
+
+  return <h1>{user?.name}</h1>;
+}
+```
+
+```vue [Vue]
+<!-- pages/users/[id].vue -->
+<script setup lang="ts">
+import { useHead } from '@void/vue';
+
+const user = useCachedUser(); // a ref to { handle, name, avatarUrl } once loaded
+
+useHead(() => ({
+  title: user.value ? `~${user.value.handle} · ${user.value.name}` : undefined,
+  link: user.value ? [{ rel: 'icon', href: user.value.avatarUrl }] : [],
+}));
+</script>
+
+<template>
+  <h1>{{ user?.name }}</h1>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/users/[id].svelte -->
+<script lang="ts">
+  import { useHead } from '@void/svelte';
+
+  const cache = useCachedUser(); // cache.user is { handle, name, avatarUrl } once loaded
+
+  useHead(() => ({
+    title: cache.user ? `~${cache.user.handle} · ${cache.user.name}` : undefined,
+    link: cache.user ? [{ rel: 'icon', href: cache.user.avatarUrl }] : [],
+  }));
+</script>
+
+<h1>{cache.user?.name}</h1>
+```
+
+```tsx [Solid]
+// pages/users/[id].tsx
+import { useHead } from '@void/solid';
+
+export default function Profile() {
+  const user = useCachedUser(); // an accessor for { handle, name, avatarUrl } once loaded
+
+  useHead(() => {
+    const current = user();
+    return {
+      title: current ? `~${current.handle} · ${current.name}` : undefined,
+      link: current ? [{ rel: 'icon', href: current.avatarUrl }] : [],
+    };
+  });
+
+  return <h1>{user()?.name}</h1>;
+}
+```
+
+:::
+
+The changes last while the component that calls `useHead()` is mounted, on top of each page's `head()`. When a page component unmounts on navigation, its changes go away and the next page's head applies. A call in a layout stays while the layout does, so it applies to every page under that layout.
+
+`useHead()` changes the page's head as follows:
+
+- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written. A `titleTemplate` only applies to a `title` from `useHead()`. It does not rewrap the page's own title.
+- `meta` entries replace the ones with the same `name` or `property`.
+- An `icon` link replaces every icon from config, middleware, or `head()`, so the icon above replaces both a `.ico` and an `.svg`. It leaves `apple-touch-icon` alone. An `apple-touch-icon`, `mask-icon`, `canonical`, or `manifest` link replaces the one with the same `rel`, and an `alternate` link replaces the one with the same `hreflang`, `type`, and `media`. Any other link, such as a `stylesheet` or `preconnect`, is added alongside the page's links.
+
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
+
+`useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages.

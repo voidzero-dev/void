@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
-import type { HeadDescriptor } from './head.ts';
+import { applyTitleTemplate } from './head.ts';
+import type { HeadConfig, HeadDescriptor } from './head.ts';
 
 const ATTR = 'data-void-head';
 
@@ -64,7 +65,8 @@ function collectDesiredHeadElements(head: HeadDescriptor): Array<HeadElementDesc
       const attrs: Record<string, string> = {};
       for (const [key, value] of Object.entries(entry)) {
         if (value !== null && value !== undefined) {
-          attrs[key] = value;
+          // The DOM reports lowercase names, so `crossOrigin` must match `crossorigin`.
+          attrs[key.toLowerCase()] = value;
         }
       }
       desired.push({ tag: 'link', attrs });
@@ -74,11 +76,185 @@ function collectDesiredHeadElements(head: HeadDescriptor): Array<HeadElementDesc
   return desired;
 }
 
+/** What `useHead` can add to the current page's head. */
+export type ClientHead = Pick<HeadConfig, 'title' | 'titleTemplate' | 'meta' | 'link'>;
+
+type ClientHeadRecord = { head: ClientHead; order: number };
+
+/** The head of the page on screen, as its loader resolved it. */
+let loaderHead: HeadConfig | undefined;
+/** Overrides on screen, sorted by `order`. */
+const overrides: Array<ClientHeadRecord> = [];
+/** Overrides wait for the initial page's head, so the SSR tags are marked before a render. */
+let started = false;
+let nextOrder = 0;
+
+function metaKey(entry: NonNullable<HeadDescriptor['meta']>[number]): string {
+  return entry.charset
+    ? 'charset'
+    : entry.property
+      ? `property:${entry.property}`
+      : `name:${entry.name ?? ''}`;
+}
+
+type HeadLink = NonNullable<HeadDescriptor['link']>[number];
+
+/** Read a link attribute whatever its case, as the DOM does (`hrefLang` is `hreflang`). */
+function linkAttr(entry: HeadLink, name: string): string {
+  for (const [key, value] of Object.entries(entry)) {
+    if (key.toLowerCase() === name && value !== undefined) {
+      return value.toLowerCase();
+    }
+  }
+  return '';
+}
+
+/**
+ * Which existing links an override link replaces: those with the same key. Icons share one key,
+ * single-instance rels and alternates (by language, type and media) have their own, and any
+ * other link only replaces an exact copy of itself, so it is added alongside the rest.
+ */
+function linkKey(entry: HeadLink): string {
+  const tokens = entry.rel.toLowerCase().split(/\s+/).filter(Boolean);
+  const rel = tokens.join(' ');
+  if (
+    tokens.includes('icon') &&
+    tokens.every((token) => token === 'icon' || token === 'shortcut')
+  ) {
+    return 'icon';
+  }
+  if (['apple-touch-icon', 'mask-icon', 'canonical', 'manifest'].includes(rel)) {
+    return rel;
+  }
+  if (rel === 'alternate') {
+    return [rel, ...['hreflang', 'type', 'media'].map((name) => linkAttr(entry, name))].join('\n');
+  }
+  return [rel, entry.href].join('\n');
+}
+
+/**
+ * The loader's head with the overrides applied in order. A title is wrapped by the latest
+ * override's `titleTemplate`, else the loader's. Meta entries replace the one with the same
+ * `name` or `property`, and links replace the earlier links {@link linkKey} matches.
+ */
+function mergeClientHead(
+  base: HeadConfig | undefined,
+  layers: ReadonlyArray<ClientHead>,
+): HeadDescriptor | undefined {
+  if (layers.length === 0) {
+    return base;
+  }
+  let title: string | undefined;
+  let template = base?.titleTemplate;
+  const meta = new Map(base?.meta?.map((entry) => [metaKey(entry), entry]));
+  let link = base?.link ?? [];
+  for (const layer of layers) {
+    if (layer.title !== undefined) {
+      title = layer.title;
+    }
+    if (layer.titleTemplate !== undefined) {
+      template = layer.titleTemplate;
+    }
+    for (const entry of layer.meta ?? []) {
+      meta.set(metaKey(entry), entry);
+    }
+    if (layer.link?.length) {
+      const keys = new Set(layer.link.map(linkKey));
+      link = [...link.filter((entry) => !keys.has(linkKey(entry))), ...layer.link];
+    }
+  }
+  const { titleTemplate: _, ...head } = base ?? {};
+  return {
+    ...head,
+    title: title === undefined ? base?.title : applyTitleTemplate(template, title),
+    ...(meta.size > 0 && { meta: [...meta.values()] }),
+    ...(link.length > 0 && { link }),
+  };
+}
+
+function render(): void {
+  reconcileHead(
+    mergeClientHead(
+      loaderHead,
+      overrides.map((record) => record.head),
+    ),
+  );
+}
+
 /**
  * Mark SSR-rendered head tags so they are cleaned up on the first SPA navigation.
  * Call once after hydration with the initial page's head descriptor.
  */
-export function initClientHead(head: HeadDescriptor | undefined): void {
+export function initClientHead(head: HeadConfig | undefined): void {
+  loaderHead = head;
+  started = true;
+  markServerHead(head);
+  if (overrides.length > 0) {
+    render();
+  }
+}
+
+/**
+ * Apply a navigation's head. The overrides still mounted are applied on top, so it does not
+ * matter whether the outgoing page's overrides are removed before or after this runs.
+ */
+export function applyClientHead(head: HeadConfig | undefined): void {
+  loaderHead = head;
+  started = true;
+  render();
+}
+
+/**
+ * Reserve a place in the override order. Adapters call this when a component first renders,
+ * so a parent's override sits under its children's even though their effects run first.
+ */
+export function clientHeadOrder(): number {
+  return nextOrder++;
+}
+
+/** A mounted override, from {@link addClientHead}. */
+export type ClientHeadEntry = {
+  /** Replace this override's head, keeping its place in the order. */
+  update(head: ClientHead): void;
+  /** Remove this override and restore what it covered. */
+  dispose(): void;
+};
+
+/**
+ * Add to the current page's head until disposed. Overrides apply in `order`, the later one
+ * winning, on top of the head from the page's loader.
+ */
+export function addClientHead(
+  head: ClientHead,
+  order: number = clientHeadOrder(),
+): ClientHeadEntry {
+  const record: ClientHeadRecord = { head, order };
+  const index = overrides.findIndex((existing) => existing.order > order);
+  overrides.splice(index === -1 ? overrides.length : index, 0, record);
+  if (started) {
+    render();
+  }
+  return {
+    update(next) {
+      record.head = next;
+      if (started && overrides.includes(record)) {
+        render();
+      }
+    },
+    dispose() {
+      const at = overrides.indexOf(record);
+      if (at === -1) {
+        return;
+      }
+      overrides.splice(at, 1);
+      if (started) {
+        render();
+      }
+    },
+  };
+}
+
+function markServerHead(head: HeadDescriptor | undefined): void {
   if (!head) {
     return;
   }
@@ -113,10 +289,10 @@ export function initClientHead(head: HeadDescriptor | undefined): void {
 }
 
 /**
- * Apply head changes on SPA navigation.
+ * Reconcile the managed head tags and title to a descriptor.
  * Preserves existing managed tags when their final attributes are unchanged.
  */
-export function applyClientHead(head: HeadDescriptor | undefined): void {
+function reconcileHead(head: HeadDescriptor | undefined): void {
   const existing = new Map<string, Array<Element>>();
   for (const el of document.head.querySelectorAll(`[${ATTR}]`)) {
     const signature = elementSignature(el);

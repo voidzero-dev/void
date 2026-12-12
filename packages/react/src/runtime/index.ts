@@ -7,6 +7,7 @@ export { useShared } from './use-shared.ts';
 export { useForm } from './use-form.ts';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
+export { useHead } from './use-head.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
@@ -28,4 +29,10 @@ export {
 export type { InferProps } from 'void';
 export type Deferred<T> = Promise<T>;
 
-export type { PageError, ErrorPageProps, LinkStatus, LinkStatusOptions } from 'void/pages-client';
+export type {
+  ClientHead,
+  PageError,
+  ErrorPageProps,
+  LinkStatus,
+  LinkStatusOptions,
+} from 'void/pages-client';

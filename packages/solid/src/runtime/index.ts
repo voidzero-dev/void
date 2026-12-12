@@ -7,6 +7,7 @@ export { useShared } from './use-shared.ts';
 export { useForm } from './use-form.ts';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
+export { useHead } from './use-head.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
@@ -27,4 +28,10 @@ export {
 } from './context.ts';
 export type { DeferredState as Deferred, InferProps } from 'void';
 
-export type { PageError, ErrorPageProps, LinkStatus, LinkStatusOptions } from 'void/pages-client';
+export type {
+  ClientHead,
+  PageError,
+  ErrorPageProps,
+  LinkStatus,
+  LinkStatusOptions,
+} from 'void/pages-client';

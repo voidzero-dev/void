@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page, Request } from 'playwright';
 import type { Manifest } from 'vite';
@@ -499,6 +499,67 @@ export function registerSharedClientTests({
       expect(await row.evaluate((element) => element.getBoundingClientRect().top)).toBeCloseTo(
         before.rowTop,
         0,
+      );
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('useHead replaces the title and icons, and the loader head returns without duplicates', async () => {
+    const page = await newPage();
+    const loaderIcons = ['/favicon.ico', '/app.svg'];
+    const parentIcon = ['/parent.png'];
+    const avatar = ['/avatars/ada.png'];
+    const icons = () =>
+      page.evaluate(() =>
+        Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
+          el.getAttribute('href'),
+        ),
+      );
+    const waitForTitle = (title: string) =>
+      page.waitForFunction((expected) => document.title === expected, title);
+
+    try {
+      await page.goto(BASE + '/head-override');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        // Every icon set the head passes through, after each batch of changes.
+        const seen: Array<string> = [];
+        (window as unknown as { __iconSets: Array<string> }).__iconSets = seen;
+        new MutationObserver(() => {
+          seen.push(
+            Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
+              el.getAttribute('href'),
+            ).join(),
+          );
+        }).observe(document.head, { childList: true, subtree: true, attributes: true });
+      });
+
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      await page.getByRole('button', { name: 'Hide', exact: true }).click();
+      await waitForTitle('Ada | Head Demo');
+      expect(await icons()).toEqual(parentIcon);
+
+      await page.getByRole('button', { name: 'Show', exact: true }).click();
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      await page.click('a[href="/head-override/next"]');
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Next');
+      await waitForTitle('Next | Head Demo');
+      expect(await icons()).toEqual(loaderIcons);
+
+      await page.goBack();
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      const iconSets = await page.evaluate(
+        () => (window as unknown as { __iconSets: Array<string> }).__iconSets,
+      );
+      expect(new Set(iconSets)).toEqual(
+        new Set([avatar.join(), parentIcon.join(), loaderIcons.join()]),
       );
     } finally {
       await page.context().close();
@@ -1216,4 +1277,152 @@ export function registerSharedClientTests({
       await page.context().close();
     }
   });
+}
+
+export type PagesFramework = 'react' | 'vue' | 'svelte' | 'solid';
+
+const HEAD_OVERRIDE_SERVER = {
+  '_head.ts': `import { defineHead } from 'void';
+export const pageHead = (title: string) =>
+  defineHead(() => ({
+    title,
+    titleTemplate: '%s | Head Demo',
+    link: [
+      { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
+      { rel: 'icon', type: 'image/svg+xml', href: '/app.svg' },
+    ],
+  }));
+`,
+  'index.server.ts': `import { pageHead } from './_head';
+export const head = pageHead('~ada');
+`,
+  'next.server.ts': `import { pageHead } from './_head';
+export const head = pageHead('Next');
+`,
+};
+
+// Each Profile learns the name after it mounts, as it would from a client-side cache. The page
+// sets its own head too: Profile, its child, must win even though its effects run first.
+const HEAD_OVERRIDE_PAGES: Record<PagesFramework, Record<string, string>> = {
+  react: {
+    'next.tsx': `export default function Page() { return <h1>Next</h1>; }
+`,
+    'index.tsx': `import { useEffect, useState } from 'react';
+import { Link, useHead } from '@void/react';
+function Profile() {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => setName('Ada Lovelace'), []);
+  useHead({
+    title: name ? '~ada · ' + name : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  });
+  return <h1>{name ?? '~ada'}</h1>;
+}
+export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  const [shown, setShown] = useState(true);
+  return <>
+    {shown && <Profile />}
+    <button onClick={() => setShown(!shown)}>{shown ? 'Hide' : 'Show'}</button>
+    <Link href="/head-override/next">Next</Link>
+  </>;
+}
+`,
+  },
+  vue: {
+    'next.vue': `<template><h1>Next</h1></template>
+`,
+    '_Profile.vue': `<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { useHead } from '@void/vue';
+const name = ref<string | null>(null);
+onMounted(() => {
+  name.value = 'Ada Lovelace';
+});
+useHead(() => ({
+  title: name.value ? '~ada · ' + name.value : '~ada',
+  link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+}));
+</script>
+<template><h1>{{ name ?? '~ada' }}</h1></template>
+`,
+    'index.vue': `<script setup lang="ts">
+import { ref } from 'vue';
+import { Link, useHead } from '@void/vue';
+import Profile from './_Profile.vue';
+useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+const shown = ref(true);
+</script>
+<template>
+  <Profile v-if="shown" />
+  <button @click="shown = !shown">{{ shown ? 'Hide' : 'Show' }}</button>
+  <Link href="/head-override/next">Next</Link>
+</template>
+`,
+  },
+  svelte: {
+    'next.svelte': `<h1>Next</h1>
+`,
+    '_Profile.svelte': `<script lang="ts">
+  import { onMount } from 'svelte';
+  import { useHead } from '@void/svelte';
+  let name = $state<string | null>(null);
+  onMount(() => {
+    name = 'Ada Lovelace';
+  });
+  useHead(() => ({
+    title: name ? '~ada · ' + name : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  }));
+</script>
+<h1>{name ?? '~ada'}</h1>
+`,
+    'index.svelte': `<script lang="ts">
+  import { Link, useHead } from '@void/svelte';
+  import Profile from './_Profile.svelte';
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  let shown = $state(true);
+</script>
+{#if shown}<Profile />{/if}
+<button onclick={() => (shown = !shown)}>{shown ? 'Hide' : 'Show'}</button>
+<Link href="/head-override/next">Next</Link>
+`,
+  },
+  solid: {
+    'next.tsx': `export default function Page() { return <h1>Next</h1>; }
+`,
+    'index.tsx': `import { createSignal, onMount, Show } from 'solid-js';
+import { Link, useHead } from '@void/solid';
+function Profile() {
+  const [name, setName] = createSignal<string | null>(null);
+  onMount(() => setName('Ada Lovelace'));
+  useHead(() => ({
+    title: name() ? '~ada · ' + name() : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  }));
+  return <h1>{name() ?? '~ada'}</h1>;
+}
+export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  const [shown, setShown] = createSignal(true);
+  return <>
+    <Show when={shown()}><Profile /></Show>
+    <button onClick={() => setShown(!shown())}>{shown() ? 'Hide' : 'Show'}</button>
+    <Link href="/head-override/next">Next</Link>
+  </>;
+}
+`,
+  },
+};
+
+/** Write the `/head-override` pages that {@link registerSharedClientTests} uses for `useHead`. */
+export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
+  const dir = join(root, 'pages/head-override');
+  mkdirSync(dir);
+  for (const [file, source] of Object.entries({
+    ...HEAD_OVERRIDE_SERVER,
+    ...HEAD_OVERRIDE_PAGES[framework],
+  })) {
+    writeFileSync(join(dir, file), source);
+  }
 }
