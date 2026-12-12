@@ -17,7 +17,27 @@ import type { AssetEntry } from '../../src/assets.ts';
 
 const enc = new TextEncoder();
 
+/**
+ * Cloudflare asset hashes: BLAKE3 of base64(content) + extension, first 32 hex
+ * characters, as Wrangler's createFileHasher computes them. Computed with
+ * @noble/hashes, a BLAKE3 independent of the one the platform uses, so a hash
+ * bug cannot pass by agreeing with itself. An upload deletes an asset that
+ * fails this hash, so a false mismatch must not ship.
+ */
+const CLOUDFLARE_ASSET_HASHES: ReadonlyArray<
+  readonly [base64: string, path: string, hash: string]
+> = [
+  ['', '/empty.txt', 'f9bc91770fa5e997cbd47fba833629fc'],
+  ['aGVsbG8=', '/index.html', 'a2b82584e50075886b08927390f2f573'],
+  ['Y29uc29sZS5sb2coMSk7Cg==', '/assets/app.js', 'b938c21ba4ab7482e2f715d86b75ca0c'],
+  ['/wBiaW5hcnk=', '/LICENSE', '7099a7a9b5675a19a91a2690a53066be'],
+];
+const fromBase64 = (base64: string) => Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+
 describe('asset hash compatibility', () => {
+  it.each(CLOUDFLARE_ASSET_HASHES)('matches Cloudflare for %j at %s', (base64, path, hash) => {
+    expect(computeAssetHash(fromBase64(base64).buffer, path)).toBe(hash);
+  });
   it.each([0, 1, 2, 3, 48 * 1024 - 1, 48 * 1024, 48 * 1024 + 1, 96 * 1024 + 2])(
     'preserves the provider base64 and extension hash for %i bytes',
     (size) => {
@@ -759,6 +779,35 @@ describe('uploadAssetBuckets', () => {
       uploadAssetBuckets('acct', validJwt, [[HASH1]], singleAssetMap, opts),
     ).rejects.toThrow('asset upload failed (500)');
   });
+  it('sends parts whose bytes match their Cloudflare hash', async () => {
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      await new Response(init.body).text();
+      return Response.json({ result: { jwt: 'completion-jwt' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const manifest = Object.fromEntries(
+      CLOUDFLARE_ASSET_HASHES.map(([base64, path, hash]) => [
+        path,
+        { hash, size: fromBase64(base64).byteLength },
+      ]),
+    );
+    const typeOf = resolveAssetTypes(
+      manifest,
+      CLOUDFLARE_ASSET_HASHES.map(([, , hash]) => hash),
+    );
+    const bytes = new Map(CLOUDFLARE_ASSET_HASHES.map(([base64, , hash]) => [hash, base64]));
+
+    const completionJwt = await uploadAssetBuckets(
+      'acct',
+      'session-jwt',
+      [[...bytes.keys()]],
+      async (hash) => ({ bytes: fromBase64(bytes.get(hash)!), ...typeOf(hash) }),
+      opts,
+    );
+
+    expect(completionJwt).toBe('completion-jwt');
+  });
+
   it('stops the body at a part whose bytes differ from its hash, without retrying', async () => {
     let sent = '';
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {

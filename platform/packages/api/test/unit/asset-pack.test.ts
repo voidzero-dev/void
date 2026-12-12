@@ -7,18 +7,34 @@ import {
 
 const enc = new TextEncoder();
 
-/** An R2 stand-in that keeps what a put's stream yields, or nothing if it errors. */
-function memoryBucket() {
+/**
+ * An R2 stand-in that keeps what a put's stream yields. A put whose stream
+ * errors stores nothing, unless `partial` keeps the bytes it got first.
+ */
+function memoryBucket({ partial = false } = {}) {
   const objects = new Map<string, Uint8Array>();
   const puts: Array<Promise<unknown>> = [];
   return {
     objects,
     settled: () => Promise.allSettled(puts),
     put(key: string, value: ReadableStream<Uint8Array>) {
-      const put = new Response(value).arrayBuffer().then((buffer) => {
-        objects.set(key, new Uint8Array(buffer));
-        return null;
-      });
+      const chunks: Array<Uint8Array> = [];
+      const keep = () => {
+        const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
+        chunks.reduce((offset, chunk) => (bytes.set(chunk, offset), offset + chunk.byteLength), 0);
+        objects.set(key, bytes);
+      };
+      const put = value
+        .pipeTo(
+          new WritableStream<Uint8Array>({ write: (chunk) => void chunks.push(chunk.slice()) }),
+        )
+        .then(keep, (error: unknown) => {
+          if (!partial) {
+            throw error;
+          }
+          keep();
+        })
+        .then(() => null);
       puts.push(put);
       return put;
     },
@@ -52,12 +68,12 @@ describe('asset packs', () => {
   it('writes entries in order as they arrive in any order, once each', async () => {
     const bucket = memoryBucket();
     const pack = writeAssetPack(bucket as unknown as R2Bucket, 'pack', entries)!;
-    pack.add('c', assets.c);
-    pack.add('b', assets.b);
+    pack.add('c', assets.c, true, Infinity);
+    pack.add('b', assets.b, true, Infinity);
     // A bucket retry reads its assets again.
-    pack.add('c', enc.encode('retried!'));
-    pack.add('a', assets.a);
-    pack.add('a', enc.encode('again'));
+    pack.add('c', enc.encode('retried!'), true, Infinity);
+    pack.add('a', assets.a, true, Infinity);
+    pack.add('a', enc.encode('again'), true, Infinity);
     pack.end();
     await bucket.settled();
 
@@ -67,8 +83,8 @@ describe('asset packs', () => {
   it('stores nothing when entries are missing at the end', async () => {
     const bucket = memoryBucket();
     const pack = writeAssetPack(bucket as unknown as R2Bucket, 'pack', entries)!;
-    pack.add('a', assets.a);
-    pack.add('c', assets.c);
+    pack.add('a', assets.a, true, Infinity);
+    pack.add('c', assets.c, true, Infinity);
     pack.end();
     await bucket.settled();
 
@@ -90,7 +106,7 @@ describe('asset packs', () => {
 
     const pack = writeAssetPack(bucket as unknown as R2Bucket, 'pack', entries)!;
     for (const [hash, bytes] of Object.entries(assets)) {
-      pack.add(hash, bytes);
+      pack.add(hash, bytes, true, Infinity);
     }
     await bucket.settled();
     const whole = bucket.objects.get('pack')!;
@@ -115,5 +131,55 @@ describe('asset packs', () => {
     };
     expect(await read()).toEqual({ fallback: 'size' });
     expect(cancelled).toBe(true);
+  });
+
+  it('gives up when the copies it holds pass the budget, but not for base slices', async () => {
+    const bucket = memoryBucket();
+    const copies = writeAssetPack(bucket as unknown as R2Bucket, 'copies', entries)!;
+    // 'c' waits for 'a', so its 8 copied bytes stay held.
+    copies.add('c', assets.c, true, 7);
+    copies.add('a', assets.a, true, Infinity);
+    copies.add('b', assets.b, true, Infinity);
+    copies.end();
+    const slices = writeAssetPack(bucket as unknown as R2Bucket, 'slices', entries)!;
+    slices.add('c', assets.c, false, 0);
+    slices.add('b', assets.b, false, 0);
+    slices.add('a', assets.a, false, 0);
+    slices.end();
+    await bucket.settled();
+
+    expect(bucket.objects.has('copies')).toBe(false);
+    expect(bucket.objects.has('slices')).toBe(true);
+  });
+
+  it('releases copies from the budget once R2 takes them', async () => {
+    const bucket = memoryBucket();
+    const pack = writeAssetPack(bucket as unknown as R2Bucket, 'pack', entries)!;
+    pack.add('a', assets.a, true, 8);
+    pack.add('b', assets.b, true, 8);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    pack.add('c', assets.c, true, 8);
+    await bucket.settled();
+
+    expect(bucket.objects.has('pack')).toBe(true);
+  });
+
+  it('leaves no readable pack when the write fails part way, even if bytes were kept', async () => {
+    const bucket = memoryBucket({ partial: true });
+    const pack = writeAssetPack(bucket as unknown as R2Bucket, 'pack', entries)!;
+    pack.add('a', assets.a, true, Infinity);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    // The deploy ends, or the invocation goes away, before the last entry.
+    pack.end();
+    await bucket.settled();
+
+    expect(bucket.objects.get('pack')?.byteLength).toBeGreaterThan(0);
+    expect(await readAssetPack(bucket as unknown as R2Bucket, 'pack')).toEqual({
+      fallback: 'size',
+    });
   });
 });
