@@ -486,7 +486,10 @@ export async function createRoomDriver(
         throw new Error(decodeURIComponent(error));
       }
       if (!socket) {
-        const body = await response.arrayBuffer();
+        // A Response can't have a body with a null-body status, not even an empty one.
+        const body = [204, 205, 304].includes(response.status)
+          ? null
+          : await response.arrayBuffer();
         return {
           received: [],
           response: new Response(body, {
