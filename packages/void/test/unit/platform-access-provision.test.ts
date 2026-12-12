@@ -1,12 +1,14 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   inspectPlatformAccess,
+  PlatformAccessClient,
   provisionPlatformAccess,
 } from '../../src/cli/platform-access-provision.ts';
 import type {
   PlatformAccessCheckpoint,
   PlatformAccessProvisionInput,
 } from '../../src/cli/platform-access-provision.ts';
+import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import { platformAccessFixture as fixture } from '../fixtures/platform-access.ts';
 
 const base: PlatformAccessProvisionInput = {
@@ -283,6 +285,91 @@ describe('Cloudflare Access provisioning', () => {
       ),
     ).rejects.toThrow('Existing admin route (foreign), Proxy access (proxy-app)');
     expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
+  });
+
+  it('replaces only recorded public applications that cover exactly one platform hostname', async () => {
+    const env = fixture();
+    const name = 'void-team-installation-public-api-0123456789ab-0123456789abcdef';
+    env.apps.set('widened', {
+      id: 'widened',
+      name,
+      type: 'self_hosted',
+      domain: 'api.example.com',
+      destinations: [
+        { type: 'public', uri: 'api.example.com' },
+        { type: 'public', uri: 'other.example.com' },
+      ],
+    });
+    env.apps.set('unrecorded', {
+      id: 'unrecorded',
+      name: 'void-team-installation-public-proxy-0123456789ab-0123456789abcdef',
+      type: 'self_hosted',
+      domain: 'proxy.example.com',
+    });
+    const record = vi.fn();
+    await expect(
+      provisionPlatformAccess(
+        env.client,
+        {
+          ...base,
+          protection: {},
+          publicAccess: { applications: [{ key: 'public-api', id: 'widened', name }], record },
+        },
+        fresh(),
+        () => {},
+      ),
+    ).rejects.toThrow(`${name} (widened), void-team-installation-public-proxy`);
+    expect(env.calls.some((call) => call.method !== 'GET')).toBe(false);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original failure when recovery cannot read Access', async () => {
+    const env = fixture();
+    for (const [id, domain] of [
+      ['bypass-api', 'api.example.com'],
+      ['bypass-proxy', 'proxy.example.com'],
+    ]) {
+      env.apps.set(id, { id, name: id, type: 'self_hosted', domain });
+    }
+    env.failDelete('bypass-proxy', 500);
+    let listings = 0;
+    const client = new PlatformAccessClient(
+      {
+        request: <T>(path: string, init?: RequestInit) => {
+          if (path.includes('/access/apps?') && ++listings === 2) {
+            return Promise.reject(
+              new PlatformCloudflareApiError('Cloudflare API error: list', 503),
+            );
+          }
+          return env.transport.request<T>(path, init);
+        },
+      },
+      'account',
+    );
+    const record = vi.fn();
+    const failure = await provisionPlatformAccess(
+      client,
+      {
+        ...base,
+        protection: {},
+        publicAccess: {
+          applications: [
+            { key: 'public-api', id: 'bypass-api', name: 'bypass-api' },
+            { key: 'public-proxy', id: 'bypass-proxy', name: 'bypass-proxy' },
+          ],
+          record,
+        },
+      },
+      fresh(),
+      () => {},
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect((failure as AggregateError).message).toContain('could not read Access');
+    expect((failure as AggregateError).errors.map((error: Error) => error.message)).toEqual([
+      'Cloudflare API error: delete failed',
+      'Cloudflare API error: list',
+    ]);
+    expect(record).toHaveBeenCalledExactlyOnceWith('public-api');
   });
 
   it('reconciles an ambiguous create without duplicating the app or inventing its secret', async () => {

@@ -886,7 +886,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     dev: config.dev,
   }).catch((error: unknown) => {
     if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
-      showTerminalPageError();
+      showTerminalPageError(undefined, { error, dev: config.dev });
     }
     throw error;
   });
@@ -934,6 +934,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
                 resource
                   ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash)
                   : currentUrl(),
+                { error, dev: config.dev },
               );
             },
           }

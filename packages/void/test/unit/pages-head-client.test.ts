@@ -11,7 +11,7 @@ class HeadElement {
   constructor(tag: string, attrs: Record<string, string> = {}) {
     this.tagName = tag.toUpperCase();
     for (const [key, value] of Object.entries(attrs)) {
-      this.attrs.set(key, value);
+      this.setAttribute(key, value);
     }
   }
 
@@ -19,12 +19,13 @@ class HeadElement {
     return Array.from(this.attrs, ([name, value]) => ({ name, value }));
   }
 
+  // An HTML element lowercases attribute names, so `attributes` reports `crossorigin`.
   setAttribute(name: string, value: string): void {
-    this.attrs.set(name, value);
+    this.attrs.set(name.toLowerCase(), value);
   }
 
   getAttribute(name: string): string | null {
-    return this.attrs.get(name) ?? null;
+    return this.attrs.get(name.toLowerCase()) ?? null;
   }
 
   remove(): void {
@@ -274,5 +275,338 @@ describe('head-client', () => {
     const nextStylesheet = children[0];
     expect(nextStylesheet.getAttribute('href')).toBe('/style.css?theme=dark');
     expect(nextStylesheet.getAttribute('media')).toBe('print');
+  });
+});
+
+describe('client head overrides', () => {
+  type HeadClient = typeof import('../../src/pages/head-client.ts');
+
+  // The overrides live in module state, so each case starts from a fresh module.
+  async function loadHeadClient(): Promise<HeadClient> {
+    vi.resetModules();
+    return import('../../src/pages/head-client.ts');
+  }
+
+  const configIcons = [
+    { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
+    { rel: 'icon', type: 'image/svg+xml', href: '/app.svg' },
+  ];
+
+  const pageHead = (title: string, description: string) => ({
+    title: `${title} · App`,
+    titleTemplate: '%s · App',
+    meta: [{ name: 'description', content: description }],
+    link: [{ rel: 'stylesheet', href: '/app.css' }, ...configIcons],
+  });
+
+  const live = (children: Array<HeadElement>) =>
+    children.filter((el) => !el.removed && el.getAttribute('data-void-head') !== null);
+  const hrefs = (children: Array<HeadElement>, rel: string) =>
+    live(children)
+      .filter((el) => el.getAttribute('rel') === rel)
+      .map((el) => el.getAttribute('href'));
+  const metaContent = (children: Array<HeadElement>, name: string) =>
+    live(children)
+      .filter((el) => el.getAttribute('name') === name)
+      .map((el) => el.getAttribute('content'));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces the loader title and same-rel links, and restores them on dispose', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(pageHead('~ada', 'Profile'));
+    const stylesheet = live(children).find((el) => el.getAttribute('rel') === 'stylesheet');
+
+    const entry = addClientHead({
+      title: '~ada · Ada Lovelace',
+      link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+    });
+
+    expect(document.title).toBe('~ada · Ada Lovelace · App');
+    expect(hrefs(children, 'icon')).toEqual(['/avatars/ada.png']);
+    expect(hrefs(children, 'stylesheet')).toEqual(['/app.css']);
+    expect(stylesheet?.removed).toBe(false);
+
+    entry.dispose();
+
+    expect(document.title).toBe('~ada · App');
+    expect(hrefs(children, 'icon')).toEqual(['/favicon.ico', '/app.svg']);
+    expect(stylesheet?.removed).toBe(false);
+  });
+
+  it('uses the title as written when an override drops the template', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    stubDocumentHead();
+    applyClientHead(pageHead('Home', 'Home'));
+
+    addClientHead({ title: 'Inbox (3)', titleTemplate: '' });
+
+    expect(document.title).toBe('Inbox (3)');
+  });
+
+  it('replaces meta by name or property and keeps the rest', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead({
+      meta: [
+        { name: 'description', content: 'Loader' },
+        { property: 'og:title', content: 'Loader' },
+        { name: 'robots', content: 'noindex' },
+      ],
+    });
+
+    addClientHead({
+      meta: [
+        { name: 'description', content: 'Client' },
+        { property: 'og:title', content: 'Client' },
+      ],
+    });
+
+    expect(metaContent(children, 'description')).toEqual(['Client']);
+    expect(metaContent(children, 'robots')).toEqual(['noindex']);
+    expect(
+      live(children)
+        .filter((el) => el.getAttribute('property') === 'og:title')
+        .map((el) => el.getAttribute('content')),
+    ).toEqual(['Client']);
+  });
+
+  it('merges overrides in order, the later one winning', async () => {
+    const { applyClientHead, addClientHead, clientHeadOrder } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(pageHead('Page', 'Loader'));
+
+    const parentOrder = clientHeadOrder();
+    const childOrder = clientHeadOrder();
+    // A child's effect runs before its parent's, but its render-time order still wins.
+    const child = addClientHead(
+      { title: 'Child', link: [{ rel: 'icon', href: '/child.png' }] },
+      childOrder,
+    );
+    const parent = addClientHead(
+      {
+        title: 'Parent',
+        meta: [{ name: 'description', content: 'Parent' }],
+        link: [{ rel: 'icon', href: '/parent.png' }],
+      },
+      parentOrder,
+    );
+
+    expect(document.title).toBe('Child · App');
+    expect(hrefs(children, 'icon')).toEqual(['/child.png']);
+    expect(metaContent(children, 'description')).toEqual(['Parent']);
+
+    // An update keeps its place in the order.
+    parent.update({ title: 'Parent 2', link: [{ rel: 'icon', href: '/parent-2.png' }] });
+    expect(document.title).toBe('Child · App');
+    expect(hrefs(children, 'icon')).toEqual(['/child.png']);
+    expect(metaContent(children, 'description')).toEqual(['Loader']);
+
+    child.dispose();
+    expect(document.title).toBe('Parent 2 · App');
+    expect(hrefs(children, 'icon')).toEqual(['/parent-2.png']);
+  });
+
+  it('does not bring back the previous page when an override is disposed after navigation', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(pageHead('~ada', 'Ada'));
+    const entry = addClientHead({ link: [{ rel: 'icon', href: '/avatars/ada.png' }] });
+
+    applyClientHead(pageHead('Settings', 'Settings'));
+    expect(hrefs(children, 'icon')).toEqual(['/avatars/ada.png']);
+
+    entry.dispose();
+    expect(document.title).toBe('Settings · App');
+    expect(metaContent(children, 'description')).toEqual(['Settings']);
+    expect(hrefs(children, 'icon')).toEqual(['/favicon.ico', '/app.svg']);
+
+    entry.dispose();
+    expect(hrefs(children, 'icon')).toEqual(['/favicon.ico', '/app.svg']);
+  });
+
+  it('ends with one set of icon links whichever runs first, dispose or navigation', async () => {
+    const steps = {
+      disposeFirst: ['dispose', 'navigate', 'add'],
+      navigateFirst: ['navigate', 'dispose', 'add'],
+      addFirst: ['navigate', 'add', 'dispose'],
+    } as const;
+    for (const order of Object.values(steps)) {
+      const { applyClientHead, addClientHead } = await loadHeadClient();
+      const { children } = stubDocumentHead();
+      applyClientHead(pageHead('~ada', 'Ada'));
+      const outgoing = addClientHead({ link: [{ rel: 'icon', href: '/avatars/ada.png' }] });
+      expect(hrefs(children, 'icon')).toEqual(['/avatars/ada.png']);
+
+      for (const step of order) {
+        if (step === 'dispose') {
+          outgoing.dispose();
+        } else if (step === 'navigate') {
+          applyClientHead(pageHead('~bob', 'Bob'));
+        } else {
+          addClientHead({ link: [{ rel: 'icon', href: '/avatars/bob.png' }] });
+        }
+        const icons = hrefs(children, 'icon');
+        expect(icons.length === 1 || icons.join() === '/favicon.ico,/app.svg').toBe(true);
+      }
+
+      expect(hrefs(children, 'icon')).toEqual(['/avatars/bob.png']);
+      expect(metaContent(children, 'description')).toEqual(['Bob']);
+      expect(document.title).toBe('~bob · App');
+    }
+  });
+
+  it('keeps a managed link with camel-case attributes when an override changes the title', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children, documentStub } = stubDocumentHead();
+    applyClientHead({
+      title: 'Page',
+      link: [{ rel: 'stylesheet', href: '/a.css', crossOrigin: 'anonymous' }],
+    });
+    const stylesheet = live(children).find((el) => el.getAttribute('rel') === 'stylesheet');
+    documentStub.createElement.mockClear();
+
+    const entry = addClientHead({ title: 'One' });
+    entry.update({ title: 'Two' });
+    entry.dispose();
+
+    expect(stylesheet?.removed).toBe(false);
+    expect(live(children)).toEqual([stylesheet]);
+    expect(documentStub.createElement).not.toHaveBeenCalled();
+  });
+
+  it('waits for the initial page head before touching the document', async () => {
+    const { initClientHead, addClientHead } = await loadHeadClient();
+    const { children, documentStub } = stubDocumentHead();
+
+    addClientHead({ title: 'Early', link: [{ rel: 'icon', href: '/early.png' }] });
+    expect(document.title).toBe('Initial');
+    expect(documentStub.createElement).not.toHaveBeenCalled();
+
+    initClientHead({ title: 'Server' });
+    expect(document.title).toBe('Early');
+    expect(hrefs(children, 'icon')).toEqual(['/early.png']);
+  });
+});
+
+describe('client head link overrides', () => {
+  type HeadClient = typeof import('../../src/pages/head-client.ts');
+
+  async function loadHeadClient(): Promise<HeadClient> {
+    vi.resetModules();
+    return import('../../src/pages/head-client.ts');
+  }
+
+  const links = (children: Array<HeadElement>) =>
+    children.flatMap((el) =>
+      !el.removed && el.tagName === 'LINK'
+        ? [
+            [el.getAttribute('rel'), el.getAttribute('hreflang'), el.getAttribute('href')]
+              .filter(Boolean)
+              .join(' '),
+          ]
+        : [],
+    );
+
+  const loader = {
+    title: 'Page',
+    link: [
+      { rel: 'stylesheet', href: '/app.css' },
+      { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
+      { rel: 'shortcut icon', type: 'image/svg+xml', href: '/app.svg' },
+      { rel: 'apple-touch-icon', href: '/touch.png' },
+      { rel: 'canonical', href: 'https://example.com/page' },
+      { rel: 'alternate', hreflang: 'en', href: '/en/page' },
+      { rel: 'alternate', hreflang: 'de', href: '/de/page' },
+    ],
+  };
+  const loaderLinks = [
+    'stylesheet /app.css',
+    'icon /favicon.ico',
+    'shortcut icon /app.svg',
+    'apple-touch-icon /touch.png',
+    'canonical https://example.com/page',
+    'alternate en /en/page',
+    'alternate de /de/page',
+  ];
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('replaces both icons with one, and keeps the apple-touch-icon', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const entry = addClientHead({ link: [{ rel: 'Icon', href: '/avatar.png' }] });
+
+    expect(links(children)).toEqual([
+      'stylesheet /app.css',
+      'apple-touch-icon /touch.png',
+      'canonical https://example.com/page',
+      'alternate en /en/page',
+      'alternate de /de/page',
+      'Icon /avatar.png',
+    ]);
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
+  });
+
+  it('replaces canonical, and an alternate only for the same language and type', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const entry = addClientHead({
+      link: [
+        { rel: 'canonical', href: 'https://example.com/other' },
+        { rel: 'alternate', hrefLang: 'de', href: '/de/other' },
+        { rel: 'alternate', type: 'application/rss+xml', href: '/feed.xml' },
+      ],
+    });
+
+    expect(links(children)).toEqual([
+      'stylesheet /app.css',
+      'icon /favicon.ico',
+      'shortcut icon /app.svg',
+      'apple-touch-icon /touch.png',
+      'alternate en /en/page',
+      'canonical https://example.com/other',
+      'alternate de /de/other',
+      'alternate /feed.xml',
+    ]);
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
+  });
+
+  it('adds other links alongside the page links, without duplicating an exact match', async () => {
+    const { applyClientHead, addClientHead } = await loadHeadClient();
+    const { children } = stubDocumentHead();
+    applyClientHead(loader);
+
+    const stylesheets = () => links(children).filter((link) => link.startsWith('stylesheet'));
+    const entry = addClientHead({
+      link: [
+        { rel: 'stylesheet', href: '/profile.css' },
+        { rel: 'preconnect', href: 'https://cdn.example.com' },
+      ],
+    });
+    expect(stylesheets()).toEqual(['stylesheet /app.css', 'stylesheet /profile.css']);
+    expect(links(children)).toEqual([
+      ...loaderLinks,
+      'stylesheet /profile.css',
+      'preconnect https://cdn.example.com',
+    ]);
+
+    const again = addClientHead({ link: [{ rel: 'stylesheet', href: '/app.css' }] });
+    expect(stylesheets()).toEqual(['stylesheet /profile.css', 'stylesheet /app.css']);
+
+    again.dispose();
+    entry.dispose();
+    expect(links(children)).toEqual(loaderLinks);
   });
 });

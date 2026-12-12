@@ -1034,6 +1034,7 @@ export async function runDeploymentPipeline(input: {
           workerName,
           actor,
           deadline: execution?.deadline,
+          cliVersion,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 

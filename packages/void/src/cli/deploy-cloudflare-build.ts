@@ -43,6 +43,7 @@ import {
   assertRemoteMigrationsDeployable,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
+import { withDeployStep } from './deploy-progress.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import {
   scrubManagedDeployBuildMarkers,
@@ -145,6 +146,7 @@ export async function buildCloudflareWorker(input: {
         env,
         cliLog: input.cliLog,
         usualMs: input.progress?.usual('build'),
+        step: input.progress?.step(),
       });
     });
   // The build runs project code without credentials, but it can edit files, including the
@@ -168,7 +170,7 @@ export async function buildCloudflareWorker(input: {
     await runBuild(buildChildEnv);
   }, exit);
   input.progress?.start('prepare');
-  log.step('Preparing deployment...');
+  log.step(withDeployStep(input.progress, 'Preparing deployment...'));
   // The framework wrapper replaces the pointer with Void's canonical config. Keep the Astro
   // adapter's runtime defaults from this build before it does so.
   const astroConfig =

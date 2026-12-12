@@ -86,6 +86,10 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
 
+### AI neuron limits
+
+Void reads each account's AI usage from AI Gateway analytics every 15 minutes. It uses the runtime token, which needs **Account → Account Analytics → Read** ([token permissions](../installation/credentials.md#runtime-token-permissions)). If a read fails within a billing period, Void keeps the account's last usage and any AI blocks, logs the error, and tries again later. A new billing period still lifts the previous period's blocks.
+
 ### Workflow limits
 
 Say a project on the Free plan schedules five posts for tomorrow. If all five Workflow instances have started and are sleeping until publication, a sixth waits for a slot before it runs application code. Sleeping, paused, and waiting instances still count toward the project's limit.

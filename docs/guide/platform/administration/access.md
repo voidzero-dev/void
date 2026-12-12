@@ -96,6 +96,13 @@ verified company rule or restricted signup. Removing protection retains the
 Cloudflare applications for deliberate cleanup. Disabling an Access login method
 does not remove the gate.
 
+In an account with [Access Default-Deny](../installation/maintenance.md#default-deny),
+enabling protection removes the public Access applications Void created for the
+API and proxy, and removing protection does not recreate them. Before you delete
+the retained protection application, create a self-hosted Access application
+with a Bypass policy for Everyone for each API and proxy hostname. Otherwise
+Cloudflare blocks them with error 1050.
+
 Users can add another enabled login to their existing account with
 `void account link <connection-id>` or **Account** in the optional
 dashboard. Sign in again first if prompted, then authenticate with the additional

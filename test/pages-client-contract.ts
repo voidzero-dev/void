@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page, Request } from 'playwright';
 import type { Manifest } from 'vite';
@@ -187,6 +187,74 @@ export function registerSharedClientTests({
       expect(page.url()).toBe(BASE + '/~1');
       expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
       expect(pageDataRequests).toEqual(['prefetch']);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('tells loaders a document load, a client navigation and a prefetch apart', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    const pageDataRequests: Array<string> = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/request-kind' && request.headers()['x-voidpages'] === 'true') {
+        pageDataRequests.push(`${url.search} ${request.headers()['purpose'] ?? 'visit'}`);
+      }
+    });
+    const prefetched = (search: string) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).search === search &&
+          response.request().headers()['purpose'] === 'prefetch',
+      );
+    const kind = page.getByTestId('request-kind');
+    try {
+      await page.goto(BASE + '/request-kind');
+      await waitForHydration(page);
+      expect(await kind.textContent()).toBe('document');
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+
+      // A loader that only asks about client navigations has its prefetch reused.
+      const navigationPrefetch = prefetched('?navigation');
+      await page.hover('[data-testid="navigation-link"]');
+      const navigationResponse = await navigationPrefetch;
+      expect(navigationResponse.headers().vary).not.toMatch(/purpose/i);
+      expect(
+        decodePageData<{ props: { kind: string } }>(await navigationResponse.json()).props.kind,
+      ).toBe('navigation');
+      await page.click('[data-testid="navigation-link"]');
+      await page.waitForURL(BASE + '/request-kind?navigation');
+      await expect.poll(() => kind.textContent()).toBe('navigation');
+      expect(pageDataRequests).toEqual(['?navigation prefetch']);
+
+      // Asking about prefetches makes the response vary on Purpose, and the
+      // navigation requests the page again instead of showing the prefetch.
+      const prefetchPrefetch = prefetched('?prefetch');
+      await page.hover('[data-testid="prefetch-link"]');
+      const prefetchResponse = await prefetchPrefetch;
+      expect(prefetchResponse.headers().vary).toMatch(/purpose/i);
+      expect(
+        decodePageData<{ props: { kind: string } }>(await prefetchResponse.json()).props.kind,
+      ).toBe('prefetch');
+      // A second hover within cacheFor reuses that prefetch.
+      await page.hover('[data-testid="navigation-link"]');
+      await page.hover('[data-testid="prefetch-link"]');
+      await page.waitForTimeout(300);
+      expect(pageDataRequests).toEqual(['?navigation prefetch', '?prefetch prefetch']);
+      await page.click('[data-testid="prefetch-link"]');
+      await page.waitForURL(BASE + '/request-kind?prefetch');
+      await expect.poll(() => pageDataRequests.includes('?prefetch visit')).toBe(true);
+      expect(pageDataRequests).toEqual([
+        '?navigation prefetch',
+        '?prefetch prefetch',
+        '?prefetch visit',
+      ]);
+      await expect.poll(() => kind.textContent()).toBe('navigation');
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
     } finally {
       await page.context().close();
     }
@@ -499,6 +567,67 @@ export function registerSharedClientTests({
       expect(await row.evaluate((element) => element.getBoundingClientRect().top)).toBeCloseTo(
         before.rowTop,
         0,
+      );
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('useHead replaces the title and icons, and the loader head returns without duplicates', async () => {
+    const page = await newPage();
+    const loaderIcons = ['/favicon.ico', '/app.svg'];
+    const parentIcon = ['/parent.png'];
+    const avatar = ['/avatars/ada.png'];
+    const icons = () =>
+      page.evaluate(() =>
+        Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
+          el.getAttribute('href'),
+        ),
+      );
+    const waitForTitle = (title: string) =>
+      page.waitForFunction((expected) => document.title === expected, title);
+
+    try {
+      await page.goto(BASE + '/head-override');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        // Every icon set the head passes through, after each batch of changes.
+        const seen: Array<string> = [];
+        (window as unknown as { __iconSets: Array<string> }).__iconSets = seen;
+        new MutationObserver(() => {
+          seen.push(
+            Array.from(document.head.querySelectorAll('link[rel="icon"]'), (el) =>
+              el.getAttribute('href'),
+            ).join(),
+          );
+        }).observe(document.head, { childList: true, subtree: true, attributes: true });
+      });
+
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      await page.getByRole('button', { name: 'Hide', exact: true }).click();
+      await waitForTitle('Ada | Head Demo');
+      expect(await icons()).toEqual(parentIcon);
+
+      await page.getByRole('button', { name: 'Show', exact: true }).click();
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      await page.click('a[href="/head-override/next"]');
+      await page.waitForFunction(() => document.querySelector('h1')?.textContent === 'Next');
+      await waitForTitle('Next | Head Demo');
+      expect(await icons()).toEqual(loaderIcons);
+
+      await page.goBack();
+      await waitForTitle('~ada · Ada Lovelace | Head Demo');
+      expect(await icons()).toEqual(avatar);
+
+      const iconSets = await page.evaluate(
+        () => (window as unknown as { __iconSets: Array<string> }).__iconSets,
+      );
+      expect(new Set(iconSets)).toEqual(
+        new Set([avatar.join(), parentIcon.join(), loaderIcons.join()]),
       );
     } finally {
       await page.context().close();
@@ -1216,4 +1345,152 @@ export function registerSharedClientTests({
       await page.context().close();
     }
   });
+}
+
+export type PagesFramework = 'react' | 'vue' | 'svelte' | 'solid';
+
+const HEAD_OVERRIDE_SERVER = {
+  '_head.ts': `import { defineHead } from 'void';
+export const pageHead = (title: string) =>
+  defineHead(() => ({
+    title,
+    titleTemplate: '%s | Head Demo',
+    link: [
+      { rel: 'icon', href: '/favicon.ico', sizes: '48x48' },
+      { rel: 'icon', type: 'image/svg+xml', href: '/app.svg' },
+    ],
+  }));
+`,
+  'index.server.ts': `import { pageHead } from './_head';
+export const head = pageHead('~ada');
+`,
+  'next.server.ts': `import { pageHead } from './_head';
+export const head = pageHead('Next');
+`,
+};
+
+// Each Profile learns the name after it mounts, as it would from a client-side cache. The page
+// sets its own head too: Profile, its child, must win even though its effects run first.
+const HEAD_OVERRIDE_PAGES: Record<PagesFramework, Record<string, string>> = {
+  react: {
+    'next.tsx': `export default function Page() { return <h1>Next</h1>; }
+`,
+    'index.tsx': `import { useEffect, useState } from 'react';
+import { Link, useHead } from '@void/react';
+function Profile() {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => setName('Ada Lovelace'), []);
+  useHead({
+    title: name ? '~ada · ' + name : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  });
+  return <h1>{name ?? '~ada'}</h1>;
+}
+export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  const [shown, setShown] = useState(true);
+  return <>
+    {shown && <Profile />}
+    <button onClick={() => setShown(!shown)}>{shown ? 'Hide' : 'Show'}</button>
+    <Link href="/head-override/next">Next</Link>
+  </>;
+}
+`,
+  },
+  vue: {
+    'next.vue': `<template><h1>Next</h1></template>
+`,
+    '_Profile.vue': `<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { useHead } from '@void/vue';
+const name = ref<string | null>(null);
+onMounted(() => {
+  name.value = 'Ada Lovelace';
+});
+useHead(() => ({
+  title: name.value ? '~ada · ' + name.value : '~ada',
+  link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+}));
+</script>
+<template><h1>{{ name ?? '~ada' }}</h1></template>
+`,
+    'index.vue': `<script setup lang="ts">
+import { ref } from 'vue';
+import { Link, useHead } from '@void/vue';
+import Profile from './_Profile.vue';
+useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+const shown = ref(true);
+</script>
+<template>
+  <Profile v-if="shown" />
+  <button @click="shown = !shown">{{ shown ? 'Hide' : 'Show' }}</button>
+  <Link href="/head-override/next">Next</Link>
+</template>
+`,
+  },
+  svelte: {
+    'next.svelte': `<h1>Next</h1>
+`,
+    '_Profile.svelte': `<script lang="ts">
+  import { onMount } from 'svelte';
+  import { useHead } from '@void/svelte';
+  let name = $state<string | null>(null);
+  onMount(() => {
+    name = 'Ada Lovelace';
+  });
+  useHead(() => ({
+    title: name ? '~ada · ' + name : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  }));
+</script>
+<h1>{name ?? '~ada'}</h1>
+`,
+    'index.svelte': `<script lang="ts">
+  import { Link, useHead } from '@void/svelte';
+  import Profile from './_Profile.svelte';
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  let shown = $state(true);
+</script>
+{#if shown}<Profile />{/if}
+<button onclick={() => (shown = !shown)}>{shown ? 'Hide' : 'Show'}</button>
+<Link href="/head-override/next">Next</Link>
+`,
+  },
+  solid: {
+    'next.tsx': `export default function Page() { return <h1>Next</h1>; }
+`,
+    'index.tsx': `import { createSignal, onMount, Show } from 'solid-js';
+import { Link, useHead } from '@void/solid';
+function Profile() {
+  const [name, setName] = createSignal<string | null>(null);
+  onMount(() => setName('Ada Lovelace'));
+  useHead(() => ({
+    title: name() ? '~ada · ' + name() : '~ada',
+    link: [{ rel: 'icon', href: '/avatars/ada.png' }],
+  }));
+  return <h1>{name() ?? '~ada'}</h1>;
+}
+export default function Page() {
+  useHead({ title: 'Ada', link: [{ rel: 'icon', href: '/parent.png' }] });
+  const [shown, setShown] = createSignal(true);
+  return <>
+    <Show when={shown()}><Profile /></Show>
+    <button onClick={() => setShown(!shown())}>{shown() ? 'Hide' : 'Show'}</button>
+    <Link href="/head-override/next">Next</Link>
+  </>;
+}
+`,
+  },
+};
+
+/** Write the `/head-override` pages that {@link registerSharedClientTests} uses for `useHead`. */
+export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
+  const dir = join(root, 'pages/head-override');
+  mkdirSync(dir);
+  for (const [file, source] of Object.entries({
+    ...HEAD_OVERRIDE_SERVER,
+    ...HEAD_OVERRIDE_PAGES[framework],
+  })) {
+    writeFileSync(join(dir, file), source);
+  }
 }

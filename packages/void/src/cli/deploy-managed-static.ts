@@ -17,7 +17,7 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCountBold, printDone } from './output.ts';
+import { createSpinner } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
@@ -90,7 +90,6 @@ export async function runStaticDeploy(
   }),
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
-  log.info(`${typeLabel} deploy`);
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
 
   // Build (if needed)
@@ -106,6 +105,7 @@ export async function runStaticDeploy(
           env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );
@@ -139,16 +139,11 @@ export async function runStaticDeploy(
   const { assetManifest, assetFiles } = await collectAndHashAssets(preset.outputDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest);
   s.clear();
-  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
     skipped,
   });
-
-  if (skipped > 0) {
-    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
-  }
 
   progress.start('package');
   s.start('Packaging...');
@@ -184,7 +179,10 @@ export async function runStaticDeploy(
   });
   progress.save();
 
-  printDeploySummary({ typeLabel, assets: result.assets, unchangedAssets: skipped }, result.url);
+  printDeploySummary(
+    { typeLabel, assets: result.assets, unchangedAssets: skipped, timing: progress.timing() },
+    result.url,
+  );
 
   warnUnpublishedRouting(result);
   printDeploySuccess(result.published !== false);

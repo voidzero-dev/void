@@ -9,6 +9,7 @@ export { useLinkStatus } from './use-link-status.ts';
 export type { LinkStatus, LinkStatusOptions } from 'void/pages-client';
 export { useNavigation } from './use-navigation.ts';
 export { useIslandForm } from './use-island-form.ts';
+export { useHead } from './use-head.ts';
 export { action, setActionRouter } from './action.ts';
 export {
   getValidationErrors,
@@ -16,9 +17,12 @@ export {
   isLinkActive,
   isLinkPending,
   isVoidActionError,
+  matchPage,
   type ActionResult,
+  type MatchPageOptions,
+  type PageMatch,
   type VoidActionError,
 } from 'void/pages-client';
 export type { DeferredState as Deferred, InferProps } from 'void';
 
-export type { PageError, ErrorPageProps } from 'void/pages-client';
+export type { ClientHead, PageError, ErrorPageProps } from 'void/pages-client';

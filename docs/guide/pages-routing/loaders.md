@@ -50,6 +50,62 @@ The browser receives HTTP `503` and a `Retry-After` header, while the page rende
 
 You can also set the status in middleware before `await next()`. Set it before deferred streaming starts. To show an error component instead of the requested page, [throw an `HTTPException`](./errors.md#http-exceptions).
 
+## Client Navigations and Prefetches
+
+A loader runs for a full page load, for a client-side navigation, and when a [`Link` prefetches](../../reference/api/pages.md#prefetching) the page. `c.isClientNavigation()` returns `true` for a navigation or a prefetch, and `false` for a full page load.
+
+An app that keeps its data in a client-side cache can skip the query on client navigations. The page opens at once and reads its cache:
+
+```ts
+// pages/projects/index.server.ts
+import { projects } from '@schema';
+import { defineHandler } from 'void';
+import type { InferProps } from 'void';
+import { db } from 'void/db';
+
+export type Props = InferProps<typeof loader>;
+
+export const loader = defineHandler(async (c) => {
+  if (c.isClientNavigation()) {
+    // The page reads its client cache, and fetches if the cache is empty.
+    return { projects: undefined };
+  }
+  // A full page load renders the data, and the page seeds its cache with it.
+  return { projects: await db.select().from(projects) };
+});
+```
+
+A prefetch counts as a client navigation. The navigation that follows reuses the prefetched result, so this loader stays cheap on hover too.
+
+### Prefetches
+
+`c.isPrefetch()` returns `true` only when the page is prefetched. Use it to keep prefetches cheap, for example to skip slow work that the navigation does anyway:
+
+```ts
+// pages/reports.server.ts
+import { defineHandler } from 'void';
+
+type Usage = { requests: number };
+
+export const loader = defineHandler(async (c) => {
+  if (c.isPrefetch()) {
+    return { usage: null };
+  }
+  const response = await fetch('https://metrics.example.com/usage');
+  return { usage: (await response.json()) as Usage };
+});
+```
+
+Calling `c.isPrefetch()` gives prefetches and navigations different results, so a prefetch is no longer reused: when the visitor follows the link, the navigation runs the loader again. Prefetching still loads the page's code, and repeated prefetches of the URL reuse the first one for [`cacheFor`](../../reference/api/pages.md#prefetching). To keep prefetched data for the navigation, use `c.isClientNavigation()` instead.
+
+### Caching
+
+Call these methods in a page's loader, or in middleware passed to its `defineHandler()`, before the loader returns, not in a deferred prop. In global middleware or a server route they return `false`. Void keeps the results apart in its caches:
+
+- With [ISR](../edge/revalidation.md), full page loads are still served from the cache. Client navigations to a page whose loader called either method run the loader each time.
+- A [prerendered](../ssg.md) page's HTML gets the full page load result. Its page data file gets the client navigation result and serves prefetches too, so `c.isPrefetch()` returns `false` while prerendering.
+- `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, so HTTP caches keep prefetches and navigations apart.
+
 ## Using the Data in Page Components
 
 The page component receives the loader's result as props. Export the inferred type from the server file so the component stays in sync:

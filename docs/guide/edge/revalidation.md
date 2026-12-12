@@ -98,7 +98,7 @@ Only complete `200` responses are cached. A response with `Cache-Control: privat
 `no-store`, or `no-cache`, or any `Set-Cookie` header, stays private to that request.
 If a public page starts returning one of those headers, Void removes its cached response.
 
-Responses that vary by request headers, such as `Vary: Accept-Language` or `Vary: Origin`, are rendered live. `Vary: *` also disables shared caching. Void's `X-VoidPages` header is supported because HTML and Pages JSON have separate cached responses.
+Responses that vary by request headers, such as `Vary: Accept-Language` or `Vary: Origin`, are rendered live. `Vary: *` also disables shared caching. Pages stay cacheable because a full page load and a client navigation have separate cached responses. A client navigation reads the page data cached with the HTML, unless the loader [checks how it was requested](../pages-routing/loaders.md#client-navigations-and-prefetches). Then client navigations run the loader each time and the HTML stays cached.
 
 ## Cache bypass
 

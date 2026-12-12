@@ -20,6 +20,7 @@ import { createDeployment, getDeployment, getProjectResources } from '../../src/
 import {
   CUTOVER_RECOVERY_STALE_MS,
   cutoverIntentKey,
+  cutoverReadyKey,
   databaseTimestampMs,
 } from '../../src/deploy/recovery.ts';
 import {
@@ -77,6 +78,8 @@ import {
   setupEnv,
   skipOrphanSweepDelay,
   teardownEnv,
+  retryAssetUploadsAtOnce,
+  trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv, MockCfApiHandle } from './helpers.ts';
 
@@ -2511,6 +2514,98 @@ describe('managed native Durable Objects', () => {
     expect(workers.map(currentRelease)).toEqual([first.id, first.id]);
   });
 
+  it('leaves class hosts on the deployment that took over when the superseded one restores them before it goes live', async () => {
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const first = await deploy();
+    // The next release lands on the host, but its runner hears back only once
+    // a later deployment has taken over the cutover and passed its fence.
+    let releaseHeld: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      releaseHeld = resolve;
+    });
+    let holding = true;
+    let reachedHost = false;
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const response = await stubbed(input, init);
+      if (holding && init?.method === 'PUT' && url.endsWith(`/scripts/${worker}`)) {
+        holding = false;
+        reachedHost = true;
+        await held;
+      }
+      return response;
+    });
+    const superseded = deploy('two');
+    await vi.waitFor(() => expect(reachedHost).toBe(true));
+    const supersededId = String(currentRelease(worker));
+    expect(supersededId).not.toBe(first.id);
+
+    // The takeover writes the ready marker after its fence commits and before
+    // it goes live. Let the superseded runner finish there: it finds it lost
+    // the cutover and puts the hosts it moved back.
+    const put = env.ROUTING.put.bind(env.ROUTING) as (...args: Array<unknown>) => Promise<void>;
+    let restoredBeforeLive = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation((async (
+      key: string,
+      ...rest: Array<unknown>
+    ) => {
+      await put(key, ...rest);
+      const takeover = key.startsWith(cutoverReadyKey('')) && key.slice(cutoverReadyKey('').length);
+      if (takeover && takeover !== supersededId) {
+        expect(currentRelease(worker)).toBe(takeover);
+        releaseHeld();
+        await superseded;
+        restoredBeforeLive = true;
+      }
+    }) as never);
+    const winner = await env.db
+      .update(deployments)
+      .set({ updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString() })
+      .where(eq(deployments.id, supersededId))
+      .then(() => deploy('three'));
+
+    expect((await superseded).id).toBeUndefined();
+    expect(restoredBeforeLive).toBe(true);
+    expect(winner.id).toBeDefined();
+    expect(
+      (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
+        .active_deployment_id,
+    ).toBe(winner.id);
+    expect(currentRelease(worker)).toBe(winner.id);
+  });
+
+  it('moves back the hosts on a release even when a host it skips no longer matches the target', async () => {
+    const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+    const first = await deploy('one', [binding, counter]);
+    // The next release drops the counter class, which idles its host.
+    const second = await deploy('two', [binding]);
+    const [workspace, counterWorker] = await Promise.all(
+      [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+    );
+    expect(currentRelease(workspace)).toBe(second.id);
+    const idle = currentRelease(counterWorker);
+    expect(idle).not.toBe(second.id);
+    const target = await stored(first.id!);
+    target.durableObjects!.runtime!.namespaces.CounterDurableObject = 'foreign';
+
+    await reconcileManagedDurableObjects(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project.id,
+      first.id!,
+      target,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      second.id,
+    );
+
+    expect(currentRelease(workspace)).toBe(first.id);
+    expect(currentRelease(counterWorker)).toBe(idle);
+  });
+
   it('ends each release upload at the deployment run deadline', async () => {
     const first = await deploy();
     const second = await deploy('two');
@@ -2811,12 +2906,12 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(next.id);
   });
 
-  it('lets the next deploy recover a compensation whose marker write failed', async () => {
+  it('fails a compensated deploy without a compensated marker', async () => {
     const first = await deploy();
     const worker = await durableObjectWorkerName(project.id, binding.className);
     const put = env.ROUTING.put.bind(env.ROUTING);
     let failed = false;
-    let markerFailures = 0;
+    let markerWrites = 0;
     const routingPut = vi
       .spyOn(env.ROUTING, 'put')
       .mockImplementation(async (key, value, options) => {
@@ -2825,15 +2920,19 @@ describe('managed native Durable Objects', () => {
           throw new Error('routing publication failed');
         }
         if (key.startsWith('cutover-compensated:')) {
-          markerFailures++;
-          throw new Error('KV is unavailable');
+          markerWrites++;
         }
         return put(key, value, options);
       });
 
     const broken = await deploy('two');
     expect(broken.events.at(-1)).toMatchObject({ event: 'error' });
-    expect(markerFailures).toBeGreaterThan(0);
+    const [abandoned] = (
+      await env.db.select().from(deployments).where(eq(deployments.project_id, project.id))
+    ).filter(({ id }) => id !== first.id);
+    expect(abandoned.status).toBe('failed');
+    expect(markerWrites).toBe(0);
+    expect(await env.ROUTING.get(`cutover-compensated:${abandoned.id}`)).toBeNull();
     expect(currentRelease(worker)).toBe(first.id);
     routingPut.mockRestore();
     const next = await deploy('three');
@@ -2841,6 +2940,65 @@ describe('managed native Durable Objects', () => {
     expect(next.response.status).toBe(200);
     expect(next.id).toBeDefined();
     expect(currentRelease(worker)).toBe(next.id);
+  });
+
+  it('lets the next deploy in when compensation dies after its locked restore', async () => {
+    const first = await deploy();
+    const worker = await durableObjectWorkerName(project.id, binding.className);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let failed = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+      if (key === project.slug && !failed && currentRelease(worker) !== first.id) {
+        failed = true;
+        throw new Error('routing publication failed');
+      }
+      return put(key, value, options);
+    });
+    // The first step after the locked restore commits is deleting the failed
+    // deployment's Worker. The isolate is evicted there: nothing after it runs.
+    let dead = false;
+    let reachedCleanup!: () => void;
+    const cleanupReached = new Promise<void>((resolve) => {
+      reachedCleanup = resolve;
+    });
+    let evict!: (error: Error) => void;
+    const evicted = new Promise<never>((_, reject) => {
+      evict = reject;
+    });
+    const stubbed = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        failed &&
+        !dead &&
+        init?.method === 'DELETE' &&
+        url.includes('/dispatch/namespaces/') &&
+        !url.includes('/scripts/void-do-')
+      ) {
+        dead = true;
+        reachedCleanup();
+        return evicted;
+      }
+      return stubbed(input, init);
+    });
+
+    const broken = deploy('two');
+    await cleanupReached;
+    const [abandoned] = (
+      await env.db.select().from(deployments).where(eq(deployments.project_id, project.id))
+    ).filter(({ id }) => id !== first.id);
+    expect(abandoned.status).toBe('failed');
+    expect(currentRelease(worker)).toBe(first.id);
+    const next = await deploy('three');
+    evict(new Error('isolate evicted'));
+    await broken;
+
+    expect(next.response.status).toBe(200);
+    expect(next.id).toBeDefined();
+    expect(currentRelease(worker)).toBe(next.id);
+    expect((await getDeployment(env.db, abandoned.id))?.status).toBe('failed');
+    expect(await env.ROUTING.get(`cutover-compensated:${abandoned.id}`)).toBeNull();
+    expect(await env.ROUTING.get(`cutover-intent:${abandoned.id}`)).toBeNull();
   });
 
   it('moves class hosts for a rollback, and back after it fails, without locking the project', async () => {
@@ -3107,6 +3265,46 @@ describe('managed native Durable Objects', () => {
     expect([...read]).toEqual(expect.arrayContaining(keys));
     expect(peak).toBe(R2_CONCURRENCY);
   });
+
+  it.each([false, true])(
+    'holds only the restored host’s asset buckets being sent, with failed first uploads=%s',
+    async (failFirstUpload) => {
+      const assetSize = 16 * 1024;
+      // Three buckets upload at once, each holding one asset.
+      const budget = 3 * assetSize;
+      const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+      for (let index = 0; index < 10; index++) {
+        const hash = (0xa5_00 + index).toString(16).padStart(32, '0');
+        await env.STATIC_ASSETS_R2.put(
+          `assets/${project.id}/${hash}`,
+          new Uint8Array(assetSize).fill(index),
+        );
+        assetManifest[`/asset-${index}.js`] = {
+          blake3: hash,
+          md5: 'b'.repeat(32),
+          size: assetSize,
+        };
+      }
+      const first = await deploy('one', [binding], {}, assetManifest);
+      expect(first.id).toBeDefined();
+      await deploy('two', [binding], {}, assetManifest);
+
+      retryAssetUploadsAtOnce();
+      const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id, { failFirstUpload });
+      await reconcileManagedDurableObjects(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        project.id,
+        first.id!,
+        await stored(first.id!),
+      );
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      expect(currentRelease(worker)).toBe(first.id);
+      expect(held.read).toBeGreaterThanOrEqual(10 * assetSize);
+      expect(held.held).toBe(0);
+      expect(held.peak).toBeLessThanOrEqual(budget);
+    },
+  );
 
   it('ends a restored host’s asset reads at the release deadline', async () => {
     const hash = 'a'.repeat(32);

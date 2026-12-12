@@ -619,6 +619,24 @@ For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin]
 
 Prefetching runs the destination's loader, so keep loaders free of side effects such as counting views.
 
+### Matching a URL to a page
+
+To find out which page a link points to without visiting it, call [`matchPage()`](../../reference/api/pages.md#matchpage). For example, an app that saves bookmarks can describe a pasted URL:
+
+```ts
+import { matchPage } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+function describeBookmark(url: string): string {
+  const page = matchPage(url, { origins: ['https://example.com'] });
+  if (page?.pattern === '/people/[username]') {
+    return `Profile of ${page.params.username}`;
+  }
+  return url;
+}
+```
+
+It applies `routing.rewrites`, so `/~jdoe` matches `pages/people/[username]` when a rewrite sends it there. It doesn't run the page's loader.
+
 ## Scroll Restoration
 
 Void manages scroll position for Pages automatically:

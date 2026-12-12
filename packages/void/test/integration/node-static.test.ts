@@ -247,6 +247,16 @@ describe('playground/node-static build (target: node, output: static)', () => {
     expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
   });
 
+  it('prerenders the document and the page data a loader tells apart', () => {
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    expect(html).toContain('>document</p>');
+    // The file serves client navigations and prefetches alike.
+    const data = deserializePageData<{ props: { kind: string } }>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    expect(data.props.kind).toBe('navigation');
+  });
+
   it('serves static output with SPA navigation between prerendered Link routes', async () => {
     const browser = await chromium.launch();
     const page = await browser.newPage();
@@ -464,6 +474,13 @@ describe('playground/node-static routing rules (target: node, output: static)', 
     );
 
     writeFileSync(
+      join(fixture.root, 'pages/kind-start.tsx'),
+      `
+      import { Link } from '@void/react';
+      export default function Page() { return <Link href="/request-kind">Request kind</Link>; }
+    `,
+    );
+    writeFileSync(
       join(fixture.root, 'pages/alias-start.tsx'),
       `
       import { Link } from '@void/react';
@@ -577,6 +594,34 @@ describe('playground/node-static routing rules (target: node, output: static)', 
       expect(await page.locator('[data-testid="legacy-title"]').count()).toBe(0);
     } finally {
       await page.close();
+      await browser.close();
+    }
+  });
+
+  it('navigates with the page data a loader returned for client navigations', async () => {
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(`${redirectedBase}/kind-start`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const requests: Array<string> = [];
+      page.on('request', (request) => {
+        requests.push(new URL(request.url()).pathname);
+      });
+      // Redirects turn off the static page-data fast path, so the prerendered
+      // HTML answers first. Its props are the document's.
+      await page.getByRole('link', { name: 'Request kind', exact: true }).click();
+      await page.waitForURL(`${redirectedBase}/request-kind`);
+      await expect.poll(() => page.getByTestId('request-kind').textContent()).toBe('navigation');
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+      expect(requests).toEqual(
+        expect.arrayContaining(['/request-kind', '/_void/pages/request-kind.json']),
+      );
+    } finally {
       await browser.close();
     }
   });

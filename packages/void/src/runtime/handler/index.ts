@@ -115,6 +115,28 @@ declare module 'hono' {
      * and `c.rewrite()` in middleware both set the flag.
      */
     isRewritten: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page for a client-side
+     * navigation or a prefetch, and `false` for a full page load.
+     *
+     * A prefetch counts as a client navigation: its result is what the
+     * navigation that follows renders. Answers in a page's loader and the
+     * middleware passed to its `defineHandler()`, before the loader returns; returns
+     * `false` elsewhere.
+     */
+    isClientNavigation: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page to prefetch it,
+     * such as on hover.
+     *
+     * Calling it makes the response vary between prefetches and navigations, so
+     * the navigation that follows a prefetch requests the page again. Answers in a
+     * page's loader and the middleware passed to its `defineHandler()`, before the
+     * loader returns; returns `false` elsewhere.
+     */
+    isPrefetch: () => boolean;
   }
 }
 
@@ -620,3 +642,5 @@ export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
+export { matchPage } from '../../pages/match.ts';
+export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

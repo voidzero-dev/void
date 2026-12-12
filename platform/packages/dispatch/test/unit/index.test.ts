@@ -3493,6 +3493,50 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     expect(await response.json()).toEqual(JSON.parse(pageData));
   });
 
+  it('caches the HTML but renders navigations live when the loader read the request kind', async () => {
+    const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+    const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
+    const navigationData = JSON.stringify({ component: 'Dashboard', props: { count: 0 } });
+    let navigation = false;
+    const { env, workerFetch } = createEnv({
+      routing: isrRouting,
+      workerFetchImpl: async () =>
+        navigation
+          ? new Response(navigationData, {
+              headers: {
+                'content-type': 'application/json',
+                'X-VoidPages': 'true',
+                Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+              },
+            })
+          : new Response(
+              pageHtml(JSON.stringify({ __void: 'devalue', data: [], documentProps: true })),
+              { headers: { 'Content-Type': 'text/html' } },
+            ),
+    });
+    const documentCtx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/dashboard'), env, documentCtx);
+    await waitForBackgroundTasks(documentCtx);
+    expect(edgeCacheStore.has(htmlKey)).toBe(true);
+    expect(edgeCacheStore.has(jsonKey)).toBe(false);
+
+    navigation = true;
+    const ctx = createCtx();
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+
+    expect(workerFetch).toHaveBeenCalledTimes(2);
+    expect(await response.text()).toBe(navigationData);
+    // Varying on Purpose is not an opt-out, so the document stays cached.
+    expect(edgeCacheStore.has(htmlKey)).toBe(true);
+  });
+
   it('evicts cached HTML when a Pages answer opts out of sharing', async () => {
     const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
     edgeCacheStore.set(
@@ -6219,7 +6263,8 @@ describe('static asset caching', () => {
     expect(edgeCacheStore.size).toBe(0);
   });
 
-  it.each(['Accept-Language', '*', 'X-VoidPages, Origin'])(
+  // Only a Pages answer may vary on Purpose; a document that does stays live.
+  it.each(['Accept-Language', '*', 'X-VoidPages, Origin', 'Purpose'])(
     'does not share ISR responses with unsupported Vary: %s',
     async (vary) => {
       let renderedLanguage = 'en';

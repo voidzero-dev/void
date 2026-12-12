@@ -2,6 +2,7 @@ import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
+import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -203,7 +204,10 @@ export async function createAssetUploadSession(
 /**
  * Step 2: Upload asset file contents for each bucket.
  *
- * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). On CF gateway
+ * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). A bucket's
+ * files are loaded only once it holds an upload slot, and are dropped once it
+ * is sent or before it waits to retry, so memory holds at most
+ * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
  * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
  * Gateway errors get several free retries before counting against the attempt
  * limit, matching Wrangler's behavior.
@@ -212,7 +216,7 @@ export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  assetsByHash: Map<string, AssetEntry>,
+  load: (hash: string) => Promise<AssetEntry | undefined>,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
@@ -255,6 +259,7 @@ export async function uploadAssetBuckets(
     let attempts = 0;
     let bucketGatewayErrors = 0;
     let lastErr: unknown;
+    let parts: ReadonlyArray<AssetUploadPart> | undefined;
 
     while (true) {
       // Short-circuit: another bucket already got the JWT — upload is complete
@@ -264,7 +269,7 @@ export async function uploadAssetBuckets(
 
       await acquireSlot();
       try {
-        const parts = resolveAssetUploadParts(bucket, bucketIndex, assetsByHash);
+        parts ??= await resolveAssetUploadParts(bucket, bucketIndex, load);
         const { body, contentType } = createBase64MultipartBody(parts);
 
         const result = await postAssetUpload(accountId, jwt, body, contentType);
@@ -273,9 +278,10 @@ export async function uploadAssetBuckets(
         }
         return;
       } catch (err) {
-        if (err instanceof AssetHashMissError) {
+        // A missing hash or a failed load is not retried.
+        if (err instanceof AssetHashMissError || !parts) {
           throw err;
-        } // non-retriable
+        }
         lastErr = err;
         if (attempts >= MAX_UPLOAD_RETRIES) {
           break;
@@ -283,6 +289,9 @@ export async function uploadAssetBuckets(
       } finally {
         releaseSlot();
       }
+      // Drop the files while waiting, so a bucket holds them only with a slot;
+      // the retry reads them again.
+      parts = undefined;
 
       // Error path — slot already released, backoff outside the concurrency limit
       console.warn(
@@ -413,22 +422,24 @@ type AssetUploadPart = Readonly<{
   entry: AssetEntry;
 }>;
 
-function resolveAssetUploadParts(
+async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
-  assetsByHash: Map<string, AssetEntry>,
-): ReadonlyArray<AssetUploadPart> {
-  return bucket.map((hash) => {
-    const entry = assetsByHash.get(hash);
+  load: (hash: string) => Promise<AssetEntry | undefined>,
+): Promise<ReadonlyArray<AssetUploadPart>> {
+  const parts: Array<AssetUploadPart> = [];
+  await uploadPool(bucket, R2_CONCURRENCY, async (hash, index) => {
+    const entry = await load(hash);
     if (!entry) {
       throw new AssetHashMissError(
-        `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found in assetsByHash. ` +
+        `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
           `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
           `but the corresponding file was not included in the upload.`,
       );
     }
-    return { hash, entry };
+    parts[index] = { hash, entry };
   });
+  return parts;
 }
 
 type AssetUploadBody = {

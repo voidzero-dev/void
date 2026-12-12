@@ -63,6 +63,8 @@ import {
   CF_ACCOUNT_ID,
   JWT_SECRET,
   readBudgetNamespace,
+  answersReadiness,
+  readyDispatchNamespace,
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
@@ -105,6 +107,7 @@ beforeEach(async () => {
   // clear builds first (mirrors deploy-token-scope.test.ts).
   await env.db.delete(builds);
   await clearTables(env.db);
+  env.DISPATCH = readyDispatchNamespace();
 });
 
 afterEach(() => {
@@ -488,7 +491,8 @@ describe('POST /projects/:id/deploy', () => {
     mockCfApi();
     const originalDispatch = env.DISPATCH;
     const dispatch = vi.fn();
-    env.DISPATCH = { get: dispatch };
+    // Only the readiness probe reaches the candidate.
+    env.DISPATCH = answersReadiness({ get: dispatch });
     try {
       const response = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
@@ -4158,6 +4162,119 @@ describe('POST /projects/:id/deploy', () => {
         }
       },
     );
+
+    it('does not cut over to a candidate without pending migrations that fails readiness', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'readiness-without-migrations');
+      const fetchMock = mockCfApi();
+      const initial = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          workers: { 'index.js': 'export default {fetch(){return new Response("first")}}' },
+        }),
+        env,
+      );
+      expect(parseDeployStream(await initial.text()).at(-1)).toMatchObject({ event: 'done' });
+      const source = (await getProject(env.db, project.id))!.active_deployment_id;
+      const sourceRouting = await env.ROUTING.get(project.slug, 'json');
+
+      // The runtime validates env before it answers /__void/ready, so a
+      // required secret left unset fails every request, the probe included.
+      const readyPaths: Array<string> = [];
+      const originalDispatch = env.DISPATCH;
+      env.DISPATCH = {
+        get: (workerName: string) => ({
+          fetch: async (request: Request) => {
+            readyPaths.push(`${workerName} ${new URL(request.url).pathname}`);
+            return new Response('Error: Missing required environment variable STRIPE_KEY', {
+              status: 500,
+            });
+          },
+        }),
+      } as unknown as DispatchNamespace;
+      try {
+        const res = await app.fetch(
+          await buildDeployRequest(env, project.id, user.jwt, {
+            manifest: { version: 3, bindings: {} },
+            workers: { 'index.js': 'export default {fetch(){throw new Error("STRIPE_KEY")}}' },
+          }),
+          env,
+        );
+        expect(res.status).toBe(200);
+        const events = parseDeployStream(await res.text());
+        expect(requireEvent<DeployEvent>(events, 'worker_readiness')).toBeDefined();
+        expect(events.at(-1)).toMatchObject({
+          event: 'error',
+          step: 'readiness',
+          message: expect.stringContaining(
+            'worker readiness probe failed: new worker not reachable after retries (last readiness response was HTTP 500: Error: Missing required environment variable STRIPE_KEY)',
+          ),
+        });
+        expect(readyPaths.length).toBeGreaterThan(1);
+        expect(readyPaths.every((call) => call.endsWith(' /__void/ready'))).toBe(true);
+        const candidateWorker = readyPaths[0].split(' ')[0];
+
+        expect((await getProject(env.db, project.id))!.active_deployment_id).toBe(source);
+        expect(await env.ROUTING.get(project.slug, 'json')).toEqual(sourceRouting);
+        const failed = await env.db
+          .select({ status: deployments.status })
+          .from(deployments)
+          .where(eq(deployments.project_id, project.id))
+          .orderBy(desc(deployments.created_at))
+          .limit(1);
+        expect(failed[0]?.status).toBe('failed');
+        // Compensation removes the candidate Worker, as for a failed migration probe.
+        expect(
+          fetchMock.mock.calls.some(
+            (args: Array<unknown>) =>
+              typeof args[0] === 'string' &&
+              args[0].endsWith(`/scripts/${candidateWorker}`) &&
+              (args[1] as RequestInit | undefined)?.method === 'DELETE',
+          ),
+        ).toBe(true);
+      } finally {
+        env.DISPATCH = originalDispatch;
+      }
+    });
+
+    it.each([
+      ['an SPA with API routes', ['/api', '/api/*']],
+      ['a pure SPA', undefined],
+    ])(
+      'does not probe %s whose CLI 0.10.4 asset config serves the shell for /__void/ready',
+      async (_label, runWorkerFirst) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'readiness-old-spa');
+        mockCfApi();
+        // Static Assets answers every path outside run_worker_first with index.html.
+        const dispatch = vi.fn(
+          async () =>
+            new Response('<!doctype html><div id="app"></div>', {
+              headers: { 'content-type': 'text/html' },
+            }),
+        );
+        env.DISPATCH = { get: () => ({ fetch: dispatch }) } as unknown as DispatchNamespace;
+        const request = await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: {
+            version: 3,
+            bindings: {},
+            assetConfig: {
+              not_found_handling: 'single-page-application',
+              ...(runWorkerFirst ? { run_worker_first: runWorkerFirst } : {}),
+            },
+          },
+        });
+        request.headers.set('x-void-cli-version', '0.10.4');
+
+        const res = await app.fetch(request, env);
+        expect(res.status).toBe(200);
+        const events = parseDeployStream(await res.text());
+        expect(events.at(-1)).toMatchObject({ event: 'done' });
+        expect(
+          events.some((event) => isDeployEvent(event) && event.event === 'worker_readiness'),
+        ).toBe(false);
+        expect(dispatch).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('does not delete new worker when deploy succeeds (routing switched)', async () => {
@@ -5936,7 +6053,7 @@ describe('Deploy with prerendering', () => {
           }),
       ),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -5992,7 +6109,7 @@ describe('Deploy with prerendering', () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     // Shrink only the per-page prerender timeout so the test does not wait 30 seconds.
     vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 50 : ms));
-    env.DISPATCH = {
+    env.DISPATCH = answersReadiness({
       get: vi.fn().mockReturnValue({
         fetch: vi.fn((request: Request) =>
           new URL(request.url).pathname === '/slow'
@@ -6004,7 +6121,7 @@ describe('Deploy with prerendering', () => {
               ),
         ),
       }),
-    };
+    });
     mockCfApi();
 
     const res = await app.fetch(
@@ -6036,7 +6153,7 @@ describe('Deploy with prerendering', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'prerender-cap');
     const dispatchGet = vi.fn();
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
     mockCfApi();
     const prerender = Array.from({ length: 1001 }, (_, index) => `/pages/${index}`);
 
@@ -6127,11 +6244,11 @@ describe('Deploy with prerendering', () => {
   it('does not prewarm non-HTML output from a framework prerender path', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'framework-prerender-json');
-    env.DISPATCH = {
+    env.DISPATCH = answersReadiness({
       get: vi
         .fn()
         .mockReturnValue({ fetch: vi.fn().mockResolvedValue(Response.json({ data: true })) }),
-    };
+    });
     mockCfApi();
 
     const response = await app.fetch(
@@ -6176,7 +6293,7 @@ describe('Deploy with prerendering', () => {
           }),
       ),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6224,7 +6341,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6303,7 +6420,7 @@ describe('Deploy with prerendering', () => {
       });
     });
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6376,7 +6493,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6436,7 +6553,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6497,7 +6614,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6561,7 +6678,7 @@ describe('Deploy with prerendering', () => {
     const dispatchGet = vi.fn().mockReturnValue({
       fetch: vi.fn().mockRejectedValue(new Error('Worker crashed')),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6602,7 +6719,7 @@ describe('Deploy with prerendering', () => {
         return new Response('<html>ok</html>', { status: 200 });
       }),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6637,7 +6754,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6695,7 +6812,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 

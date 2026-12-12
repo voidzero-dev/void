@@ -61,7 +61,7 @@ type TestRouterConfig = Partial<Omit<VoidRouterConfig, 'adapter'>> & {
 
 function stubClientGlobals(origin = 'http://localhost') {
   const documentStub = {
-    createElement: vi.fn(() => ({ appendChild: vi.fn(), style: {} })),
+    createElement: vi.fn(() => ({ appendChild: vi.fn(), setAttribute: vi.fn(), style: {} })),
     getElementById: vi.fn((id: string) => {
       if (id === '__VOID_PAGE_DATA__') {
         return {
@@ -840,6 +840,67 @@ describe('createVoidRouter', () => {
           ...(fastPath ? [['/_void/pages/docs.json', purpose, null]] : []),
           ['/docs', purpose, null],
           ['/_void/pages/docs.json', purpose, 'true'],
+        ]);
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
+
+  it.each(['navigation', 'prefetch'] as const)(
+    'reads the page-data file instead of document-only props in prerendered HTML (%s)',
+    async (operation) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { kind: 'document' },
+        url: '/docs',
+        errors: null,
+        documentProps: true,
+      };
+      const filePageData = {
+        component: 'home',
+        props: { kind: 'navigation' },
+        url: '/docs',
+        errors: null,
+      };
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      const fetchMock = vi.fn(async (input: string) =>
+        input === '/_void/pages/docs.json'
+          ? Response.json(filePageData)
+          : new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      // Without the fast path, a navigation is answered by the prerendered HTML first.
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: false,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+          '/docs',
+          '/_void/pages/docs.json',
         ]);
       } finally {
         router.flushAll();
@@ -1813,7 +1874,7 @@ describe('createVoidRouter', () => {
           component: 'users',
           props: {},
           params: {},
-          shared: {},
+          shared: { viewer: 'alice' },
           url: '/users',
           errors: null,
         }),
@@ -1849,9 +1910,64 @@ describe('createVoidRouter', () => {
       await expect(router.visit('/users')).resolves.toMatchObject({
         component: 'error',
         props: { error: { status: 500, message: 'Internal Server Error' } },
+        // Layouts around the boundary read the page's shared data, as on the server.
+        shared: { viewer: 'alice' },
       });
       await router.visit('/users');
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      router.flushAll();
+    }
+  });
+
+  it('shows the failure on the terminal screen in dev when the boundary layout fails too', async () => {
+    const documentStub = stubClientGlobals();
+    window.location.href = 'http://localhost/';
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(pageJson({ component: 'users', props: {}, url: '/users', errors: null })),
+        ),
+    );
+    const layoutFailure = new SyntaxError('Unexpected token in layout.tsx');
+    const { router } = await createTestRouter({
+      dev: true,
+      components: {
+        home: loadComponent,
+        users: loadComponent,
+        error: loadComponent,
+        layout: async () => {
+          throw layoutFailure;
+        },
+      },
+      layoutTree: { users: ['layout'], error: ['layout'] },
+      matchRoute: () => 'users',
+      boundaryManifest: {
+        plans: {
+          error: {
+            id: 'error',
+            componentId: '_error',
+            directory: '',
+            filePath: '_error.tsx',
+            kind: 'error',
+            source: 'users',
+            layouts: ['layout'],
+          },
+        },
+        pages: { users: { errors: ['error'], catches: [{ depth: 0, plan: 'error' }] } },
+      },
+    });
+    try {
+      await expect(router.visit('/users')).rejects.toBe(layoutFailure);
+      expect(consoleError).toHaveBeenCalledWith(layoutFailure);
+      expect(documentStub.body.replaceChildren).toHaveBeenCalledTimes(1);
+      const created = documentStub.createElement.mock.results.map(
+        (result) => (result.value as { textContent?: string }).textContent,
+      );
+      expect(created).toContain('SyntaxError: Unexpected token in layout.tsx');
     } finally {
       router.flushAll();
     }

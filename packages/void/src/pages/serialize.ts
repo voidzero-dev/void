@@ -18,16 +18,18 @@ export function requestAppSetup<T>(setup: () => T, request: AppRequest): Promise
 /**
  * Serialize Pages data without losing supported JavaScript values. The envelope
  * keeps deferred metadata visible to existing ISR caches, which must not cache
- * an initial payload whose deferred groups still need to stream.
+ * an initial payload whose deferred groups still need to stream. It marks
+ * document-only props the same way, so they never answer a client navigation.
  */
 export function serializePageData(pageObj: unknown): string {
-  const { deferred, deferredKeys } = (pageObj ?? {}) as {
+  const { deferred, deferredKeys, documentProps } = (pageObj ?? {}) as {
     deferred?: unknown;
     deferredKeys?: unknown;
+    documentProps?: unknown;
   };
   const pending = deferred !== undefined || deferredKeys !== undefined;
   return escapeScriptJson(
-    `{"__void":"devalue","data":${stringify(pageObj)}${pending ? ',"deferred":true' : ''}}`,
+    `{"__void":"devalue","data":${stringify(pageObj)}${pending ? ',"deferred":true' : ''}${documentProps === true ? ',"documentProps":true' : ''}}`,
   );
 }
 

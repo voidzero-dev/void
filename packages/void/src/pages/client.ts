@@ -90,6 +90,8 @@ export type {
   VisitOptions,
 } from './navigation-engine.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
+export { matchPage, registerPageMatcher } from './match.ts';
+export type { MatchPageOptions, PageMatch } from './match.ts';
 
 // --- Types ---
 
@@ -753,3 +755,9 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export {
+  addClientHead,
+  clientHeadOrder,
+  type ClientHead,
+  type ClientHeadEntry,
+} from './head-client.ts';

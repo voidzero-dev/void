@@ -88,7 +88,7 @@ type CreatePagesPluginOptions = {
  * The files that are not app source: the build output of every environment, and
  * assets that never take part in a chunk hash.
  */
-function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
+export function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
   const dirs = new Set<string>(['dist']);
   const add = (dir: unknown) => {
     if (typeof dir === 'string') {
@@ -113,7 +113,11 @@ function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]
  * env vars Vite exposes, and the app's `define` entries. Two builds that differ
  * only here still emit different chunks, so the id has to cover them.
  */
-function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): PagesBuildInputs {
+export function clientBuildInputs(
+  root: string,
+  userConfig: UserConfig,
+  mode: string,
+): PagesBuildInputs {
   const { envDir } = userConfig;
   // `false` skips the .env files, but shell values still reach the client.
   const env = loadEnv(
@@ -158,6 +162,19 @@ export function clientRoutingRules(routing: RoutingConfig | undefined): Array<Cl
     ...redirects.map(({ source, host }) => ({ source, destination: null, host })),
     ...rewrites.map(({ source, destination, host }) => ({ source, destination, host })),
   ];
+}
+
+/**
+ * Registers the manifest's matcher for `matchPage()` before the generated module
+ * runs, so it is ready when the first page renders. Every generated renderer and
+ * client entry includes `generateComponentManifest`, which declares the matcher.
+ */
+function withPageMatcher(code: string, routingRules: Array<ClientRoutingRule>): string {
+  return [
+    'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
+    `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(routingRules)});`,
+    code,
+  ].join('\n');
 }
 
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
@@ -209,7 +226,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           if (!pageScan) {
             return "export function renderPage() { throw new Error('No pages found'); }";
           }
-          return options.generateRenderer(pageScan, isDev);
+          return withPageMatcher(
+            options.generateRenderer(pageScan, isDev),
+            clientRoutingRules(readConfig(root).routing),
+          );
         }
         if (id === '\0' + CLIENT_ENTRY_ID) {
           if (!pageScan) {
@@ -219,10 +239,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(
-            pageScan,
-            staticPageData,
-            clientRoutingRules(readConfig(root).routing),
+          const routingRules = clientRoutingRules(readConfig(root).routing);
+          return withPageMatcher(
+            options.generateClient(pageScan, staticPageData, routingRules),
+            routingRules,
           );
         }
       },
@@ -311,7 +331,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           return resolved;
         }
         // One id per build for every environment: computePagesBuildId keeps the
-        // first one until buildApp ends, whichever plugin instance asks.
+        // first one until the build ends (the Worker bundle for ISR builds, buildApp
+        // otherwise), whichever plugin instance asks.
         const buildId = computePagesBuildId(
           root,
           buildIdExcludes(root, userConfig),

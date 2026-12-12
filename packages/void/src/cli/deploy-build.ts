@@ -23,6 +23,8 @@ export type DeployBuildOptions = {
   cliLog?: CliLogger;
   /** How long this project's build usually takes, from its recent deploys. */
   usualMs?: number;
+  /** Which step of the deploy the build is, e.g. `1/5`. */
+  step?: string;
 };
 
 /** A build that exited unsuccessfully. Its output was already printed. */
@@ -54,7 +56,7 @@ function buildOutputPath(cliLog: CliLogger | undefined): string | undefined {
 export async function runDeployBuild(options: DeployBuildOptions): Promise<void> {
   const { command, label, cwd, env, cliLog } = options;
   cliLog?.info('build_start', { command: label });
-  const building = `Building (${label})${
+  const building = `${options.step ? `${pc.dim(options.step)} ` : ''}Building (${label})${
     options.usualMs === undefined ? '' : ` · usually ${formatWait(options.usualMs)}`
   }`;
 

@@ -164,6 +164,20 @@ describe('typed HTTP execution', () => {
     expect(await response.json()).toEqual({ id: 'a/b', tab: 'activity', original: '/old' });
   });
 
+  it('answers request-kind checks only in page loaders', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    app.get('/api/kind', (c) => c.json({ nav: c.isClientNavigation(), pre: c.isPrefetch() }));
+    const response = await app.fetch(
+      new Request('https://app.test/api/kind', {
+        headers: { 'X-VoidPages': 'true', Purpose: 'prefetch' },
+      }),
+    );
+    expect(await response.json()).toEqual({ nav: false, pre: false });
+    expect(response.headers.has('Vary')).toBe(false);
+  });
+
   it('caches successful production loads, retries rejected loads and refreshes dev loads', async () => {
     let count = 0;
     const load = createModuleLoader(async () => {
@@ -1437,6 +1451,47 @@ describe('typed Pages and SSR execution', () => {
       expect(page).not.toHaveProperty('query');
     },
   );
+  it('answers request-kind checks in the page loader only, not around it', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    const probes: Array<{ at: string; nav: boolean; pre: boolean }> = [];
+    const probe = (c: Context, at: string) => {
+      probes.push({ at, nav: c.isClientNavigation(), pre: c.isPrefetch() });
+    };
+    app.use(async (c, next) => {
+      probe(c, 'before');
+      await next();
+      probe(c, 'after');
+    });
+    app.get(
+      '/page',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({
+          loader: defineHandler((c) => {
+            probe(c, 'loader');
+            return {};
+          }),
+        }),
+      }),
+    );
+    const response = await app.fetch(
+      new Request('https://app.test/page', {
+        headers: {
+          'x-voidpages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          Purpose: 'prefetch',
+        },
+      }),
+    );
+    expect(probes).toEqual([
+      { at: 'before', nav: false, pre: false },
+      { at: 'loader', nav: true, pre: true },
+      { at: 'after', nav: false, pre: false },
+    ]);
+    expect(response.headers.get('Vary')).toMatch(/purpose/i);
+  });
   it('executes the real page loader and protocol', async () => {
     const app = new Hono();
     app.get(
@@ -1553,6 +1608,29 @@ describe('typed Pages and SSR execution', () => {
     expect(await title('/reports')).toBe('Reports - Team');
     expect(await title('/admin/home')).toBe('My App | Q&A');
     expect(await title('/')).toBe('My App | Q&A');
+  });
+  it('sends the title template that applied with the page head, for client-side titles', async () => {
+    const app = new Hono();
+    const page = (head?: ReturnType<typeof defineHead>) =>
+      createPageGetHandler({
+        ...pageOptions,
+        headConfig: { titleTemplate: '%s | My App' },
+        load: async () => ({ loader: () => ({}), ...(head && { head }) }),
+      });
+    app.get('/reports', page(defineHead(() => ({ title: 'Reports', titleTemplate: '%s - Team' }))));
+    app.get('/home', page(defineHead(() => ({ title: 'My App', titleTemplate: '' }))));
+    app.get('/plain', page());
+    const head = async (path: string) => {
+      const response = await app.fetch(
+        new Request('https://app.test' + path, {
+          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        }),
+      );
+      return decodePageData<{ head?: Record<string, unknown> }>(await response.json()).head;
+    };
+    expect(await head('/reports')).toEqual({ title: 'Reports - Team', titleTemplate: '%s - Team' });
+    expect(await head('/home')).toEqual({ title: 'My App' });
+    expect(await head('/plain')).toEqual({ titleTemplate: '%s | My App' });
   });
   it('redirects extensionless Pages requests to trailing slashes without changing APIs or files', async () => {
     const app = new Hono();

@@ -399,7 +399,8 @@ describe('scanProjectAssetOrphanCandidates', () => {
 });
 
 describe('uploadAssetBuckets', () => {
-  const singleAssetMap = new Map<string, AssetEntry>([['hash1', entry('hello', 'text/plain')]]);
+  const loadFrom = (assets: Map<string, AssetEntry>) => async (hash: string) => assets.get(hash);
+  const singleAssetMap = loadFrom(new Map([['hash1', entry('hello', 'text/plain')]]));
   const opts = { retryDelayMs: 0, gatewayDelayMs: 0 };
 
   it('returns session JWT directly when buckets are empty (all cached)', async () => {
@@ -511,10 +512,12 @@ describe('uploadAssetBuckets', () => {
       'acct',
       'session-jwt',
       [['hash1'], ['hash2']],
-      new Map<string, AssetEntry>([
-        ['hash1', entry('a', 'text/plain')],
-        ['hash2', entry('b', 'text/plain')],
-      ]),
+      loadFrom(
+        new Map<string, AssetEntry>([
+          ['hash1', entry('a', 'text/plain')],
+          ['hash2', entry('b', 'text/plain')],
+        ]),
+      ),
       opts,
     );
 
@@ -532,10 +535,12 @@ describe('uploadAssetBuckets', () => {
       'acct',
       'session-jwt',
       [['hash1'], ['hash2']],
-      new Map<string, AssetEntry>([
-        ['hash1', entry('a', 'text/plain')],
-        ['hash2', entry('b', 'text/plain')],
-      ]),
+      loadFrom(
+        new Map<string, AssetEntry>([
+          ['hash1', entry('a', 'text/plain')],
+          ['hash2', entry('b', 'text/plain')],
+        ]),
+      ),
       opts,
     );
 
@@ -657,11 +662,13 @@ describe('uploadAssetBuckets', () => {
       'acct',
       'session-jwt',
       [['h1'], ['h2'], ['h3']],
-      new Map<string, AssetEntry>([
-        ['h1', entry('a', 'text/plain')],
-        ['h2', entry('b', 'text/plain')],
-        ['h3', entry('c', 'text/plain')],
-      ]),
+      loadFrom(
+        new Map<string, AssetEntry>([
+          ['h1', entry('a', 'text/plain')],
+          ['h2', entry('b', 'text/plain')],
+          ['h3', entry('c', 'text/plain')],
+        ]),
+      ),
       opts,
     );
 

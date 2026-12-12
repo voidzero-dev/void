@@ -153,20 +153,27 @@ describe('shared Pages plugin scan lifecycle', () => {
       ],
     ],
     ['no rules without rewrites', `{ redirects: { '/old': '/new' } }`, []],
-  ])('sends the client entry %s', async (_case, routing, expected) => {
+  ])('sends the client entry and renderer %s', async (_case, routing, expected) => {
     writeFileSync(join(root, 'void.config.ts'), `export default { routing: ${routing} };\n`);
     vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
     const plugin = createPagesPlugin(pagesDir, {
       name: 'test:pages',
-      generateRenderer: () => '',
+      generateRenderer: () => 'renderer',
       generateClient: (_scan, _staticPageData, routingRules) => JSON.stringify(routingRules),
       config() {},
     }) as unknown as PagesPluginHooks;
     plugin.config({}, { command: 'serve' });
 
     const client = await handler(plugin.load)('\0virtual:void-pages-client');
+    const renderer = await handler(plugin.load)('\0virtual:void-pages-renderer');
 
-    expect(JSON.parse(client!)).toEqual(expected);
+    // Both register the manifest matcher with the same rules for matchPage().
+    const registration = [
+      'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
+      `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(expected)});`,
+    ].join('\n');
+    expect(client).toBe(`${registration}\n${JSON.stringify(expected)}`);
+    expect(renderer).toBe(`${registration}\nrenderer`);
   });
 });
 

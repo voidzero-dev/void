@@ -374,6 +374,7 @@ export async function recoverFailedDeployment(input: {
       // keeps other deploys out until `hostMoveDeadline`. The reconcile under
       // the lock then finds them on the committed release.
       const db = context.get('db');
+      let failedInRestore = false;
       try {
         try {
           const unlockedProject = await getProject(db, projectId);
@@ -406,6 +407,16 @@ export async function recoverFailedDeployment(input: {
         }
         await db.transaction(async (tx) => {
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          // Fail the deployment in the transaction that finishes its restore.
+          // What follows touches only this deployment's own Worker and Sandbox
+          // controller, so an isolate evicted after this commits leaves no
+          // `compensating` row to hold deploys or Workflow admission until it
+          // is stale. A recovery that already settled the row keeps its status.
+          const claimed = await getDeployment(tx, deployment.id);
+          if (claimed?.status === 'compensating') {
+            await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+            failedInRestore = true;
+          }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
             return;
@@ -470,6 +481,15 @@ export async function recoverFailedDeployment(input: {
         await releaseDeploymentCompensation(db, deployment.id).catch(() => {});
         throw error;
       }
+      if (failedInRestore) {
+        logger.info('status_transition', 'status_change', {
+          deploymentId: deployment.id,
+          from: input.currentStatus,
+          to: 'failed',
+          reason: failureEvent,
+        });
+        input.currentStatus = 'failed';
+      }
     }
     if (workerUploaded && workerUploadUrl) {
       await fetch(workerUploadUrl, {
@@ -484,37 +504,18 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    let latestAfterFailure: Awaited<ReturnType<typeof getDeployment>>;
-    try {
-      if (needsProtectedClaim) {
-        const compensatedKey = cutoverCompensatedKey(deployment.id);
-        try {
-          await context.env.ROUTING.put(compensatedKey, projectId);
-        } catch (markerError) {
-          const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
-          if (confirmed !== projectId) {
-            throw markerError;
-          }
-        }
-      }
-      latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
-    } catch (error) {
-      // The restore is done; let the next deploy recover this one now rather
-      // than once the claim is stale.
-      if (needsProtectedClaim) {
-        await releaseDeploymentCompensation(context.get('db'), deployment.id).catch(() => {});
-      }
-      throw error;
-    }
+    const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&
       CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
-    logger.info('status_transition', 'status_change', {
-      deploymentId: deployment.id,
-      from: input.currentStatus,
-      to: wasCanceled ? 'canceled' : 'failed',
-      reason: failureEvent,
-    });
+    if (input.currentStatus !== (wasCanceled ? 'canceled' : 'failed')) {
+      logger.info('status_transition', 'status_change', {
+        deploymentId: deployment.id,
+        from: input.currentStatus,
+        to: wasCanceled ? 'canceled' : 'failed',
+        reason: failureEvent,
+      });
+    }
     await updateDeploymentStatus(
       context.get('db'),
       deployment.id,

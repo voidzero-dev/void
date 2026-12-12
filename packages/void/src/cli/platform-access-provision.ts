@@ -43,6 +43,15 @@ export type PlatformAccessProvisionInput = {
   };
   protection?: { applicationId?: string };
   serviceToken?: { id: string; clientId: string; clientSecret: string };
+  /**
+   * The public Bypass applications Void created for platform hostnames under
+   * Access Default-Deny. A new protection application replaces them.
+   */
+  publicAccess?: {
+    applications: ReadonlyArray<{ key: string; id: string; name: string }>;
+    /** Record a removed application, or the new ID of a restored one. */
+    record: (key: string, id?: string) => void;
+  };
 };
 export type PlatformAccessProvisionResult = {
   login?: { configuration: PlatformLoginConfiguration; clientSecret: string };
@@ -119,6 +128,15 @@ export class PlatformAccessClient {
   // oxlint-disable-next-line quality/no-unknown-returns -- The provisioner validates the resource-specific response.
   create(suffix: string, body: ObjectValue): Promise<unknown> {
     return this.client.request(this.path(suffix), { method: 'POST', body: JSON.stringify(body) });
+  }
+  async delete(suffix: string): Promise<void> {
+    try {
+      await this.client.request(this.path(suffix), { method: 'DELETE' });
+    } catch (error) {
+      if (!(error instanceof PlatformCloudflareApiError && error.status === 404)) {
+        throw error;
+      }
+    }
   }
   async list(suffix: string): Promise<Array<ObjectValue>> {
     const result: Array<ObjectValue> = [];
@@ -265,6 +283,33 @@ async function verifyCompanyAccessPolicies(
   }
 }
 
+type PlatformAccessBypassApplication = {
+  type: 'self_hosted';
+  domain: string;
+  destinations: Array<{ type: 'public'; uri: string }>;
+  policies: Array<{
+    name: string;
+    decision: 'bypass';
+    precedence: number;
+    include: Array<{ everyone: Record<string, never> }>;
+  }>;
+};
+/** A self-hosted application with a single Bypass policy for Everyone on one destination. */
+export function platformAccessBypassApplication(
+  destination: string,
+  policyName: string,
+): PlatformAccessBypassApplication {
+  return {
+    type: 'self_hosted',
+    domain: destination,
+    destinations: [{ type: 'public', uri: destination }],
+    policies: [
+      { name: policyName, decision: 'bypass', precedence: 1, include: [{ everyone: {} }] },
+    ],
+  };
+}
+export const PLATFORM_PUBLIC_ACCESS_POLICY = 'Void platform public access';
+
 export function platformAccessPublicDestinations(application: ObjectValue): Array<string> {
   const destinations = Array.isArray(application.destinations) ? application.destinations : [];
   return [
@@ -298,6 +343,9 @@ export function platformAccessOverlapsOrigins(
         origins.some((origin) => destination === new URL(origin).hostname)),
   );
 }
+const UNCERTAIN_APPLICATION_CREATE =
+  'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.';
+
 /** A definitive 4xx means the create did not happen, so a retry may not find a hidden duplicate. */
 export function platformAccessCreateRejected(error: unknown): boolean {
   return (
@@ -443,7 +491,16 @@ export async function provisionPlatformAccess(
     };
     save(state);
   }
+  // Cloudflare allows one application per hostname, so a protection application
+  // that Void creates replaces Void's own public applications on its origins.
+  const replacedPublicAccess: Array<{
+    key: string;
+    id: string;
+    name: string;
+    destination: string;
+  }> = [];
   if (input.protection) {
+    const hostnames = new Set(origins.map((origin) => new URL(origin).hostname));
     const overlaps: Array<string> = [];
     for (const app of inventory) {
       if (
@@ -451,6 +508,19 @@ export async function provisionPlatformAccess(
         app.id === state.resources.protection?.id ||
         app.name === state.resources.protection?.name
       ) {
+        continue;
+      }
+      const recorded = input.publicAccess?.applications.find(
+        (entry) => entry.id === app.id && entry.name === app.name,
+      );
+      const [destination, ...others] = new Set(platformAccessPublicDestinations(app));
+      if (
+        recorded &&
+        !input.protection.applicationId &&
+        !others.length &&
+        hostnames.has(destination)
+      ) {
+        replacedPublicAccess.push({ ...recorded, destination });
         continue;
       }
       if (platformAccessOverlapsOrigins(app, origins)) {
@@ -508,9 +578,7 @@ export async function provisionPlatformAccess(
     if (checkpoint?.pending) {
       const matching = inventory.filter((app) => app.name === checkpoint.name);
       if (matching.length !== 1) {
-        throw new Error(
-          'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.',
-        );
+        throw new Error(UNCERTAIN_APPLICATION_CREATE);
       }
       checkpoint.id = text(matching[0].id, 'application ID');
       save(state);
@@ -677,7 +745,30 @@ export async function provisionPlatformAccess(
         },
       ],
     };
-    const app = await application('protection', expected, input.protection.applicationId);
+    // Recovery cannot tell whether an earlier uncertain create exists, so stop
+    // before removing anything rather than after.
+    const earlier = state.resources.protection;
+    if (
+      replacedPublicAccess.length &&
+      earlier?.pending &&
+      !earlier.id &&
+      inventory.filter((entry) => entry.name === earlier.name).length !== 1
+    ) {
+      throw new Error(UNCERTAIN_APPLICATION_CREATE);
+    }
+    let app: ObjectValue;
+    try {
+      for (const { key, id } of replacedPublicAccess) {
+        await client.delete(`apps/${encodeURIComponent(id)}`);
+        input.publicAccess?.record(key);
+      }
+      app = await application('protection', expected, input.protection.applicationId);
+    } catch (error) {
+      if (replacedPublicAccess.length) {
+        await recoverPublicAccess(client, input, state, save, replacedPublicAccess, error);
+      }
+      throw error;
+    }
     await verifyPlatformAccessApplication(client, input, app, 'self_hosted', service.id);
     const covered = platformAccessPublicDestinations(app);
     if (origins.some((origin) => !covered.includes(new URL(origin).hostname))) {
@@ -711,6 +802,72 @@ export async function provisionPlatformAccess(
     value.id ? [{ key, id: value.id, name: value.name, adopted: value.adopted === true }] : [],
   );
   return output;
+}
+
+/**
+ * Without the protection application or the public applications, Default-Deny
+ * blocks the platform, including the API this command must reach to retry. Put
+ * back each removed application whose hostname no live application covers.
+ */
+async function recoverPublicAccess(
+  client: PlatformAccessClient,
+  input: PlatformAccessProvisionInput,
+  state: PlatformAccessCheckpoint,
+  save: (state: PlatformAccessCheckpoint) => void,
+  applications: ReadonlyArray<{ key: string; destination: string; name: string }>,
+  cause: unknown,
+): Promise<void> {
+  const checkpoint = state.resources.protection;
+  if (checkpoint?.id) {
+    return;
+  }
+  let live: Array<ObjectValue>;
+  try {
+    live = await client.list('apps');
+  } catch (error) {
+    throw new AggregateError(
+      [cause, error],
+      `platform: Enabling protection failed after Void removed some of its public Access applications, and Void could not read Access to restore them. Default-Deny may now block ${applications.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname that has none.`,
+      { cause: error },
+    );
+  }
+  if (checkpoint?.pending) {
+    // A 409 is the hostname conflict: the create did not happen, unless an
+    // earlier attempt's application already holds this installation's name.
+    if (
+      !(cause instanceof PlatformCloudflareApiError && cause.status === 409) ||
+      live.some((app) => app.name === checkpoint.name)
+    ) {
+      return;
+    }
+    checkpoint.pending = false;
+    save(state);
+  }
+  const missing = applications.filter(
+    ({ destination }) =>
+      !live.some((app) => platformAccessPublicDestinations(app).includes(destination)),
+  );
+  const failures: Array<unknown> = [];
+  for (const { key, destination, name } of missing) {
+    try {
+      const created = object(
+        await client.create('apps', {
+          ...platformAccessBypassApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          name,
+        }),
+        'Access application',
+      );
+      input.publicAccess?.record(key, text(created.id, 'application ID'));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw new AggregateError(
+      [cause, ...failures],
+      `platform: Enabling protection failed after Void removed its public Access applications, and Void could not restore them. Default-Deny may now block ${missing.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname.`,
+    );
+  }
 }
 
 export async function verifyPlatformAccessApplication(

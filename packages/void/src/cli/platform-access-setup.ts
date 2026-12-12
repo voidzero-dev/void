@@ -14,6 +14,7 @@ import {
 } from './platform-access-provision.ts';
 import type {
   PlatformAccessCheckpoint,
+  PlatformAccessProvisionInput,
   PlatformAccessProvisionResult,
 } from './platform-access-provision.ts';
 import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
@@ -251,6 +252,42 @@ export function checkpointPlatformAccessResources(
         updatedAt,
       }
     : manifest;
+}
+
+/**
+ * The public Bypass applications installation created and recorded for platform
+ * hostnames under Access Default-Deny, in the account that hosts the platform.
+ */
+function recordedPublicAccess(
+  checkpoint: Readonly<Record<string, string>>,
+  installationId: string,
+  accountId: string,
+  save: (values: Record<string, string>) => void,
+): PlatformAccessProvisionInput['publicAccess'] {
+  if (!checkpoint.accessHealthProvisioningJson) {
+    return undefined;
+  }
+  const state = JSON.parse(checkpoint.accessHealthProvisioningJson) as PlatformAccessCheckpoint;
+  if (state.installationId !== installationId || state.accountId !== accountId) {
+    return undefined;
+  }
+  const recorded = Object.entries(state.resources).flatMap(([key, resource]) =>
+    key.startsWith('public-') && resource.id && !resource.pending && !resource.adopted
+      ? [{ key, id: resource.id, name: resource.name, resource }]
+      : [],
+  );
+  return {
+    applications: recorded.map(({ key, id, name }) => ({ key, id, name })),
+    record: (key, id) => {
+      const entry = recorded.find((candidate) => candidate.key === key);
+      if (id && entry) {
+        state.resources[key] = { ...entry.resource, id };
+      } else {
+        delete state.resources[key];
+      }
+      save({ accessHealthProvisioningJson: JSON.stringify(state) });
+    },
+  };
 }
 
 export type PlatformAccessSetupSpec = {
@@ -697,7 +734,17 @@ export async function preparePlatformAccessSetup(input: {
             },
           }
         : {}),
-      ...(input.protection ? { protection: { applicationId: spec.protectionApplicationId } } : {}),
+      ...(input.protection
+        ? {
+            protection: { applicationId: spec.protectionApplicationId },
+            publicAccess: recordedPublicAccess(
+              input.checkpoint,
+              input.plan.installationId,
+              accountId,
+              input.save,
+            ),
+          }
+        : {}),
       serviceToken,
     },
     previous,

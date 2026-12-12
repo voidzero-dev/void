@@ -47,3 +47,17 @@ export function parseRouteSegment(segment: string): RouteSegment {
   }
   return prefix || suffix ? { kind: 'mixed', prefix, name, suffix } : { kind: 'param', name };
 }
+
+/** Present bracket parameters without changing the router's compiled patterns. */
+export function publicRoutePattern(pattern: string): string {
+  return pattern
+    .split('/')
+    .map((segment) => {
+      if (segment === '*') {
+        return '[...]';
+      }
+      const param = segment.match(/^:([^/{}]+)(\{\.\+\})?$/);
+      return param ? `[${param[2] ? '...' : ''}${param[1]}]` : segment;
+    })
+    .join('/');
+}
