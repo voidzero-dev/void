@@ -385,6 +385,15 @@ type FetchPurpose = 'prefetch';
  */
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
+function variesOnPurpose(headers: Headers): boolean {
+  return (
+    headers
+      .get('Vary')
+      ?.split(',')
+      .some((name) => name.trim().toLowerCase() === 'purpose') ?? false
+  );
+}
+
 function getStaticPageDataUrl(pathname: string): string {
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
@@ -420,6 +429,11 @@ export async function createPageNavigationEngine<Component>(
   // must not show the previous session's pages from memory.
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => _prefetchCache.flushAll());
   const uncachedPayloads = new WeakSet<object>();
+  // A loader that told a prefetch from a navigation answered for the prefetch
+  // alone. Its entry still answers later prefetches of the URL, but the navigation
+  // requests the page again.
+  const prefetchOnlyPayloads = new WeakSet<object>();
+  const prefetchOnlyResponses = new WeakSet<Promise<unknown>>();
   // Prefetched URLs that another deployment answered, with that build. The visit
   // that consumes one spends the same single reload as an ordinary navigation.
   const stalePrefetches = new Map<string, string>();
@@ -735,7 +749,9 @@ export async function createPageNavigationEngine<Component>(
       if (!isUsablePageData(pageData, matchedId)) {
         return null;
       }
-      if (!pageData.deferredKeys) {
+      // Props the loader returned for the document belong to it alone; the
+      // page-data file holds the client navigation's.
+      if (!pageData.deferredKeys && !pageData.documentProps) {
         return { pageData, resolvedDeferred: false };
       }
       return loadStaticPageDataFile(fetchUrl, signal, purpose, true);
@@ -748,7 +764,7 @@ export async function createPageNavigationEngine<Component>(
 
     const pageData = parsePageDataFromHtml(await response.text());
     // oxlint-disable-next-line quality/no-known-value-widening -- Cached data needs the same validation as a new response.
-    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys) {
+    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys || pageData.documentProps) {
       return null;
     }
     return { pageData, resolvedDeferred: false };
@@ -794,6 +810,8 @@ export async function createPageNavigationEngine<Component>(
         // signed-in pages, which the server marks no-store, can still be reused.
         if (!r.ok || data.deferredErrors) {
           uncachedPayloads.add(data);
+        } else if (variesOnPurpose(r.headers)) {
+          prefetchOnlyPayloads.add(data);
         }
         return data;
       });
@@ -900,7 +918,11 @@ export async function createPageNavigationEngine<Component>(
     if (options._refresh) {
       _prefetchCache.flush(fetchUrl, method);
     }
-    const cacheEntry = method === 'GET' ? _prefetchCache.get(fetchUrl, method) : null;
+    let cacheEntry = method === 'GET' ? _prefetchCache.get(fetchUrl, method) : null;
+    if (cacheEntry && !cacheEntry.pending && prefetchOnlyResponses.has(cacheEntry.response)) {
+      _prefetchCache.flush(fetchUrl, method);
+      cacheEntry = null;
+    }
 
     // Prefetch JSON waits for every deferred prop. An unfinished prefetch must
     // not hold up the streamed shell from an ordinary navigation request.
@@ -931,6 +953,7 @@ export async function createPageNavigationEngine<Component>(
               data &&
               typeof data === 'object' &&
               !uncachedPayloads.has(data) &&
+              !prefetchOnlyPayloads.has(data) &&
               _prefetchCache.get(fetchUrl, method) === cacheEntry
             ) {
               _prefetchCache.flush(fetchUrl, method);
@@ -1347,7 +1370,8 @@ export async function createPageNavigationEngine<Component>(
     initialPageData.url === _currentFetchUrl &&
     initialPageData.component === matchRoute(_currentFetchUrl) &&
     initialPageData.errors === null &&
-    !initialPageData.deferredKeys
+    !initialPageData.deferredKeys &&
+    !initialPageData.documentProps
   ) {
     _prefetchCache.set(
       _currentFetchUrl,
@@ -1516,7 +1540,10 @@ export async function createPageNavigationEngine<Component>(
         return existing.response;
       }
       const ttl = options.cacheFor ? parseCacheFor(options.cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
-      const fetchPromise = fetchPrefetchPageData(prefetchUrl).then((data) => {
+      const fetchPromise: Promise<unknown> = fetchPrefetchPageData(prefetchUrl).then((data) => {
+        if (data && typeof data === 'object' && prefetchOnlyPayloads.has(data)) {
+          prefetchOnlyResponses.add(fetchPromise);
+        }
         if (
           data &&
           typeof data === 'object' &&

@@ -631,7 +631,8 @@ describe('handleIsr', () => {
     expect([...store.keys()].filter((k) => k.startsWith(isrPrefix(DPL))).length).toBe(1);
   });
 
-  it.each(['Accept-Language', 'Origin', '*', 'X-VoidPages, ACCEPT-language'])(
+  // Only a Pages answer may vary on Purpose; a document that does renders live.
+  it.each(['Accept-Language', 'Origin', '*', 'X-VoidPages, ACCEPT-language', 'Purpose'])(
     'renders each request live when Vary is unsupported: %s',
     async (vary) => {
       const { store, kv } = createKvMock();
@@ -924,6 +925,55 @@ describe('handleIsr', () => {
     expect(res!.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(res!.headers.get('x-isr-cache')).toBe('HIT');
     expect(await res!.text()).toBe('{"component":"Blog","props":{}}');
+  });
+
+  it('caches the HTML but renders navigations live when the loader read the request kind', async () => {
+    const { kv } = createKvMock();
+    const env = makeEnv(kv);
+    const { render } = createRender(
+      () =>
+        new Response('<html>document</html>', {
+          headers: {
+            'content-type': 'text/html',
+            'x-void-page-data':
+              '{"__void":"devalue","data":[{"component":1},"Blog"],"documentProps":true}',
+            Vary: 'X-VoidPages, X-VoidPages-Version',
+          },
+        }),
+    );
+    const { ctx, flush } = createCtx();
+    await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+    await flush();
+    expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
+
+    // The navigation renders live and varies on Purpose; the cached HTML stays.
+    const { render: render2, spy: spy2 } = createRender(
+      () =>
+        new Response('{"component":"Blog","props":{"kind":"navigation"}}', {
+          headers: {
+            'content-type': 'application/json',
+            'X-VoidPages': 'true',
+            Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+          },
+        }),
+    );
+    const second = createCtx();
+    const res = await handleIsr(
+      htmlRequest('/blog/post', {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      }),
+      env,
+      second.ctx,
+      OPTS,
+      render2,
+    );
+    await second.flush();
+    expect(spy2).toHaveBeenCalledTimes(1);
+    expect(await res!.text()).toBe('{"component":"Blog","props":{"kind":"navigation"}}');
+    expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
   });
 
   it('bypasses a cached JSON variant that belongs to another build', async () => {

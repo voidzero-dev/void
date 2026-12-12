@@ -192,6 +192,74 @@ export function registerSharedClientTests({
     }
   });
 
+  it('tells loaders a document load, a client navigation and a prefetch apart', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    const pageDataRequests: Array<string> = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/request-kind' && request.headers()['x-voidpages'] === 'true') {
+        pageDataRequests.push(`${url.search} ${request.headers()['purpose'] ?? 'visit'}`);
+      }
+    });
+    const prefetched = (search: string) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).search === search &&
+          response.request().headers()['purpose'] === 'prefetch',
+      );
+    const kind = page.getByTestId('request-kind');
+    try {
+      await page.goto(BASE + '/request-kind');
+      await waitForHydration(page);
+      expect(await kind.textContent()).toBe('document');
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+
+      // A loader that only asks about client navigations has its prefetch reused.
+      const navigationPrefetch = prefetched('?navigation');
+      await page.hover('[data-testid="navigation-link"]');
+      const navigationResponse = await navigationPrefetch;
+      expect(navigationResponse.headers().vary).not.toMatch(/purpose/i);
+      expect(
+        decodePageData<{ props: { kind: string } }>(await navigationResponse.json()).props.kind,
+      ).toBe('navigation');
+      await page.click('[data-testid="navigation-link"]');
+      await page.waitForURL(BASE + '/request-kind?navigation');
+      await expect.poll(() => kind.textContent()).toBe('navigation');
+      expect(pageDataRequests).toEqual(['?navigation prefetch']);
+
+      // Asking about prefetches makes the response vary on Purpose, and the
+      // navigation requests the page again instead of showing the prefetch.
+      const prefetchPrefetch = prefetched('?prefetch');
+      await page.hover('[data-testid="prefetch-link"]');
+      const prefetchResponse = await prefetchPrefetch;
+      expect(prefetchResponse.headers().vary).toMatch(/purpose/i);
+      expect(
+        decodePageData<{ props: { kind: string } }>(await prefetchResponse.json()).props.kind,
+      ).toBe('prefetch');
+      // A second hover within cacheFor reuses that prefetch.
+      await page.hover('[data-testid="navigation-link"]');
+      await page.hover('[data-testid="prefetch-link"]');
+      await page.waitForTimeout(300);
+      expect(pageDataRequests).toEqual(['?navigation prefetch', '?prefetch prefetch']);
+      await page.click('[data-testid="prefetch-link"]');
+      await page.waitForURL(BASE + '/request-kind?prefetch');
+      await expect.poll(() => pageDataRequests.includes('?prefetch visit')).toBe(true);
+      expect(pageDataRequests).toEqual([
+        '?navigation prefetch',
+        '?prefetch prefetch',
+        '?prefetch visit',
+      ]);
+      await expect.poll(() => kind.textContent()).toBe('navigation');
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it.each(['Redirect to anchor', 'Submit to anchor'])(
     'preserves redirect hashes and scrolls to the target through %s',
     async (button) => {

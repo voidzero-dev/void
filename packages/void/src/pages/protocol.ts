@@ -32,6 +32,12 @@ import {
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
+import {
+  hasDocumentProps,
+  installRequestKind,
+  installRequestKindDefaults,
+  resolvesDeferredInline,
+} from './request-kind.ts';
 import { escapeScriptJson } from './script-json.ts';
 import { serializePageData } from './serialize.ts';
 import type { DevCssAsset, PageRenderMode } from './types.ts';
@@ -51,6 +57,11 @@ export function safeJsonStringify(value: unknown): string {
 export type PageObject = {
   /** Build-only server document; never bootstraps an interactive Pages root. */
   documentOnly?: boolean;
+  /**
+   * The loader asked how the page was requested, so these props are the full page
+   * load's. A client navigation fetches its own page data instead of reusing them.
+   */
+  documentProps?: true;
   component: string;
   props: Record<string, unknown>;
   params: Record<string, string>;
@@ -466,65 +477,72 @@ async function runLoader(
   if (!handler) {
     return render({});
   }
-  return runPageHandler(handler, c, async (leaf) => {
-    let result: unknown;
-    let validatedQuery: ValidatedPageQuery | undefined;
-    let queryUrl: string | undefined;
-    if (options?.withoutActionKey) {
-      // Strip the selector before validation. The remaining query is decoded
-      // the same way as on a GET.
-      const url = new URL(c.req.url);
-      url.search = searchWithoutActionKey(url.search);
-      queryUrl = url.href;
-    }
-    const validation: LoaderValidationOptions = {
-      queryUrl,
-      onQuery: options?.exposeQuery
-        ? (schema, value) => {
-            validatedQuery = { schema, value };
-          }
-        : undefined,
-    };
-    try {
-      // Always wrapped: even without a boundary, a loader's `c.notFound()`
-      // decides the response and keeps the asset fallback out of the URL.
-      result = await withLoaderNotFoundDecision(c, options?.ownsNotFoundBoundary === true, () =>
-        leaf(c, validation),
-      );
-    } catch (error) {
-      const recovered = await recover?.(error, undefined, validatedQuery);
-      if (recovered) {
-        return recovered;
+  installRequestKind(c);
+  try {
+    return await runPageHandler(handler, c, async (leaf) => {
+      let result: unknown;
+      let validatedQuery: ValidatedPageQuery | undefined;
+      let queryUrl: string | undefined;
+      if (options?.withoutActionKey) {
+        // Strip the selector before validation. The remaining query is decoded
+        // the same way as on a GET.
+        const url = new URL(c.req.url);
+        url.search = searchWithoutActionKey(url.search);
+        queryUrl = url.href;
       }
-      throw error;
-    }
-    if (result instanceof Response && !isConvertedResponse(result)) {
-      if (
-        result.status === 404 &&
-        !result.headers.get('Content-Disposition')?.includes('attachment')
-      ) {
-        const recovered = await recover?.(undefined, result, validatedQuery);
+      const validation: LoaderValidationOptions = {
+        queryUrl,
+        onQuery: options?.exposeQuery
+          ? (schema, value) => {
+              validatedQuery = { schema, value };
+            }
+          : undefined,
+      };
+      try {
+        // Always wrapped: even without a boundary, a loader's `c.notFound()`
+        // decides the response and keeps the asset fallback out of the URL.
+        result = await withLoaderNotFoundDecision(c, options?.ownsNotFoundBoundary === true, () =>
+          leaf(c, validation),
+        );
+      } catch (error) {
+        const recovered = await recover?.(error, undefined, validatedQuery);
         if (recovered) {
           return recovered;
         }
+        throw error;
       }
-      const contentType = result.headers.get('content-type') || '';
-      if (result.status >= 300 || !contentType.includes('application/json')) {
-        return result;
+      if (result instanceof Response && !isConvertedResponse(result)) {
+        if (
+          result.status === 404 &&
+          !result.headers.get('Content-Disposition')?.includes('attachment')
+        ) {
+          const recovered = await recover?.(undefined, result, validatedQuery);
+          if (recovered) {
+            return recovered;
+          }
+        }
+        const contentType = result.headers.get('content-type') || '';
+        if (result.status >= 300 || !contentType.includes('application/json')) {
+          return result;
+        }
       }
-    }
-    let props: Record<string, unknown>;
-    try {
-      props = await extractProps(result);
-    } catch (error) {
-      const recovered = await recover?.(error, undefined, validatedQuery);
-      if (recovered) {
-        return recovered;
+      let props: Record<string, unknown>;
+      try {
+        props = await extractProps(result);
+      } catch (error) {
+        const recovered = await recover?.(error, undefined, validatedQuery);
+        if (recovered) {
+          return recovered;
+        }
+        throw error;
       }
-      throw error;
-    }
-    return render(props, validatedQuery);
-  });
+      return render(props, validatedQuery);
+    });
+  } finally {
+    // Middleware around the page, such as after `await next()`, answers as it
+    // does elsewhere and cannot make every Pages response vary on Purpose.
+    installRequestKindDefaults(c);
+  }
 }
 
 function isRecoverableHttpException(error: unknown): error is HTTPException {
@@ -1033,6 +1051,7 @@ async function runPageGet(
           url,
           errors: null,
           ...(head && { head }),
+          ...(hasDocumentProps(c) && { documentProps: true as const }),
           ...(hasDeferred && {
             deferred: Object.keys(deferredMap),
             deferredKeys,
@@ -1044,9 +1063,9 @@ async function runPageGet(
 
         // Island pages always render HTML — no Inertia JSON navigation
         if (renderMode !== 'island' && isPagesRequest(c)) {
-          // Prefetch requests: resolve all deferred props inline (plain JSON, no streaming)
-          const isPrefetch = c.req.header('purpose') === 'prefetch';
-          if (isPrefetch && hasDeferred) {
+          // Prefetch and prerender requests: resolve all deferred props inline
+          // (plain JSON, no streaming).
+          if (resolvesDeferredInline(c) && hasDeferred) {
             const resolvedProps = { ...immediateProps };
             let deferredErrors: Record<string, string> | undefined;
             await Promise.all(

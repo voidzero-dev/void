@@ -847,6 +847,67 @@ describe('createVoidRouter', () => {
     },
   );
 
+  it.each(['navigation', 'prefetch'] as const)(
+    'reads the page-data file instead of document-only props in prerendered HTML (%s)',
+    async (operation) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { kind: 'document' },
+        url: '/docs',
+        errors: null,
+        documentProps: true,
+      };
+      const filePageData = {
+        component: 'home',
+        props: { kind: 'navigation' },
+        url: '/docs',
+        errors: null,
+      };
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      const fetchMock = vi.fn(async (input: string) =>
+        input === '/_void/pages/docs.json'
+          ? Response.json(filePageData)
+          : new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      // Without the fast path, a navigation is answered by the prerendered HTML first.
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: false,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+          '/docs',
+          '/_void/pages/docs.json',
+        ]);
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
+
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
     'preserves scroll for an in-place %s action',
     async (method) => {
