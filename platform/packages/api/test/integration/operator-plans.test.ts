@@ -199,6 +199,50 @@ describe('operator installation plans', () => {
     });
   });
 
+  test('keeps the Images limit out of the saved catalog while Images is off', async () => {
+    const savedLimitKeys = async () => {
+      const [row] = await env.db
+        .select({ value: platformSettings.value })
+        .from(platformSettings)
+        .where(eq(platformSettings.key, PLAN_CATALOG_SETTING));
+      if (!row) {
+        throw new Error('The catalog was not saved.');
+      }
+      const { plans } = row.value as { plans: Array<{ limits: Record<string, number> }> };
+      return plans.flatMap((plan) => Object.keys(plan.limits));
+    };
+    // A runtime from before Images requires exactly its own limit keys, so a rename
+    // must not add one it cannot read.
+    expect((await change('/free/set', { name: 'Starter' })).status).toBe(200);
+    expect(await savedLimitKeys()).not.toContain('imageTransformationsPerMonth');
+    expect(await (await req('/free')).json()).toMatchObject({
+      plan: { limits: { imageTransformationsPerMonth: 1000 } },
+    });
+
+    const catalog = await readPlanCatalog(env.db);
+    const enabled = await req(
+      '/free/set',
+      { expectedRevision: catalog.revision, limits: { imageTransformationsPerMonth: 5 } },
+      {
+        PLATFORM_CAPABILITIES: JSON.stringify({
+          ai: true,
+          customDomains: true,
+          email: true,
+          githubActions: true,
+          githubOAuth: true,
+          googleOAuth: true,
+          managedBuilds: true,
+          sandbox: true,
+          securityAudits: true,
+          images: true,
+        }),
+      },
+    );
+    expect(enabled.status).toBe(200);
+    expect(await savedLimitKeys()).toContain('imageTransformationsPerMonth');
+    expect((await resolvePlan(env.db, 'free')).limits.imageTransformationsPerMonth).toBe(5);
+  });
+
   test('previews exact affected accounts and sampled current overages without mutating the catalog or audit', async () => {
     const owner = await createTestUser(env.db, 'owner');
     await env.db

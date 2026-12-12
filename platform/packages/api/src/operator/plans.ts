@@ -27,6 +27,7 @@ import {
 import type { PlanAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { parsePlanAiLoggingInput } from '../ai-logging-policy.ts';
 import type { PlanAiLoggingSettings } from '../ai-logging-policy.ts';
+import { getPlatformCapabilities } from '../capabilities.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import {
@@ -72,6 +73,10 @@ function assertPlanRolloutComplete(context: Context<ApiEnv>): void {
 
 export function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
   return initialPlanDefaultFor(context.env);
+}
+
+function catalogWriteOptions(context: Context<ApiEnv>) {
+  return { images: getPlatformCapabilities(context.env).images === true };
 }
 
 function invalidInput(error: unknown): never {
@@ -523,7 +528,7 @@ export async function mutateOperatorPlanCatalog(
         .set({ plan: proposal.replacementPlanId })
         .where(eq(users.plan, proposal.removedPlanId));
     }
-    await writePlanCatalog(tx, proposal.catalog);
+    await writePlanCatalog(tx, proposal.catalog, catalogWriteOptions(context));
     const aiLoggingSettings: PlanAiLoggingSettings = {
       modes: aiLoggingModes,
       publish: aiLoggingPublish,
@@ -769,7 +774,7 @@ async function reconcilePlanAccountsPage(
           ...(failure ? { error: failure } : { cursor: account.id, error: undefined }),
         },
       };
-      await writePlanCatalog(tx, next);
+      await writePlanCatalog(tx, next, catalogWriteOptions(context));
       return next;
     });
     if (
@@ -810,7 +815,7 @@ async function reconcilePlanAccountsPage(
         ...current,
         reconciliation: { ...current.reconciliation, complete: true, error: undefined },
       };
-      await writePlanCatalog(tx, next);
+      await writePlanCatalog(tx, next, catalogWriteOptions(context));
       return next;
     });
   }
