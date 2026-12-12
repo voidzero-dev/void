@@ -63,7 +63,6 @@ export function resolveDeploymentPlatform(
 export async function runDeploy(root: string, options?: RunDeployOptions): Promise<void> {
   // The Cloudflare link check can evaluate void.config.ts, so record operator input first.
   options = withRecordedReadinessAccessOrigin(options ?? {});
-  console.log();
 
   const cliLog = openDeployLog({
     mirrorToStderr: options?.debug === true || process.env.VOID_DEPLOY_DEBUG === '1',

@@ -55,7 +55,7 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCountBold, printDone } from './output.ts';
+import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
@@ -128,6 +128,7 @@ export async function runFullDeploy(
           ),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );
@@ -405,16 +406,11 @@ export async function runFullDeploy(
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
-  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
     skipped,
   });
-
-  if (skipped > 0) {
-    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
-  }
 
   progress.start('package');
   s.start('Packaging...');
@@ -542,6 +538,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      timing: progress.timing(),
     },
     result.url,
   );

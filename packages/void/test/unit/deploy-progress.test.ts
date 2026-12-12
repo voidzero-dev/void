@@ -1,8 +1,15 @@
+import { EventEmitter } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { DeployProgress, withDeployEstimate } from '../../src/cli/deploy-progress.ts';
+import {
+  DeployProgress,
+  fitSpinnerLine,
+  withDeployEstimate,
+  withDeployStep,
+} from '../../src/cli/deploy-progress.ts';
 import {
   ESTIMATE_RUNS,
   deployTimingsPath,
@@ -23,6 +30,20 @@ function clock() {
     advance: (ms: number) => {
       now += ms;
     },
+  };
+}
+
+function fakeSpinner() {
+  return {
+    start: vi.fn(),
+    stop: vi.fn(),
+    message: vi.fn(),
+    cancel: vi.fn(),
+    error: vi.fn(),
+    clear: vi.fn(),
+    pause: vi.fn(),
+    resume: vi.fn(),
+    isCancelled: false,
   };
 }
 
@@ -57,7 +78,7 @@ describe('DeployProgress', () => {
     progress.start('build');
     time.advance(13_000);
 
-    expect(progress.suffix()).toBe(' · taking longer than usual');
+    expect(progress.suffix()).toBe(' · taking longer than usual · 13s so far');
   });
 
   it('estimates only the upload, from its bytes, without history', () => {
@@ -83,11 +104,46 @@ describe('DeployProgress', () => {
     expect(progress.suffix()).toBe('');
   });
 
-  it('shows nothing before it can estimate', () => {
-    const progress = new DeployProgress(phases, [], clock().now);
+  it('shows the time so far before it can estimate', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, [], time.now);
     progress.start('build');
+    time.advance(4000);
+    progress.start('check');
+    time.advance(3000);
 
-    expect(progress.suffix()).toBe('');
+    expect(progress.suffix()).toBe(' · 7s so far');
+  });
+
+  it('numbers the running phase among the phases this deploy runs', () => {
+    const progress = new DeployProgress(['check', 'package', 'upload', 'platform'], []);
+    expect(progress.step()).toBe('');
+
+    progress.start('upload');
+    expect(progress.step()).toBe('3/4');
+
+    progress.end();
+    expect(progress.step()).toBe('');
+  });
+
+  it('times the whole deploy, waits included, and each phase it ran', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, [], time.now);
+    progress.start('check');
+    time.advance(2000);
+    // Waiting out another deploy belongs to no phase.
+    progress.end();
+    time.advance(5000);
+    progress.start('platform');
+    time.advance(3000);
+
+    expect(progress.timing()).toEqual({
+      totalMs: 10_000,
+      phases: [
+        { phase: 'check', ms: 2000 },
+        { phase: 'platform', ms: 3000 },
+      ],
+    });
   });
 
   it('records each phase and the speed across upload batches', () => {
@@ -160,20 +216,6 @@ describe('deploy timing history', () => {
 });
 
 describe('withDeployEstimate', () => {
-  function fakeSpinner() {
-    return {
-      start: vi.fn(),
-      stop: vi.fn(),
-      message: vi.fn(),
-      cancel: vi.fn(),
-      error: vi.fn(),
-      clear: vi.fn(),
-      pause: vi.fn(),
-      resume: vi.fn(),
-      isCancelled: false,
-    };
-  }
-
   it('adds the estimate to messages without their trailing dots', () => {
     const time = clock();
     const progress = new DeployProgress(phases, history, time.now);
@@ -185,14 +227,78 @@ describe('withDeployEstimate', () => {
     s.start('Checking for changes...');
     s.stop('Checked for changes');
 
-    expect(spinner.start).toHaveBeenCalledWith('Checking for changes · 15% · about 34s left');
+    expect(stripVTControlCharacters(spinner.start.mock.calls[0][0])).toBe(
+      '1/5 Checking for changes · 15% · about 34s left',
+    );
     expect(spinner.stop).toHaveBeenCalledWith('Checked for changes');
   });
 
-  it('leaves a spinner that prints each message as a line alone', () => {
+  it('adds only the step to a spinner that prints each message as a line', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, history, time.now);
+    progress.start('upload');
+    time.advance(1000);
     const spinner = fakeSpinner();
-    const progress = new DeployProgress(phases, history);
 
-    expect(withDeployEstimate(spinner, progress, false)).toBe(spinner);
+    withDeployEstimate(spinner, progress, false).start('Uploading 3 assets to R2...');
+
+    expect(stripVTControlCharacters(spinner.start.mock.calls[0][0])).toBe(
+      '4/5 Uploading 3 assets to R2',
+    );
+  });
+
+  it('fits the line to the terminal as it is now, so a resized terminal never wraps it', () => {
+    const time = clock();
+    const progress = new DeployProgress(phases, history, time.now);
+    progress.start('platform');
+    time.advance(1000);
+    let columns = 120;
+    const spinner = fakeSpinner();
+    const s = withDeployEstimate(spinner, progress, true, () => columns);
+
+    s.start('Uploading the Worker to Cloudflare (1315 modules)...');
+    columns = 60;
+    s.message(undefined);
+
+    const lines = spinner.message.mock.calls.map(([line]) => stripVTControlCharacters(line));
+    expect(stripVTControlCharacters(spinner.start.mock.calls[0][0])).toBe(
+      '5/5 Uploading the Worker to Cloudflare (1315 modules) · 3% · about 39s left',
+    );
+    expect(lines).toEqual(['5/5 Uploading the Worker to Clo… · 3% · about 39s left']);
+  });
+});
+
+describe('fitSpinnerLine', () => {
+  it('refits the line as soon as the terminal narrows, and stops listening once done', () => {
+    const progress = new DeployProgress(phases, history, clock().now);
+    progress.start('platform');
+    let columns = 120;
+    const terminal = new EventEmitter();
+    const spinner = fakeSpinner();
+    const s = withDeployEstimate(spinner, progress, true, () => columns, terminal);
+
+    s.start('Uploading the Worker to Cloudflare (1315 modules)...');
+    columns = 40;
+    terminal.emit('resize');
+    s.clear();
+
+    expect(stripVTControlCharacters(spinner.message.mock.calls[0][0])).toBe(
+      '5/5 Uploading the Worker to Cloud…',
+    );
+    expect(terminal.listenerCount('resize')).toBe(0);
+  });
+
+  it('drops trailing dots from step lines, as from spinner messages', () => {
+    const progress = new DeployProgress(['build', 'prepare', 'publish'], []);
+    progress.start('prepare');
+
+    expect(stripVTControlCharacters(withDeployStep(progress, 'Preparing deployment...'))).toBe(
+      '2/3 Preparing deployment',
+    );
+  });
+  it('drops the estimate before the message gets too short to read', () => {
+    const line = fitSpinnerLine('4/4', 'Uploading the Worker to Cloudflare', ' · 1 min so far', 34);
+
+    expect(stripVTControlCharacters(line)).toBe('4/4 Uploading the Worker to…');
   });
 });

@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { resolve } from 'pathslash';
 import type { DeployPhase, DeployRun } from './deploy-timings.ts';
@@ -9,7 +10,8 @@ import {
   usualDuration,
   usualUploadSpeed,
 } from './deploy-timings.ts';
-import { formatWait, spinnerAnimates } from './output.ts';
+import { formatWait, pc, spinnerAnimates } from './output.ts';
+import { displayWidth, fit } from './text-width.ts';
 
 /**
  * How much of the upload must be measured before its own speed replaces the
@@ -18,6 +20,19 @@ import { formatWait, spinnerAnimates } from './output.ts';
 const MEASURED_SPEED_MIN_MS = 1000;
 /** How often the spinner's estimate is redrawn. The estimate counts whole seconds, so more often changes nothing. */
 const REDRAW_INTERVAL_MS = 1000;
+/**
+ * Columns the spinner draws around its message: the frame and a space before it, and up to
+ * three animated dots after it.
+ */
+const SPINNER_CHROME_COLUMNS = 6;
+/** Below this, a shortened message says too little, so the estimate is dropped first. Arbitrary. */
+const MIN_MESSAGE_COLUMNS = 20;
+
+/** How long a finished deploy took, in total and in each phase it ran, in order. */
+export type DeployTiming = {
+  totalMs: number;
+  phases: Array<{ phase: DeployPhase; ms: number }>;
+};
 
 export type DeployEstimate = {
   /** Time spent in this deploy's phases so far. */
@@ -47,6 +62,7 @@ export class DeployProgress {
   private upload: { doneBytes: number; totalBytes: number; startedAt: number } | undefined;
   private uploadedBytes = 0;
   private uploadMs = 0;
+  private readonly startedAt: number;
 
   constructor(
     /** The phases this deploy runs, in order. */
@@ -55,7 +71,9 @@ export class DeployProgress {
     private readonly now: () => number = Date.now,
     /** Where `save()` records this deploy; without one, nothing is recorded. */
     private readonly historyKey?: string,
-  ) {}
+  ) {
+    this.startedAt = now();
+  }
 
   /**
    * Track a managed deploy of `projectId` on the platform at `apiUrl`, estimated from that
@@ -147,6 +165,21 @@ export class DeployProgress {
     }
   }
 
+  /**
+   * How long the deploy has taken since it was tracked, including waits between phases such as
+   * another deploy finishing, and how long each phase ran.
+   */
+  timing(): DeployTiming {
+    this.end();
+    return {
+      totalMs: this.now() - this.startedAt,
+      phases: this.phases.flatMap((phase) => {
+        const ms = this.measured[phase];
+        return ms === undefined ? [] : [{ phase, ms }];
+      }),
+    };
+  }
+
   /** The finished deploy, for the history. */
   run(): DeployRun {
     this.end();
@@ -204,6 +237,12 @@ export class DeployProgress {
     return { elapsedMs, remainingMs, upload };
   }
 
+  /** Which phase is running, e.g. `3/5`, or nothing between phases. */
+  step(): string {
+    const index = this.current ? this.phases.indexOf(this.current.phase) : -1;
+    return index === -1 ? '' : `${index + 1}/${this.phases.length}`;
+  }
+
   /** What the spinner adds to its message, e.g. ` · 38% · about 50s left`. */
   suffix(): string {
     // Between phases, e.g. while waiting out another deploy, there is nothing to estimate.
@@ -216,7 +255,7 @@ export class DeployProgress {
       parts.push(`${formatBytes(upload.doneBytes)} of ${formatBytes(upload.totalBytes)}`);
     }
     if (overdue) {
-      parts.push('taking longer than usual');
+      parts.push('taking longer than usual', `${formatWait(elapsedMs)} so far`);
     } else if (remainingMs !== undefined) {
       // Never 0% or 100% while the deploy is still running.
       const percent = Math.min(
@@ -226,41 +265,87 @@ export class DeployProgress {
       parts.push(`${percent}%`, `about ${formatWait(remainingMs)} left`);
     } else if (upload?.remainingMs !== undefined) {
       parts.push(`about ${formatWait(upload.remainingMs)} left`);
+    } else {
+      // Without history there is no estimate, but the time so far shows the deploy is moving.
+      parts.push(`${formatWait(elapsedMs)} so far`);
     }
     return parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
   }
 }
 
 /**
- * Wrap a spinner so every message carries the deploy's estimate, redrawn each
- * second while it spins. A spinner that prints each message as a line, as in
- * CI, is returned as it is.
+ * `message` after the running step, e.g. `2/3 Preparing deployment`. Trailing dots are dropped,
+ * as a spinner drops them, so step lines printed as lines and as spinner messages match.
+ */
+export function withDeployStep(progress: DeployProgress | undefined, message: string): string {
+  const step = progress?.step();
+  const text = message.replace(/\.+$/, '');
+  return step ? `${pc.dim(step)} ${text}` : text;
+}
+
+/**
+ * Fit `step`, `message` and `suffix` on one spinner line of `columns`. A wrapped line is
+ * redrawn below itself when the terminal is narrower than the spinner measured, so the message
+ * is shortened, then the estimate dropped, rather than wrapped.
+ */
+export function fitSpinnerLine(
+  step: string,
+  message: string,
+  suffix: string,
+  columns: number,
+): string {
+  const prefix = step ? `${pc.dim(step)} ` : '';
+  const room = columns - SPINNER_CHROME_COLUMNS - displayWidth(step ? `${step} ` : '');
+  const plain = stripVTControlCharacters(message);
+  if (displayWidth(plain) + displayWidth(suffix) <= room) {
+    return `${prefix}${message}${suffix}`;
+  }
+  const messageRoom = room - displayWidth(suffix);
+  if (messageRoom >= MIN_MESSAGE_COLUMNS) {
+    return `${prefix}${fit(plain, messageRoom)}${suffix}`;
+  }
+  return `${prefix}${fit(plain, Math.max(1, room))}`;
+}
+
+/**
+ * Wrap a spinner so every message starts with the deploy's step, e.g. `3/5`, and carries its
+ * estimate, redrawn each second while it spins and refit as soon as the terminal resizes. A
+ * spinner that prints each message as a line, as in CI, only gets the step.
  */
 export function withDeployEstimate(
   s: SpinnerResult,
   progress: DeployProgress,
   animated: boolean = spinnerAnimates(),
+  columns: () => number = () => process.stdout.columns || 80,
+  /** Emits `resize` when the terminal's width changes. */
+  terminal: Pick<NodeJS.EventEmitter, 'on' | 'off'> = process.stdout,
 ): SpinnerResult {
-  if (!animated) {
-    return s;
-  }
   let base = '';
   let timer: ReturnType<typeof setInterval> | undefined;
   // Trailing dots would sit before the estimate; the spinner animates its own.
   const show = (msg: string | undefined): string => {
     base = (msg ?? base).replace(/\.+$/, '');
-    return `${base}${progress.suffix()}`;
+    if (!animated) {
+      return withDeployStep(progress, base);
+    }
+    return fitSpinnerLine(progress.step(), base, progress.suffix(), columns());
   };
+  const redraw = () => s.message(show(undefined));
   const stopRedraw = () => {
     clearInterval(timer);
     timer = undefined;
+    terminal.off('resize', redraw);
   };
   return {
     start(msg) {
       s.start(show(msg));
       stopRedraw();
-      timer = setInterval(() => s.message(show(undefined)), REDRAW_INTERVAL_MS);
-      timer.unref();
+      if (animated) {
+        timer = setInterval(redraw, REDRAW_INTERVAL_MS);
+        timer.unref();
+        // Between redraws, the spinner would draw a line wider than a narrowed terminal.
+        terminal.on('resize', redraw);
+      }
     },
     message(msg) {
       s.message(show(msg));

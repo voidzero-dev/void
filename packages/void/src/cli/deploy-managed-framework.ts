@@ -29,7 +29,7 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCountBold, printDone } from './output.ts';
+import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
   buildFrameworkManifest,
@@ -90,6 +90,7 @@ export async function runFrameworkDeploy(
           env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );
@@ -211,16 +212,11 @@ export async function runFrameworkDeploy(
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
-  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
     skipped,
   });
-
-  if (skipped > 0) {
-    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
-  }
 
   progress.start('package');
   s.start('Packaging...');
@@ -302,6 +298,7 @@ export async function runFrameworkDeploy(
       prerenderedPages: prerender?.length,
       revalidate,
       framework: detected.name,
+      timing: progress.timing(),
     },
     result.url,
   );

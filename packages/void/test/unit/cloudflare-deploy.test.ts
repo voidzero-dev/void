@@ -3552,8 +3552,8 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
     expect(trace.indexOf('migrate-gate')).toBeLessThan(trace.indexOf('postgres-migrate'));
     expect(trace.indexOf('postgres-migrate')).toBeLessThan(trace.indexOf('wrangler:deploy'));
     expect(wranglerArgs.some((a) => a[0] === 'd1')).toBe(false);
-    expect(output).toMatch(/[│|]\s+1 migration applied\s+[│|]/);
-    expect(output).not.toContain('D1 migrations up to date');
+    expect(output).toMatch(/[│|]\s+Migrations\s+1 applied\s+[│|]/);
+    expect(output).not.toContain('D1 up to date');
   });
 
   it('still deploys a pg app WITHOUT checked-in migrations (external schema — no false-reject)', async () => {
@@ -4065,8 +4065,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(output.indexOf('switchable-app → Cloudflare')).toBeLessThan(
       output.indexOf('Preparing deployment'),
     );
-    expect(output).toContain('Worker: switchable-app');
-    expect(output).toMatch(/[│|]\s+Static SPA\s+[│|]/);
+    expect(output).toMatch(/Worker\s+switchable-app/);
+    expect(output).toMatch(/[│|]\s+Type\s+Static SPA\s+[│|]/);
     expect(output).toContain('✓ Successfully deployed!');
     expect(output).not.toContain('Done!');
     expect(output).not.toContain('Deployed!');
@@ -5242,9 +5242,11 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     expect(trace).toContain('wrangler:deploy');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('myapp → Cloudflare');
-    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(true);
-    expect(output).toContain('Worker: myapp');
-    expect(output).not.toContain('D1 migrations up to date');
+    // The progress follows the target line with no blank line between them.
+    expect(output.startsWith('myapp → Cloudflare\n')).toBe(true);
+    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(false);
+    expect(output).toMatch(/Worker\s+myapp/);
+    expect(output).not.toContain('D1 up to date');
     expect(output).toContain('✓ Successfully deployed!');
     expect(output).not.toContain('Done!');
     expect(output).not.toContain('Deployed!');
@@ -5264,7 +5266,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     const output = await captureDeployOutput(() =>
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     );
-    expect(output).toContain('D1 migrations up to date');
+    expect(output).toContain('D1 up to date');
     expect(output).not.toMatch(/\d+ migrations? applied/);
     // The BUILD runs BEFORE the secret gate (ground-truth validation reads the real emitted
     // artifact); the LOCAL migration gate runs AFTER the build (against the post-build files),
