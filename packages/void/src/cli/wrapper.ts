@@ -892,6 +892,7 @@ function generateHandlersSource(
     }
     lines.push('  const tasks = [];');
     for (let i = 0; i < features.crons.length; i++) {
+      const label = relative(root, join(paths.cronsDir, features.crons[i].filePath));
       lines.push(
         `  if (${JSON.stringify(features.crons[i].crons)}.includes(controller.cron)) {`,
         '    tasks.push((async () => {',
@@ -899,6 +900,8 @@ function generateHandlersSource(
         `        await cronHandler${i}(controller, env, ctx);`,
         `      } else if (cronHandler${i} && typeof cronHandler${i}.default === "function") {`,
         `        await cronHandler${i}.default(controller, env, ctx);`,
+        `      } else {`,
+        `        throw new Error(${JSON.stringify(`Cron handler at ${label} requires a callable default export`)});`,
         '      }',
         '    })());',
         '  }',
