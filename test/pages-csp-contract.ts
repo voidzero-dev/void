@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { createServer } from 'vite';
 import type { Plugin, PluginOption, UserConfig } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
-import { expectNonced, requestCspPage } from '../packages/void/test/fixtures/csp-page-app.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 
 type HookWithHandler<T> = { handler: T };
@@ -13,7 +12,16 @@ type PagesPluginHooks = {
   buildStart?: Hook<() => Promise<void>>;
   load?: Hook<(id: string) => Promise<string | undefined> | string | undefined>;
 };
-type RenderPage = Parameters<typeof requestCspPage>[0];
+type RenderPage = (...args: Array<never>) => Promise<unknown>;
+
+// Adapter packages typecheck their tests without Void's Worker types, so load the
+// Hono app from Void's test fixtures at runtime instead of importing its types.
+const { expectNonced, requestCspPage } = (await import(
+  join(import.meta.dirname, '../packages/void/test/fixtures/csp-page-app.ts')
+)) as {
+  expectNonced: (html: string, nonce: string) => void;
+  requestCspPage: (render: RenderPage, dev: boolean) => Promise<{ html: string; nonce: string }>;
+};
 
 function handler<T>(hook: Hook<T>): T {
   if (hook && typeof hook === 'object' && 'handler' in hook) {
