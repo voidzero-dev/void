@@ -9,10 +9,10 @@ created: 2026-12-12
 The [testing guide](../../../docs/guide/testing.md) tells apps to `vi.mock()` every binding.
 That is enough for a KV counter. It doesn't work for code that relies on real SQL, on applied
 migrations, or on Void's request scope. Apps that want real bindings have found their own
-way: Bastion builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
+way: Test App B builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
 handlers inside `withRuntimeEnv({ DB }, fn)` from `void/_env`. That is a private export, and
-Bastion's setup is the only way to run `void/db` code the way rooms and resolvers run it.
-Bastion asked for a supported `void/test`.
+Test App B's setup is the only way to run `void/db` code the way rooms and resolvers run it.
+Test App B asked for a supported `void/test`.
 
 Void now ships `void/testing`, a small Node-side harness built on Miniflare, and a
 regression test for `void/db` inside a room.
@@ -46,7 +46,7 @@ regression test for `void/db` inside a room.
   guides.
 - `miniflare` is already a runtime dependency of `void`. Version 5 replaced the v4 options
   shape: Void's own tests wrap every config in `convertV4MiniflareOptions`. An app that
-  copies Bastion's setup also inherits that churn.
+  copies Test App B's setup also inherits that churn.
 - Void's tests never use `@cloudflare/vitest-pool-workers`. Unit tests such as
   `db-session.test.ts` and `auth-d1-database.test.ts` get bindings from Node-side Miniflare
   (`getD1Database`) and call `withRuntimeEnv` directly. Integration tests such as
