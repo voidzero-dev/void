@@ -48,10 +48,10 @@ export const BUNDLE_SWEEP_SUBREQUEST_BUDGET = Math.floor(
 );
 
 /**
- * How long after a deployment ends its bundle is left alone. Only the release
- * snapshot writes under the prefix, and it aborts its writes after
- * `DURABLE_SNAPSHOT_BUDGET_MS`; a write already sent then ends with its
- * invocation. Recovery treats a run as gone once its execution lease expires,
+ * How long after a deployment ends its bundle is left alone. Only the
+ * deployment's own run writes under the prefix (its release snapshot, module
+ * index and packs), and those writes end with its invocation; the snapshot
+ * also aborts its writes after `DURABLE_SNAPSHOT_BUDGET_MS`. Recovery treats a run as gone once its execution lease expires,
  * so no run writes after this. A write that lands later anyway is removed by
  * the next pass, since the deployment stays ended.
  */
