@@ -2034,7 +2034,7 @@ describe('handlePageGet with deferred props', () => {
     const renderFn = Object.assign(
       vi.fn(async () => '<html>server rendered</html>'),
       {
-        preambleScript: '<script type="module">window.__reactPreamble = true</script>',
+        preamble: () => '<script type="module">window.__reactPreamble = true</script>',
       },
     );
     const response = await handlePageGet(

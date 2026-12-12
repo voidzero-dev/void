@@ -91,7 +91,7 @@ beforeAll(async () => {
         load(id) {
           if (id === '\0virtual:void-pages-renderer') {
             return `export async function renderPage(page) { return '<html><body>' + page.props.title + '</body></html>'; }
-renderPage.preambleScript = '';`;
+renderPage.preamble = () => '';`;
           }
           return null;
         },

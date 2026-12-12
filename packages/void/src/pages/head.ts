@@ -141,6 +141,11 @@ function escapeHtml(s: string): string {
     .replaceAll('"', '&quot;');
 }
 
+/** A ` nonce="…"` attribute for an inline tag Void renders, or nothing without a nonce. */
+export function nonceAttr(nonce: string | undefined): string {
+  return nonce ? ` nonce="${escapeHtml(nonce)}"` : '';
+}
+
 function serializeAttrs(attrs: Record<string, string | undefined>): string {
   return Object.entries(attrs)
     .filter((entry): entry is [string, string] => entry[1] !== null && entry[1] !== undefined)
@@ -213,8 +218,11 @@ export function absolutizeHead(
   return meta ? { ...head, meta } : head;
 }
 
-/** Serialize a HeadDescriptor to HTML tags for injection into `<head>`. */
-export function renderHeadToString(head: HeadDescriptor): string {
+/**
+ * Serialize a HeadDescriptor to HTML tags for injection into `<head>`. Scripts
+ * get the request's CSP nonce, which the page data leaves out.
+ */
+export function renderHeadToString(head: HeadDescriptor, nonce?: string): string {
   const parts: Array<string> = [];
 
   if (head.title !== undefined) {
@@ -249,7 +257,7 @@ export function renderHeadToString(head: HeadDescriptor): string {
   if (head.script) {
     for (const entry of head.script) {
       const { innerHTML, ...rest } = entry;
-      const attrs = serializeAttrs(rest);
+      const attrs = serializeAttrs(nonce ? { ...rest, nonce } : rest);
       if (innerHTML) {
         parts.push(`<script${attrs ? ' ' + attrs : ''}>${innerHTML}</script>`);
       } else if (attrs) {
