@@ -115,6 +115,15 @@ describe('platform args', () => {
       );
     }
   });
+  it('turns on Cloudflare Images only in install, upgrade, and repair', () => {
+    for (const command of ['install', 'upgrade', 'repair']) {
+      expect(parsePlatformArgs([command, '--images'])).toMatchObject({ images: true });
+      expect(parsePlatformArgs([command])).not.toHaveProperty('images');
+    }
+    for (const command of ['enable', 'disable', 'rollback', 'uninstall']) {
+      expect(() => parsePlatformArgs([command, '--images'])).toThrow();
+    }
+  });
   it('accepts replacement login settings only in repair', () => {
     expect(parsePlatformArgs(['repair', 'team', '--auth-config', 'auth.json'])).toEqual({
       subcommand: 'repair',

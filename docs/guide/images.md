@@ -21,7 +21,7 @@ export default defineConfig({
 });
 ```
 
-Run `void prepare`, or start the dev server, to type `c.env.IMAGES` as `ImagesBinding`.
+Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` return values on Cloudflare and promises on a [Void platform](#void-platform), so they are typed as either. Await them, which works on both. Code that uses them without `await` needs it added, and a helper that takes the binding can type it as `VoidImagesBinding`.
 
 ## Resize an upload {#usage}
 
@@ -56,4 +56,21 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 `void deploy --platform cloudflare` adds the binding to your Worker. Every account starts on Images Free, which includes 5,000 unique transformations a month. Each pairing of a source image and its options counts once a month, however often it runs. Past the allowance, new transformations fail with error `9422`, and Cloudflare does not bill you. To keep transforming, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/).
 
-Void platform deploys ignore `cloudflare.images` and warn on deploy.
+## Void platform {#void-platform}
+
+A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
+
+The binding goes through the platform, so these calls return promises: `info()`, `output()`, and the result's `response()`, `image()` and `contentType()`. `input()` and `transform()` chain without `await`. The generated type usually flags a missing `await`, but not where a promise is also accepted, such as in a template string. Await each one:
+
+```ts
+const result = await c.env.IMAGES.input(file.stream())
+  .transform({ width: 128 })
+  .output({ format: 'image/webp' });
+return new Response(await result.image(), {
+  headers: { 'Content-Type': await result.contentType() },
+});
+```
+
+`draw()`, `text()` and `hosted` are not available.
+
+Each `output()` call counts as one transformation, even for an image transformed before. Your plan sets a monthly limit for each account. Past it, `output()` and `info()` throw an error whose message starts with `Cloudflare Images usage limit exceeded`, until the next billing month. Other errors keep Cloudflare's error code in the message, such as `Cloudflare Images error 9412: …`.

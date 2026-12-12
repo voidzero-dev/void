@@ -1,3 +1,4 @@
+import { PLAN_LIMITS } from '@void/platform/plans';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
@@ -101,6 +102,19 @@ async function change(path: string, body: Record<string, unknown>) {
   return req(path, { ...body, expectedRevision: catalog.revision });
 }
 
+const IMAGES_ON = JSON.stringify({
+  ai: true,
+  customDomains: true,
+  email: true,
+  githubActions: true,
+  githubOAuth: true,
+  googleOAuth: true,
+  managedBuilds: true,
+  sandbox: true,
+  securityAudits: true,
+  images: true,
+});
+
 describe('operator installation plans', () => {
   test('preserves legacy unknown-plan quotas and short slugs without allowing new assignments', async () => {
     const historic = await resolvePlan(env.db, 'historic-tier');
@@ -197,6 +211,76 @@ describe('operator installation plans', () => {
       default: true,
       plan: { id: 'team', name: 'Team Plus' },
     });
+  });
+
+  test('keeps the Images limit out of the saved catalog while Images is off', async () => {
+    const savedLimitKeys = async () => {
+      const [row] = await env.db
+        .select({ value: platformSettings.value })
+        .from(platformSettings)
+        .where(eq(platformSettings.key, PLAN_CATALOG_SETTING));
+      if (!row) {
+        throw new Error('The catalog was not saved.');
+      }
+      const { plans } = row.value as { plans: Array<{ limits: Record<string, number> }> };
+      return plans.map((plan) => Object.keys(plan.limits).sort());
+    };
+    // A runtime from before Images requires exactly its own limit keys, so a rename
+    // must save those and no others.
+    const preImagesKeys = Object.keys(PLAN_LIMITS.free)
+      .filter((key) => key !== 'imageTransformationsPerMonth')
+      .sort();
+    expect((await change('/free/set', { name: 'Starter' })).status).toBe(200);
+    const saved = await savedLimitKeys();
+    expect(saved).toHaveLength(5);
+    for (const keys of saved) {
+      expect(keys).toEqual(preImagesKeys);
+    }
+    expect(await (await req('/free')).json()).toMatchObject({
+      plan: { limits: { imageTransformationsPerMonth: 1000 } },
+      editableLimits: expect.not.arrayContaining(['imageTransformationsPerMonth']),
+    });
+
+    // The edit would be dropped, so it is refused, previews included. Resending the
+    // current value, as the admin form does with every field, is not an edit.
+    const before = await readPlanCatalog(env.db);
+    for (const dryRun of [true, false]) {
+      const refused = await change('/free/set', {
+        dryRun,
+        limits: { imageTransformationsPerMonth: 5 },
+      });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({
+        error: 'images_disabled',
+        message: expect.stringContaining('void platform upgrade --images'),
+      });
+    }
+    expect(await readPlanCatalog(env.db)).toEqual(before);
+    expect(
+      (await change('/free/set', { limits: { imageTransformationsPerMonth: 1000 } })).status,
+    ).toBe(200);
+    const copied = await change('/add', {
+      id: 'team',
+      name: 'Team',
+      copyFrom: 'pro',
+      limits: { imageTransformationsPerMonth: 50_000 },
+    });
+    expect(copied.status).toBe(200);
+
+    const enabled = await req(
+      '/free/set',
+      {
+        expectedRevision: (await readPlanCatalog(env.db)).revision,
+        limits: { imageTransformationsPerMonth: 5 },
+      },
+      { PLATFORM_CAPABILITIES: IMAGES_ON },
+    );
+    expect(enabled.status).toBe(200);
+    expect((await savedLimitKeys()).flat()).toContain('imageTransformationsPerMonth');
+    expect((await resolvePlan(env.db, 'free')).limits.imageTransformationsPerMonth).toBe(5);
+    expect(
+      await (await req('/free', undefined, { PLATFORM_CAPABILITIES: IMAGES_ON })).json(),
+    ).toMatchObject({ editableLimits: expect.arrayContaining(['imageTransformationsPerMonth']) });
   });
 
   test('previews exact affected accounts and sampled current overages without mutating the catalog or audit', async () => {
