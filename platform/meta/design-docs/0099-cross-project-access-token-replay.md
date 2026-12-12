@@ -118,49 +118,48 @@ hostnames.
 - **Size:** large. It touches Access provisioning, state, operations, routing, status, uninstall
   checks, limit handling and tests. It is similar in scope to the original custom-domain work.
 
-### (b) Dispatch stops forwarding Access credentials and signs a per-project identity
+### (b) Dispatch stops forwarding Access credentials and sets its own identity headers
 
 On a protected route, after verification, dispatch:
 
 - removes `Cf-Access-Jwt-Assertion`, `cf-access-token`, the Access identity headers, the
   `CF_Authorization` cookie (and drops `Cookie` if nothing is left), and any client-sent
   `Void-Access-*` header;
-- adds `Void-Access-Identity`, a short-lived compact JWS:
-  `{ iss: <installation>, aud: "project:<projectId>", host, sub, email, iat, exp }`. `exp` is the
-  earlier of the Access `exp` and a few minutes after `iat`.
+- adds `Void-Access-Email` and `Void-Access-Sub`, taken from the verified token.
 
-The `void` SDK adds `getAccessIdentity(request)`. It verifies the signature against the
-installation's published keys and checks `aud === __PROJECT_ID`, `host` and `exp`. Void's managed
-Access applications also set `http_only_cookie_attribute: true`, and drift detection checks it.
-Without that, a project's client-side JavaScript could still read the cookie.
+The `void` SDK adds `getAccessIdentity(request)`, which reads those headers. Void's managed Access
+applications also set `http_only_cookie_attribute: true`, and drift detection checks it. Without
+that, a project's client-side JavaScript could still read the cookie.
 
-- **Security:** closes the leak at the only place a tenant can observe it. Each project's
-  identity header is valid only for that project, so replaying it elsewhere fails. Remaining
-  risks: (1) dispatch still accepts any wildcard-audience token for any protected project, so a
-  token that leaks another way (support paste, browser extension) still replays; (2) a token issued
-  before `HttpOnly` is set can be read in the browser until it expires (at most 12 hours); (3) the
-  fix depends on dispatch being the only path to tenant Workers, which holds for Workers for
-  Platforms; (4) a sibling project can still plant its own cookie on the parent domain.
+The headers need no signature. Workers for Platforms Workers cannot be reached except through
+dispatch, and dispatch already owns `X-Void-Original-URL` the same way: it deletes the client's
+copy and sets its own. A signed token only matters when an app forwards the identity to its own
+services. If that need comes up, dispatch can add a short-lived signed header later
+(`{ aud: "project:<projectId>", host, sub, email, exp }`), at the cost of a signing key in the
+platform keyring, its rotation, and published verification keys.
+
+- **Security:** closes the leak at the only place a tenant can observe it. A project only ever
+  sees identity headers, which are worthless to send anywhere else because dispatch overwrites
+  them. Remaining risks: (1) dispatch still accepts any wildcard-audience token for any protected
+  project, so a token that leaks another way (support paste, browser extension) still replays;
+  (2) a token issued before `HttpOnly` is set can be read in the browser until it expires (at most
+  12 hours); (3) the fix depends on dispatch being the only path to tenant Workers, which holds for
+  Workers for Platforms; (4) a sibling project can still plant its own cookie on the parent domain.
 - **Footprint:** unchanged.
 - **Migration:** no Access migration. `HttpOnly` is an in-place application update during the
   next reconcile. The tenant runtime treats the presence of `Cf-Access-Jwt-Assertion` as a
   credential: `@void/isr` `shouldBypassIsr` and the Better Auth `credentialed` check. Workers built
   with an older SDK lose that cache bypass if the header disappears. Dispatch must therefore keep a
   non-secret placeholder (`Cf-Access-Jwt-Assertion: void-stripped`) until those Workers are
-  redeployed, and the new SDK adds `Void-Access-Identity` to both checks. Dispatch's shared ISR
-  bypass already decides on the original request.
+  redeployed, and the new SDK adds the `Void-Access-*` headers to both checks. Dispatch's shared
+  ISR bypass already decides on the original request.
 - **Apps that verify the token themselves (Gravity):** break, and fail closed, because they no
   longer receive an Access token. They switch to `getAccessIdentity`. Exempting a project would
   put the risk back on that project's visitors, so the only exemption should be an installation
   administrator setting, not a project one.
-- **Size:** medium. It needs the dispatch strip and sign, an Ed25519 signing key in the platform
-  keyring (with rotation) published by the API, the SDK helper with cache bypass updates, the
-  application attribute and its drift check, docs, and tests through a generated Worker.
-
-Simpler variant: Workers for Platforms Workers cannot be reached except through dispatch, which
-already owns `X-Void-Original-URL` the same way. So plain `Void-Access-Email` / `Void-Access-Sub`
-headers would be trustworthy inside the Worker without a signature. The signed form only matters
-when an app forwards the identity to its own services. That saves the key management.
+- **Size:** medium. It needs the dispatch strip and headers, the SDK helper with cache bypass
+  updates, the application attribute and its drift check, docs, and tests through a generated
+  Worker.
 
 ### (c) Other approaches
 
@@ -177,11 +176,12 @@ when an app forwards the identity to its own services. That saves the key manage
 
 ## Recommendation
 
-**(b), with `HttpOnly` on Void's applications, using the signed `Void-Access-Identity` header.**
-It closes the practical leak for every installation without spending the Access application
-budget or migrating Access applications, and it is about half the work of (a). Revisit (a) as an
-installation option if the residual risks above matter, or once Cloudflare raises the limit by
-default.
+**(b), with `HttpOnly` on Void's applications and plain `Void-Access-*` headers set by
+dispatch.** It closes the practical leak for every installation without spending the Access
+application budget, migrating Access applications, or adding a signing key, and it is about half
+the work of (a). Add the signed header only when an app needs to forward the identity. Revisit (a)
+as an installation option if the residual risks above matter, or once Cloudflare raises the limit
+by default.
 
 ## `__VOID_PROXY_TOKEN` as `plain_text`
 
@@ -218,11 +218,9 @@ project at the proxy.
 ## Decisions needed
 
 1. Option: (b) as recommended, (a), or the hybrid.
-2. For (b): signed `Void-Access-Identity` (SDK verification, signing key) or plain dispatch-owned
-   headers.
-3. For (b): accept breaking apps that verify the raw Access token themselves (Gravity moves to the
+2. For (b): accept breaking apps that verify the raw Access token themselves (Gravity moves to the
    SDK helper), and whether to offer an administrator-only override.
-4. For (b): keep the `Cf-Access-Jwt-Assertion` placeholder for Workers built with older SDKs, and
+3. For (b): keep the `Cf-Access-Jwt-Assertion` placeholder for Workers built with older SDKs, and
    for how long.
-5. Whether to add the binding cookie as well, at the cost of `cloudflared` clients.
-6. Whether to schedule the `__VOID_PROXY_TOKEN` storage change, or only document the exposure.
+4. Whether to add the binding cookie as well, at the cost of `cloudflared` clients.
+5. Whether to schedule the `__VOID_PROXY_TOKEN` storage change, or only document the exposure.
