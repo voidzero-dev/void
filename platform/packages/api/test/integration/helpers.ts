@@ -6,6 +6,8 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
+// oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
+import * as assets from '../../src/assets.ts';
 import { signJwt } from '../../src/auth/jwt.ts';
 import {
   beginRead,
@@ -2088,4 +2090,115 @@ export async function readAllEvents(res: Response): Promise<Array<unknown>> {
     .split('\n')
     .filter((line) => line.trim())
     .map((line): unknown => JSON.parse(line));
+}
+
+/**
+ * Measures the asset bytes a deploy or Durable Object host restore holds at
+ * once. The bytes of each R2 read are held until Cloudflare answers the last
+ * upload request that carries them before the asset is read again, so an
+ * upload that keeps bytes through a failed request counts them until its
+ * retry. The upload session asks for each hash in its own bucket, and returns
+ * the completion token only once every requested hash has arrived. With
+ * `failFirstUpload`, the first request that carries a hash gets a 500.
+ */
+export function trackHeldAssetBytes(
+  r2: R2Bucket,
+  projectId: string,
+  { failFirstUpload = false }: { failFirstUpload?: boolean } = {},
+) {
+  type Hold = { size: number; start: number; end?: number };
+  const holds: Array<Hold> = [];
+  const latest = new Map<string, Hold>();
+  const attempted = new Set<string>();
+  const uploaded = new Set<string>();
+  let requested: ReadonlySet<string> | undefined;
+  let clock = 0;
+  let uploads = 0;
+  const get = r2.get.bind(r2);
+  vi.spyOn(r2, 'get').mockImplementation(async (key: string, options?: R2GetOptions) => {
+    const object = await get(key, options);
+    const asset =
+      key.startsWith(`assets/${projectId}/`) ||
+      (key.startsWith(`worker-bundles/${projectId}/`) && key.includes('/durable/assets/'));
+    if (object && asset) {
+      const hold = { size: object.size, start: clock++ };
+      holds.push(hold);
+      latest.set(key.slice(key.lastIndexOf('/') + 1), hold);
+    }
+    return object;
+  });
+  const outer = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/assets-upload-session')) {
+      const response = await outer(input, init);
+      const body = await response.json<{
+        result: { jwt: string; buckets: Array<Array<string>> };
+      }>();
+      requested = new Set(body.result.buckets.flat());
+      uploaded.clear();
+      attempted.clear();
+      return cfSuccess({ jwt: body.result.jwt, buckets: [...requested].map((hash) => [hash]) });
+    }
+    if (init?.method !== 'POST' || !url.includes('/workers/assets/upload')) {
+      return outer(input, init);
+    }
+    const text = await new Response(init.body).text();
+    uploads++;
+    const hashes = [...text.matchAll(/; name="([^"]+)"/g)].map(([, hash]) => hash);
+    const fail = failFirstUpload && hashes.some((hash) => !attempted.has(hash));
+    const answered = clock++;
+    for (const hash of hashes) {
+      attempted.add(hash);
+      const hold = latest.get(hash);
+      if (hold) {
+        hold.end = answered;
+      }
+      if (!fail) {
+        uploaded.add(hash);
+      }
+    }
+    if (fail) {
+      return cfError('upload failed', 500);
+    }
+    const complete = requested !== undefined && [...requested].every((hash) => uploaded.has(hash));
+    return cfSuccess(complete ? { jwt: 'test-completion-jwt' } : {});
+  });
+  return {
+    get read() {
+      return holds.reduce((total, hold) => total + hold.size, 0);
+    },
+    get uploads() {
+      return uploads;
+    },
+    /** Bytes read that no upload request has carried. */
+    get held() {
+      return holds
+        .filter((hold) => hold.end === undefined)
+        .reduce((total, hold) => total + hold.size, 0);
+    },
+    get peak() {
+      const changes = holds.flatMap((hold) => [
+        { at: hold.start, by: hold.size },
+        { at: hold.end ?? Infinity, by: -hold.size },
+      ]);
+      changes.sort((left, right) => left.at - right.at || left.by - right.by);
+      let held = 0;
+      let peak = 0;
+      for (const change of changes) {
+        held += change.by;
+        peak = Math.max(peak, held);
+      }
+      return peak;
+    },
+  };
+}
+
+/** Runs every Cloudflare asset upload without waiting between retries. */
+export function retryAssetUploadsAtOnce() {
+  const upload = assets.uploadAssetBuckets;
+  vi.spyOn(assets, 'uploadAssetBuckets').mockImplementation(
+    (accountId, jwt, buckets, load, options) =>
+      upload(accountId, jwt, buckets, load, { ...options, retryDelayMs: 0, gatewayDelayMs: 0 }),
+  );
 }

@@ -927,10 +927,8 @@ async function restoreObject(
       );
       const hashes = [...new Set(session.buckets.flat())];
       const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
-      const bytesByHash = new Map<string, { bytes: Uint8Array; contentType: string }>();
-      // The bucket upload needs every requested asset in memory at once, so
-      // parallel reads hold no more bytes than a serial loop would. Reads end
-      // at the release deadline rather than spending the upload's time.
+      // The upload reads each bucket as it reaches it. Reads end at the
+      // release deadline rather than spending the Worker upload's time.
       const controller = new AbortController();
       const timer =
         deadline === undefined
@@ -966,10 +964,12 @@ async function restoreObject(
         }
         return readSnapshotAsset(object, signal);
       };
+      let jwt: string;
       try {
-        await uploadPool(
-          hashes,
-          R2_CONCURRENCY,
+        jwt = await uploadAssetBuckets(
+          env.CF_ACCOUNT_ID,
+          session.jwt,
+          session.buckets,
           async (hash) => {
             try {
               const bytes =
@@ -978,27 +978,17 @@ async function restoreObject(
               if (!bytes) {
                 throw new Error('Custom Durable Object release asset is missing.');
               }
-              bytesByHash.set(hash, {
-                bytes,
-                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-              });
+              return { bytes, contentType: contentTypes.get(hash) ?? 'application/octet-stream' };
             } catch (error) {
               // The first failure is the one reported; stop the other reads.
               controller.abort(error);
               throw error;
             }
           },
-          signal,
         );
       } finally {
         clearTimeout(timer);
       }
-      const jwt = await uploadAssetBuckets(
-        env.CF_ACCOUNT_ID,
-        session.jwt,
-        session.buckets,
-        bytesByHash,
-      );
       assets = buildAssetMetadata(
         jwt,
         (originalAssets as ReturnType<typeof buildAssetMetadata>)?.config,

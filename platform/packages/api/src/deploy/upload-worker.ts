@@ -9,7 +9,6 @@ import {
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
-import { uploadPool } from '../concurrency.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -75,7 +74,6 @@ import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 import { StaticAssetDisappearedError, attachServingStoreMetadata } from './serving-assets.ts';
 import {
-  R2_HEAD_VERIFY_CONCURRENCY,
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
   DEFAULT_WORKER_MAIN_MODULE,
@@ -394,22 +392,27 @@ export async function uploadDeploymentWorker(input: {
     });
 
     // Every declared asset was verified in scoped R2 before provisioning.
-    // Hydrate only the bytes Cloudflare actually requests; the cachebuster
-    // already has its deploy-local bytes in assetsByHash.
+    // Read only the bytes Cloudflare actually requests, as the upload reaches
+    // each bucket; the cachebuster already has its deploy-local bytes in
+    // assetsByHash.
     const hashesNeedingBytes = Array.from(new Set(session.buckets.flat())).filter(
       (hash) => !assetsByHash.has(hash),
     );
     const contentTypes = resolveAssetContentTypes(incomingAssetManifest, hashesNeedingBytes);
-    await uploadPool(hashesNeedingBytes, R2_HEAD_VERIFY_CONCURRENCY, async (hash) => {
+    const loadAsset = async (hash: string) => {
+      const local = assetsByHash.get(hash);
+      if (local) {
+        return local;
+      }
       const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
       if (!object) {
         throw new StaticAssetDisappearedError([hash]);
       }
-      assetsByHash.set(hash, {
+      return {
         bytes: new Uint8Array(await object.arrayBuffer()),
         contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-      });
-    });
+      };
+    };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
     // to this request.
     emit({
@@ -423,7 +426,7 @@ export async function uploadDeploymentWorker(input: {
       context.env.CF_ACCOUNT_ID,
       session.jwt,
       session.buckets,
-      assetsByHash,
+      loadAsset,
     );
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so
