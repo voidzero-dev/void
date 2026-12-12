@@ -58,12 +58,14 @@ export const SCAFFOLD_VITE_PLUS_SCRIPTS = {
 
 // Bundle the tested adapter release's metadata into the CLI. Init adds that
 // release to an Astro app, and the release itself says which Astro versions it
-// runs on and which Wrangler it loads, so the three always agree.
+// runs on and which Wrangler it loads, so the three always agree. Void reads
+// the options and the build output of that release's major, and of no other.
 export const ASTRO_CLOUDFLARE_ADAPTER: Readonly<
-  Record<'name' | 'version' | 'astroRange' | 'wranglerRange', string>
+  Record<'name' | 'version' | 'major' | 'astroRange' | 'wranglerRange', string>
 > = {
   name: astroCloudflare.name,
   version: astroCloudflare.version,
+  major: astroCloudflare.version.split('.')[0],
   astroRange: astroCloudflare.peerDependencies.astro,
   wranglerRange: astroCloudflare.peerDependencies.wrangler,
 };

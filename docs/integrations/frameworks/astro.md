@@ -15,7 +15,7 @@ In an existing Astro app, install `void` and run [`void init`](../../reference/c
 
 If you use another adapter or your Astro config calls `voidPlugin()` conditionally or inside an integration hook, init shows how to finish setup by hand. It only checks `astro.config.*` for existing plugins. If you import a plugin list from another file, check that `voidPlugin()` is registered only once.
 
-When adding the Cloudflare adapter, init checks that your Astro version is supported. If you use a prerelease, it prompts you to switch to a supported stable release and run `void init` again.
+When adding the Cloudflare adapter, init checks that your Astro version is supported. If you use a prerelease, it prompts you to switch to a supported stable release and run `void init` again. If your app already has `@astrojs/cloudflare` in a version other than 14, init leaves your Astro config as it is and asks you to install `@astrojs/cloudflare@14`.
 
 To set up a project by hand, follow these steps.
 
