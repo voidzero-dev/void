@@ -1,0 +1,144 @@
+/**
+ * D1 setup and reset for `void/testing`. Void's own database gets the app's migrations and
+ * auth tables once. A reset then deletes rows instead of rebuilding the schema, unless the
+ * schema has changed since or rows alone can't bring it back to a fresh migrate.
+ */
+import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
+import { applySqliteAuthMigrations } from '../runtime/auth/migrations.ts';
+import { runD1LegacyMigrations } from '../runtime/db/migrations/d1-handler.ts';
+import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
+
+const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+// SQLite's own tables, D1's, and the migration records that say the schema is in place.
+const INTERNAL_TABLE = /^(?:sqlite_|_cf_|_void_)|^d1_migrations$/;
+// Tables that FTS and R*Tree virtual tables keep their data in.
+const SHADOW_SUFFIXES = [
+  '_config',
+  '_content',
+  '_data',
+  '_docsize',
+  '_idx',
+  '_node',
+  '_parent',
+  '_rowid',
+  '_segdir',
+  '_segments',
+  '_stat',
+];
+
+type SchemaRow = { type: string; name: string; sql: string | null };
+
+/** The migrated schema, and how to bring the database back to it. */
+export type D1Baseline = {
+  schema: string;
+  /** App tables to empty, in a fast reset. */
+  tables: Array<string>;
+  /** Whether an AUTOINCREMENT table keeps counters in `sqlite_sequence`. */
+  sequence: boolean;
+  /**
+   * A fast reset can't restore rows the migrations inserted, or empty a virtual table
+   * consistently with its shadow tables, so those databases are rebuilt instead.
+   */
+  rebuild: boolean;
+};
+
+async function readSchema(database: D1Database): Promise<Array<SchemaRow>> {
+  const { results } = await database
+    .prepare('SELECT type, name, sql FROM sqlite_master ORDER BY type, name')
+    .all<SchemaRow>();
+  return results;
+}
+
+/** Record the schema right after migrating, for later resets. */
+export async function readBaseline(database: D1Database): Promise<D1Baseline> {
+  const rows = await readSchema(database);
+  const virtual = rows
+    .filter((row) => row.type === 'table' && row.sql?.startsWith('CREATE VIRTUAL TABLE'))
+    .map((row) => row.name);
+  const tables = rows
+    .filter((row) => row.type === 'table' && !INTERNAL_TABLE.test(row.name))
+    .map((row) => row.name)
+    .filter(
+      (name) => !virtual.some((table) => SHADOW_SUFFIXES.some((suffix) => name === table + suffix)),
+    );
+  let seeded = false;
+  if (tables.length > 0) {
+    const results = await database.batch<{ rows: number }>(
+      tables.map((table) =>
+        database.prepare(`SELECT EXISTS(SELECT 1 FROM ${quote(table)}) AS rows`),
+      ),
+    );
+    seeded = results.some((result) => result.results[0]?.rows === 1);
+  }
+  return {
+    schema: JSON.stringify(rows),
+    tables,
+    sequence: rows.some((row) => row.name === 'sqlite_sequence'),
+    rebuild: seeded || virtual.length > 0,
+  };
+}
+
+/**
+ * Delete every app row in one transaction, with foreign keys checked at the end, and restart
+ * AUTOINCREMENT counters as a fresh migrate would. Returns false when the schema differs from
+ * the baseline, so the caller rebuilds it.
+ */
+export async function clearRows(database: D1Database, baseline: D1Baseline): Promise<boolean> {
+  if (baseline.rebuild || JSON.stringify(await readSchema(database)) !== baseline.schema) {
+    return false;
+  }
+  await database.batch([
+    database.prepare('PRAGMA defer_foreign_keys = ON'),
+    ...baseline.tables.map((table) => database.prepare(`DELETE FROM ${quote(table)}`)),
+    ...(baseline.sequence ? [database.prepare('DELETE FROM sqlite_sequence')] : []),
+  ]);
+  return true;
+}
+
+/** Drop every app object, deferring foreign keys so parent tables can go first. */
+export async function emptyD1(database: D1Database): Promise<void> {
+  for (const where of [
+    "type = 'view'",
+    "type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
+    String.raw`type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_cf\_%' ESCAPE '\'`,
+  ]) {
+    const { results } = await database
+      .prepare(`SELECT type, name FROM sqlite_master WHERE ${where}`)
+      .all<{ type: string; name: string }>();
+    if (results.length > 0) {
+      await database.batch([
+        database.prepare('PRAGMA defer_foreign_keys = ON'),
+        ...results.map((row) =>
+          database.prepare(`DROP ${row.type === 'view' ? 'VIEW' : 'TABLE'} ${quote(row.name)}`),
+        ),
+      ]);
+    }
+  }
+}
+
+/** Apply the app's migrations, then the Better Auth tables. */
+export async function migrate(
+  database: D1Database,
+  migrations: Array<MigrationEntry>,
+  authSchema: VoidAuthMigrationSchema | undefined,
+): Promise<void> {
+  const result = await runD1LegacyMigrations(database, migrations);
+  if (!result.ok) {
+    const failed = result.migrations.find((migration) => migration.error);
+    throw new Error(`testing: ${result.error}${failed ? `: ${failed.error}` : ''}`);
+  }
+  if (authSchema) {
+    await applySqliteAuthMigrations(
+      {
+        async all<T extends Record<string, unknown>>(sql: string) {
+          return ((await database.prepare(sql).all()).results ?? []) as Array<T>;
+        },
+        async run(sql: string) {
+          await database.prepare(sql).run();
+        },
+      },
+      authSchema,
+    );
+  }
+}

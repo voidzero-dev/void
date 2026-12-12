@@ -14,18 +14,17 @@ import { join } from 'pathslash';
 import type { WebSocketRouteMap } from 'void/routes';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
-import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
 import { readRootWranglerConfig } from '../cli/wrangler.ts';
 import { readConfig } from '../config.ts';
 import { authContext } from '../runtime/auth/index.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
-import { applySqliteAuthMigrations } from '../runtime/auth/migrations.ts';
-import { runD1LegacyMigrations } from '../runtime/db/migrations/d1-handler.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 import { withRuntimeEnv } from '../runtime/env/runtime.ts';
 import type { ActionHandle } from '../runtime/ws/room.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
+import { clearRows, emptyD1, migrate, readBaseline } from './d1.ts';
+import type { D1Baseline } from './d1.ts';
 import { buildRoomWorker, createRoomDriver } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
@@ -162,54 +161,6 @@ function detectResources(
   };
 }
 
-async function migrate(
-  database: D1Database,
-  migrations: Array<MigrationEntry>,
-  authSchema: VoidAuthMigrationSchema | undefined,
-): Promise<void> {
-  const result = await runD1LegacyMigrations(database, migrations);
-  if (!result.ok) {
-    const failed = result.migrations.find((migration) => migration.error);
-    throw new Error(`testing: ${result.error}${failed ? `: ${failed.error}` : ''}`);
-  }
-  if (authSchema) {
-    await applySqliteAuthMigrations(
-      {
-        async all<T extends Record<string, unknown>>(sql: string) {
-          return ((await database.prepare(sql).all()).results ?? []) as Array<T>;
-        },
-        async run(sql: string) {
-          await database.prepare(sql).run();
-        },
-      },
-      authSchema,
-    );
-  }
-}
-
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-
-/** Drop every app object, deferring foreign keys so parent tables can go first. */
-async function emptyD1(database: D1Database): Promise<void> {
-  for (const where of [
-    "type = 'view'",
-    "type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%'",
-    String.raw`type = 'table' AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE '\_cf\_%' ESCAPE '\'`,
-  ]) {
-    const { results } = await database
-      .prepare(`SELECT type, name FROM sqlite_master WHERE ${where}`)
-      .all<{ type: string; name: string }>();
-    if (results.length > 0) {
-      await database.batch([
-        database.prepare('PRAGMA defer_foreign_keys = ON'),
-        ...results.map((row) =>
-          database.prepare(`DROP ${row.type === 'view' ? 'VIEW' : 'TABLE'} ${quote(row.name)}`),
-        ),
-      ]);
-    }
-  }
-}
-
 /** Plain values reach room code as bindings; other values stay in Node. */
 const isPlainVar = (value: unknown): value is string | number | boolean =>
   typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
@@ -293,11 +244,10 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     throw error;
   }
   const rooms = miniflare && roomsDir ? await createRoomDriver(miniflare) : undefined;
-  const migrateD1 = async () => {
-    const database = resources.migratedD1 && bindings.d1.get(resources.migratedD1);
-    if (database) {
-      await migrate(database, resources.migrations, authSchema);
-    }
+  let baseline: D1Baseline | undefined;
+  const migrateD1 = async (database: D1Database) => {
+    await migrate(database, resources.migrations, authSchema);
+    baseline = await readBaseline(database);
   };
   if (miniflare) {
     try {
@@ -316,7 +266,10 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
         bindings.r2.push(bucket);
         env[name] = bucket;
       }
-      await migrateD1();
+      const database = resources.migratedD1 && bindings.d1.get(resources.migratedD1);
+      if (database) {
+        await migrateD1(database);
+      }
     } catch (error) {
       await miniflare.dispose();
       if (roomsDir) {
@@ -377,8 +330,14 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     async reset() {
       assertOpen();
       await rooms?.reset();
-      for (const database of bindings.d1.values()) {
-        await emptyD1(database);
+      for (const [name, database] of bindings.d1) {
+        // Void's database keeps its migrated schema; other D1 bindings start empty.
+        if (name !== resources.migratedD1) {
+          await emptyD1(database);
+        } else if (!(baseline && (await clearRows(database, baseline)))) {
+          await emptyD1(database);
+          await migrateD1(database);
+        }
       }
       for (const namespace of bindings.kv) {
         for (
@@ -394,7 +353,6 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
           await bucket.delete(page.objects.map((object) => object.key));
         }
       }
-      await migrateD1();
     },
     dispose,
     [Symbol.asyncDispose]: dispose,
