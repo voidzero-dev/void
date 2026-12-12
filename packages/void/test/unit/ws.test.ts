@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { WebSocketLike } from '../../src/runtime/ws/index.ts';
 import { connect } from '../../src/runtime/ws/index.ts';
 
 declare module 'void/routes' {
@@ -131,7 +132,8 @@ describe('typed websocket client', () => {
 
   describe('createWebSocket', () => {
     const createWebSocket = vi.fn(
-      (url: string, protocols?: string | Array<string>) => new MockWebSocket(url, protocols),
+      (url: string, protocols?: string | Array<string>) =>
+        new MockWebSocket(url, protocols) as unknown as WebSocketLike,
     );
 
     beforeEach(() => {
