@@ -238,15 +238,22 @@ function serializeDevCssAssets(assets: Array<DevCssAsset>, nonce: string): strin
 
 // Browsers ignore 'unsafe-inline' once a directive lists a nonce or hash.
 function allowsDevStyles(sources: Array<string>, nonceSource: string): boolean {
-  const lower = sources.map((source) => source.toLowerCase());
   return (
     sources.includes(nonceSource) ||
-    (lower.includes("'unsafe-inline'") &&
-      !lower.some((source) => /^'(nonce|sha256|sha384|sha512)-/.test(source)))
+    (sources.some((source) => source.toLowerCase() === "'unsafe-inline'") &&
+      !sources.some((source) => /^'(nonce|sha256|sha384|sha512)-[\w+/-]+={0,2}'$/i.test(source)))
   );
 }
 
+// A header can hold several comma-separated policies, each enforced on its own.
 function adjustCspValue(value: string, nonce: string): string {
+  return value
+    .split(',')
+    .map((policy) => adjustCspPolicy(policy.trim(), nonce))
+    .join(', ');
+}
+
+function adjustCspPolicy(value: string, nonce: string): string {
   const nonceSource = `'nonce-${nonce}'`;
   const directives = value
     .split(';')
@@ -281,17 +288,19 @@ function adjustCspValue(value: string, nonce: string): string {
     .join('; ');
 }
 
-function adjustDevCssCsp(headers: Headers, nonce: string | undefined): Headers {
+function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | undefined): Headers {
   if (!nonce) {
     return headers;
   }
-  const csp = headers.get('content-security-policy');
-  if (csp) {
-    headers.set('content-security-policy', adjustCspValue(csp, nonce));
-  }
-  const cspReportOnly = headers.get('content-security-policy-report-only');
-  if (cspReportOnly) {
-    headers.set('content-security-policy-report-only', adjustCspValue(cspReportOnly, nonce));
+  for (const name of ['content-security-policy', 'content-security-policy-report-only']) {
+    const policy = headers.get(name);
+    if (policy) {
+      const adjusted = adjustCspValue(policy, nonce);
+      headers.set(name, adjusted);
+      // Hono copies the context's headers over the returned Response when it
+      // finalizes it, so the context needs the rewritten policy too.
+      c.header(name, adjusted);
+    }
   }
   return headers;
 }
@@ -892,6 +901,7 @@ function renderedResponse(
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L652-L659
     status: c.newResponse(null).status,
     headers: adjustDevCssCsp(
+      c,
       pageResponseHeaders(c, {
         'content-type': contentType,
         // ISR copies the page data out of this document into its JSON cache, and

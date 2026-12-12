@@ -1,5 +1,6 @@
 import { parse } from 'devalue';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
@@ -541,72 +542,84 @@ describe('handlePageGet', () => {
     expect(csp).toContain(`'nonce-${nonce}'`);
   });
 
-  it("adds the dev CSS nonce when 'unsafe-inline' is already ignored for a nonce", async () => {
-    const c = await createTestContext('GET', '/styled');
-    const response = await handlePageGet(
-      (ctx: CloudContext) => {
-        ctx.header('Content-Security-Policy', "style-src 'self' 'unsafe-inline' 'nonce-app'");
-        return {};
-      },
-      undefined,
-      c,
-      'styled',
-      vi.fn(async (_pageObj: RenderPage, assetTags) => `<html>${assetTags.css}</html>`),
-      async () => ({
-        css: '',
-        preloads: '',
-        body: '',
-        devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
-      }),
-    );
-
-    const nonce = (await response.text()).match(/nonce="([^"]+)"/)?.[1];
-    expect(nonce).toBeTruthy();
-    expect(response.headers.get('content-security-policy')).toBe(
-      `style-src 'self' 'unsafe-inline' 'nonce-app' 'nonce-${nonce}'`,
-    );
-  });
-
-  describe('leaves dev CSS CSP unchanged when styles are already allowed', () => {
-    async function renderStyledWithCsp(policy: string, setBy: 'middleware' | 'loader') {
-      const c = await createTestContext('GET', '/styled');
-      const setCsp = (ctx: CloudContext) => {
-        ctx.header('Content-Security-Policy', policy);
-        ctx.header('Content-Security-Policy-Report-Only', policy);
+  describe('dev CSS CSP in the app response', () => {
+    // The app the routing compiler generates: Hono copies headers set on the
+    // context over the page's returned Response when it finalizes it.
+    async function requestStyled(policy: string, setBy: 'middleware' | 'loader') {
+      const app = new Hono<CloudEnv>();
+      app.use(createRoutingRuntime(app as unknown as Hono, { nodeTarget: true }).contextMiddleware);
+      const setCsp = (c: Context) => {
+        c.header('Content-Security-Policy', policy);
+        c.header('Content-Security-Policy-Report-Only', policy);
       };
-      if (setBy === 'middleware') {
-        setCsp(c);
-      }
-      const response = await handlePageGet(
-        setBy === 'loader'
-          ? (ctx: CloudContext) => {
-              setCsp(ctx);
+      app.use(async (c, next) => {
+        if (setBy === 'middleware') {
+          setCsp(c);
+        }
+        await next();
+      });
+      app.get(
+        '/styled',
+        createPageGetHandler({
+          componentId: 'styled',
+          load: async () => ({
+            loader: (c: CloudContext) => {
+              if (setBy === 'loader') {
+                setCsp(c);
+              }
               return {};
-            }
-          : undefined,
-        undefined,
-        c,
-        'styled',
-        vi.fn(async (_pageObj: RenderPage, assetTags) => `<html>${assetTags.css}</html>`),
-        async () => ({
-          css: '',
-          preloads: '',
-          body: '',
-          devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
+            },
+          }),
+          render: async (_page: RenderPage, assetTags) => `<html>${assetTags.css}</html>`,
+          assets: async () => ({
+            css: '',
+            preloads: '',
+            body: '',
+            devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
+          }),
+          headConfig: null,
+          renderOptions: {},
         }),
       );
-      expect(await response.text()).toContain('nonce="');
-      return response.headers;
+      const response = await app.request('/styled');
+      const nonce = (await response.text()).match(/nonce="([^"]+)"/)?.[1];
+      expect(nonce).toBeTruthy();
+      const csp = response.headers.get('content-security-policy');
+      expect(response.headers.get('content-security-policy-report-only')).toBe(csp);
+      return { csp, nonceSource: `'nonce-${nonce}'` };
     }
 
     it.each([
       ['no style or default directive', "frame-ancestors 'none'", 'middleware'],
       ["style-src with 'unsafe-inline'", "style-src 'self' 'unsafe-inline'", 'loader'],
       ["default-src with 'unsafe-inline'", "default-src 'self' 'unsafe-inline'", 'loader'],
-    ] as const)('%s', async (_name, policy, setBy) => {
-      const headers = await renderStyledWithCsp(policy, setBy);
-      expect(headers.get('content-security-policy')).toBe(policy);
-      expect(headers.get('content-security-policy-report-only')).toBe(policy);
+      [
+        "'unsafe-inline' with an empty nonce",
+        "style-src 'self' 'unsafe-inline' 'nonce-'",
+        'loader',
+      ],
+    ] as const)('leaves it unchanged with %s', async (_name, policy, setBy) => {
+      expect((await requestStyled(policy, setBy)).csp).toBe(policy);
+    });
+
+    it.each([
+      ['a strict style-src', "style-src 'self'", 'middleware', ''],
+      [
+        "'unsafe-inline' with a nonce",
+        "style-src 'self' 'unsafe-inline' 'nonce-YXBw'",
+        'loader',
+        '',
+      ],
+      ['only default-src', "default-src 'self'", 'loader', "; style-src 'self'"],
+      [
+        'several policies',
+        "frame-ancestors 'none', default-src 'self'",
+        'loader',
+        "; style-src 'self'",
+      ],
+    ] as const)('adds the nonce with %s', async (_name, policy, setBy, added) => {
+      const { csp, nonceSource } = await requestStyled(policy, setBy);
+      expect(csp).toBe(`${policy}${added} ${nonceSource}`);
     });
   });
 
