@@ -3219,6 +3219,22 @@ describe('createVoidRouter other-origin visits', () => {
     expect(window.location.href).toBeUndefined();
   });
 
+  it.each(['/users', 'capacitor://localhost/users'])(
+    'prefetches %s on the Capacitor origin',
+    async (url) => {
+      const { router, fetchMock } = await createRouter('capacitor://localhost');
+      await router.prefetch(url);
+      expect(fetchMock).toHaveBeenCalledWith('/users', expect.anything());
+    },
+  );
+
+  it('does not prefetch another Capacitor host', async () => {
+    const { router, fetchMock } = await createRouter('capacitor://localhost');
+    await router.prefetch('capacitor://other/users');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(router.isPrefetched('capacitor://other/users')).toBe(false);
+  });
+
   it('does not fetch another Capacitor host for GET navigation', async () => {
     const { router, fetchMock, applyUpdate } = await createRouter('capacitor://localhost');
     await router.visit('capacitor://other/users');
@@ -4729,7 +4745,7 @@ describe('router.isPrefetched()', () => {
     expect(router.isPrefetched('/~me')).toBe(false);
   });
 
-  it('drops the first page load mark when the prefetches are flushed', async () => {
+  it('keeps the first page load mark when the prefetches are flushed', async () => {
     stubClientGlobals();
     // The server rendered /~ada as the home page.
     Object.assign(window.location, { pathname: '/~ada' });
@@ -4746,10 +4762,11 @@ describe('router.isPrefetched()', () => {
       routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
     });
 
+    // Only a response that renders the matched page clears the mark.
     router.flushAll();
     await router.prefetch('/~ada');
     await settle();
-    expect(router.isPrefetched('/~ada')).toBe(true);
+    expect(router.isPrefetched('/~ada')).toBe(false);
   });
 
   it('is false during SSR', () => {
