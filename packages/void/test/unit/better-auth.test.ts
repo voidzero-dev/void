@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { resolveVoidAuthOptions } from '../../src/runtime/auth/better-auth-d1.ts';
 import { voidAuthPassword } from '../../src/runtime/auth/better-auth-shared.ts';
+import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 
 describe('resolveVoidAuthOptions', () => {
   it('defaults to email auth when no providers are configured', async () => {
@@ -323,43 +324,61 @@ describe('resolveVoidAuthOptions', () => {
 });
 
 describe('resolveVoidAuthOptions auth rate limits', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   function plainRequest(headers: Record<string, string>): Request {
     return new Request('https://example.com/api/auth/sign-in/email', { headers });
-  }
-
-  function edgeRequest(headers: Record<string, string>): Request {
-    const request = plainRequest(headers);
-    Object.defineProperty(request, 'cf', { value: { colo: 'SJC' } });
-    return request;
   }
 
   function resolve(
     request: Request,
     runtime: Partial<Parameters<typeof resolveVoidAuthOptions>[2]> = {},
+    bindings: Record<string, unknown> = { __PROJECT_ID: 'test-project' },
   ) {
-    return resolveVoidAuthOptions(
-      request,
-      { BETTER_AUTH_SECRET: 'secret' },
-      { dialect: 'sqlite', providers: null, ...runtime },
-      {},
+    return withRuntimeEnv(bindings, () =>
+      resolveVoidAuthOptions(
+        request,
+        { BETTER_AUTH_SECRET: 'secret' },
+        { dialect: 'sqlite', providers: null, ...runtime },
+        {},
+      ),
     );
   }
 
-  it('limits auth requests per Cloudflare client IP on a deployed Worker', async () => {
-    const options = await resolve(edgeRequest({ 'cf-connecting-ip': '203.0.113.7' }));
+  it('limits auth requests per Cloudflare client IP on Void platform deployments', async () => {
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }));
     expect(options.rateLimit?.enabled).toBe(true);
     expect(options.advanced?.ipAddress?.ipAddressHeaders).toEqual(['cf-connecting-ip']);
   });
 
+  it('keeps direct Cloudflare rate limits when navigator is disabled', async () => {
+    vi.stubGlobal('navigator', undefined);
+    const request = plainRequest({ 'cf-connecting-ip': '203.0.113.7' });
+    Object.defineProperty(request, 'cf', { value: { colo: 'SJC' } });
+
+    const options = await resolve(request, {}, {});
+    expect(options.rateLimit?.enabled).toBe(true);
+    expect(options.advanced?.ipAddress?.ipAddressHeaders).toEqual(['cf-connecting-ip']);
+  });
+
+  it('leaves rate-limit defaults off for workerd requests without Cloudflare metadata', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {}, {});
+    expect(options.rateLimit).toBeUndefined();
+    expect(options.advanced).toBeUndefined();
+  });
+
   it('leaves the dev server unlimited', async () => {
-    const options = await resolve(edgeRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
       dev: true,
     });
     expect(options.rateLimit).toBeUndefined();
   });
 
   it('does not trust the Cloudflare IP header outside a Worker', async () => {
-    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }));
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {}, {});
     expect(options.rateLimit).toBeUndefined();
     expect(options.advanced).toBeUndefined();
   });
@@ -367,27 +386,27 @@ describe('resolveVoidAuthOptions auth rate limits', () => {
   it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])(
     'leaves a local preview from %s unlimited',
     async (ip) => {
-      const options = await resolve(edgeRequest({ 'cf-connecting-ip': ip }));
+      const options = await resolve(plainRequest({ 'cf-connecting-ip': ip }));
       expect(options.rateLimit).toBeUndefined();
       expect(options.advanced).toBeUndefined();
     },
   );
 
   it('does not share one bucket for requests without a client IP', async () => {
-    const options = await resolve(edgeRequest({}));
+    const options = await resolve(plainRequest({}));
     expect(options.rateLimit).toBeUndefined();
     expect(options.advanced).toBeUndefined();
   });
 
   it('keeps an explicit rateLimit setting', async () => {
-    const options = await resolve(edgeRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
       userConfig: { rateLimit: { enabled: false, window: 60 } },
     });
     expect(options.rateLimit).toEqual({ enabled: false, window: 60 });
   });
 
   it('adds the client IP header next to other advanced settings', async () => {
-    const options = await resolve(edgeRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
       userConfig: { advanced: { cookiePrefix: 'x' } },
     });
     expect(options.advanced).toEqual({
@@ -398,7 +417,7 @@ describe('resolveVoidAuthOptions auth rate limits', () => {
 
   it('keeps an explicit ipAddress setting', async () => {
     const ipAddress = { ipAddressHeaders: ['x-real-ip'], ipv6Subnet: 48 };
-    const options = await resolve(edgeRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
+    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {
       userConfig: { advanced: { ipAddress } },
     });
     expect(options.advanced?.ipAddress).toBe(ipAddress);

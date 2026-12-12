@@ -13,6 +13,7 @@ import {
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
+import { envContext } from '../env/raw.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
@@ -671,11 +672,15 @@ const LOOPBACK_IP = /^(127\.|::1$|::ffff:127\.)/;
 /**
  * The client IP set by Cloudflare's edge, or null outside a deployed Worker.
  * `request.cf` keeps a client-supplied header from being trusted on Node, Bun
- * or Deno, and local previews report a loopback address.
+ * or Deno, and local previews report a loopback address. Void platform apps
+ * run in an untrusted Workers for Platforms namespace, which hides
+ * `request.cf`, so they are recognized by the `__PROJECT_ID` binding the
+ * platform injects.
  */
 function cloudflareClientIp(request: Request): string | null {
   const cf = (request as { cf?: unknown }).cf;
-  if (typeof cf !== 'object' || cf === null) {
+  const onVoidPlatform = typeof envContext.getStore()?.__PROJECT_ID === 'string';
+  if ((typeof cf !== 'object' || cf === null) && !onVoidPlatform) {
     return null;
   }
   const ip = request.headers.get('cf-connecting-ip');
