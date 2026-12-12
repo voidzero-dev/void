@@ -378,7 +378,7 @@ function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement 
  */
 const HASH_TARGET_WAIT_MS = 10_000;
 /** Input that shows the reader has moved on, so a late target must not move the page. */
-const HASH_TARGET_WAIT_CANCEL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'];
+const HASH_TARGET_WAIT_CANCEL_EVENTS = ['wheel', 'keydown', 'pointerdown'];
 let stopHashTargetWait: (() => void) | null = null;
 
 function cancelHashTargetWait(): void {
@@ -396,6 +396,7 @@ function waitForHashTarget(fragment: string, decodeFragment: boolean): void {
       target.scrollIntoView();
     }
   });
+  const listeners = new AbortController();
   const timeout = setTimeout(stop, HASH_TARGET_WAIT_MS);
   function stop(): void {
     if (stopHashTargetWait !== stop) {
@@ -404,9 +405,7 @@ function waitForHashTarget(fragment: string, decodeFragment: boolean): void {
     stopHashTargetWait = null;
     observer.disconnect();
     clearTimeout(timeout);
-    for (const type of HASH_TARGET_WAIT_CANCEL_EVENTS) {
-      window.removeEventListener(type, stop, true);
-    }
+    listeners.abort();
   }
   stopHashTargetWait = stop;
   observer.observe(document.body, {
@@ -416,7 +415,7 @@ function waitForHashTarget(fragment: string, decodeFragment: boolean): void {
     attributeFilter: ['id'],
   });
   for (const type of HASH_TARGET_WAIT_CANCEL_EVENTS) {
-    window.addEventListener(type, stop, { capture: true, passive: true });
+    window.addEventListener(type, stop, { capture: true, passive: true, signal: listeners.signal });
   }
 }
 
@@ -424,6 +423,7 @@ function restoreScroll(
   scrollPosition: VisitOptions['_scrollPosition'],
   hash: string,
   decodeFragment = false,
+  waitForTarget = true,
 ): void {
   cancelHashTargetWait();
   if (scrollPosition) {
@@ -438,7 +438,7 @@ function restoreScroll(
     }
   }
   window.scrollTo(0, 0);
-  if (hash) {
+  if (hash && waitForTarget) {
     // The target may render after the page commits. Scroll to it once it appears.
     waitForHashTarget(hash.slice(1), decodeFragment);
   }
@@ -1589,6 +1589,8 @@ export async function createPageNavigationEngine<Component>(
             options._scrollPosition,
             commitTarget.hash,
             !SCROLL_RESTORATION && options._popstate === true,
+            // A newer visit started before this frame. Its page must not take this target.
+            resourceId === _nextNavigationId,
           );
         }
       });
