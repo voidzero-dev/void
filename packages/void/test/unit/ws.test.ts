@@ -131,8 +131,7 @@ describe('typed websocket client', () => {
 
   describe('createWebSocket', () => {
     const createWebSocket = vi.fn(
-      (url: string, protocols?: string | Array<string>) =>
-        new MockWebSocket(url, protocols) as unknown as WebSocket,
+      (url: string, protocols?: string | Array<string>) => new MockWebSocket(url, protocols),
     );
 
     beforeEach(() => {

@@ -207,6 +207,22 @@ export type VoidSocketCloseEvent = {
   wasClean?: boolean;
 };
 
+/**
+ * The WebSocket members `connect()` uses. Any standard WebSocket implementation, such as
+ * the browser's or undici's, satisfies it.
+ */
+export interface WebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'message', listener: (event: { data: string }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code?: number; reason?: string; wasClean?: boolean }) => void,
+  ): void;
+  addEventListener(type: 'open' | 'error', listener: (event: unknown) => void): void;
+}
+
 export type ConnectCommonOptions = {
   baseURL?: string;
   reconnect?: boolean;
@@ -219,7 +235,7 @@ export type ConnectCommonOptions = {
    * can't do what you need, such as sending headers from a server runtime. The socket must
    * implement the standard WebSocket API.
    */
-  createWebSocket?: (url: string, protocols?: string | Array<string>) => WebSocket;
+  createWebSocket?: (url: string, protocols?: string | Array<string>) => WebSocketLike;
 };
 
 type ConnectOptions<P extends keyof WebSocketRouteMap> = ConnectCommonOptions &
@@ -235,7 +251,7 @@ type ListenerMap<ServerEvent> = {
 };
 
 export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
-  private socket: WebSocket | null = null;
+  private socket: WebSocketLike | null = null;
   private readonly listeners: ListenerSets<ServerEventOf<P>> = {
     message: new Set(),
     open: new Set(),
@@ -263,7 +279,7 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     }
   }
 
-  private createSocket(): WebSocket {
+  private createSocket(): WebSocketLike {
     const { createWebSocket, protocols } = this.options;
     if (createWebSocket) {
       return createWebSocket(this.url, protocols);
