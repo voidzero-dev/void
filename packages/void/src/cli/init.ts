@@ -2511,12 +2511,14 @@ function noteManualAstroConfigSetup(
   conflicts: ReadonlyArray<string>,
   installAdapter: boolean,
 ): void {
+  const { name, major } = ASTRO_CLOUDFLARE_ADAPTER;
   note(
     `Could not safely update ${configPath} automatically:\n` +
       `${conflicts.map((conflict) => `- ${conflict}`).join('\n')}\n\n` +
-      (installAdapter ? `Install \`${ASTRO_CLOUDFLARE_ADAPTER.name}\` as a dev dependency. ` : '') +
+      // An install without a version takes the latest adapter, which can be another major.
+      (installAdapter ? `Install \`${name}@${major}\` as a dev dependency. ` : '') +
       `Add the Cloudflare adapter and \`voidPlugin()\` to the Astro config:\n\n` +
-      `import cloudflare from "${ASTRO_CLOUDFLARE_ADAPTER.name}";\n` +
+      `import cloudflare from "${name}";\n` +
       `import { voidPlugin } from "void";\n\n` +
       `export default defineConfig({\n` +
       `  adapter: cloudflare({ configPath: "./.void-wrangler.jsonc" }),\n` +
@@ -2527,21 +2529,41 @@ function noteManualAstroConfigSetup(
 }
 
 /**
- * Whether this project's release of `name` is inside `range`, which the
- * adapter that init adds declares for that peer. The installed release
- * decides. Without one, the declared range must start inside `range`, so that
- * every release it can install is supported. `outdated` says that the release
- * is older than every release in `range`, so that an update to it helps.
+ * Say which release keeps init from setting up the Cloudflare adapter, and
+ * what lets the next run do it. `needs` names the release that works, `label`
+ * the project's own one, and `action` the way from an installed release to it.
  */
-function checkAdapterPeer(root: string, name: string, range: string) {
+function noteUnsupportedAstroRelease(
+  needs: string,
+  label: string,
+  installed: string | undefined,
+  action: string,
+): void {
+  note(
+    installed === undefined
+      ? `${needs}, and Void found no installed ${label} to check.\n\n` +
+          `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`
+      : `${needs}, and this project uses ${label} ${installed}.\n\n` +
+          `${action} and run \`void init\` again to set up the Cloudflare adapter.`,
+    MANUAL_ASTRO_STEP,
+  );
+}
+
+/**
+ * Whether this project's release of `name` is inside `range`. The installed
+ * release decides. Without one, the declared range must start inside `range`,
+ * so that every release it can install is supported. `outdated` says that the
+ * release is older than every release in `range`, so that an update to it helps.
+ */
+function checkProjectRelease(root: string, name: string, range: string) {
   const packageDir = findInstalledPackage(name, root);
   const installedVersion =
     packageDir === undefined ? undefined : readPackageJson(packageDir)?.version;
   const installed = typeof installedVersion === 'string' ? installedVersion : undefined;
   const declared = resolveScaffoldDependencySpec(root, name, '');
   const lowest = installed ?? /^[~^]?(\d+\.\d+\.\d+)$/.exec(declared)?.[1];
-  // The runtime check counts nightlies as releases. The adapter's stable peer
-  // ranges exclude prereleases, but allow a hyphen in build metadata.
+  // The runtime check counts nightlies as releases. The stable ranges that init
+  // checks exclude prereleases, but allow a hyphen in build metadata.
   const prerelease = installed !== undefined && /^[^+]*-/.test(installed);
   const version = lowest === undefined || prerelease ? null : parseVersion(lowest);
   // Each alternative of the range starts at one release.
@@ -2570,12 +2592,30 @@ function checkAdapterPeer(root: string, name: string, range: string) {
 function setupExistingAstroProject(root: string, report: InitReport): boolean {
   const adapter = ASTRO_CLOUDFLARE_ADAPTER;
   const pkg = readPackageJson(root) ?? {};
-  // A project that already declares the adapter chose a release for its Astro.
   const adapterDeclared = hasPackageDependency(pkg, adapter.name, DEPENDENCY_FIELDS);
   const addVoidOnly = (): boolean =>
     ensureExistingProjectPackage(root, report, { plainViteSetup: false });
 
-  if (!adapterDeclared) {
+  if (adapterDeclared) {
+    // A project that already declares the adapter chose a release for its
+    // Astro, so init checks no peers. The release has to be of the major whose
+    // options and build output Void reads: on another one, `configPath` can go
+    // unread, and the app then runs without its Cloudflare settings.
+    const { supported, installed } = checkProjectRelease(
+      root,
+      adapter.name,
+      `^${adapter.major}.0.0`,
+    );
+    if (!supported) {
+      noteUnsupportedAstroRelease(
+        `Void works with \`${adapter.name}\` ${adapter.major}`,
+        'version',
+        installed,
+        `Install \`${adapter.name}@${adapter.major}\``,
+      );
+      return addVoidOnly();
+    }
+  } else {
     // The adapter runs on the app's Astro and loads the app's Wrangler. An app
     // that declares no Wrangler gets the release that the adapter asks for.
     const peers = [
@@ -2585,32 +2625,25 @@ function setupExistingAstroProject(root: string, report: InitReport): boolean {
         : []),
     ];
     for (const peer of peers) {
-      const { supported, installed, outdated, prerelease } = checkAdapterPeer(
+      const { supported, installed, outdated, prerelease } = checkProjectRelease(
         root,
         peer.name,
         peer.range,
       );
       if (!supported) {
-        const needs = `\`${adapter.name}\` ${adapter.version} needs ${peer.label} ${peer.range}`;
-        if (installed === undefined) {
-          note(
-            `${needs}, and Void found no installed ${peer.label} to check.\n\n` +
-              `Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`,
-            MANUAL_ASTRO_STEP,
-          );
-        } else {
-          // A release past the range needs a newer adapter than this Void adds.
-          const action = prerelease
-            ? `Use a stable release of ${peer.label} matching ${peer.range}`
-            : outdated
-              ? `Update ${peer.label}`
-              : `Update Void, or install an \`${adapter.name}\` release that supports ${peer.label} ${installed},`;
-          note(
-            `${needs}, and this project uses ${peer.label} ${installed}.\n\n` +
-              `${action} and run \`void init\` again to set up the Cloudflare adapter.`,
-            MANUAL_ASTRO_STEP,
-          );
-        }
+        // A release past the range needs a newer adapter than this Void adds,
+        // and only a newer Void says whether it works with that adapter.
+        const action = prerelease
+          ? `Use a stable release of ${peer.label} matching ${peer.range}`
+          : outdated
+            ? `Update ${peer.label}`
+            : 'Update Void';
+        noteUnsupportedAstroRelease(
+          `\`${adapter.name}\` ${adapter.version} needs ${peer.label} ${peer.range}`,
+          peer.label,
+          installed,
+          action,
+        );
         return addVoidOnly();
       }
     }

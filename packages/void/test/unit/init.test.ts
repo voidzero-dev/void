@@ -3609,7 +3609,7 @@ export default defineConfig({
 - \`adapter\` is set to something other than the Cloudflare adapter.
 - \`vite\` is not an object literal.
 
-Install \`@astrojs/cloudflare\` as a dev dependency. Add the Cloudflare adapter and \`voidPlugin()\` to the Astro config:
+Install \`@astrojs/cloudflare@${ASTRO_CLOUDFLARE_ADAPTER.major}\` as a dev dependency. Add the Cloudflare adapter and \`voidPlugin()\` to the Astro config:
 
 import cloudflare from "@astrojs/cloudflare";
 import { voidPlugin } from "void";
@@ -3761,7 +3761,7 @@ Update Astro and run \`void init\` again to set up the Cloudflare adapter.`,
     });
   });
 
-  it('asks for a newer Void or adapter when Astro is ahead of the bundled adapter', async () => {
+  it('asks for a newer Void when Astro is ahead of the bundled adapter', async () => {
     await withTempDirAsync(async (root) => {
       writeAstroApp(root, { astro: '^999.0.0', installed: '999.0.0', config: NEW_ASTRO_CONFIG });
 
@@ -3771,11 +3771,11 @@ Update Astro and run \`void init\` again to set up the Cloudflare adapter.`,
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.devDependencies).toEqual({ void: expect.any(String) });
       const { version, astroRange } = ASTRO_CLOUDFLARE_ADAPTER;
-      // An update to Astro would not help: the adapter in this Void is the part that is behind.
+      // An update to Astro would not help, and Void works with no other adapter major.
       expect(astroNotes()).toEqual([
         `\`@astrojs/cloudflare\` ${version} needs Astro ${astroRange}, and this project uses Astro 999.0.0.
 
-Update Void, or install an \`@astrojs/cloudflare\` release that supports Astro 999.0.0, and run \`void init\` again to set up the Cloudflare adapter.`,
+Update Void and run \`void init\` again to set up the Cloudflare adapter.`,
       ]);
     });
   });
@@ -3818,7 +3818,7 @@ Run \`void init\` again once your dependencies are installed to set up the Cloud
       '999.0.0',
       `, and this project uses \`wrangler\` 999.0.0.
 
-Update Void, or install an \`@astrojs/cloudflare\` release that supports \`wrangler\` 999.0.0, and run \`void init\` again to set up the Cloudflare adapter.`,
+Update Void and run \`void init\` again to set up the Cloudflare adapter.`,
     ],
   ])(
     'leaves an Astro app whose Wrangler the adapter cannot load (installed: %s)',
@@ -3874,10 +3874,11 @@ Update Void, or install an \`@astrojs/cloudflare\` release that supports \`wrang
 
   it('edits the config of an Astro app that declares the adapter, whatever its Astro', async () => {
     await withTempDirAsync(async (root) => {
+      const adapter = `^${ASTRO_CLOUDFLARE_ADAPTER.major}.0.0`;
       writeAstroApp(root, {
         astro: '^1.0.0',
         installed: '1.0.0',
-        devDependencies: { '@astrojs/cloudflare': '^1.0.0' },
+        devDependencies: { '@astrojs/cloudflare': adapter },
         config: `import cloudflare from '@astrojs/cloudflare';
 import { defineConfig } from 'astro/config';
 
@@ -3902,7 +3903,7 @@ export default defineConfig({
       // The app keeps the adapter release it chose, with the Wrangler that came with it.
       const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
       expect(pkg.devDependencies).toEqual({
-        '@astrojs/cloudflare': '^1.0.0',
+        '@astrojs/cloudflare': adapter,
         void: expect.any(String),
       });
       expect(astroNotes()).toEqual([]);
@@ -3915,6 +3916,76 @@ export default defineConfig({
       );
     });
   });
+
+  /** What `astro add cloudflare` leaves in the config. */
+  const ADAPTER_WITHOUT_OPTIONS = `import cloudflare from '@astrojs/cloudflare';
+import { defineConfig } from 'astro/config';
+
+export default defineConfig({
+  adapter: cloudflare(),
+});
+`;
+
+  it.each(['999.0.0', '1.0.0'])(
+    'leaves an Astro app on release %s of the Cloudflare adapter, which is not the major Void works with',
+    async (installed) => {
+      await withTempDirAsync(async (root) => {
+        writeAstroApp(root, {
+          installed: SUPPORTED_ASTRO,
+          config: ADAPTER_WITHOUT_OPTIONS,
+          devDependencies: { '@astrojs/cloudflare': `^${installed}` },
+        });
+        writeInstalledPackage(root, '@astrojs/cloudflare', installed);
+
+        await runInitWithoutExtras(root);
+
+        // Void reads the options and the build output of one adapter major.
+        expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(ADAPTER_WITHOUT_OPTIONS);
+        expect(existsSync(join(root, '.void', 'config-migration'))).toBe(false);
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({
+          '@astrojs/cloudflare': `^${installed}`,
+          void: expect.any(String),
+        });
+        const { name, major } = ASTRO_CLOUDFLARE_ADAPTER;
+        expect(astroNotes()).toEqual([
+          `Void works with \`${name}\` ${major}, and this project uses version ${installed}.
+
+Install \`${name}@${major}\` and run \`void init\` again to set up the Cloudflare adapter.`,
+        ]);
+        // The steps after the framework config ran.
+        expect(existsSync(join(root, 'void.config.ts'))).toBe(true);
+      });
+    },
+  );
+
+  it.each(['^999.0.0', 'catalog:'])(
+    'waits for an installed Cloudflare adapter when package.json asks for %s',
+    async (adapter) => {
+      await withTempDirAsync(async (root) => {
+        writeAstroApp(root, {
+          installed: SUPPORTED_ASTRO,
+          config: ADAPTER_WITHOUT_OPTIONS,
+          devDependencies: { '@astrojs/cloudflare': adapter },
+        });
+
+        await runInitWithoutExtras(root);
+
+        expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toBe(ADAPTER_WITHOUT_OPTIONS);
+        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(pkg.devDependencies).toEqual({
+          '@astrojs/cloudflare': adapter,
+          void: expect.any(String),
+        });
+        const { name, major } = ASTRO_CLOUDFLARE_ADAPTER;
+        expect(astroNotes()).toEqual([
+          `Void works with \`${name}\` ${major}, and Void found no installed version to check.
+
+Run \`void init\` again once your dependencies are installed to set up the Cloudflare adapter.`,
+        ]);
+      });
+    },
+  );
 
   it('reads the Astro range of the bundled Cloudflare adapter', () => {
     // `satisfiesRange` throws on a range it cannot read, and init would then set up no Astro app.
