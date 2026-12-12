@@ -83,6 +83,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `workflowMaxConcurrentInstances` | Unfinished Workflow instances admitted per project, including sleeping and paused instances |
 | `browserRuntimeSecondsPerMonth`  | Browser Run seconds per account billing month                                               |
 | `browserRequestsPer10Seconds`    | Browser Run requests per app in 10 seconds                                                  |
+| `imageTransformationsPerMonth`   | Cloudflare Images transformations per account billing month                                 |
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
 
@@ -127,6 +128,8 @@ Existing plans gain these defaults on upgrade. If you copied a plan, review its 
 | `sponsored`       | Unlimited                          | 300                             |
 | `custom`          | Unlimited                          | Unlimited                       |
 | Other saved plans | 3 hours                            | 300                             |
+
+On a platform with [Images](/guide/images#void-platform), each `output()` call counts as one transformation. Cloudflare bills a repeated transformation once a month, so the platform counts more than Cloudflare bills. Existing plans gain these defaults on upgrade: `free` 1,000, `solo` 10,000, `pro` 50,000, and `sponsored` and `custom` unlimited. Other saved plans get 1,000.
 
 ## AI Gateway Logging {#ai-gateway-logging}
 

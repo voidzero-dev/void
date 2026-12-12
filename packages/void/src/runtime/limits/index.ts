@@ -68,5 +68,11 @@ export async function limitFromResponse(
 }
 
 function resourceName(resource: UsageLimitData['resource']): string {
-  return resource === 'ai' ? 'AI' : resource === 'browser' ? 'Browser Run' : 'Service';
+  return resource === 'ai'
+    ? 'AI'
+    : resource === 'browser'
+      ? 'Browser Run'
+      : resource === 'images'
+        ? 'Cloudflare Images'
+        : 'Service';
 }

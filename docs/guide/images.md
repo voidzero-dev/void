@@ -56,4 +56,10 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 `void deploy --platform cloudflare` adds the binding to your Worker. Every account starts on Images Free, which includes 5,000 unique transformations a month. Each pairing of a source image and its options counts once a month, however often it runs. Past the allowance, new transformations fail with error `9422`, and Cloudflare does not bill you. To keep transforming, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/).
 
-Void platform deploys ignore `cloudflare.images` and warn on deploy.
+## Void platform {#void-platform}
+
+A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
+
+The binding goes through the platform, so each method returns a promise. Await `info()`, `output()` and the result's methods, as in the example above. `transform()` chains as on Cloudflare. `draw()` is not available.
+
+Each `output()` call counts as one transformation, even for an image transformed before. Your plan sets a monthly limit for each account. Past it, `output()` throws until the next billing month.

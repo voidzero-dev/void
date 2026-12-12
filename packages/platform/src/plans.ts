@@ -42,6 +42,8 @@ export type PlanLimits = Readonly<{
    * enforces it with fixed rate-limit bindings, so only `BROWSER_REQUEST_RATES` are valid.
    */
   browserRequestsPer10Seconds: number;
+  /** Max Cloudflare Images transformations per billing month (0 = unlimited) */
+  imageTransformationsPerMonth: number;
   /** Max simultaneous in-flight deploy builds (0 = unlimited) */
   concurrentBuilds: number;
   /** Max wall-clock minutes per build before timeout (0 = unlimited) */
@@ -70,6 +72,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     workflowMaxConcurrentInstances: 5,
     browserRuntimeSecondsPerMonth: 3 * 3600,
     browserRequestsPer10Seconds: 1,
+    imageTransformationsPerMonth: 1000,
     concurrentBuilds: 1,
     buildTimeoutMinutes: 10,
   },
@@ -91,6 +94,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     workflowMaxConcurrentInstances: 25,
     browserRuntimeSecondsPerMonth: 10 * 3600,
     browserRequestsPer10Seconds: 300,
+    imageTransformationsPerMonth: 10_000,
     concurrentBuilds: 2,
     buildTimeoutMinutes: 15,
   },
@@ -112,6 +116,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     workflowMaxConcurrentInstances: 100,
     browserRuntimeSecondsPerMonth: 20 * 3600,
     browserRequestsPer10Seconds: 300,
+    imageTransformationsPerMonth: 50_000,
     concurrentBuilds: 3,
     buildTimeoutMinutes: 15,
   },
@@ -133,6 +138,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     workflowMaxConcurrentInstances: 0,
     browserRuntimeSecondsPerMonth: 0,
     browserRequestsPer10Seconds: 300,
+    imageTransformationsPerMonth: 0,
     concurrentBuilds: 6,
     buildTimeoutMinutes: 20,
   },
@@ -154,6 +160,7 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     workflowMaxConcurrentInstances: 0,
     browserRuntimeSecondsPerMonth: 0,
     browserRequestsPer10Seconds: 0,
+    imageTransformationsPerMonth: 0,
     concurrentBuilds: 0,
     buildTimeoutMinutes: 0,
   },
@@ -182,6 +189,7 @@ export const PLAN_EDITABLE_LIMIT_KEYS = [
   'workflowMaxConcurrentInstances',
   'browserRuntimeSecondsPerMonth',
   'browserRequestsPer10Seconds',
+  'imageTransformationsPerMonth',
   'concurrentBuilds',
   'buildTimeoutMinutes',
 ] as const;
@@ -322,6 +330,7 @@ const ADDED_PLAN_LIMITS = [
   'workflowMaxConcurrentInstances',
   'browserRuntimeSecondsPerMonth',
   'browserRequestsPer10Seconds',
+  'imageTransformationsPerMonth',
 ] as const satisfies ReadonlyArray<keyof PlanLimits>;
 
 /**

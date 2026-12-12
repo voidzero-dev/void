@@ -1,6 +1,8 @@
 import { isRecord } from '@void/deploy-core';
 import { isProjectId } from '@voidcloud/api/id';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
+import { admitMetered } from './metered.ts';
+import type { MeteredCapability } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import type { Env } from './types.ts';
 
@@ -31,6 +33,13 @@ function assertOptions(value: unknown, name: string): void {
   }
 }
 
+const IMAGES_METERING: MeteredCapability = {
+  resource: 'images',
+  source: 'proxy-images',
+  label: 'Cloudflare Images',
+  limitedEvent: 'images_transformation_limited',
+};
+
 /** The account binding a project may use, or the reason it may not. */
 export async function admitImages(env: Env, projectId: unknown): Promise<ImagesBinding> {
   if (typeof projectId !== 'string' || !isProjectId(projectId)) {
@@ -45,18 +54,31 @@ export async function admitImages(env: Env, projectId: unknown): Promise<ImagesB
   return env.IMAGES;
 }
 
-/** Run one transformation for a project on the platform account's binding. */
+/** Run and bill one transformation for a project on the platform account's binding. */
 export async function runImageTransformation(
   env: Env,
+  waitUntil: (promise: Promise<unknown>) => void,
   projectId: unknown,
   transformation: ImageTransformation,
 ): Promise<ImageTransformationResult> {
   const images = await admitImages(env, projectId);
+  const project = String(projectId);
+  const admission = await admitMetered(env, IMAGES_METERING, project, {});
+  if (!admission.ok) {
+    // Fail closed before running a transformation that could not be billed.
+    throw new Error(
+      admission.reason === 'metering_unavailable'
+        ? 'Usage metering is not initialized. Check the platform API /health endpoint.'
+        : 'Cloudflare Images usage limit exceeded for this billing month.',
+    );
+  }
   let transformer = images.input(transformation.stream, transformation.input);
   for (const transform of transformation.transforms) {
     transformer = transformer.transform(transform);
   }
-  return transformer.output(transformation.output);
+  const result = await transformer.output(transformation.output);
+  admission.bill(waitUntil, (callId) => ({ imagesCallId: callId }), {});
+  return result;
 }
 
 /** A transformation's output, read like the native binding's result. */
@@ -136,10 +158,11 @@ export class Images extends WorkerEntrypoint<Env, ImagesProps> {
   }
 
   input(stream: ReadableStream<Uint8Array>, options?: ImageInputOptions): ImageTransformer {
-    const { env } = this;
-    const projectId = this.ctx.props?.projectId;
+    const { env, ctx } = this;
+    const projectId = ctx.props?.projectId;
     return new ImageTransformer(
-      (transformation) => runImageTransformation(env, projectId, transformation),
+      (transformation) =>
+        runImageTransformation(env, (promise) => ctx.waitUntil(promise), projectId, transformation),
       stream,
       options,
     );

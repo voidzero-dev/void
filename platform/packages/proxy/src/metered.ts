@@ -2,7 +2,7 @@ import { usageLimitResponse } from '@void/edge';
 import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
 import type { Env } from './types.ts';
 
-type UsageResource = 'ai' | 'browser';
+type UsageResource = 'ai' | 'browser' | 'images';
 type Fields = Readonly<Record<string, unknown>>;
 
 export function usageBlockKey(resource: UsageResource, projectId: string): string {
@@ -28,8 +28,8 @@ export async function checkUsageBlock(
 }
 
 export type MeteredCapability = Readonly<{
-  resource: 'browser';
-  source: 'proxy-browser';
+  resource: 'browser' | 'images';
+  source: 'proxy-browser' | 'proxy-images';
   label: string;
   limitedEvent: string;
   /** `binding` picks the limiter for the rate the API published to `key`. */
