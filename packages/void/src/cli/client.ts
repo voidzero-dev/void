@@ -1004,6 +1004,22 @@ export class PlatformClient {
     }
   }
 
+  /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
+  async requireOriginalSourcesSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check original sources support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ originalSources?: unknown }>() : null;
+    if (capabilities?.originalSources !== true) {
+      throw new Error(
+        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+      );
+    }
+  }
+
   async requireFlagsSupport(): Promise<void> {
     const response = await this.request(`${this.baseUrl}/capabilities`, {
       signal: AbortSignal.timeout(15_000),

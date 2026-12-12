@@ -63,6 +63,8 @@ export type FakeWorkerModuleStore = {
    */
   lostBeforeAdmission?: Array<string>;
   lostTimes?: number;
+  /** A platform from before original sources: `/capabilities` leaves them out. */
+  withoutOriginalSources?: boolean;
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
@@ -485,6 +487,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
         d1ReadReplication: true,
         browserRun: true,
         flagship: true,
+        ...(moduleStore && !moduleStore.withoutOriginalSources && { originalSources: true }),
       });
     }
     if (method === 'GET' && path === projectPath) {

@@ -665,6 +665,10 @@ export async function streamDirectR2Deploy({
   if (manifest.database?.readReplication !== undefined) {
     await client.requireD1ReadReplicationSupport();
   }
+  // The maps no longer carry the source text: an older platform would drop the file holding it.
+  if (originalSources && workerFiles && workerFiles.size > 0) {
+    await client.requireOriginalSourcesSupport();
+  }
   // Read before the upload, which can empty `workerFiles`.
   const securityPackages =
     root && workerFiles && workerFiles.size > 0

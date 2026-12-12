@@ -233,11 +233,17 @@ it('uploads the original sources again when admission finds them missing', async
   expect(fake.deployRequests[1]).toEqual(fake.deployRequests[0]);
 });
 
-it('sends no original sources to a platform without a module store', async () => {
-  const { fake } = await deploy(undefined, workerFiles(), originalSources);
+it.each([
+  ['without a module store', undefined],
+  ['from before original sources', { withoutOriginalSources: true }],
+])('fails before any upload on a platform %s', async (_, store) => {
+  await expect(deploy(store, workerFiles(), originalSources)).rejects.toThrow(
+    "This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+  );
 
-  expect(fake.workerUploadRequests).toEqual([{ modules: modules() }]);
-  expect(fake.deployRequests[0]).not.toHaveProperty('workerInput.originalSources');
+  expect(platform?.workerUploadRequests).toEqual([]);
+  expect(platform?.workerPuts).toEqual([]);
+  expect(platform?.deployRequests).toEqual([]);
 });
 
 it('uses one upload URL per module when the platform has no module store', async () => {
