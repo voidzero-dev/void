@@ -284,6 +284,9 @@ export function platformLifecycleResumeCommand(
   if ('securityAudits' in args && args.securityAudits) {
     command.push('--security-audits');
   }
+  if ('images' in args && args.images) {
+    command.push('--images');
+  }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
@@ -498,6 +501,7 @@ export async function runInstalledPlatformCommand(
         : {}),
       ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
