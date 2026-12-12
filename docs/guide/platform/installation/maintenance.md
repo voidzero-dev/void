@@ -76,8 +76,16 @@ Void adds no Bypass applications for them. Cloudflare allows one Access
 application per hostname, so when `void platform config auth protection enable`
 creates the protection application, it first removes the Bypass applications
 Void created for the API and proxy. If Cloudflare rejects the new application,
-Void puts them back. Enabling protection with an existing application stops
-while those Bypass applications remain.
+Void restores the public applications for hostnames that are still uncovered.
+Enabling protection with an existing application stops while those Bypass
+applications remain.
+
+If setup is interrupted or Cloudflare times out during creation, inspect the
+API and proxy hostnames in Cloudflare Zero Trust. If the protection application
+exists, verify its destinations and policies and sign in through company Access
+before resuming setup. If a previously public hostname has no Access application,
+recreate its self-hosted application with a Bypass policy for Everyone. The Void
+CLI needs the platform API to be reachable before it can resume.
 
 ### Expired administrator setup code
 

@@ -98,10 +98,13 @@ does not remove the gate.
 
 In an account with [Access Default-Deny](../installation/maintenance.md#default-deny),
 enabling protection removes the public Access applications Void created for the
-API and proxy, and removing protection does not recreate them. Before you delete
-the retained protection application, create a self-hosted Access application
-with a Bypass policy for Everyone for each API and proxy hostname. Otherwise
-Cloudflare blocks them with error 1050.
+API and proxy. Disabling protection in Void leaves the company Access application
+in place. To make the API and proxy public again, prepare a Bypass policy for
+Everyone in Cloudflare and schedule a brief interruption. Release one hostname
+at a time from the company application, then immediately create a self-hosted
+Access application for that hostname with the prepared policy. Cloudflare blocks
+the hostname with error 1050 between those steps. Delete the company application
+only when all its remaining destinations are ready to be released.
 
 Users can add another enabled login to their existing account with
 `void account link <connection-id>` or **Account** in the optional
