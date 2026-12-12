@@ -18,5 +18,5 @@ Keep a record here when changing one part of Void could break an assumption else
 
 - Infrastructure: [PostgreSQL for platform metadata](./0015-platform-d1-to-planetscale.md), [project secrets](./0058-project-secret-storage-transition.md), [cron scheduling](./0046-cron-scheduler.md), [email](./0078-email-cf-native.md).
 - Operator controls: [operator CLI](./0078-platform-operator-cli.md), [installation plans](./0090-installation-plans.md), [usage enforcement](./0024-event-driven-usage-enforcement.md), [AI Gateway logging](./0094-ai-gateway-logging-policy.md).
-- Identity and access: [platform login](./0080-platform-login-methods.md), [project teams and ownership](./0080-project-teams.md), [Zero Trust protection](./0083-project-zero-trust.md), [connected apps](./0091-connected-apps.md).
+- Identity and access: [platform login](./0080-platform-login-methods.md), [project teams and ownership](./0080-project-teams.md), [Zero Trust protection](./0083-project-zero-trust.md), [cross-project Access token replay](./0099-cross-project-access-token-replay.md) (proposed), [connected apps](./0091-connected-apps.md).
 - Previews and release policy: [private checkpoints](./0092-private-checkpoint-previews.md), [security audits on deploy](./0095-security-audits.md).
