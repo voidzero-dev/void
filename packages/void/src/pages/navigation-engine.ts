@@ -475,6 +475,7 @@ export async function createPageNavigationEngine<Component>(
   const _pagePrefetches = new Map<string, PagePrefetchEntry>();
   // Destinations whose last response rendered another page or params than the browser matched, such as after
   // a middleware rewrite. Their page `prefetch` warmed the wrong data, so `router.isPrefetched()` reports false.
+  // Only a rendered response changes a mark: clearing one would report data the page never used as prefetched.
   const _reroutedPagePrefetches = new Set<string>();
   let initialRender: { url: string; page: PageData } | null = null;
   function noteInitialRender(): void {
@@ -504,8 +505,6 @@ export async function createPageNavigationEngine<Component>(
   window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => {
     _prefetchCache.flushAll();
     _pagePrefetches.clear();
-    initialRender = null;
-    _reroutedPagePrefetches.clear();
   });
   // A loader that told a prefetch from a navigation answered for the prefetch
   // alone. Its entry still answers later prefetches of the URL, but the navigation
@@ -1047,8 +1046,6 @@ export async function createPageNavigationEngine<Component>(
     if (method !== 'GET') {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
-      initialRender = null;
-      _reroutedPagePrefetches.clear();
     }
 
     // Start known GET route imports alongside data. The response still selects
@@ -1703,7 +1700,7 @@ export async function createPageNavigationEngine<Component>(
       }
 
       // Void matches only the path, which on another site names a different page.
-      if (new URL(url, window.location.origin).origin !== window.location.origin) {
+      if (!isSameOrigin(new URL(url, window.location.origin), window.location.origin)) {
         return Promise.resolve(undefined);
       }
       const match = matchRouteParams(url);
@@ -1767,24 +1764,19 @@ export async function createPageNavigationEngine<Component>(
       _prefetchCache.flush(flushUrl, method);
       const match = matchRouteParams(flushUrl);
       if (match) {
-        const key = pagePrefetchKey(match, flushUrl);
-        _pagePrefetches.delete(key);
-        noteInitialRender();
-        _reroutedPagePrefetches.delete(key);
+        _pagePrefetches.delete(pagePrefetchKey(match, flushUrl));
       }
     },
 
     flushAll() {
       _prefetchCache.flushAll();
       _pagePrefetches.clear();
-      initialRender = null;
-      _reroutedPagePrefetches.clear();
     },
 
     isPrefetched(url) {
       noteInitialRender();
       const target = new URL(url, window.location.origin);
-      if (target.origin !== window.location.origin) {
+      if (!isSameOrigin(target, window.location.origin)) {
         return false;
       }
       const path = target.pathname + target.search;
