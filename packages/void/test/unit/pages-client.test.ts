@@ -1083,6 +1083,25 @@ describe('createVoidRouter', () => {
     expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/destination#details');
   });
 
+  it('scrolls to the decoded ID of an encoded fragment on another page', async () => {
+    const documentStub = stubClientGlobals();
+    const scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/next', errors: null })),
+    );
+    const { router } = await createTestRouter();
+    vi.stubGlobal('document', {
+      ...documentStub,
+      getElementById: vi.fn((id: string) => (id === 'café' ? { scrollIntoView } : null)),
+    });
+
+    await router.visit('/next#café');
+
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/next#caf%C3%A9');
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, false])(
     'resets action scroll with override %s when leaving the page',
     async (preserveScroll) => {
@@ -1198,6 +1217,16 @@ describe('createVoidRouter', () => {
       expect(late.scrollIntoView).toHaveBeenCalledOnce();
       expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
       expect(late.cancelListeners()).toEqual([]);
+    });
+
+    it('scrolls to the decoded ID of a late target with an encoded fragment', async () => {
+      const late = stubLateHashTarget('café');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#café');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
     });
 
     it('scrolls to a late target of a same-page hash visit', async () => {
