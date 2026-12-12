@@ -611,7 +611,9 @@ export async function runCloudflareStaticDeploy(
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   // A Preview uploads without activating, so it is neither estimated nor saved.
+  progress.start('publish');
   if (options.preview !== undefined) {
+    log.step(withDeployStep(progress, `Deploying Preview ${options.preview}...`));
     return runCloudflareStaticPreview({
       runWrangler: activationRunner,
       cfOutput,
@@ -628,7 +630,6 @@ export async function runCloudflareStaticDeploy(
       exit,
     });
   }
-  progress.start('publish');
   const execution = await activateCloudflareVersionWithProgress(
     deps.activateVersion ?? activateCloudflareVersion,
     {

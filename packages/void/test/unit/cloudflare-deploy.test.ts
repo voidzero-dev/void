@@ -13950,6 +13950,7 @@ describe('runCloudflareDeploy — previews', () => {
       name: 'spaapp',
       account_id: 'acc123',
     });
+    expect(unwrap(output)).toContain('2/2 Deploying Preview pr-64');
     expect(output).toContain('spaapp → Cloudflare Preview pr-64');
     expect(output).toContain('https://pr-64-spaapp.team.workers.dev');
     expect(output).toContain('Preview pr-64 deployed. Production is unchanged.');
