@@ -1198,7 +1198,7 @@ export async function createPageNavigationEngine<Component>(
         deferredRegistry.setup(pageData);
       } catch (failure) {
         if (!signal.aborted && !isAbortError(failure)) {
-          showTerminalPageError(url);
+          showTerminalPageError(url, { error: failure, dev: config.dev });
         }
         throw failure;
       }

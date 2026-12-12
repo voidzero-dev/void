@@ -248,7 +248,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(next) {
       setNavigation(next);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(); throw error; });
+  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl(), () => routeParams(), () => query);
 
@@ -313,7 +313,7 @@ function App() {
                     value: navigation,
                     get children() {
                       return Object.keys(boundaryManifest.plans).length
-                        ? createComponent(PageErrorBoundary, { terminal: true, get url() { return routeUrl(); }, generation: 0, onFailure() { router.flush(routeUrl()); }, get children() { return renderSlot(0); } })
+                        ? createComponent(PageErrorBoundary, { terminal: true, dev: import.meta.env.DEV, get url() { return routeUrl(); }, generation: 0, onFailure() { router.flush(routeUrl()); }, get children() { return renderSlot(0); } })
                         : renderSlot(0);
                     }
                   });

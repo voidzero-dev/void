@@ -3,10 +3,12 @@ import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import type { Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
+import { TERMINAL_PAGE_ERROR_ATTRIBUTE } from './pages/boundary-client.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
 
 const BINDING_HINT_VIRTUAL = 'virtual:void/binding-hint';
 const BINDING_HINT_RESOLVED = '\0' + BINDING_HINT_VIRTUAL;
+const FILE_CHANGE_EVENT = 'void:file-change';
 
 const RESTARTING_HTML_HEAD = `<!DOCTYPE html>
 <html lang="en">
@@ -140,6 +142,14 @@ function isSameOriginNavigation(req: IncomingMessage): boolean {
  */
 const clientModule = (token: string): string => `if (import.meta.hot) {
   const token = ${JSON.stringify(token)};
+  // The Pages terminal error screen replaced the framework root, so updates have nothing to
+  // patch. Reload on the next saved file to render the page again. Vite sends nothing when a
+  // module that never loaded is fixed, so Void also forwards every module change.
+  const reloadTerminalError = () => {
+    if (document.querySelector("[${TERMINAL_PAGE_ERROR_ATTRIBUTE}]")) location.reload();
+  };
+  import.meta.hot.on("vite:beforeUpdate", reloadTerminalError);
+  import.meta.hot.on("${FILE_CHANGE_EVENT}", reloadTerminalError);
   import.meta.hot.on("void:new-binding", (d) => {
     if (document.getElementById("void-binding-hint")) return;
     const e = document.createElement("div");
@@ -166,7 +176,8 @@ const clientModule = (token: string): string => `if (import.meta.hot) {
  *                          (after restart is triggered) and 200 on the new one
  *
  * Also injects a virtual module (`virtual:void/binding-hint`) that listens for
- * `void:new-binding` HMR events and shows a toast with a click-to-restart action.
+ * `void:new-binding` HMR events and shows a toast with a click-to-restart action,
+ * and reloads a Pages terminal error screen when a module changes.
  */
 export function restartPlugin(): Plugin {
   // Browsers omit Fetch Metadata for plain-HTTP non-localhost origins
@@ -192,6 +203,14 @@ export function restartPlugin(): Plugin {
       handler() {
         return clientModule(restartToken);
       },
+    },
+
+    // Runs after Vite invalidates the changed file, so a reload gets the new code. Only
+    // module files count: other writes (a local database, say) must not reload a failing page.
+    hotUpdate({ modules }) {
+      if (this.environment.name === 'client' && modules.length > 0) {
+        this.environment.hot.send({ type: 'custom', event: FILE_CHANGE_EVENT });
+      }
     },
 
     configureServer(server) {

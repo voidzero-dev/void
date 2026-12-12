@@ -27,7 +27,7 @@
     if (escalate) {
       escalate(error);
     } else {
-      showTerminalPageError(url);
+      showTerminalPageError(url, { error, dev });
     }
   }
   let failedGeneration = null;
@@ -72,7 +72,7 @@
     failedGeneration = generation;
     resetBoundary = reset;
     if (terminal) {
-      showTerminalPageError(url);
+      showTerminalPageError(url, { error, dev });
     } else {
       onFailure?.();
       loadRequest = boundary;
