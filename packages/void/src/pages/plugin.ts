@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'pathslash';
+import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
@@ -36,6 +36,12 @@ export type PrefetchConfig = {
   defaultStrategy?: LinkPrefetchValue;
   hoverDelay?: number;
   cacheFor?: CacheForInput;
+  /**
+   * A browser module whose default export is a factory for the `context` each page's
+   * `prefetch` receives. A relative path resolves from the project root; a bare specifier
+   * names a package. Its result is merged after those of data integrations.
+   */
+  context?: string;
 };
 
 /** Options of a framework adapter's pages plugin. */
@@ -61,7 +67,7 @@ export type PagesPluginOptions = {
  */
 export function resolvePrefetchConfig(
   prefetch: PrefetchConfig | undefined,
-): Required<PrefetchConfig> {
+): Required<Omit<PrefetchConfig, 'context'>> {
   const defaultStrategy = prefetch?.defaultStrategy ?? false;
   assertLinkPrefetchValue(defaultStrategy, 'prefetch.defaultStrategy');
   return {
@@ -71,15 +77,78 @@ export function resolvePrefetchConfig(
   };
 }
 
+/**
+ * The `api` key a Vite plugin sets to the specifier of a prefetch context module, so a data
+ * integration can provide its client without app configuration.
+ */
+export const PREFETCH_CONTEXT_API = 'voidPrefetchContext';
+
+function resolvePrefetchContextModule(specifier: unknown, root: string, source: string): string {
+  if (typeof specifier !== 'string' || specifier === '') {
+    throw new Error(
+      `${source}: Expected the path of a module, such as "./src/prefetch-context.ts".`,
+    );
+  }
+  return specifier.startsWith('.') || isAbsolute(specifier)
+    ? normalizePath(resolve(root, specifier))
+    : specifier;
+}
+
+/** The prefetch context modules data integrations register through their plugin `api`, in plugin order. */
+function integrationPrefetchContexts(
+  plugins: ReadonlyArray<{ name: string; api?: unknown }>,
+  root: string,
+): Array<string> {
+  const modules: Array<string> = [];
+  for (const plugin of plugins) {
+    const api = plugin.api;
+    if (typeof api === 'object' && api !== null && Object.hasOwn(api, PREFETCH_CONTEXT_API)) {
+      modules.push(
+        resolvePrefetchContextModule(
+          (api as Record<string, unknown>)[PREFETCH_CONTEXT_API],
+          root,
+          `${plugin.name} api.${PREFETCH_CONTEXT_API}`,
+        ),
+      );
+    }
+  }
+  return modules;
+}
+
+/**
+ * The client entry's `prefetchContext` option as code: lazy imports of each context module,
+ * integrations in plugin order and then the app's `prefetch.context`, each once. Loaded the
+ * first time a page's `prefetch` runs; `undefined` when there are none.
+ */
+export function prefetchContextLoader(
+  integrations: ReadonlyArray<string>,
+  appContext: unknown,
+  root: string,
+): string {
+  const modules = [...integrations];
+  if (appContext !== undefined) {
+    modules.push(resolvePrefetchContextModule(appContext, root, 'prefetch.context'));
+  }
+  const unique = [...new Set(modules)];
+  if (unique.length === 0) {
+    return 'undefined';
+  }
+  return `() => Promise.all([${unique.map((id) => `import(${JSON.stringify(id)})`).join(', ')}])`;
+}
+
 type CreatePagesPluginOptions = {
   name: string;
   root?: string;
+  /** The adapter's `prefetch.context` option. */
+  prefetchContext?: string;
   deployRecovery?: boolean;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
   generateClient: (
     scan: PageScanResult,
     staticPageData: StaticPageDataBuildOptions,
     routingRules: Array<ClientRoutingRule>,
+    /** Code for the client router's `prefetchContext` option. */
+    prefetchContext: string,
   ) => string;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
@@ -182,6 +251,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   let pageScan: PageScanResult | null = null;
   let isDev = false;
   let viteConfig: ResolvedConfig | undefined;
+  let integrationContexts: Array<string> = [];
   const root = options.root ?? dirname(pagesDir);
   const normalizedPagesDir = normalizePath(pagesDir);
   let pendingRescan: Promise<void> | null = null;
@@ -241,7 +311,12 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
           const routingRules = clientRoutingRules(readConfig(root).routing);
           return withPageMatcher(
-            options.generateClient(pageScan, staticPageData, routingRules),
+            options.generateClient(
+              pageScan,
+              staticPageData,
+              routingRules,
+              prefetchContextLoader(integrationContexts, options.prefetchContext, root),
+            ),
             routingRules,
           );
         }
@@ -290,6 +365,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
 
     configResolved(config) {
       viteConfig = config;
+      integrationContexts = integrationPrefetchContexts(config.plugins ?? [], root);
     },
 
     // Every environment has resolved its config, and so read the id, by now. The

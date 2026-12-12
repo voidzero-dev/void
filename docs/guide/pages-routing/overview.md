@@ -611,7 +611,7 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 <Link href="/dashboard" prefetch>Dashboard</Link>
 ```
 
-The page loads on hover, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it.
+The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
 For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
 

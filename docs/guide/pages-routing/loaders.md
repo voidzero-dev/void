@@ -335,3 +335,77 @@ export const loader = defineHandler<Props>(async (c) => {
 ```
 
 Both `metrics` and `chart` resolve from a single invocation of the analytics resolver. The component receives them as separate `Deferred<T>` props.
+
+## Prefetching Client Data
+
+Some apps keep page data in a client-side store, such as a query cache. Their loaders often return only what the URL says, and the page fetches the rest after it renders. To start those requests sooner, export a `prefetch` function from the page component:
+
+::: code-group
+
+```tsx [React]
+// pages/people/[username].tsx
+import type { PagePrefetch } from 'void/routes';
+import { queryClient, profileQuery } from '../../src/queries';
+
+export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
+  queryClient.prefetchQuery(profileQuery(params.username));
+
+export default function ProfilePage() {
+  // Reads the profile from the query cache.
+}
+```
+
+```vue [Vue]
+<!-- pages/people/[username].vue -->
+<script lang="ts">
+import type { PagePrefetch } from 'void/routes';
+import { queryClient, profileQuery } from '../../src/queries';
+
+export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
+  queryClient.prefetchQuery(profileQuery(params.username));
+</script>
+
+<script setup lang="ts">
+// Reads the profile from the query cache.
+</script>
+```
+
+```svelte [Svelte]
+<!-- pages/people/[username].svelte -->
+<script module lang="ts">
+  import type { PagePrefetch } from 'void/routes';
+  import { queryClient, profileQuery } from '../../src/queries';
+
+  export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
+    queryClient.prefetchQuery(profileQuery(params.username));
+</script>
+
+<script lang="ts">
+  // Reads the profile from the query cache.
+</script>
+```
+
+```tsx [Solid]
+// pages/people/[username].tsx
+import type { PagePrefetch } from 'void/routes';
+import { queryClient, profileQuery } from '../../src/queries';
+
+export const prefetch: PagePrefetch<'/people/[username]'> = ({ params }) =>
+  queryClient.prefetchQuery(profileQuery(params.username));
+
+export default function ProfilePage() {
+  // Reads the profile from the query cache.
+}
+```
+
+:::
+
+Void calls `prefetch` in the browser whenever it [prefetches the page](../../reference/api/pages.md#prefetching), alongside its loader. It also calls it when a visit to the page starts, unless the URL was prefetched within `cacheFor`, so the requests run while the page data loads. `params` comes from Void's route match in the browser, including [`routing.rewrites`](../edge/rewrites.md#client-navigation): a link to `/~ada` that rewrites to `/people/[username]` passes `{ username: 'ada' }`.
+
+That match happens before the request reaches the server, so middleware hasn't run yet. If middleware redirects or rewrites the request to another page, `prefetch` has already run for the page the browser matched, and the page that renders fetches for itself.
+
+`prefetch` is part of the page's code, so it runs once that code has downloaded. Void starts the download at the same time as the loader request. A hover usually gives it time to arrive before the click; a press or a visit without an earlier hover waits for it.
+
+`prefetch` also receives the URL's `query`, the `url` itself, and a `context` value you set once for the app. See [Prefetch context](../../reference/api/pages.md#prefetch-context).
+
+Void ignores a rejected promise, and the next hover or press tries again. The page still needs to fetch and show its own errors. To find out whether a destination's `prefetch` already started its requests, call [`router.isPrefetched(href)`](../../reference/api/pages.md#is-prefetched).

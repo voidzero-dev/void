@@ -11,7 +11,10 @@ import { pagesPlugin as vuePagesPlugin } from '../../../vue/src/plugin-pages.ts'
 type Hook<T> = T | { handler: T; filter?: { id: RegExp } };
 type PagesPluginHooks = {
   config: Hook<(config: UserConfig, env: { command: 'serve' | 'build' }) => unknown>;
-  configResolved: (config: { publicDir: string | false }) => void;
+  configResolved: (config: {
+    publicDir: string | false;
+    plugins?: Array<{ name: string; api?: unknown }>;
+  }) => void;
   buildStart: Hook<() => Promise<void>>;
   resolveId: Hook<(id: string) => string | undefined>;
   load: Hook<(id: string) => Promise<string | undefined>>;
@@ -184,6 +187,73 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await handler(plugin.buildStart)();
 
     expect(await handler(plugin.load)('\0virtual:void-pages-client')).toContain(expected);
+  });
+
+  async function loadClient(
+    options: Record<string, unknown>,
+    plugins: Array<{ name: string; api?: unknown }> = [],
+  ) {
+    const { plugin, write } = setup(options);
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false, plugins });
+    await handler(plugin.buildStart)();
+    return handler(plugin.load)('\0virtual:void-pages-client');
+  }
+
+  it.each([
+    [undefined, 'prefetchContext: undefined'],
+    [
+      './src/prefetch-context.ts',
+      'prefetchContext: () => Promise.all([import("$root/src/prefetch-context.ts")])',
+    ],
+    [
+      'my-data/prefetch-context',
+      'prefetchContext: () => Promise.all([import("my-data/prefetch-context")])',
+    ],
+  ])('loads prefetch.context %s lazily from the client entry', async (context, expected) => {
+    const client = await loadClient({ prefetch: { context } });
+
+    expect(client).toContain(expected.replace('$root', root!.replaceAll('\\', '/')));
+  });
+
+  it('loads integration contexts in plugin order, each once, with the app context last', async () => {
+    const client = await loadClient({ prefetch: { context: './src/prefetch-context.ts' } }, [
+      { name: 'first-data', api: { voidPrefetchContext: 'first-data/prefetch-context' } },
+      { name: 'unrelated', api: { other: true } },
+      { name: 'second-data', api: { voidPrefetchContext: './src/second-context.ts' } },
+      { name: 'first-data-again', api: { voidPrefetchContext: 'first-data/prefetch-context' } },
+    ]);
+    const base = root!.replaceAll('\\', '/');
+
+    expect(client).toContain(
+      'prefetchContext: () => Promise.all([' +
+        'import("first-data/prefetch-context"), ' +
+        `import("${base}/src/second-context.ts"), ` +
+        `import("${base}/src/prefetch-context.ts")])`,
+    );
+  });
+
+  it('loads an integration context without an app option', async () => {
+    const client = await loadClient({}, [
+      { name: 'my-data', api: { voidPrefetchContext: 'my-data/prefetch-context' } },
+    ]);
+
+    expect(client).toContain(
+      'prefetchContext: () => Promise.all([import("my-data/prefetch-context")])',
+    );
+  });
+
+  it('rejects a prefetch.context that is not a module path', async () => {
+    const { plugin, write } = setup({ prefetch: { context: '' } });
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false });
+    await handler(plugin.buildStart)();
+
+    await expect(handler(plugin.load)('\0virtual:void-pages-client')).rejects.toThrow(
+      'prefetch.context: Expected the path of a module',
+    );
   });
 
   it('rescans structural and Markdown changes, invalidating both modules in every environment', async () => {

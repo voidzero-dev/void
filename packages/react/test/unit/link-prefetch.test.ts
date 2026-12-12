@@ -46,6 +46,7 @@ function createRouter(defaultStrategy?: LinkPrefetchValue) {
     prefetch,
     flush: vi.fn(),
     flushAll: vi.fn(),
+    isPrefetched: vi.fn(() => false),
   };
   return { router, prefetch };
 }
@@ -109,5 +110,17 @@ describe('Link default prefetch strategy', () => {
     await mountLink(router, { href: '/users' });
 
     expect(prefetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('Link hover prefetch', () => {
+  it('prefetches when the link is pressed, before the hover delay', async () => {
+    const { router, prefetch } = createRouter();
+    const link = await mountLink(router, { href: '/users', prefetch: 'hover' });
+
+    await act(async () => {
+      link.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    });
+    expect(prefetch).toHaveBeenCalledWith('/users', {});
   });
 });

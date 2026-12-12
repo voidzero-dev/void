@@ -47,10 +47,11 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     name: 'void-react:pages',
     root,
     deployRecovery: options?.deployRecovery,
+    prefetchContext: options?.prefetch?.context,
     generateRenderer(scan, isDev) {
       return generateRendererModule(scan, pagesDir, isDev);
     },
-    generateClient(scan, staticPageData, routingRules) {
+    generateClient(scan, staticPageData, routingRules, prefetchContext) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -59,6 +60,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         staticPageData,
         options?.scrollRestoration,
         routingRules,
+        prefetchContext,
       );
     },
     async config({ isDev, scan }) {
@@ -226,6 +228,7 @@ function generateClientEntry(
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
   routingRules: Array<ClientRoutingRule> = [],
+  prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -241,6 +244,7 @@ function generateClientEntry(
   boundaryManifest,
   dev: import.meta.env.DEV,
 	  matchRoute,
+	  prefetchContext: ${prefetchContext},
 	  routingRules: ${JSON.stringify(routingRules)},
 	  staticPageData: ${!!staticPageData?.enabled},
 	  staticPageDataFastPath: ${!!staticPageData?.fastPath},

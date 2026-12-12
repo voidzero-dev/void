@@ -18,6 +18,7 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
+import { withAppSetup } from './app-setup-config.ts';
 
 const APP_STATE_ID = '__VOID_APP_STATE__';
 const files = {
@@ -125,10 +126,7 @@ beforeAll(async () => {
   const workspace = join(import.meta.dirname, '../../../..');
   fixture = createIsolatedPlayground(workspace, 'playground/vue-pages');
   const config = join(fixture.root, 'vite.config.ts');
-  writeFileSync(
-    config,
-    readFileSync(config, 'utf8').replace('voidVue()', "voidVue({ appSetup: './app-setup.ts' })"),
-  );
+  writeFileSync(config, withAppSetup(readFileSync(config, 'utf8'), './app-setup.ts'));
   mkdirSync(join(fixture.root, 'pages'), { recursive: true });
   for (const [name, source] of Object.entries(files)) {
     writeFileSync(join(fixture.root, name), source);

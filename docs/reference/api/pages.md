@@ -72,17 +72,34 @@ Read `activeLabel()` during render so the label follows navigation. To match the
 type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 ```
 
-| Value               | Loads the page                                                                                |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it gets keyboard focus, or on touch |
-| `'click'`           | When the mouse button or finger goes down, just before the click                              |
-| `'mount'`           | As soon as the link renders                                                                   |
-| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped          |
-| `false`             | Never                                                                                         |
+| Value               | Loads the page                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it's pressed, when it gets keyboard focus, or on touch |
+| `'click'`           | When the mouse button or finger goes down, just before the click                                                 |
+| `'mount'`           | As soon as the link renders                                                                                      |
+| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped                             |
+| `false`             | Never                                                                                                            |
 
 Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
+
+Prefetching loads the page's code and runs its loader. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, even if the last call hasn't settled, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does. That visit uses it up as it starts, so `isPrefetched` returns `false` while the page renders.
+
+The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
+
+For links that `Link` doesn't render, such as anchors in Markdown content, call `router.prefetch(href)` from your own event handlers. The same cache and `cacheFor` apply, and URLs on another origin are ignored:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+const router = useRouter();
+
+// On pointerenter, focusin or pointerdown of a same-origin anchor:
+function prefetchAnchor(anchor: HTMLAnchorElement) {
+  void router.prefetch(new URL(anchor.href));
+}
+```
 
 Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page. A loader that calls [`c.isPrefetch()`](./types.md#c-isclientnavigation-c-isprefetch) opts out: its navigation runs the loader again.
 
@@ -97,6 +114,69 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `defaultStrategy` | `false` | The `prefetch` value for every `Link` that doesn't set its own. A `Link`'s own `prefetch` replaces it, and `prefetch={false}` turns it off. Links with a non-GET `method` or `reloadDocument` don't use it. |
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
+| `context`         | none    | Path of a browser module whose default export returns the `context` of each page's client `prefetch`. See [Prefetch context](#prefetch-context).                                                            |
+
+### Checking a prefetch {#is-prefetched}
+
+`router.isPrefetched(href)` returns `true` from the moment Void calls the page `prefetch` for that destination until its `cacheFor` passes, even if the call is still running. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit that started the call counts too. It reports `true` only when the page that renders is the one whose `prefetch` ran, with the same params. When middleware renders another page or other params for a destination, on a visit or on the first page load, `isPrefetched` returns `false` for it until a later visit renders the page the browser matched. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
+
+A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+export function usePageCachePolicy() {
+  const router = useRouter();
+  return router.isPrefetched(router.url.href) ? 'cache-first' : 'stale-while-revalidate';
+}
+```
+
+### Prefetch context {#prefetch-context}
+
+A page's client `prefetch` receives `{ params, query, url, context }`. To pass app-wide values in `context`, such as your data client, set `prefetch.context` to a module path relative to the project root:
+
+```ts
+// vite.config.ts
+import { voidReact } from '@void/react/plugin'; // or voidVue, voidSvelte, voidSolid from their /plugin entries
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact({ prefetch: { context: './src/prefetch-context.ts' } })],
+});
+```
+
+The module's default export is a function that returns the context. Augment `PagePrefetchContext` to type it:
+
+```ts
+// src/prefetch-context.ts
+import { queryClient } from './queries';
+
+declare module 'void/routes' {
+  interface PagePrefetchContext {
+    queryClient: typeof queryClient;
+  }
+}
+
+export default function prefetchContext() {
+  return { queryClient };
+}
+```
+
+The browser loads the module and calls the function the first time a page's `prefetch` runs. Every later call receives the same value. The function may be async; Void awaits it once. If loading the module or calling the function fails, that `prefetch` call fails and the next one tries again. Without any context module, `context` is an empty object.
+
+A data integration can provide its client without any configuration in your app. Its Vite plugin sets `api.voidPrefetchContext` to the specifier of a context module in the same form:
+
+```ts
+// In the integration's package
+import type { Plugin } from 'vite';
+
+export function myDataPlugin(): Plugin {
+  return { name: 'my-data', api: { voidPrefetchContext: 'my-data/prefetch-context' } };
+}
+```
+
+Void merges every context into one object: integrations in the order of your Vite plugins, then your `prefetch.context`, so your values win when a key repeats. Each module is loaded once, even if more than one plugin names it.
 
 ## Current page {#router-page}
 
@@ -152,7 +232,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | Export                             | Usage                                                                                                                                                                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`. Children can read the [link status](#link-status). |
-| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                              |
+| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage [prefetched pages](#prefetching) with `prefetch`, `flush`, `flushAll`, and `isPrefetched`.                                                              |
 | `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                                                                           |
 | `usePageQuery()`                   | Read the current page's query. Pass its pattern to type the result, e.g. `usePageQuery<'/users'>()`. See [typed page queries](../../guide/type-safety.md#page-query).                                                                                                                 |
 | `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |

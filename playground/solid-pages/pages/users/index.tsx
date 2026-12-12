@@ -29,6 +29,11 @@ export default function UsersPage(props: Props) {
           Alice&apos;s profile
         </Link>
       </p>
+      <p>
+        <Link href="/users/rerouted" prefetch="hover">
+          Rerouted profile
+        </Link>
+      </p>
 
       <h2>Add User</h2>
       <Form form={form}>

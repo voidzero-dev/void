@@ -65,6 +65,9 @@ export type ReactPagesConfig = Readonly<{
   routeMeta: Record<string, { island?: boolean; prerender?: boolean }>;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
+  /** Like `matchRoute`, with the page's params. */
+  /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
+  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
   routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
@@ -346,6 +349,9 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     },
     flushAll() {
       engine.flushAll();
+    },
+    isPrefetched(href) {
+      return engine.isPrefetched(href);
     },
   };
   return router;
@@ -881,6 +887,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     layoutTree: config.layoutTree,
     routeMeta: config.routeMeta,
     matchRoute: config.matchRoute,
+    prefetchContext: config.prefetchContext,
     routingRules: config.routingRules,
     staticPageData: config.staticPageData,
     staticPageDataFastPath: config.staticPageDataFastPath,

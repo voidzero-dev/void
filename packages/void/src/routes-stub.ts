@@ -53,6 +53,32 @@ export type PageQuery<P> = P extends keyof PageQueryMap
     : PageQueryMap[P]['output']
   : Record<string, string | Array<string>>;
 
+/**
+ * The `context` a page's client `prefetch` receives: the default export of the module
+ * named by the adapter plugin's `prefetch.context` option. Augment it to type that value.
+ */
+export interface PagePrefetchContext {}
+
+/** What a page's client `prefetch` export receives. */
+export type PagePrefetchArgs<Params = Record<string, string>> = {
+  /** The destination page's params, from the same route match the loader prefetch uses. */
+  params: Params;
+  /** The destination URL's raw query values. Repeated keys become arrays. */
+  query: Record<string, string | Array<string>>;
+  /** The destination URL, before `routing.rewrites` apply. */
+  url: URL;
+  context: PagePrefetchContext;
+};
+
+/**
+ * A page's client `prefetch` export. Pass the page's pattern to type its params, such
+ * as `PagePrefetch<'/users/[id]'>`. A rejected promise is ignored.
+ */
+export type PagePrefetch<P extends PagePath | void = void> = (
+  args: PagePrefetchArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,
+  // oxlint-disable-next-line quality/no-unknown-returns -- Void only waits for the promise; a data client's request may resolve to anything.
+) => void | Promise<unknown>;
+
 /** Percent-encoded spellings of patterns with encoded fixed segments, augmented by .void/routes.d.ts. */
 export interface EncodedRoutePathMap {}
 
