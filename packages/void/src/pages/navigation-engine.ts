@@ -579,6 +579,8 @@ export async function createPageNavigationEngine<Component>(
   // The newest visit whose URL is in the address bar: the last commit, or a back/forward
   // visit, which the browser has already moved to. An older visit must not commit over it.
   let _urlNavigationId = 0;
+  // Same-page hash visits also own scroll once they commit, even though they render no page.
+  let _scrollNavigationId = 0;
   let _pendingResource: PageNavigationResource<Component> | null = null;
   let _committedResource: PageNavigationResource<Component> | null = null;
   let _committedDeferredRegistry: DeferredRegistry | null = null;
@@ -1619,9 +1621,10 @@ export async function createPageNavigationEngine<Component>(
       applyClientHead(result.pageData.head);
       _currentFetchUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
+      _scrollNavigationId = resourceId;
 
       requestAnimationFrame(() => {
-        if (!preserveScroll) {
+        if (!preserveScroll && _scrollNavigationId === resourceId) {
           restoreScroll(
             options._scrollPosition,
             commitTarget.hash,
@@ -1717,6 +1720,7 @@ export async function createPageNavigationEngine<Component>(
         let shell: Promise<undefined> = Promise.resolve(undefined);
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
+          _scrollNavigationId = id;
         } catch (error) {
           shell = Promise.reject(error);
         }

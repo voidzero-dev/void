@@ -1210,6 +1210,26 @@ describe('createVoidRouter', () => {
       expect(late.scrollIntoView).toHaveBeenCalledOnce();
     });
 
+    it('keeps the hash visit in control when the previous page scroll frame runs', async () => {
+      const late = stubLateHashTarget('details');
+      const requestFrame = vi.fn<typeof requestAnimationFrame>();
+      vi.stubGlobal('requestAnimationFrame', requestFrame);
+      const { router } = await createTestRouter();
+
+      await router.visit('/next');
+      window.location.pathname = '/next';
+      await router.visit('#details');
+      vi.mocked(window.scrollTo).mockClear();
+
+      for (const [frame] of requestFrame.mock.calls) {
+        frame(0);
+      }
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
     it.each(['wheel', 'keydown', 'pointerdown'])(
       'stops waiting for a late hash target after %s',
       async (type) => {
