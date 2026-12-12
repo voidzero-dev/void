@@ -13,6 +13,7 @@ import {
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
+import { hasRuleCachePolicy, isPageResponse } from '../routing/cache-policy-source.ts';
 import { hasStaticAssetMark, isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
@@ -308,16 +309,22 @@ function appendAuthHeaders(
   const keepRoutePolicy =
     routeDirectives.has('no-store') ||
     (routeDirectives.has('private') && routeDirectives.has('no-cache'));
-  // `public` with a max-age says the response is the same for every user, so
-  // the browser may keep reusing it. A response that sets a cookie is not, and
-  // a file's policy no longer describes a body or status that middleware changed.
+  // A route handler that sends `public` with a max-age says the response is the
+  // same for every user, so the browser may keep reusing it. A response that
+  // sets a cookie is not. A Pages response also carries shared data and
+  // layouts, a header rule covers every matching response, and a file's policy
+  // no longer describes a body or status that middleware changed.
   const sharedRoutePolicy =
     includeCachePolicy &&
+    !isPageResponse(c) &&
+    !hasRuleCachePolicy(c) &&
     !hasStaticAssetMark(c) &&
     !keepRoutePolicy &&
     routeDirectives.has('public') &&
     !routeDirectives.has('private') &&
-    splitCacheDirectives(routePolicy ?? '').some((directive) => /^max-age\s*=/i.test(directive)) &&
+    splitCacheDirectives(routePolicy ?? '').some((directive) =>
+      /^max-age\s*=\s*(?:\d+|"\d+")$/i.test(directive),
+    ) &&
     !source.has('set-cookie') &&
     !c.res.headers.has('set-cookie');
   if (sharedRoutePolicy) {

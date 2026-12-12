@@ -28,6 +28,7 @@ import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
+import { markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
 import { stripSegmentParams } from './segment-params.ts';
@@ -680,6 +681,9 @@ export function createRoutingRuntime(
           continue;
         }
         c.header(name, value, { append: key === 'set-cookie' });
+        if (key === 'cache-control' && !asset) {
+          markRuleCachePolicy(c);
+        }
       }
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth

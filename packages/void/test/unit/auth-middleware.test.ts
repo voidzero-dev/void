@@ -187,8 +187,7 @@ describe('runVoidAuthMiddleware response headers', () => {
       { headers: { cookie: 'session=current' } },
       { BETTER_AUTH_SECRET: 'test-secret' },
     );
-    expect(response.headers.get('cache-control')).toBe('private, max-age=600');
-    expect(response.headers.has('pragma')).toBe(false);
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.has('cdn-cache-control')).toBe(false);
     expect(response.headers.has('surrogate-control')).toBe(false);
   });
