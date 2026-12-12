@@ -588,7 +588,8 @@ export function registerSharedClientTests({
       page.waitForFunction((expected) => document.title === expected, title);
 
     try {
-      await page.goto(BASE + '/head-override');
+      const response = await page.goto(BASE + '/head-override');
+      expect(response?.status()).toBe(200);
       await waitForHydration(page);
       await page.evaluate(() => {
         // Every icon set the head passes through, after each batch of changes.
@@ -1465,7 +1466,7 @@ function Profile() {
   const [name, setName] = createSignal<string | null>(null);
   onMount(() => setName('Ada Lovelace'));
   useHead(() => ({
-    title: name() ? '~ada · ' + name() : '~ada',
+    title: window.localStorage.getItem('profile-title') ?? (name() ? '~ada · ' + name() : '~ada'),
     link: [{ rel: 'icon', href: '/avatars/ada.png' }],
   }));
   return <h1>{name() ?? '~ada'}</h1>;

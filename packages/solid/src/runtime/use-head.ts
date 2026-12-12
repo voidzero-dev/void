@@ -1,4 +1,4 @@
-import { createEffect, createMemo, onCleanup } from 'solid-js';
+import { createEffect, onCleanup } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { addClientHead, clientHeadOrder } from 'void/pages-client';
 import type { ClientHead, ClientHeadEntry } from 'void/pages-client';
@@ -13,10 +13,14 @@ export function useHead(head: ClientHead | Accessor<ClientHead>): void {
   const order = clientHeadOrder();
   let entry: ClientHeadEntry | null = null;
   // Compare contents, so a new object with the same values does not touch the head.
-  const key = createMemo(() => JSON.stringify(typeof head === 'function' ? head() : head));
-
+  let previous: string | undefined;
   createEffect(() => {
-    const next = JSON.parse(key()) as ClientHead;
+    const key = JSON.stringify(typeof head === 'function' ? head() : head);
+    if (key === previous) {
+      return;
+    }
+    previous = key;
+    const next = JSON.parse(key) as ClientHead;
     if (entry) {
       entry.update(next);
     } else {
