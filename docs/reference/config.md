@@ -88,7 +88,7 @@ Use `auth.providers` to select which built-in auth providers Void should enable 
 }
 ```
 
-If `auth` is omitted but auth is active via imports, Void enables email/password only. For provider-specific options, scopes, plugins, or custom OAuth flows, use a root `auth.ts` with `defineAuth(...)`.
+If `auth` is omitted but auth is active via imports, Void enables email/password only. For provider-specific options, scopes, plugins, or custom OAuth flows, use a root `auth.ts` with `defineAuth(...)`. To sign visitors in with Cloudflare Access, add [`cloudflareAccess()`](../guide/auth.md#cloudflare-access) there.
 
 Supported values for `auth.providers`:
 

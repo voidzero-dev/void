@@ -1,0 +1,474 @@
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import type { JWTPayload } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
+import type { StartedServer } from '../../../../test/integration-helpers.ts';
+
+const packageRoot = join(import.meta.dirname, '../..');
+const vp = join(packageRoot, 'node_modules/vite-plus/bin/vp');
+const cli = join(packageRoot, 'dist/cli/cli.mjs');
+const AUDIENCE = 'app-aud';
+const DEV_EMAIL = 'dev@example.test';
+
+const teamKey = await generateKeyPair('RS256', { extractable: true });
+const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
+
+/** Serves a team's certs, or fails like an unreachable Access when `up` is false. */
+async function certsServer(up: boolean) {
+  const server = createServer((request, response) => {
+    if (up && request.url === '/cdn-cgi/access/certs') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ keys: [publicJwk] }));
+      return;
+    }
+    response.writeHead(503).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, team: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+const certs = await certsServer(true);
+const team = certs.team;
+// The fixture app uses this team for requests to `/outage/*`.
+const outage = await certsServer(false);
+
+function sign(claims: JWTPayload = {}): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({
+    iss: team,
+    aud: [AUDIENCE],
+    email: 'Person@Example.test',
+    name: 'Person Example',
+    type: 'app',
+    iat: now - 60,
+    exp: now + 3600,
+    ...claims,
+  })
+    .setProtectedHeader({ alg: 'RS256', kid: 'team-key' })
+    .sign(teamKey.privateKey);
+}
+
+/** A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. */
+function createApp(): string {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cloudflare-access-')));
+  const write = (path: string, source: string) => {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, source);
+  };
+  mkdirSync(join(root, 'node_modules'));
+  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
+  write('package.json', JSON.stringify({ type: 'module', name: 'cloudflare-access-fixture' }));
+  write(
+    'vite.config.mjs',
+    "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+  );
+  write(
+    'void.config.ts',
+    `export default ${JSON.stringify({
+      worker: {
+        compatibility_date: '2026-02-24',
+        compatibility_flags: ['nodejs_compat'],
+        vars: {
+          ACCESS_TEAM_DOMAIN: team,
+          ACCESS_OUTAGE_TEAM_DOMAIN: outage.team,
+          ACCESS_AUD: AUDIENCE,
+          BETTER_AUTH_SECRET: 'local-test-secret-with-at-least-32-characters',
+        },
+      },
+    })};`,
+  );
+  write(
+    'auth.ts',
+    `import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults, env, request }) => ({
+  ...defaults,
+  user: {
+    additionalFields: {
+      secretNote: { type: 'string', required: false, returned: false, defaultValue: 'hidden' },
+    },
+  },
+  plugins: [
+    cloudflareAccess({
+      teamDomain: String(
+        new URL(request.url).pathname.startsWith('/outage/')
+          ? env.ACCESS_OUTAGE_TEAM_DOMAIN
+          : env.ACCESS_TEAM_DOMAIN,
+      ),
+      // An empty audience is a disabled config: nobody signs in, not even devUser.
+      audience: new URL(request.url).pathname.startsWith('/no-audience/') ? '' : String(env.ACCESS_AUD),
+      devUser: { email: ${JSON.stringify(DEV_EMAIL)}, name: 'Dev User' },
+    }),
+  ],
+}));
+`,
+  );
+  const route = `import { getUser } from 'void/auth';
+export const GET = () => Response.json({ email: getUser()?.email ?? null, name: getUser()?.name ?? null });
+export const POST = GET;
+`;
+  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  write('routes/me.ts', route);
+  write('routes/outage/me.ts', route);
+  write('routes/no-audience/me.ts', route);
+  // Accepts any message, so the fixture needs no schema library.
+  const anything =
+    "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
+  write(
+    'routes/socket.ws.ts',
+    `import { defineWebSocket } from 'void/ws';
+export default defineWebSocket({
+  messages: { client: ${anything}, server: ${anything} },
+  onBeforeConnect(ctx) {
+    if (!ctx.user) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+  },
+});
+`,
+  );
+  write(
+    'routes/user-fields.ts',
+    "import { getUser } from 'void/auth';\nexport const GET = () => Response.json(Object.keys(getUser() ?? {}).sort());\n",
+  );
+  write(
+    'routes/session-count.ts',
+    "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from session').first('count'));\n",
+  );
+  return root;
+}
+
+/** A browser's cookie jar for one origin: later cookies replace earlier ones, Max-Age=0 removes one. */
+class CookieJar {
+  readonly cookies = new Map<string, string>();
+
+  apply(response: Response): this {
+    for (const cookie of response.headers.getSetCookie()) {
+      const [pair = '', ...attributes] = cookie.split(';');
+      const name = pair.slice(0, pair.indexOf('=')).trim();
+      const value = pair.slice(pair.indexOf('=') + 1).trim();
+      if (
+        value === '' ||
+        attributes.some((attribute) => /^\s*max-age\s*=\s*0\s*$/i.test(attribute))
+      ) {
+        this.cookies.delete(name);
+      } else {
+        this.cookies.set(name, value);
+      }
+    }
+    return this;
+  }
+
+  header(): string {
+    return Array.from(this.cookies, ([name, value]) => `${name}=${value}`).join('; ');
+  }
+
+  sessionToken(): string | undefined {
+    for (const [name, value] of this.cookies) {
+      if (name.endsWith('better-auth.session_token')) {
+        return value;
+      }
+    }
+    return undefined;
+  }
+}
+
+type Me = { email: string | null; name: string | null };
+
+function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
+  const result = spawnSync(process.execPath, [entry, ...args], {
+    cwd,
+    encoding: 'utf8',
+    timeout: 90_000,
+    env: { ...process.env, ...env },
+  });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+}
+
+function describeApp(mode: 'dev' | 'production') {
+  describe(`cloudflareAccess() in a Void app (${mode})`, () => {
+    let root: string;
+    let server: StartedServer;
+
+    beforeAll(async () => {
+      root = createApp();
+      if (mode === 'production') {
+        // The preview reads the local D1 database, which needs the auth tables first.
+        run(root, cli, ['db', 'push']);
+        run(root, vp, ['build'], { NODE_ENV: 'production' });
+      }
+      server = await startServer(
+        (port) =>
+          spawnTestServer(
+            process.execPath,
+            [
+              vp,
+              mode === 'dev' ? 'dev' : 'preview',
+              '--host',
+              '127.0.0.1',
+              '--port',
+              String(port),
+              '--strictPort',
+            ],
+            { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+          ),
+        60_000,
+        { expectStatus: 200 },
+      );
+    }, 150_000);
+
+    afterAll(async () => {
+      if (server) {
+        await killChild(server.child);
+      }
+      if (root) {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    async function me(
+      jar: CookieJar,
+      {
+        token,
+        path = '/me',
+        method = 'GET',
+        headers = {},
+      }: { token?: string; path?: string; method?: string; headers?: Record<string, string> } = {},
+    ): Promise<{ response: Response; body: Me }> {
+      const cookie = jar.header();
+      const response = await fetch(server.base + path, {
+        method,
+        headers: {
+          ...headers,
+          ...(token ? { 'cf-access-jwt-assertion': token } : {}),
+          ...(cookie ? { cookie } : {}),
+        },
+      });
+      jar.apply(response);
+      const text = await response.text();
+      expect(response.status, `${text}\n${server.output().slice(-3000)}`).toBe(200);
+      return { response, body: JSON.parse(text) as Me };
+    }
+
+    async function signIn(): Promise<CookieJar> {
+      const jar = new CookieJar();
+      const { body } = await me(jar, { token: await sign() });
+      expect(body).toEqual({ email: 'person@example.test', name: 'Person Example' });
+      expect(jar.sessionToken()).toBeDefined();
+      return jar;
+    }
+
+    it('signs a visitor in from a valid token and keeps the session while it verifies', async () => {
+      const jar = await signIn();
+      const session = jar.sessionToken();
+      const { response, body } = await me(jar, { token: await sign() });
+      expect(body.email).toBe('person@example.test');
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(jar.sessionToken()).toBe(session);
+    });
+
+    it('ends the session when the token has expired', async () => {
+      const jar = await signIn();
+      const now = Math.floor(Date.now() / 1000);
+      const { body } = await me(jar, { token: await sign({ iat: now - 7200, exp: now - 60 }) });
+      expect(body.email).toBeNull();
+      expect(jar.sessionToken()).toBeUndefined();
+    });
+
+    it('ends the session when the token is for another audience', async () => {
+      const jar = await signIn();
+      const { body } = await me(jar, { token: await sign({ aud: ['another-app'] }) });
+      expect(body.email).toBeNull();
+      expect(jar.sessionToken()).toBeUndefined();
+    });
+
+    it('ends the session when a request carries no token, even with the email header', async () => {
+      const jar = await signIn();
+      const session = jar.sessionToken();
+      const { body } = await me(jar, {
+        headers: { 'cf-access-authenticated-user-email': 'person@example.test' },
+      });
+      // The dev server falls back to the dev user; a production build signs nobody in.
+      expect(body.email).toBe(mode === 'dev' ? DEV_EMAIL : null);
+      expect(jar.sessionToken()).not.toBe(session);
+      if (mode === 'production') {
+        expect(jar.sessionToken()).toBeUndefined();
+      }
+    });
+
+    it("replaces the session with the other person's when the token is for someone else", async () => {
+      const jar = await signIn();
+      const first = jar.sessionToken();
+      const { body } = await me(jar, {
+        token: await sign({ email: 'other@example.test', name: 'Other Person' }),
+      });
+      expect(body).toEqual({ email: 'other@example.test', name: 'Other Person' });
+      expect(jar.sessionToken()).toBeDefined();
+      expect(jar.sessionToken()).not.toBe(first);
+    });
+
+    it('signs the request out but keeps the session when the certs cannot be fetched', async () => {
+      const jar = await signIn();
+      const session = jar.sessionToken();
+      const signedOut = await me(jar, {
+        path: '/outage/me',
+        token: await sign({ iss: outage.team }),
+      });
+      expect(signedOut.body.email).toBeNull();
+      expect(signedOut.response.headers.getSetCookie()).toEqual([]);
+      expect(jar.sessionToken()).toBe(session);
+
+      const { body } = await me(jar, { token: await sign() });
+      expect(body.email).toBe('person@example.test');
+      expect(jar.sessionToken()).toBe(session);
+    });
+
+    async function sessionCount(): Promise<number> {
+      // A token that doesn't verify, so the dev server doesn't sign the dev user in here.
+      const response = await fetch(`${server.base}/session-count`, {
+        headers: { 'cf-access-jwt-assertion': 'not-a-token' },
+      });
+      return await response.json<number>();
+    }
+
+    it('creates one session row per signed-in request', async () => {
+      const before = await sessionCount();
+      // The lookup runs in Void's middleware and again in the `/api/auth` handler.
+      const response = await fetch(`${server.base}/api/auth/get-session`, {
+        headers: { 'cf-access-jwt-assertion': await sign() },
+      });
+      const jar = new CookieJar().apply(response);
+      expect(await response.json()).toMatchObject({
+        session: { token: jar.sessionToken()?.split('.')[0] },
+      });
+      expect(await sessionCount()).toBe(before + 1);
+
+      await me(new CookieJar(), { token: await sign() });
+      expect(await sessionCount()).toBe(before + 2);
+    });
+
+    it('creates one session row for a WebSocket connection without a session cookie', async () => {
+      const before = await sessionCount();
+      const token = await sign({ email: 'socket@example.test' });
+      // The Worker resolves the upgrade, then forwards it to the Durable Object, which resolves
+      // it again for the connection.
+      const upgraded = await new Promise<{ status: number; cookies: Array<string> }>(
+        (resolve, reject) => {
+          const req = httpRequest(`${server.base}/socket`, {
+            headers: {
+              connection: 'Upgrade',
+              upgrade: 'websocket',
+              'sec-websocket-version': '13',
+              'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'cf-access-jwt-assertion': token,
+            },
+          });
+          req.on('upgrade', (response, socket) => {
+            socket.destroy();
+            resolve({
+              status: response.statusCode ?? 0,
+              cookies: response.headers['set-cookie'] ?? [],
+            });
+          });
+          req.on('response', (response) => {
+            response.resume();
+            resolve({ status: response.statusCode ?? 0, cookies: [] });
+          });
+          req.on('error', reject);
+          req.end();
+        },
+      );
+      expect(upgraded.status).toBe(101);
+      expect(upgraded.cookies.some((cookie) => cookie.includes('better-auth.session_token='))).toBe(
+        true,
+      );
+      expect(await sessionCount()).toBe(before + 1);
+    });
+
+    it('signs nobody in when the audience is empty, devUser included', async () => {
+      const withToken = await me(new CookieJar(), { path: '/no-audience/me', token: await sign() });
+      expect(withToken.body.email).toBeNull();
+      const withoutToken = await me(new CookieJar(), { path: '/no-audience/me' });
+      expect(withoutToken.body.email).toBeNull();
+    });
+
+    it('keeps fields marked returned: false out of getUser() on the first request', async () => {
+      const response = await fetch(`${server.base}/user-fields`, {
+        headers: { 'cf-access-jwt-assertion': await sign({ email: 'fields@example.test' }) },
+      });
+      const fields = await response.json<Array<string>>();
+      expect(fields).toContain('email');
+      expect(fields).not.toContain('secretNote');
+    });
+
+    it('does not start a session for a cross-origin POST', async () => {
+      const jar = new CookieJar();
+      const { body } = await me(jar, {
+        method: 'POST',
+        token: await sign(),
+        headers: { origin: 'https://attacker.example' },
+      });
+      expect(body.email).toBeNull();
+      expect(jar.sessionToken()).toBeUndefined();
+
+      const sameOrigin = await me(jar, {
+        method: 'POST',
+        token: await sign(),
+        headers: { origin: server.base },
+      });
+      expect(sameOrigin.body.email).toBe('person@example.test');
+    });
+
+    it('serves only the session lookup and sign-out under /api/auth', async () => {
+      const jar = await signIn();
+      const session = await fetch(`${server.base}/api/auth/get-session`, {
+        headers: { cookie: jar.header(), 'cf-access-jwt-assertion': await sign() },
+      });
+      expect(await session.json()).toMatchObject({ user: { email: 'person@example.test' } });
+      const signUp = await fetch(`${server.base}/api/auth/sign-up/email`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: server.base },
+        body: JSON.stringify({ email: 'a@example.test', password: 'password-123456', name: 'A' }),
+      });
+      expect(signUp.status).toBe(404);
+      const listSessions = await fetch(`${server.base}/api/auth/list-sessions`, {
+        headers: { cookie: jar.header() },
+      });
+      expect(listSessions.status).toBe(404);
+    });
+
+    it(
+      mode === 'dev'
+        ? 'signs in the dev user on the dev server when there is no token'
+        : 'ignores the dev user in a production build',
+      async () => {
+        const { body } = await me(new CookieJar());
+        expect(body).toEqual(
+          mode === 'dev' ? { email: DEV_EMAIL, name: 'Dev User' } : { email: null, name: null },
+        );
+      },
+    );
+  });
+}
+
+describeApp('dev');
+describeApp('production');
+
+afterAll(async () => {
+  for (const { server } of [certs, outage]) {
+    server.closeAllConnections();
+    await new Promise<void>((done) => {
+      server.close(() => done());
+    });
+  }
+});

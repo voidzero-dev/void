@@ -375,6 +375,7 @@ describe('cross-origin cookie sessions', () => {
       options,
       $context: Promise.resolve({
         trustedOrigins,
+        authCookies: { sessionToken: { name: 'session' } },
         isTrustedOrigin(this: { trustedOrigins: Array<string> }, url: string) {
           return this.trustedOrigins.includes(url);
         },

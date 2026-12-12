@@ -16,7 +16,14 @@ import type { MySqlAuthDateType } from '../../config.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from './response.ts';
+import { bindVoidAuthRequest } from './request-plugins.ts';
+import {
+  FORWARDED_SESSION_HEADER,
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  upgradeSessionCookies,
+} from './response.ts';
+import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
 
@@ -504,6 +511,18 @@ function createCookieForwarder(): CookieForwarder {
   };
 }
 
+/** `request` with the session cookie `pair` in place of any it sent. */
+function withSessionCookie(request: Request, pair: string): Request {
+  const name = cookieName(pair);
+  const cookies = (request.headers.get('cookie') ?? '')
+    .split(';')
+    .map((cookie) => cookie.trim())
+    .filter((cookie) => cookie !== '' && cookieName(cookie) !== name);
+  const headers = new Headers(request.headers);
+  headers.set('cookie', [...cookies, pair].join('; '));
+  return new Request(request, { headers });
+}
+
 function cookieName(cookie: string): string {
   const pair = cookie.split(';', 1)[0] ?? '';
   const equals = pair.indexOf('=');
@@ -567,21 +586,6 @@ function mergeAuthCookies(
   return headers;
 }
 
-const SESSION_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
-
-// An http page never counts for an https request. An https page counts for an
-// http request on the same host: Vite HTTPS dev and preview hand WebSocket
-// upgrades to the Worker with an http:// URL.
-function isRequestOrigin(origin: string, requestUrl: string): boolean {
-  try {
-    const from = new URL(origin);
-    const to = new URL(requestUrl);
-    return from.host === to.host && (from.protocol === to.protocol || from.protocol === 'https:');
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Headers used to look up the signed-in session for app routes and WebSockets.
  *
@@ -597,7 +601,10 @@ async function sessionHeaders(
   auth: ReturnType<typeof betterAuth>,
 ): Promise<Headers> {
   const headers = request.headers;
-  if (!headers.has('cookie') || (await isTrustedRequestOrigin(request, auth))) {
+  if (
+    !headers.has('cookie') ||
+    (await isTrustedRequestOrigin(request, auth.options, auth.$context))
+  ) {
     return headers;
   }
 
@@ -607,63 +614,6 @@ async function sessionHeaders(
     `auth: Ignored the session cookie on a ${request.method} request from ${headers.get('origin')}. Add this origin to auth trustedOrigins if it should use the signed-in session.`,
   );
   return withoutCookie;
-}
-
-/**
- * True when the request may use and change the signed-in session: a safe
- * method, or a request from its own origin or one Better Auth trusts.
- */
-async function isTrustedRequestOrigin(
-  request: Request,
-  auth: ReturnType<typeof betterAuth>,
-): Promise<boolean> {
-  const headers = request.headers;
-  if (
-    SESSION_SAFE_METHODS.has(request.method) &&
-    headers.get('upgrade')?.toLowerCase() !== 'websocket'
-  ) {
-    return true;
-  }
-  const origin = headers.get('origin');
-  if (!origin || isRequestOrigin(origin, request.url)) {
-    return true;
-  }
-  if (origin === 'null' && headers.get('sec-fetch-site') === 'same-origin') {
-    return true;
-  }
-
-  // Better Auth skips its origin check when CSRF checks are off, and treats
-  // `disableOriginCheck: true` the same way while `disableCSRFCheck` is unset.
-  const advanced = auth.options.advanced;
-  if (
-    advanced?.disableCSRFCheck === true ||
-    (advanced?.disableOriginCheck === true && advanced.disableCSRFCheck === undefined)
-  ) {
-    return true;
-  }
-
-  const context = await auth.$context;
-  if (context.isTrustedOrigin(origin, { allowRelativePaths: false })) {
-    return true;
-  }
-  // The function form is evaluated per request by Better Auth, while the
-  // context list was built once without a request. `isTrustedOrigin` matches
-  // against `this.trustedOrigins`, so reuse it to keep wildcard patterns.
-  const trustedOrigins = auth.options.trustedOrigins;
-  if (typeof trustedOrigins === 'function') {
-    const requestOrigins = (await trustedOrigins(request)).filter((value): value is string =>
-      Boolean(value),
-    );
-    if (
-      context.isTrustedOrigin.call({ trustedOrigins: requestOrigins }, origin, {
-        allowRelativePaths: false,
-      })
-    ) {
-      return true;
-    }
-  }
-
-  return false;
 }
 
 const LOOPBACK_IP = /^(127\.|::1$|::ffff:127\.)/;
@@ -737,7 +687,10 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
-    const resolved = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    const resolved = bindVoidAuthRequest(
+      resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
+      { request, dev: runtime.dev === true },
+    );
     assertSocialProviderSettings(resolved, runtime.providers);
     return runtime.dev !== true && cloudflareClientIp(request)
       ? applyCloudflareRateLimitDefaults(resolved)
@@ -768,8 +721,11 @@ export function createVoidAuthRuntime(
     database: AuthDatabase,
   ): Promise<AuthState | null> {
     const auth = await createVoidAuth(request, env, runtime, database);
+    // Only the Worker's WebSocket forwarding sets this header; it strips any copy a client sent.
+    const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+    const lookup = forwarded ? withSessionCookie(request, forwarded) : request;
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(request, auth),
+      headers: await sessionHeaders(lookup, auth),
       asResponse: false,
       returnHeaders: true,
     });
@@ -809,6 +765,18 @@ export function createVoidAuthRuntime(
     c.set('user', state?.user ?? null);
     c.set('session', state?.session ?? null);
 
+    const lookupCookies = result.headers?.getSetCookie() ?? [];
+    if (lookupCookies.length > 0 && c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+      const { name } = (await auth.$context).authCookies.sessionToken;
+      const pair = lookupCookies
+        .map((cookie) => cookie.split(';', 1)[0] ?? '')
+        .find((cookie) => cookieName(cookie) === name);
+      // An empty value clears the cookie; the room then finds no session either way.
+      if (pair && pair !== `${name}=`) {
+        upgradeSessionCookies.set(c.req.raw, pair);
+      }
+    }
+
     const authEndpoint = c.req.path === '/api/auth' || c.req.path.startsWith('/api/auth/');
     if (authEndpoint) {
       authDependentRequests.add(c.req.raw);
@@ -823,7 +791,10 @@ export function createVoidAuthRuntime(
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.
     let forwarded = forwarder.cookies();
-    if (forwarded.length > 0 && !(await isTrustedRequestOrigin(c.req.raw, auth))) {
+    if (
+      forwarded.length > 0 &&
+      !(await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context))
+    ) {
       console.warn(
         `auth: Did not send cookies set by auth.api calls on a ${c.req.method} request from ${c.req.header('origin')}. Add this origin to auth trustedOrigins if it should change the session.`,
       );
