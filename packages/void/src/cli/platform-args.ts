@@ -89,6 +89,7 @@ export type PlatformArgs =
       dedicatedZoneSpecified?: true;
       customDomains?: true;
       securityAudits?: true;
+      images?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -114,6 +115,7 @@ export type PlatformArgs =
       dashboardUrl?: string;
       customDomains?: true;
       securityAudits?: true;
+      images?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       storageLocation?: PlatformStorageLocation;
@@ -198,6 +200,7 @@ function parseLifecycleSelector(
   let dashboardUrl: string | undefined;
   let customDomains = false;
   let securityAudits = false;
+  let images = false;
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index];
     if (arg === '--runtime') {
@@ -221,6 +224,8 @@ function parseLifecycleSelector(
       (subcommand === 'upgrade' || subcommand === 'repair')
     ) {
       securityAudits = true;
+    } else if (arg === '--images' && (subcommand === 'upgrade' || subcommand === 'repair')) {
+      images = true;
     } else if (arg === '--storage-location' && subcommand === 'upgrade') {
       const [value, next] = readValue(rest, index, arg);
       storageLocation = parsePlatformStorageLocation(value);
@@ -258,6 +263,7 @@ function parseLifecycleSelector(
     ...(dashboardUrl !== undefined ? { dashboardUrl } : {}),
     ...(customDomains ? { customDomains: true as const } : {}),
     ...(securityAudits ? { securityAudits: true as const } : {}),
+    ...(images ? { images: true as const } : {}),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
     ...(storageLocation !== undefined ? { storageLocation } : {}),
   };
@@ -381,6 +387,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       dashboardUrl,
       customDomains,
       securityAudits,
+      images,
       runtimeLogs,
       storageLocation,
     } = parseLifecycleSelector(rest, subcommand);
@@ -397,6 +404,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
           ...(dashboardUrl !== undefined ? { dashboardUrl } : {}),
           ...(customDomains ? { customDomains } : {}),
           ...(securityAudits ? { securityAudits } : {}),
+          ...(images ? { images } : {}),
           ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
           ...(storageLocation !== undefined ? { storageLocation } : {}),
         };
@@ -445,6 +453,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     let workersDev = false;
     let customDomains = false;
     let securityAudits = false;
+    let images = false;
     for (let i = 0; i < rest.length; i++) {
       const arg = rest[i];
       if (valueFlags.has(arg)) {
@@ -475,6 +484,8 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
         customDomains = true;
       } else if (arg === '--security-audits') {
         securityAudits = true;
+      } else if (arg === '--images') {
+        images = true;
       } else {
         throw new Error(`platform: Unexpected argument '${arg}'.`);
       }
@@ -538,6 +549,7 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
       ...(noDedicatedZone ? { dedicatedZoneSpecified: true as const } : {}),
       ...(customDomains ? { customDomains: true as const } : {}),
       ...(securityAudits ? { securityAudits: true as const } : {}),
+      ...(images ? { images: true as const } : {}),
       ...(hyperdrive !== undefined ? { hyperdrive } : {}),
       ...(loginMethods
         ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }

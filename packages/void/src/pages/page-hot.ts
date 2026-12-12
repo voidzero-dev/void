@@ -1,6 +1,6 @@
 /**
  * Dev only. Framework HMR patches a page's component in place, but the router keeps
- * the module it first imported, so it would call that module's `prefetch` after an
+ * the module it first imported, so it would call that module's `prefetch` or `clientProps` after an
  * edit. Each page module accepts updates to the exports the router reads and records
  * its newest version here.
  */
@@ -9,7 +9,7 @@
  * Page exports the router reads besides the component. React Fast Refresh ignores them in
  * pages. Read them through the engine's `newestPageModule()`.
  */
-export const PAGE_HOT_EXPORTS: ReadonlyArray<string> = ['prefetch'];
+export const PAGE_HOT_EXPORTS: ReadonlyArray<string> = ['prefetch', 'clientProps'];
 
 /** The global holding `{ files, modules }`: page file ids, and each page's newest module by component id. */
 export const PAGE_HOT_GLOBAL = '__VOID_HOT_PAGES__';

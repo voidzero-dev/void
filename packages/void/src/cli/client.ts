@@ -1018,6 +1018,21 @@ export class PlatformClient {
     }
   }
 
+  async requireImagesSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
+    if (capabilities?.images !== true) {
+      throw new Error(
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
+      );
+    }
+  }
+
   /** Reads the platform version from public discovery, without credentials. */
   private async probePlatformVersion(): Promise<PlatformVersionProbe> {
     let response: Response;

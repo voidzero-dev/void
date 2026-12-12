@@ -200,6 +200,20 @@ describe('administrator plan dashboard', () => {
     expect(await env.db.select().from(operatorEvents)).toHaveLength(0);
   });
 
+  test('leaves the Images limit out of the edit form while Images is off', async () => {
+    const html = await (await request(`${home}/free/edit`)).text();
+    expect(html).toContain('name="browserRuntimeSecondsPerMonth"');
+    expect(html).not.toContain('name="imageTransformationsPerMonth"');
+    const fields = Object.fromEntries(
+      Object.entries(await editFields('free')).filter(
+        ([key]) => key !== 'imageTransformationsPerMonth',
+      ),
+    );
+    const proposed = await preview('set', 'free', { ...fields, name: 'Starter' });
+    expect(proposed.body.limits).not.toHaveProperty('imageTransformationsPerMonth');
+    expect((await apply(proposed)).status).toBe(303);
+  });
+
   test('reviews exact limits, rejects invalid and stale submissions, and audits application', async () => {
     const fields = await editFields('free');
     const proposed = await preview('set', 'free', {

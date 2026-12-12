@@ -42,6 +42,8 @@ type Listing = {
   aiLogging?: AiLoggingListing;
   /** Per-plan security scan caps (cents or `null`). Platforms before them do not send it. */
   securityCaps?: PlanSecurityCaps;
+  /** Limits operators may change; the Images limit only while Images is on. Older platforms may omit it. */
+  editableLimits?: ReadonlyArray<string>;
 };
 
 /** A plan's scan cap from an API answer, read leniently (bad entries read as `inherit`). */
@@ -97,10 +99,20 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
   browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
+  imageTransformationsPerMonth: 'Image transformations per billing month',
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
 };
+
+/** The limits the API returned; an older platform omits limits added after it. */
+function planLimitKeys(
+  ...plans: ReadonlyArray<PlatformPlanDefinition>
+): Array<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number]> {
+  return PLAN_EDITABLE_LIMIT_KEYS.filter((key) =>
+    plans.every((plan) => typeof plan.limits[key] === 'number'),
+  );
+}
 
 function limitValue(value: number, key?: (typeof PLAN_EDITABLE_LIMIT_KEYS)[number]): string {
   if (value === 0 && key === 'buildTimeoutMinutes') {
@@ -136,7 +148,7 @@ function writePlanDiff(
       `Short project slugs: ${shortSlugsLabel(from.allowShortSlugs)} → ${shortSlugsLabel(to.allowShortSlugs)}`,
     );
   }
-  for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+  for (const key of planLimitKeys(from, to)) {
     if (from.limits[key] !== to.limits[key]) {
       write(
         `${limitLabels[key]}: ${limitValue(from.limits[key], key)} → ${limitValue(to.limits[key], key)}`,
@@ -207,7 +219,7 @@ function showPreview(
     const previous = before.plans.find((entry) => entry.id === plan.id);
     if (!previous) {
       write(`Add ${label(plan)}; build size ${plan.buildInstanceType}`);
-      for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+      for (const key of planLimitKeys(plan)) {
         write(`  ${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
       }
       write(`  Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
@@ -363,10 +375,12 @@ async function changesInput(
       message: 'What would you like to change?',
       options: [
         { value: 'name', label: 'Plan name' },
-        ...PLAN_EDITABLE_LIMIT_KEYS.map((key) => ({
-          value: key,
-          label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
-        })),
+        ...planLimitKeys(plan)
+          .filter((key) => listing?.editableLimits?.includes(key) ?? true)
+          .map((key) => ({
+            value: key,
+            label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
+          })),
         { value: 'buildInstanceType', label: 'Build instance size' },
         ...(aiLogging
           ? [
@@ -710,7 +724,8 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         console.log(`${label(plan)}${result.default ? ' — default for new accounts' : ''}`);
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
-        for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+        const editable = result.editableLimits as ReadonlyArray<string> | undefined;
+        for (const key of planLimitKeys(plan).filter((key) => editable?.includes(key) ?? true)) {
           console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {

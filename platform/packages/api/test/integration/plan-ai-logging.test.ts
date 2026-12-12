@@ -467,7 +467,9 @@ describe('plan routes', () => {
     // Older APIs rebuild the catalog from known keys and save it on every write.
     const catalog = await readPlanCatalog(env.db);
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Exercise the JSON representation read by the parser.
-    await writePlanCatalog(env.db, parsePlatformPlanCatalog(JSON.parse(JSON.stringify(catalog))));
+    await writePlanCatalog(env.db, parsePlatformPlanCatalog(JSON.parse(JSON.stringify(catalog))), {
+      images: false,
+    });
     await setPlatformSetting(env.db, PLAN_CATALOG_SETTING, {
       ...createDefaultPlanCatalog('free'),
       revision: catalog.revision + 1,

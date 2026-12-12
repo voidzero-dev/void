@@ -352,6 +352,7 @@ export const PlansView = view<AdminPlans>()({
   aiLogging: true,
   securityCaps: true,
   securityAudits: true,
+  images: true,
   selectedPlanId: true,
 });
 export const plansRequest = (path: string) =>

@@ -1,5 +1,6 @@
 import { parse } from 'devalue';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { describe, expect, it, vi, afterEach } from 'vite-plus/test';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
@@ -48,6 +49,8 @@ type PageResponse = {
   shared?: Record<string, unknown>;
   deferred?: Array<string>;
   deferredKeys?: Record<string, string>;
+  head?: Record<string, unknown>;
+  defaultHead?: Record<string, unknown>;
 };
 
 async function json<T>(response: Response): Promise<T> {
@@ -539,6 +542,87 @@ describe('handlePageGet', () => {
     expect(csp).toContain(`'nonce-${nonce}'`);
   });
 
+  describe('dev CSS CSP in the app response', () => {
+    // The app the routing compiler generates: Hono copies headers set on the
+    // context over the page's returned Response when it finalizes it.
+    async function requestStyled(policy: string, setBy: 'middleware' | 'loader') {
+      const app = new Hono<CloudEnv>();
+      app.use(createRoutingRuntime(app as unknown as Hono, { nodeTarget: true }).contextMiddleware);
+      const setCsp = (c: Context) => {
+        c.header('Content-Security-Policy', policy);
+        c.header('Content-Security-Policy-Report-Only', policy);
+      };
+      app.use(async (c, next) => {
+        if (setBy === 'middleware') {
+          setCsp(c);
+        }
+        await next();
+      });
+      app.get(
+        '/styled',
+        createPageGetHandler({
+          componentId: 'styled',
+          load: async () => ({
+            loader: (c: CloudContext) => {
+              if (setBy === 'loader') {
+                setCsp(c);
+              }
+              return {};
+            },
+          }),
+          render: async (_page: RenderPage, assetTags) => `<html>${assetTags.css}</html>`,
+          assets: async () => ({
+            css: '',
+            preloads: '',
+            body: '',
+            devCss: [{ url: '/pages/styled.css', css: '.x{color:red}' }],
+          }),
+          headConfig: null,
+          renderOptions: {},
+        }),
+      );
+      const response = await app.request('/styled');
+      const nonce = (await response.text()).match(/nonce="([^"]+)"/)?.[1];
+      expect(nonce).toBeTruthy();
+      const csp = response.headers.get('content-security-policy');
+      expect(response.headers.get('content-security-policy-report-only')).toBe(csp);
+      return { csp, nonceSource: `'nonce-${nonce}'` };
+    }
+
+    it.each([
+      ['no style or default directive', "frame-ancestors 'none'", 'middleware'],
+      ["style-src with 'unsafe-inline'", "style-src 'self' 'unsafe-inline'", 'loader'],
+      ["default-src with 'unsafe-inline'", "default-src 'self' 'unsafe-inline'", 'loader'],
+      [
+        "'unsafe-inline' with an empty nonce",
+        "style-src 'self' 'unsafe-inline' 'nonce-'",
+        'loader',
+      ],
+    ] as const)('leaves it unchanged with %s', async (_name, policy, setBy) => {
+      expect((await requestStyled(policy, setBy)).csp).toBe(policy);
+    });
+
+    it.each([
+      ['a strict style-src', "style-src 'self'", 'middleware', ''],
+      [
+        "'unsafe-inline' with a nonce",
+        "style-src 'self' 'unsafe-inline' 'nonce-YXBw'",
+        'loader',
+        '',
+      ],
+      ['only default-src', "default-src 'self'", 'loader', "; style-src 'self'"],
+      [
+        'several policies',
+        "frame-ancestors 'none', default-src 'self'",
+        'loader',
+        "; style-src 'self'",
+      ],
+    ] as const)('adds the nonce with %s', async (_name, policy, setBy, added) => {
+      const { csp, nonceSource } = await requestStyled(policy, setBy);
+      expect(csp).toBe(`${policy}${added} ${nonceSource}`);
+    });
+  });
+
   it('attaches prepared asset tags to render errors for styled 500 pages', async () => {
     const c = await createTestContext('GET', '/styled');
     const error = new Error('render failed');
@@ -583,6 +667,33 @@ describe('handlePageGet', () => {
 
     const body = await json<PageResponse>(response);
     expect(body.shared).toEqual({ auth: { user: { name: 'Test' } } });
+  });
+
+  it.each([
+    [{ defaultHead: true }, { title: 'Site | Site', titleTemplate: '%s | Site' }],
+    [{}, undefined],
+  ])('sends the head without the page head() when asked (%o)', async (options, defaultHead) => {
+    const request = async (head?: () => { title: string }) =>
+      json<PageResponse>(
+        await handlePageGet(
+          () => ({}),
+          head,
+          await createTestContext('GET', '/', {
+            headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          }),
+          'index',
+          mockRenderFn,
+          mockGetAssetTags,
+          { title: 'Site', titleTemplate: '%s | Site' },
+          options,
+        ),
+      );
+
+    const page = await request(() => ({ title: 'Post' }));
+    expect(page.head).toEqual({ title: 'Post | Site', titleTemplate: '%s | Site' });
+    expect(page.defaultHead).toEqual(defaultHead);
+    // Without a page head(), the head is already the default.
+    expect((await request()).defaultHead).toBeUndefined();
   });
 
   it('uses shared data the loader updates', async () => {

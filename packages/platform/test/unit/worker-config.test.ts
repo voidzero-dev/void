@@ -203,6 +203,23 @@ describe('platform usage queue bindings', () => {
     }
   });
 
+  it('binds the account Images only on the proxy, and only when enabled', () => {
+    expect(workerConfigs().proxy.images).toBeUndefined();
+    const enabled = workerConfigs({
+      deployment: createPlatformDeploymentManifest({
+        ...deploymentInput,
+        capabilities: { images: true },
+      }),
+    });
+
+    expect(enabled.proxy.images).toEqual({ binding: 'IMAGES' });
+    const vars = enabled.proxy.vars as Record<string, string>;
+    expect(JSON.parse(vars.PLATFORM_CAPABILITIES)).toMatchObject({ images: true });
+    for (const worker of ['api', 'dispatch', 'tail', 'emailGateway'] as const) {
+      expect(enabled[worker].images).toBeUndefined();
+    }
+  });
+
   it('rate limits Browser Run Quick Actions per project in the proxy', () => {
     const configs = workerConfigs();
 
