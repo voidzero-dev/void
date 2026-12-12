@@ -198,7 +198,7 @@ export const GET = defineHandler((c) =>
 );
 ```
 
-Only send `public` when every user gets the same response. `private, max-age` still gets `no-store`, because the browser could show the cached copy to the next account that signs in. For a response that differs per user, use `private, no-cache` with an `ETag` that differs per user. Pages responses and `Cache-Control` from [header rules](./edge/headers.md) get `no-store` even with `public`, because a page response also carries shared data and layouts, and a rule covers every matching response. Middleware that replaces a route's response body must also set its `Cache-Control`, because the route's `public` policy stays on the new response.
+Only send `public` when every user gets the same response. `private, max-age` still gets `no-store`, because the browser could show the cached copy to the next account that signs in. For a response that differs per user, use `private, no-cache` with an `ETag` that differs per user. Pages responses and `Cache-Control` from [header rules](./edge/headers.md) get `no-store` even with `public`, because a page response also carries shared data and layouts, and a rule covers every matching response.
 
 Static files from your build and `public/` keep their own cache policy for signed-in requests, so the browser reuses cached JavaScript and CSS. When your app handles the request, the policy is marked `private`, and a request that refreshes the session cookie gets `no-store`.
 
