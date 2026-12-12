@@ -346,10 +346,7 @@ describe('vue-pages client (dev)', () => {
     const original = readFileSync(pageFile, 'utf8');
     // Each block renders a value, so every step can wait for the edit it made.
     const withScripts = original
-      .replace(
-        '<script setup lang="ts">',
-        '<script lang="ts">\nexport const label = "plain-0";\n</script>\n\n<script setup lang="ts">',
-      )
+      .replace('<script lang="ts">', '<script lang="ts">\nexport const label = "plain-0";')
       .replace(
         'const props = defineProps<Props>();',
         'const props = defineProps<Props>();\nconst setupLabel = "setup-0";',
