@@ -3712,6 +3712,37 @@ export default { vite: { plugins: [extra] } };`,
     });
   });
 
+  it("reads the installed Astro from Yarn Plug'n'Play when there is no node_modules", async () => {
+    await withTempDirAsync(async (root) => {
+      // The declared range starts below the adapter's range, so only the installed release confirms it.
+      writeAstroApp(root, { astro: '^1.0.0', config: NEW_ASTRO_CONFIG });
+      const manifest = join(root, '.yarn', 'unplugged', 'astro', 'package.json');
+      mkdirSync(join(manifest, '..'), { recursive: true });
+      writeFileSync(manifest, JSON.stringify({ name: 'astro', version: SUPPORTED_ASTRO }) + '\n');
+      const runtime = Module as {
+        findPnpApi?: (path: string) => { resolveToUnqualified(request: string): string } | null;
+      };
+      runtime.findPnpApi = () => ({
+        resolveToUnqualified: (request) => {
+          if (request !== 'astro/package.json') {
+            throw new Error(`${request} is not a dependency`);
+          }
+          return manifest;
+        },
+      });
+      try {
+        await runInitWithoutExtras(root);
+      } finally {
+        delete runtime.findPnpApi;
+      }
+
+      expect(astroNotes()).toEqual([]);
+      expect(readFileSync(join(root, 'astro.config.mjs'), 'utf8')).toContain(
+        `adapter: cloudflare({ configPath: './.void-wrangler.jsonc' }),`,
+      );
+    });
+  });
+
   it('asks for a newer Astro before it adds the Cloudflare adapter', async () => {
     await withTempDirAsync(async (root) => {
       writeAstroApp(root, { astro: '^1.0.0', installed: '1.0.0', config: NEW_ASTRO_CONFIG });
