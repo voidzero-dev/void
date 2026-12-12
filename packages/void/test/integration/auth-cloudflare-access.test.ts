@@ -20,21 +20,25 @@ const DEV_EMAIL = 'dev@example.test';
 const teamKey = await generateKeyPair('RS256', { extractable: true });
 const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
 
-/**
- * The team's certs. Under `/outage` the endpoint fails, as if Access were unreachable: the
- * fixture app uses that team for requests to `/outage/*`.
- */
-const certs = createServer((request, response) => {
-  if (request.url === '/cdn-cgi/access/certs') {
-    response.writeHead(200, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ keys: [publicJwk] }));
-    return;
-  }
-  response.writeHead(503).end();
-});
-certs.listen(0, '127.0.0.1');
-await once(certs, 'listening');
-const team = `http://127.0.0.1:${(certs.address() as AddressInfo).port}`;
+/** Serves a team's certs, or fails like an unreachable Access when `up` is false. */
+async function certsServer(up: boolean) {
+  const server = createServer((request, response) => {
+    if (up && request.url === '/cdn-cgi/access/certs') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ keys: [publicJwk] }));
+      return;
+    }
+    response.writeHead(503).end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, team: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+const certs = await certsServer(true);
+const team = certs.team;
+// The fixture app uses this team for requests to `/outage/*`.
+const outage = await certsServer(false);
 
 function sign(claims: JWTPayload = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -75,6 +79,7 @@ function createApp(): string {
         compatibility_flags: ['nodejs_compat'],
         vars: {
           ACCESS_TEAM_DOMAIN: team,
+          ACCESS_OUTAGE_TEAM_DOMAIN: outage.team,
           ACCESS_AUD: AUDIENCE,
           BETTER_AUTH_SECRET: 'local-test-secret-with-at-least-32-characters',
         },
@@ -88,11 +93,18 @@ import { cloudflareAccess } from 'void/auth/cloudflare-access';
 
 export default defineAuth(({ defaults, env, request }) => ({
   ...defaults,
+  user: {
+    additionalFields: {
+      secretNote: { type: 'string', required: false, returned: false, defaultValue: 'hidden' },
+    },
+  },
   plugins: [
     cloudflareAccess({
-      teamDomain:
-        String(env.ACCESS_TEAM_DOMAIN) +
-        (new URL(request.url).pathname.startsWith('/outage/') ? '/outage' : ''),
+      teamDomain: String(
+        new URL(request.url).pathname.startsWith('/outage/')
+          ? env.ACCESS_OUTAGE_TEAM_DOMAIN
+          : env.ACCESS_TEAM_DOMAIN,
+      ),
       audience: String(env.ACCESS_AUD),
       devUser: { email: ${JSON.stringify(DEV_EMAIL)}, name: 'Dev User' },
     }),
@@ -107,6 +119,14 @@ export const POST = GET;
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   write('routes/me.ts', route);
   write('routes/outage/me.ts', route);
+  write(
+    'routes/user-fields.ts',
+    "import { getUser } from 'void/auth';\nexport const GET = () => Response.json(Object.keys(getUser() ?? {}).sort());\n",
+  );
+  write(
+    'routes/session-count.ts',
+    "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from session').first('count'));\n",
+  );
   return root;
 }
 
@@ -282,17 +302,50 @@ function describeApp(mode: 'dev' | 'production') {
     it('signs the request out but keeps the session when the certs cannot be fetched', async () => {
       const jar = await signIn();
       const session = jar.sessionToken();
-      const outage = await me(jar, {
+      const signedOut = await me(jar, {
         path: '/outage/me',
-        token: await sign({ iss: `${team}/outage` }),
+        token: await sign({ iss: outage.team }),
       });
-      expect(outage.body.email).toBeNull();
-      expect(outage.response.headers.getSetCookie()).toEqual([]);
+      expect(signedOut.body.email).toBeNull();
+      expect(signedOut.response.headers.getSetCookie()).toEqual([]);
       expect(jar.sessionToken()).toBe(session);
 
       const { body } = await me(jar, { token: await sign() });
       expect(body.email).toBe('person@example.test');
       expect(jar.sessionToken()).toBe(session);
+    });
+
+    async function sessionCount(): Promise<number> {
+      // A token that doesn't verify, so the dev server doesn't sign the dev user in here.
+      const response = await fetch(`${server.base}/session-count`, {
+        headers: { 'cf-access-jwt-assertion': 'not-a-token' },
+      });
+      return await response.json<number>();
+    }
+
+    it('creates one session row per signed-in request', async () => {
+      const before = await sessionCount();
+      // The lookup runs in Void's middleware and again in the `/api/auth` handler.
+      const response = await fetch(`${server.base}/api/auth/get-session`, {
+        headers: { 'cf-access-jwt-assertion': await sign() },
+      });
+      const jar = new CookieJar().apply(response);
+      expect(await response.json()).toMatchObject({
+        session: { token: jar.sessionToken()?.split('.')[0] },
+      });
+      expect(await sessionCount()).toBe(before + 1);
+
+      await me(new CookieJar(), { token: await sign() });
+      expect(await sessionCount()).toBe(before + 2);
+    });
+
+    it('keeps fields marked returned: false out of getUser() on the first request', async () => {
+      const response = await fetch(`${server.base}/user-fields`, {
+        headers: { 'cf-access-jwt-assertion': await sign({ email: 'fields@example.test' }) },
+      });
+      const fields = await response.json<Array<string>>();
+      expect(fields).toContain('email');
+      expect(fields).not.toContain('secretNote');
     });
 
     it('does not start a session for a cross-origin POST', async () => {
@@ -349,8 +402,10 @@ describeApp('dev');
 describeApp('production');
 
 afterAll(async () => {
-  certs.closeAllConnections();
-  await new Promise<void>((done) => {
-    certs.close(() => done());
-  });
+  for (const { server } of [certs, outage]) {
+    server.closeAllConnections();
+    await new Promise<void>((done) => {
+      server.close(() => done());
+    });
+  }
 });

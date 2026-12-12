@@ -1,6 +1,7 @@
-import type { BetterAuthPlugin } from 'better-auth';
+import type { BetterAuthPlugin, Session, User } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
+import { parseSessionOutput, parseUserOutput } from 'better-auth/db';
 import { MISSING, nonEmptyString, resolveIdentitySource } from './cloudflare-access-identity.ts';
 import type {
   AccessCheck,
@@ -143,6 +144,10 @@ function createPlugin(
   const devIdentity: CloudflareAccessIdentity | null = devEmail
     ? { email: devEmail, name: nonEmptyString(devUser?.name) }
     : null;
+  // Void looks the session up in its middleware and again in the `/api/auth` handler, with
+  // the same request's cookies. A plugin bound to one request starts at most one session, so
+  // the second lookup reuses it instead of leaving an orphaned row behind.
+  let started: { email: string; user: User; session: Session } | null = null;
   return {
     id: 'cloudflare-access',
     onRequest: async (request, ctx) => {
@@ -188,19 +193,36 @@ function createPlugin(
                 }
               }
               if (action.kind === 'start') {
-                const user = await upsertUser(ctx, action.identity);
-                if (user) {
-                  const session = await ctx.context.internalAdapter.createSession(user.id);
-                  state = { user, session };
-                  await setSessionCookie(ctx, state);
+                if (started?.email !== action.identity.email) {
+                  const user = await upsertUser(ctx, action.identity);
+                  const session = user
+                    ? await ctx.context.internalAdapter.createSession(user.id)
+                    : null;
+                  started =
+                    user && session && bound
+                      ? { email: action.identity.email, user, session }
+                      : null;
+                  if (user && session) {
+                    await setSessionCookie(ctx, { user, session });
+                    state = { user, session };
+                  }
+                } else {
+                  await setSessionCookie(ctx, started);
+                  state = { user: started.user, session: started.session };
                 }
               }
               if (!state) {
                 deleteSessionCookie(ctx);
               }
             }
-            ctx.context.session = state;
-            return ctx.json(state);
+            // Fields marked `returned: false` stay out of the response and `getUser()`, as in
+            // Better Auth's own session lookup.
+            const output = state && {
+              user: parseUserOutput(ctx.context.options, state.user),
+              session: parseSessionOutput(ctx.context.options, state.session),
+            };
+            ctx.context.session = output;
+            return ctx.json(output);
           }),
         },
       ],
