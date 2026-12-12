@@ -337,6 +337,35 @@ describe('managed deployment manifests (built Worker)', () => {
     expect(docsRefEntry).not.toHaveProperty('revalidate');
   });
 
+  it('declares readiness for a built Worker when Vite manifest generation is disabled', async () => {
+    const root = join(fixture, 'readiness-app');
+    mkdirSync(root);
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'readiness', type: 'module' }),
+    );
+    writeFileSync(join(root, 'index.html'), '<!doctype html><title>Health</title>');
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      `import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin()], build: { manifest: false } };`,
+    );
+    mkdirSync(join(root, 'routes'));
+    writeFileSync(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
+    const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+    expect(build.status, build.stderr + build.stdout).toBe(0);
+    const dist = resolveDistDir(root);
+    expect(existsSync(join(dist, resolveWorkerDirName(dist), '.vite', 'manifest.json'))).toBe(
+      false,
+    );
+    const { artifact } = await prepareDeployArtifact(root);
+    expect(artifact.manifest.workerReadiness).toBe(true);
+    expect(
+      Object.keys(artifact.workerFiles ?? {}).filter((name) => name.startsWith('.vite/')),
+    ).toEqual([]);
+  });
+
   it('keeps readiness on prepared Void builds and drops it when the built entry is replaced', async () => {
     const prepared = await prepareDeployArtifact(fixture);
     expect(prepared.artifact.manifest.workerReadiness).toBe(true);
