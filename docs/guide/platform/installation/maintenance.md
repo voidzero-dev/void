@@ -80,12 +80,50 @@ Void restores the public applications for hostnames that are still uncovered.
 Enabling protection with an existing application stops while those Bypass
 applications remain.
 
-If setup is interrupted or Cloudflare times out during creation, inspect the
-API and proxy hostnames in Cloudflare Zero Trust. If the protection application
-exists, verify its destinations and policies and sign in through company Access
-before resuming setup. If a previously public hostname has no Access application,
-recreate its self-hosted application with a Bypass policy for Everyone. The Void
-CLI needs the platform API to be reachable before it can resume.
+#### Resume interrupted protection setup
+
+If setup stops during creation, inspect the applications in Cloudflare Zero Trust.
+If Void's protection application exists, verify its destinations and policies,
+then rerun the original enable command. Void can reconcile a pending creation
+when exactly one application has its recorded name. If no matching application
+exists, finish with a company-managed application as described below.
+
+Before running Void against a protected API, sign in through company Access on
+the installing workstation. Set `VOID_ACCESS_ORIGIN` to the API origin and
+`CF_ACCESS_TOKEN` to the human JWT from `cloudflared access token --app=<api-origin>`.
+The protection change also requires your Void operator session.
+
+To restore service temporarily, create a self-hosted Bypass application for
+each previously public hostname that is now uncovered. These manual replacements
+have new IDs. Void leaves them in place on a create-mode retry.
+
+To finish with a company-managed application:
+
+1. In Cloudflare, configure one self-hosted application for all the origins from
+   the protection plan, including the API, proxy, and any configured dashboard.
+   Release each hostname from its temporary Bypass application immediately
+   before assigning it to the company application. Plan for a brief interruption
+   while the hostname is unassigned.
+2. Select the company identity providers and policies. Add a **Service Auth**
+   policy that admits the specific service token for Void's checks. Supply its
+   client ID and secret in the separate environment variables named below.
+3. Save the following as `access-existing.json`, replace the example IDs, and run
+   `void platform config auth protection enable --installation <id> --file access-existing.json`.
+   The file selects the existing application even when a previous create is pending.
+
+```json
+{
+  "mode": "existing",
+  "identityProviderIds": ["your-company-identity-provider-id"],
+  "policyIds": ["your-company-allow-policy-id"],
+  "protectionApplicationId": "your-protection-application-id",
+  "serviceToken": {
+    "id": "your-service-token-id",
+    "clientIdEnv": "VOID_PROBE_CLIENT_ID",
+    "clientSecretEnv": "VOID_PROBE_CLIENT_SECRET"
+  }
+}
+```
 
 ### Expired administrator setup code
 
