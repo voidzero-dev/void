@@ -32,6 +32,12 @@ type TestWindow = Window & {
   __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
   /** The path whose next page prefetch rejects. */
   __failUserPrefetch?: string;
+  /** The router of the users/[id] page. */
+  __userRouter?: {
+    refresh(): Promise<unknown>;
+    flush(href: string): void;
+    isPrefetched(href: string): boolean;
+  };
   __linkOnClick?: boolean;
   __preventedClick?: boolean;
   __preventedNavigate?: boolean;
@@ -385,6 +391,33 @@ export function registerSharedClientTests({
         await waitForPrefetches(page, 2);
 
         expect(await userPrefetches(page)).toEqual([alice, alice]);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('runs again on router.refresh() and keeps the page prefetched', async () => {
+      const page = await openUsers();
+      try {
+        await page.hover('a[href="/~1"]');
+        await waitForPrefetches(page, 1);
+        await page.click('a[href="/~1"]');
+        await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        expect(await userPrefetches(page)).toEqual([alice]);
+        // Forget the hover's prefetch, so only the refresh can make the page prefetched.
+        await page.evaluate(() => (window as TestWindow).__userRouter?.flush('/~1'));
+        expect(
+          await page.evaluate(() => (window as TestWindow).__userRouter?.isPrefetched('/~1')),
+        ).toBe(false);
+
+        await page.evaluate(() => (window as TestWindow).__userRouter?.refresh());
+        await waitForPrefetches(page, 2);
+
+        expect(await userPrefetches(page)).toEqual([alice, alice]);
+        expect(
+          await page.evaluate(() => (window as TestWindow).__userRouter?.isPrefetched('/~1')),
+        ).toBe(true);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
       } finally {
         await page.context().close();
       }

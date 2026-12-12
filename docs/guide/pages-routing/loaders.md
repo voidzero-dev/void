@@ -400,7 +400,7 @@ export default function ProfilePage() {
 
 :::
 
-Void calls `prefetch` in the browser whenever it [prefetches the page](../../reference/api/pages.md#prefetching), alongside its loader. It also calls it when a visit to the page starts, unless the URL was prefetched within `cacheFor`, so the requests run while the page data loads. `params` comes from Void's route match in the browser, including [`routing.rewrites`](../edge/rewrites.md#client-navigation): a link to `/~ada` that rewrites to `/people/[username]` passes `{ username: 'ada' }`.
+Void calls `prefetch` in the browser whenever it [prefetches the page](../../reference/api/pages.md#prefetching), alongside its loader. It also calls it when a visit to the page starts, unless the URL was prefetched within `cacheFor`, so the requests run while the page data loads. `router.refresh()` calls it again every time, since it reloads the page data. `params` comes from Void's route match in the browser, including [`routing.rewrites`](../edge/rewrites.md#client-navigation): a link to `/~ada` that rewrites to `/people/[username]` passes `{ username: 'ada' }`.
 
 That match happens before the request reaches the server, so middleware hasn't run yet. If middleware redirects or rewrites the request to another page, `prefetch` has already run for the page the browser matched, and the page that renders fetches for itself.
 

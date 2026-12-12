@@ -23,10 +23,15 @@ export const prefetch: PagePrefetch<'/users/[id]'> = ({ params, url, context }) 
 </script>
 
 <script setup lang="ts">
-import { Link } from '@void/vue';
+import { Link, useRouter } from '@void/vue';
 import type { Props } from './[id].server.ts';
 
 const props = defineProps<Props>();
+const router = useRouter();
+// Lets the browser tests refresh this page and read `isPrefetched`.
+if (typeof window !== 'undefined') {
+  (window as Window & { __userRouter?: typeof router }).__userRouter = router;
+}
 </script>
 
 <template>
