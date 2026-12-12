@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { toSlash } from 'pathslash';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { findInstalledPackage } from '../../src/installed-packages.ts';
 import voidNitroModule from '../../src/nitro.ts';
 import { db } from '../../src/runtime/db/index.ts';
 import { getRuntimeRequestResource, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
@@ -87,6 +88,11 @@ const context = {
   async resolve(source: string, importer: string): Promise<{ id: string } | null> {
     if (isAbsolute(source)) {
       return { id: source };
+    }
+    // createRequire also searches NODE_PATH, which pnpm's bin shims set; Rollup does not.
+    const name = source.split('/', source.startsWith('@') ? 2 : 1).join('/');
+    if (!isBuiltin(source) && !findInstalledPackage(name, dirname(importer))) {
+      return null;
     }
     try {
       return { id: createRequire(importer).resolve(source) };
