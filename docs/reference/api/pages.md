@@ -212,7 +212,8 @@ Void reads the export when it scans `pages/`, so declare it in the page file: `e
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Link, `router.visit()`, Back and Forward to a URL the browser matches                     | Renders from `clientProps`, no request                                                                                |
 | `Link` prefetch or `router.prefetch()`                                                    | Loads the code, calls `prefetch` and `clientProps`, and fetches page data only when `clientProps` returns `undefined` |
-| Full page load, `router.refresh()`, form actions                                          | Runs the loader                                                                                                       |
+| `router.refresh()`                                                                        | Runs the loader and calls `prefetch` again                                                                            |
+| Full page load, form actions                                                              | Runs the loader                                                                                                       |
 | URL that matches no page in the browser, such as one only middleware rewrites to the page | Runs the loader                                                                                                       |
 
 ## Current page {#router-page}
