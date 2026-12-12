@@ -18,10 +18,15 @@
 </script>
 
 <script lang="ts">
-  import { Link } from "@void/svelte";
+  import { Link, useRouter } from "@void/svelte";
   import type { Props } from "./[id].server.ts";
 
   let { user }: Props = $props();
+  const router = useRouter();
+  // Lets the browser tests refresh this page and read `isPrefetched`.
+  if (typeof window !== "undefined") {
+    (window as Window & { __userRouter?: typeof router }).__userRouter = router;
+  }
 </script>
 
 <div>

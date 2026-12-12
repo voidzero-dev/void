@@ -419,8 +419,9 @@ function getStaticPageDataUrl(pathname: string): string {
  * the query. A rewritten URL and the page path it rewrites to share a key.
  */
 type PagePrefetchEntry = {
-  /** Null while the page module or its context is loading. */
-  staleAt: number | null;
+  /** True while the page module or its context is loading. */
+  loading: boolean;
+  staleAt: number;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
 };
@@ -570,9 +571,7 @@ export async function createPageNavigationEngine<Component>(
   function isPagePrefetchCurrent(key: string): boolean {
     const entry = _pagePrefetches.get(key);
     return (
-      entry !== undefined &&
-      entry.staleAt !== null &&
-      (entry.singleUse || Date.now() < entry.staleAt)
+      entry !== undefined && ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
     );
   }
 
@@ -585,19 +584,20 @@ export async function createPageNavigationEngine<Component>(
   /**
    * Calls the page's `prefetch` export for `url` (without its hash), unless it was called
    * for that destination within `ttl.stale`. A visit uses up a prefetch made with a
-   * `cacheFor` of zero. Errors are ignored: the page fetches for itself when it renders.
+   * `cacheFor` of zero, and a refresh always calls it, as it always reruns the loader.
+   * Errors are ignored: the page fetches for itself when it renders.
    */
   function runPagePrefetch(
     match: PageRouteMatch,
     url: string,
     ttl: CacheForResult,
     pageModule: Promise<PageComponentModule<Component>>,
-    visit = false,
+    intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
   ): void {
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
-    if (visit && current?.singleUse) {
-      if (current.staleAt === null) {
+    if (intent === 'visit' && current?.singleUse) {
+      if (current.loading) {
         // The click consumes the pending hover. Run its hook once when ready.
         current.singleUse = false;
       } else {
@@ -605,13 +605,15 @@ export async function createPageNavigationEngine<Component>(
       }
       return;
     }
-    if (current?.staleAt === null || isPagePrefetchCurrent(key)) {
+    if (intent !== 'refresh' && (current?.loading || isPagePrefetchCurrent(key))) {
       return;
     }
     // Claim the destination before either import. A flush invalidates the pending call too.
     const entry: PagePrefetchEntry = {
-      staleAt: null,
-      singleUse: !visit && ttl.stale === 0 && ttl.expires === 0,
+      loading: true,
+      // An earlier call remains fresh through the start of its refresh.
+      staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
+      singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
     };
     _pagePrefetches.set(key, entry);
     const call = async () => {
@@ -626,10 +628,11 @@ export async function createPageNavigationEngine<Component>(
       }
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
-        if (!staleEntry.singleUse && staleEntry.staleAt !== null && now >= staleEntry.staleAt) {
+        if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
           _pagePrefetches.delete(staleKey);
         }
       }
+      entry.loading = false;
       entry.staleAt = now + ttl.stale;
       const args: PagePrefetchArgs = {
         params: match.params,
@@ -1075,13 +1078,14 @@ export async function createPageNavigationEngine<Component>(
     // that component. Handle it while data is pending, even if the visit aborts.
     preloadComponentPromise?.catch(() => {});
     // Start the page's own requests with the visit, unless a recent prefetch already did.
-    if (matchedPage && preloadModule && !options._refresh) {
+    // A refresh reloads them, as it does the page data.
+    if (matchedPage && preloadModule) {
       runPagePrefetch(
         matchedPage,
         fetchUrl,
         prefetchTtl(options._prefetchCacheFor),
         preloadModule,
-        true,
+        options._refresh ? 'refresh' : 'visit',
       );
     }
 
