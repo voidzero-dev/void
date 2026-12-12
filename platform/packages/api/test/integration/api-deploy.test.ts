@@ -7828,12 +7828,19 @@ describe('asset packs (design doc 0099)', () => {
     const { user, project, bodies, base } = await firstDeploy('asset-pack-round-trip');
     expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).not.toBeNull();
     const reads = recordReads();
+    const info = vi.spyOn(console, 'info');
 
     const { live } = await deploy(project.id, user.jwt, site);
 
     expect(live).not.toBe(base);
     expect(reads.filter((key) => key === packKey(project.id, base))).toHaveLength(1);
     expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toEqual([]);
+    // Pack hits are not store reads in the deploy timing log.
+    expect(
+      info.mock.calls
+        .filter(([line]) => line === '[assets] upload done')
+        .map(([, fields]): unknown => fields),
+    ).toEqual([expect.objectContaining({ reads: 0 })]);
     expect(bodies.join('')).toContain(btoa(site['index.html']));
     expect(bodies.join('')).toContain(btoa(site['assets/app.js']));
     expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, live!))).not.toBeNull();

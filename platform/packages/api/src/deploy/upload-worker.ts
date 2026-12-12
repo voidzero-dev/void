@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import {
   AssetDigestError,
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
@@ -419,6 +420,14 @@ export async function uploadDeploymentWorker(input: {
       baseId && baseId !== deployment.id ? assetPackKey(projectId, baseId) : undefined;
     let base: ReturnType<typeof readAssetPack> | undefined;
     const fromPack = new Set<string>();
+    const readTimer = assetReadTimer();
+    const readStoredAsset = async (hash: string): Promise<Uint8Array> => {
+      const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
+      if (!object) {
+        throw new StaticAssetDisappearedError([hash]);
+      }
+      return new Uint8Array(await object.arrayBuffer());
+    };
     const loadAsset = async (hash: string) => {
       const local = assetsByHash.get(hash);
       if (local) {
@@ -429,16 +438,11 @@ export async function uploadDeploymentWorker(input: {
         : Promise.resolve({ fallback: 'missing' as const });
       const read = await base;
       const basePack = 'slices' in read ? read : undefined;
-      let bytes = basePack?.slices.get(hash);
-      if (bytes) {
+      const slice = basePack?.slices.get(hash);
+      if (slice) {
         fromPack.add(hash);
-      } else {
-        const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-        if (!object) {
-          throw new StaticAssetDisappearedError([hash]);
-        }
-        bytes = new Uint8Array(await object.arrayBuffer());
       }
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash)));
       // The base pack and the copies the new pack holds share one budget.
       pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
       return { bytes, ...typeOf(hash) };
@@ -458,6 +462,7 @@ export async function uploadDeploymentWorker(input: {
         session.jwt,
         session.buckets,
         loadAsset,
+        { readTimer },
       );
     } catch (error) {
       if (error instanceof AssetDigestError) {

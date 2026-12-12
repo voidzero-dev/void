@@ -210,6 +210,34 @@ export async function createAssetUploadSession(
   );
 }
 
+/** Times the store reads an asset upload makes, for its deploy timing log. */
+export function assetReadTimer() {
+  const readMs: Array<number> = [];
+  return {
+    async time<T>(read: Promise<T>): Promise<T> {
+      const startedAt = Date.now();
+      try {
+        return await read;
+      } finally {
+        readMs.push(Date.now() - startedAt);
+      }
+    },
+    fields() {
+      const sorted = [...readMs].sort((a, b) => a - b);
+      const percentile = (p: number) =>
+        sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+      return {
+        reads: sorted.length,
+        readP50Ms: percentile(0.5),
+        readP90Ms: percentile(0.9),
+        readMaxMs: sorted.at(-1),
+      };
+    },
+  };
+}
+
+export type AssetReadTimer = ReturnType<typeof assetReadTimer>;
+
 /**
  * Step 2: Upload asset file contents for each bucket.
  *
@@ -229,7 +257,13 @@ export async function uploadAssetBuckets(
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
-  }: { retryDelayMs?: number; gatewayDelayMs?: number } = {},
+    readTimer = assetReadTimer(),
+  }: {
+    retryDelayMs?: number;
+    gatewayDelayMs?: number;
+    /** Times the loader's store reads; pack and in-memory hits are not reads. */
+    readTimer?: AssetReadTimer;
+  } = {},
 ): Promise<string> {
   if (!buckets.some((bucket) => bucket.length > 0)) {
     console.log('[assets] all assets cached — session JWT is completion token');
@@ -239,17 +273,8 @@ export async function uploadAssetBuckets(
   let completionJwt = '';
   const reads = new AbortController();
   const startedAt = Date.now();
-  const readMs: Array<number> = [];
   let uploadedFiles = 0;
   let uploadedBytes = 0;
-  const timedLoad = async (hash: string) => {
-    const readStartedAt = Date.now();
-    try {
-      return await load(hash);
-    } finally {
-      readMs.push(Date.now() - readStartedAt);
-    }
-  };
 
   // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
   let concurrency = UPLOAD_CONCURRENCY;
@@ -294,7 +319,7 @@ export async function uploadAssetBuckets(
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
         parts ??= await abortable(
-          resolveAssetUploadParts(bucket, bucketIndex, timedLoad, reads.signal),
+          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
           reads.signal,
         );
         const postStartedAt = Date.now();
@@ -394,18 +419,12 @@ export async function uploadAssetBuckets(
   // Use allSettled so a late bucket failure doesn't abort the deploy when the
   // completion JWT was already received (CF confirmed all hashes are present).
   const results = await Promise.allSettled(tasks);
-  readMs.sort((a, b) => a - b);
-  const percentile = (p: number) =>
-    readMs[Math.min(readMs.length - 1, Math.floor(readMs.length * p))];
   console.info('[assets] upload done', {
     buckets: tasks.length,
     files: uploadedFiles,
     bytes: uploadedBytes,
     durationMs: Date.now() - startedAt,
-    reads: readMs.length,
-    readP50Ms: percentile(0.5),
-    readP90Ms: percentile(0.9),
-    readMaxMs: readMs.at(-1),
+    ...readTimer.fields(),
   });
 
   if (completionJwt) {

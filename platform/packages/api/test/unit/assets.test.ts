@@ -3,6 +3,7 @@ import { hash as blake3hash } from 'blake3-jit';
 import { afterEach, describe, it, expect, vi } from 'vite-plus/test';
 import {
   AssetDigestError,
+  assetReadTimer,
   computeAssetHash,
   computeAssetStreamHashes,
   createAssetUploadSession,
@@ -477,14 +478,21 @@ describe('uploadAssetBuckets', () => {
       vi.fn(async () => Response.json({ result: { jwt: 'completion-jwt' } })),
     );
     const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const load = loadFrom(
+    const world = hashOf('world!');
+    const assets = loadFrom(
       new Map([
-        ['hash1', entry('hello', 'text/plain')],
-        ['hash2', entry('world!', 'text/plain')],
+        [HASH1, entry('hello', 'text/plain')],
+        [world, entry('world!', 'text/plain')],
       ]),
     );
+    const readTimer = assetReadTimer();
+    // Only the first asset is a store read; the other is already in memory.
+    const load = (hash: string) => (hash === HASH1 ? readTimer.time(assets(hash)) : assets(hash));
 
-    await uploadAssetBuckets('acct', 'session-jwt', [['hash1'], ['hash2']], load, opts);
+    await uploadAssetBuckets('acct', 'session-jwt', [[HASH1], [world]], load, {
+      ...opts,
+      readTimer,
+    });
 
     const logged = (line: string): Array<unknown> =>
       info.mock.calls.filter(([message]) => message === line).map(([, fields]): unknown => fields);
@@ -495,7 +503,7 @@ describe('uploadAssetBuckets', () => {
       ]),
     );
     expect(logged('[assets] upload done')).toEqual([
-      expect.objectContaining({ buckets: 2, files: 2, bytes: 11, reads: 2 }),
+      expect.objectContaining({ buckets: 2, files: 2, bytes: 11, reads: 1 }),
     ]);
   });
 

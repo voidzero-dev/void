@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
@@ -967,6 +968,7 @@ async function restoreObject(
         }
         return readSnapshotAsset(object, signal);
       };
+      const readTimer = assetReadTimer();
       let jwt: string;
       try {
         jwt = await uploadAssetBuckets(
@@ -975,9 +977,13 @@ async function restoreObject(
           session.buckets,
           async (hash) => {
             try {
-              const bytes =
-                (await read(`assets/${projectId}/${hash}`)) ??
-                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              const bytes = await readTimer.time(
+                (async () =>
+                  (await read(`assets/${projectId}/${hash}`)) ??
+                  (await read(
+                    `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
+                  )))(),
+              );
               if (!bytes) {
                 throw new Error('Custom Durable Object release asset is missing.');
               }
@@ -988,6 +994,7 @@ async function restoreObject(
               throw error;
             }
           },
+          { readTimer },
         );
       } finally {
         clearTimeout(timer);
