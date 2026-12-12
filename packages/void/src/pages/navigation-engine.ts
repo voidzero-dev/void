@@ -419,7 +419,8 @@ function getStaticPageDataUrl(pathname: string): string {
  * the query. A rewritten URL and the page path it rewrites to share a key.
  */
 type PagePrefetchEntry = {
-  staleAt: number;
+  /** Null while the page module or its context is loading. */
+  staleAt: number | null;
   /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
   singleUse: boolean;
 };
@@ -568,7 +569,11 @@ export async function createPageNavigationEngine<Component>(
   /** Whether the page `prefetch` for `key` was called within its `cacheFor`. `router.isPrefetched()` reads the same answer. */
   function isPagePrefetchCurrent(key: string): boolean {
     const entry = _pagePrefetches.get(key);
-    return entry !== undefined && (entry.singleUse || Date.now() < entry.staleAt);
+    return (
+      entry !== undefined &&
+      entry.staleAt !== null &&
+      (entry.singleUse || Date.now() < entry.staleAt)
+    );
   }
 
   function removePagePrefetch(key: string, entry: PagePrefetchEntry): void {
@@ -591,51 +596,45 @@ export async function createPageNavigationEngine<Component>(
   ): void {
     const key = pagePrefetchKey(match, url);
     const current = _pagePrefetches.get(key);
-    if (visit && current?.singleUse) {
+    if (visit && current?.singleUse && current.staleAt !== null) {
       _pagePrefetches.delete(key);
       return;
     }
-    if (isPagePrefetchCurrent(key)) {
+    if (current?.staleAt === null || isPagePrefetchCurrent(key)) {
       return;
     }
+    // Claim the destination before either import. A flush invalidates the pending call too.
+    const entry: PagePrefetchEntry = {
+      staleAt: null,
+      singleUse: !visit && ttl.stale === 0 && ttl.expires === 0,
+    };
+    _pagePrefetches.set(key, entry);
     const call = async () => {
       const { prefetch } = await pageModule;
-      // Only a call to `prefetch` counts: a page without one warmed nothing. Another
-      // intent may have started the call while the chunk loaded.
-      if (typeof prefetch !== 'function' || isPagePrefetchCurrent(key)) {
+      if (typeof prefetch !== 'function' || _pagePrefetches.get(key) !== entry) {
+        removePagePrefetch(key, entry);
         return;
       }
       const context = await loadPagePrefetchContext();
-      // Another intent may have started the hook while its context was loading.
-      if (isPagePrefetchCurrent(key)) {
+      if (_pagePrefetches.get(key) !== entry) {
         return;
       }
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
-        if (!staleEntry.singleUse && now >= staleEntry.staleAt) {
+        if (!staleEntry.singleUse && staleEntry.staleAt !== null && now >= staleEntry.staleAt) {
           _pagePrefetches.delete(staleKey);
         }
       }
-      const entry: PagePrefetchEntry = {
-        staleAt: now + ttl.stale,
-        // A visit is the use a `cacheFor` of zero allows, so it leaves nothing for the next one.
-        singleUse: !visit && ttl.stale === 0 && ttl.expires === 0,
+      entry.staleAt = now + ttl.stale;
+      const args: PagePrefetchArgs = {
+        params: match.params,
+        query: pageUrlQuery(url),
+        url: new URL(url, window.location.origin),
+        context,
       };
-      _pagePrefetches.set(key, entry);
-      try {
-        const args: PagePrefetchArgs = {
-          params: match.params,
-          query: pageUrlQuery(url),
-          url: new URL(url, window.location.origin),
-          context,
-        };
-        await (prefetch as (args: PagePrefetchArgs) => unknown)(args);
-      } catch {
-        removePagePrefetch(key, entry);
-      }
+      await (prefetch as (args: PagePrefetchArgs) => unknown)(args);
     };
-    // A failed page chunk is the visit's or the render's to report.
-    call().catch(() => {});
+    call().catch(() => removePagePrefetch(key, entry));
   }
 
   async function recoverImportFailure(

@@ -4352,6 +4352,62 @@ describe('page client prefetch', () => {
     expect(router.isPrefetched('/~ada')).toBe(true);
   });
 
+  it.each(['flush', 'flushAll', 'session change'] as const)(
+    'discards pending page imports and context factories on %s',
+    async (reason) => {
+      stubClientGlobals();
+      const events = new EventTarget();
+      window.addEventListener = events.addEventListener.bind(events);
+      vi.stubGlobal('fetch', async (url: string) => peoplePage(url));
+      const chunk = controlledPromise<void>();
+      const context = controlledPromise<object>();
+      const loadingContext = controlledPromise<void>();
+      const hook = vi.fn();
+      const load = vi
+        .fn(async () => ({ default: {}, prefetch: hook }))
+        .mockImplementationOnce(async () => {
+          await chunk.promise;
+          return { default: {}, prefetch: hook };
+        });
+      const { router } = await createTestRouter({
+        ...manifest,
+        components: { home: loadComponent, 'people/[username]': load },
+        prefetchContext: async () => [
+          {
+            default: () => {
+              loadingContext.resolve();
+              return context.promise;
+            },
+          },
+        ],
+      });
+      const ada = '/people/ada';
+      const grace = '/people/grace';
+      await router.prefetch(ada);
+      await router.prefetch(grace);
+      await loadingContext.promise;
+      if (reason === 'flush') {
+        router.flush(ada);
+        router.flush(grace);
+      } else if (reason === 'flushAll') {
+        router.flushAll();
+      } else {
+        events.dispatchEvent(new Event('void:session-change'));
+      }
+      chunk.resolve();
+      context.resolve({});
+      await settle();
+      expect(hook).not.toHaveBeenCalled();
+      expect(router.isPrefetched(ada)).toBe(false);
+      expect(router.isPrefetched(grace)).toBe(false);
+
+      await router.prefetch(ada);
+      await settle();
+      expect(hook).toHaveBeenCalledOnce();
+      expect(router.isPrefetched(ada)).toBe(true);
+    },
+  );
+
   it('lets a call that never settles expire after cacheFor', async () => {
     const { router, pagePrefetch } = await createRouter(() => new Promise<void>(() => {}));
 
