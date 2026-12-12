@@ -93,16 +93,28 @@ export type PageClientPropsArgs<Params = Record<string, string>> = {
 export interface PagePropsMap {}
 
 /**
- * Loader props as `clientProps` returns them. A deferred prop must be a promise of its
- * value, such as `Promise.resolve(cached)`. A page without a loader takes no props.
+ * A loader prop as `clientProps` returns it. A deferred prop must be a promise of its
+ * value, such as `Promise.resolve(cached)`, whether the loader types it as a promise
+ * (`void`, `@void/react`) or as `{ loading, value, error }` (`@void/vue`,
+ * `@void/svelte`, `@void/solid`). An optional or nullable prop stays so.
  */
-export type PageClientPropsResult<Props> = {
-  [K in keyof Props]: [Props[K]] extends [never]
-    ? never
-    : Props[K] extends PromiseLike<infer V>
-      ? PromiseLike<V>
-      : Props[K];
-};
+export type PageClientProp<T> = [Exclude<T, null | undefined>] extends [never]
+  ? T
+  : [Exclude<T, null | undefined>] extends [PromiseLike<infer V>]
+    ? PromiseLike<V> | Extract<T, null | undefined>
+    : [Exclude<T, null | undefined>] extends [
+          { readonly loading: boolean; readonly value: unknown; readonly error: Error | null },
+        ]
+      ? | PromiseLike<
+            Extract<Exclude<T, null | undefined>, { loading: false; error: null }>['value']
+          >
+        | Extract<T, null | undefined>
+      : T;
+
+/**
+ * Loader props as `clientProps` returns them. A page without a loader takes no props.
+ */
+export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };
 
 /**
  * A page's `clientProps` export: the props a client navigation renders the page with,

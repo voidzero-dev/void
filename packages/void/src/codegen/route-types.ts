@@ -178,7 +178,11 @@ function pagePropsLines(
     }
   }
   const lines: Array<string> = [
-    '  type PageLoaderProps<M> = M extends { loader: { __output: infer R } } ? R : Record<string, never>;',
+    // A loader that isn't wrapped in defineHandler() renders with what it returns.
+    '  type PageLoaderProps<M> = M extends { loader: infer L }',
+    '    ? L extends { __output: infer R } ? R',
+    '      : L extends (...args: never) => infer R ? Exclude<Awaited<R>, Response> : Record<string, never>',
+    '    : Record<string, never>;',
     '  export interface PagePropsMap {',
   ];
   for (const [pattern, entries] of propsByPattern) {
@@ -463,11 +467,15 @@ export function generateRouteTypes(
     '    url: URL;',
     '  };',
     '  export interface PagePropsMap {}',
-    // A deferred prop (a promise on the client) must be a promise of its value.
-    '  export type PageClientPropsResult<Props> = {',
-    '    [K in keyof Props]: [Props[K]] extends [never] ? never',
-    '      : Props[K] extends PromiseLike<infer V> ? PromiseLike<V> : Props[K];',
-    '  };',
+    // A deferred prop must be a promise of its value. It is typed as a promise (`void`,
+    // `@void/react`) or as `{ loading, value, error }` (`@void/vue`, `@void/svelte`,
+    // `@void/solid`), and may be optional or nullable.
+    '  export type PageClientProp<T> = [Exclude<T, null | undefined>] extends [never] ? T',
+    '    : [Exclude<T, null | undefined>] extends [PromiseLike<infer V>] ? PromiseLike<V> | Extract<T, null | undefined>',
+    '    : [Exclude<T, null | undefined>] extends [{ readonly loading: boolean; readonly value: unknown; readonly error: Error | null }]',
+    "      ? PromiseLike<Extract<Exclude<T, null | undefined>, { loading: false; error: null }>['value']> | Extract<T, null | undefined>",
+    '    : T;',
+    '  export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };',
     '  export type PageClientProps<P extends PagePath | void = void> = (',
     '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
     '  ) => ([P] extends [keyof PagePropsMap] ? PageClientPropsResult<PagePropsMap[P & keyof PagePropsMap]> : Record<string, unknown>) | undefined;',

@@ -1,6 +1,6 @@
 import { expectTypeOf } from 'vite-plus/test';
 import type { PageClientProps, PageClientPropsArgs } from 'void/routes';
-import type { Deferred } from '../../src/pages/defer.ts';
+import type { Deferred, DeferredState } from '../../src/pages/defer.ts';
 
 // What .void/routes.d.ts generates for a page whose loader returns these props,
 // and for a page without a loader.
@@ -14,6 +14,9 @@ declare module 'void/routes' {
       username: string;
       profile: { name: string } | null;
       posts: Deferred<Array<string>>;
+      // How the Vue, Svelte and Solid adapters type a deferred prop.
+      likes: DeferredState<number>;
+      followers?: Deferred<number>;
     };
     '/client-props-static': Record<string, never>;
   }
@@ -24,7 +27,12 @@ export const typed: PageClientProps<'/client-props/[username]'> = ({ params, que
   expectTypeOf(query).toEqualTypeOf<Record<string, string | Array<string>>>();
   expectTypeOf(url).toEqualTypeOf<URL>();
   // A deferred prop takes a promise of its value.
-  return { username: params.username, profile: null, posts: Promise.resolve(['hello']) };
+  return {
+    username: params.username,
+    profile: null,
+    posts: Promise.resolve(['hello']),
+    likes: Promise.resolve(24),
+  };
 };
 
 export const resolvedDeferred: PageClientProps<'/client-props/[username]'> = () => ({
@@ -32,6 +40,23 @@ export const resolvedDeferred: PageClientProps<'/client-props/[username]'> = () 
   profile: { name: 'Ada' },
   // @ts-expect-error a deferred prop must be a promise, even when its value is known
   posts: [],
+  likes: Promise.resolve(24),
+});
+
+export const optionalDeferred: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
+  followers: Promise.resolve(24),
+});
+
+export const stateDeferredValue: PageClientProps<'/client-props/[username]'> = () => ({
+  username: 'ada',
+  profile: null,
+  posts: Promise.resolve([]),
+  // @ts-expect-error a deferred prop must be a promise, however the loader types it
+  likes: 24,
 });
 
 // Returning undefined runs the loader for this navigation.
@@ -41,6 +66,7 @@ export const deferToLoader: PageClientProps<'/client-props/[username]'> = () => 
 export const missingProp: PageClientProps<'/client-props/[username]'> = ({ params }) => ({
   username: params.username,
   posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
 });
 
 export const wrongType: PageClientProps<'/client-props/[username]'> = () => ({
@@ -48,6 +74,7 @@ export const wrongType: PageClientProps<'/client-props/[username]'> = () => ({
   // @ts-expect-error a value the loader never returns
   profile: 'Ada',
   posts: Promise.resolve([]),
+  likes: Promise.resolve(24),
 });
 
 export const noLoader: PageClientProps<'/client-props-static'> = () => ({});
