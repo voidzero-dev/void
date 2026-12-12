@@ -303,6 +303,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       rules,
       replaceBody = false,
       afterFeed,
+      afterReport,
     }: {
       withEtag?: boolean;
       fallback?: (app: Hono) => NotFoundHandler;
@@ -310,6 +311,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       rules?: Array<RoutingHeaderRule>;
       replaceBody?: boolean;
       afterFeed?: (c: Context) => void;
+      afterReport?: (c: Context) => void;
     } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
@@ -342,6 +344,12 @@ describe('real authenticated Better Auth session cache policy', () => {
     );
     if (withEtag) {
       app.use('/api/report', etag());
+    }
+    if (afterReport) {
+      app.use('/api/report', async (c, next) => {
+        await next();
+        afterReport(c);
+      });
     }
     if (afterFeed) {
       app.use('/api/feed', async (c, next) => {
@@ -532,6 +540,17 @@ describe('real authenticated Better Auth session cache policy', () => {
       const response = await app.request('https://app.test/api/feed', { headers: { cookie } }, env);
       expect(response.headers.get('cache-control')).toBe('no-store');
       await response.arrayBuffer();
+    });
+
+    it('applies no-store to a policy that middleware added', async () => {
+      const { app, cookie } = await signedInApp(
+        {},
+        { afterReport: (c) => c.header('Cache-Control', 'public, max-age=60') },
+      );
+      const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
     });
 
     it('applies no-store when middleware replaces the body', async () => {
