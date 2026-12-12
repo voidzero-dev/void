@@ -605,6 +605,11 @@ export async function createPageNavigationEngine<Component>(
       if (typeof prefetch !== 'function' || isPagePrefetchCurrent(key)) {
         return;
       }
+      const context = await loadPagePrefetchContext();
+      // Another intent may have started the hook while its context was loading.
+      if (isPagePrefetchCurrent(key)) {
+        return;
+      }
       const now = Date.now();
       for (const [staleKey, staleEntry] of _pagePrefetches) {
         if (!staleEntry.singleUse && now >= staleEntry.staleAt) {
@@ -622,8 +627,7 @@ export async function createPageNavigationEngine<Component>(
           params: match.params,
           query: pageUrlQuery(url),
           url: new URL(url, window.location.origin),
-          // Loaded only for a page that has a `prefetch`, so a costly factory waits until one runs.
-          context: await loadPagePrefetchContext(),
+          context,
         };
         await (prefetch as (args: PagePrefetchArgs) => unknown)(args);
       } catch {

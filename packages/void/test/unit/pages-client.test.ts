@@ -4326,6 +4326,32 @@ describe('page client prefetch', () => {
     expect(router.isPrefetched('/~ada')).toBe(true);
   });
 
+  it('counts a page as prefetched only once its context is ready and the hook starts', async () => {
+    const context = controlledPromise<object>();
+    const loading = controlledPromise<void>();
+    const { router, pagePrefetch } = await createRouter(() => {}, {
+      prefetchContext: async () => [
+        {
+          default: () => {
+            loading.resolve();
+            return context.promise;
+          },
+        },
+      ],
+    });
+
+    await router.prefetch('/~ada');
+    await loading.promise;
+    await router.visit('/~ada');
+    expect(pagePrefetch).not.toHaveBeenCalled();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    context.resolve({});
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
   it('lets a call that never settles expire after cacheFor', async () => {
     const { router, pagePrefetch } = await createRouter(() => new Promise<void>(() => {}));
 
