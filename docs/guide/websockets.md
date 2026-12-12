@@ -140,6 +140,28 @@ socket.send({ type: 'chat.message', text: 'hello' });
 
 `connect()` resolves relative URLs against the current origin and automatically uses `ws:` or `wss:`. It also buffers messages until the socket opens and reconnects by default.
 
+### Custom sockets
+
+By default `connect()` opens the socket with the global `WebSocket`. Pass `createWebSocket` to construct it yourself, for example to send headers from a Node client. Browsers can't set WebSocket headers, so this is only for server runtimes.
+
+This Node client connects to an app behind Cloudflare Access with [undici](https://undici.nodejs.org/)'s `WebSocket`:
+
+```ts
+import { WebSocket } from 'undici';
+import { connect } from 'void/ws';
+
+const socket = connect('/notifications', {
+  baseURL: 'https://app.example.com',
+  createWebSocket: (url, protocols) =>
+    new WebSocket(url, {
+      protocols,
+      headers: { 'cf-access-token': process.env.CF_ACCESS_TOKEN ?? '' },
+    }),
+});
+```
+
+`connect()` calls `createWebSocket` with the resolved `ws:` or `wss:` URL on every connect and reconnect, so read short-lived tokens inside it. The socket it returns must implement the standard WebSocket API.
+
 ## Typed messages
 
 Define schemas for messages sent by the client and server:
