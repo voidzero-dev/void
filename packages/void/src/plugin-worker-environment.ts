@@ -228,8 +228,9 @@ const ROUTING_RUNTIME_DEPS = [
   'void > hono/utils/url',
 ];
 
-// Void's request auth context, which void/auth, void/live and WebSocket routes load.
-const AUTH_CONTEXT_DEPS = ['void > hono/http-exception'];
+// Void's request auth context, which void/auth, void/live and WebSocket routes load, and the
+// token verification that void/auth/cloudflare-access adds to it.
+const AUTH_CONTEXT_DEPS = ['void > hono/http-exception', 'void > jose'];
 
 // void/schema-* re-exports the dialect's Drizzle schema builders. App schemas and the generated
 // auth schema import it.
