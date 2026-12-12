@@ -21,7 +21,7 @@ import {
   FORWARDED_SESSION_HEADER,
   SHARED_CACHE_HEADERS,
   authDependentRequests,
-  upgradeSessionCookies,
+  requestSessionCookies,
 } from './response.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
@@ -755,8 +755,13 @@ export function createVoidAuthRuntime(
     ]);
     c.set('__voidAuth', auth);
 
+    // A rewritten request carries the session its outer request resolved or started.
+    const inherited = requestSessionCookies.get(c.req.raw);
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(c.req.raw, auth),
+      headers: await sessionHeaders(
+        inherited ? withSessionCookie(c.req.raw, inherited) : c.req.raw,
+        auth,
+      ),
       asResponse: false,
       returnHeaders: true,
     });
@@ -766,14 +771,14 @@ export function createVoidAuthRuntime(
     c.set('session', state?.session ?? null);
 
     const lookupCookies = result.headers?.getSetCookie() ?? [];
-    if (lookupCookies.length > 0 && c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+    if (lookupCookies.length > 0) {
       const { name } = (await auth.$context).authCookies.sessionToken;
       const pair = lookupCookies
         .map((cookie) => cookie.split(';', 1)[0] ?? '')
         .find((cookie) => cookieName(cookie) === name);
       // An empty value clears the cookie; the room then finds no session either way.
       if (pair && pair !== `${name}=`) {
-        upgradeSessionCookies.set(c.req.raw, pair);
+        requestSessionCookies.set(c.req.raw, pair);
       }
     }
 

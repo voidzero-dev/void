@@ -8,8 +8,9 @@ export const SHARED_CACHE_HEADERS: ReadonlyArray<string> = [
   'surrogate-control',
 ];
 
-// The session cookie (`name=value`) a WebSocket upgrade's own session lookup set, such as a
-// session a plugin just started. The forwarded upgrade hands it to the room's Durable Object in
-// FORWARDED_SESSION_HEADER, so its lookup finds the same session instead of starting another.
-export const upgradeSessionCookies: WeakMap<Request, string> = new WeakMap();
+// The session cookie (`name=value`) a request's session lookup set, such as a session a plugin
+// just started. A rewrite passes it to the inner request, and a WebSocket route hands it to its
+// Durable Object in FORWARDED_SESSION_HEADER, so their lookups find the same session instead of
+// starting another.
+export const requestSessionCookies: WeakMap<Request, string> = new WeakMap();
 export const FORWARDED_SESSION_HEADER = 'x-void-auth-session';

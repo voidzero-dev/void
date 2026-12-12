@@ -33,6 +33,9 @@ function createApp(sessionResult: { response: AuthState | null; headers: Headers
   mocks.betterAuth.mockReturnValue({
     api: { getSession: mocks.getSession },
     options: {},
+    $context: Promise.resolve({
+      authCookies: { sessionToken: { name: 'better-auth.session_token' } },
+    }),
   });
 
   const app = new Hono();

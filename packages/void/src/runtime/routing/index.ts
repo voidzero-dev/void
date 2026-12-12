@@ -23,7 +23,11 @@ import {
 } from '../../pages/action-key.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
+import {
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  requestSessionCookies,
+} from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
@@ -278,6 +282,10 @@ export function createRoutingRuntime(
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    const session = requestSessionCookies.get(c.req.raw);
+    if (session) {
+      requestSessionCookies.set(request, session);
+    }
     const response = annotate(
       await (options.nodeTarget
         ? app.fetch(request, c.env)

@@ -3,7 +3,7 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
 import { authContext } from '../auth/index.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
-import { FORWARDED_SESSION_HEADER, upgradeSessionCookies } from '../auth/response.ts';
+import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import type {
@@ -560,7 +560,7 @@ export async function forwardWebSocketRequest(
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
   }
-  return stub.fetch(withSessionHeader(request, upgradeSessionCookies.get(request)));
+  return stub.fetch(withSessionHeader(request, requestSessionCookies.get(request)));
 }
 
 /** `request` carrying only the session cookie the Worker's own lookup set, if any. */
