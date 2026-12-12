@@ -10,9 +10,10 @@ import {
   getGoogleUser,
 } from '../../auth/google.ts';
 import { hmacSignState, hmacVerifyState } from '../../auth/hmac.ts';
-import { signJwt } from '../../auth/jwt.ts';
+import { signJwt, verifyJwt } from '../../auth/jwt.ts';
 import { LoginFailure, loginFailureHint } from '../../auth/login-failure.ts';
 import { startPlatformLogin } from '../../auth/login.ts';
+import { revokeHumanSession } from '../../auth/sessions.ts';
 import { getPlatformCapabilities } from '../../capabilities.ts';
 import {
   bootstrapPlatformAdmin,
@@ -292,7 +293,17 @@ export async function handleAdminOAuthCallback(context: Context<ApiEnv>): Promis
   return context.redirect('/admin/');
 }
 
-app.get('/logout', (context) => {
+app.get('/logout', async (context) => {
+  const token = getCookie(context, 'admin_token');
+  const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'admin') : null;
+  if (payload?.sid) {
+    // Clear the cookie even if the database is unavailable.
+    await revokeHumanSession(context.get('db'), {
+      sid: payload.sid,
+      sub: payload.sub,
+      aud: 'admin',
+    }).catch((error: unknown) => console.error('Failed to revoke admin session', error));
+  }
   deleteCookie(context, 'admin_token', { path: '/' });
   return context.redirect('/admin/login');
 });

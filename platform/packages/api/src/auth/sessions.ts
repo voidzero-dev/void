@@ -191,6 +191,24 @@ export function validHumanSessionSnapshot(
   return true;
 }
 
+/** The caller must first verify the JWT signature, expiry, and audience. */
+export async function revokeHumanSession(
+  db: Db,
+  session: { sid: string; sub: string; aud: PlatformHumanSession['audience'] },
+): Promise<void> {
+  await db
+    .update(platformHumanSessions)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(
+      and(
+        eq(platformHumanSessions.id, session.sid),
+        eq(platformHumanSessions.user_id, session.sub),
+        eq(platformHumanSessions.audience, session.aud),
+        isNull(platformHumanSessions.revoked_at),
+      ),
+    );
+}
+
 /** Call within the settings mutation transaction, after its lockout checks. */
 export async function revokeConnectionSessions(db: Db, connectionId: string): Promise<void> {
   await db.delete(platformLoginTests).where(eq(platformLoginTests.connection_id, connectionId));
