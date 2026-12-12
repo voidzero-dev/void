@@ -23,8 +23,8 @@ const { expectNonced, requestCspPage } = (await import(
   requestCspPage: (
     render: RenderPage,
     dev: boolean,
-    source?: 'custom',
-  ) => Promise<{ html: string; nonce: string }>;
+    source?: 'custom' | 'custom-scripts-only',
+  ) => Promise<{ html: string; nonce: string; csp: string }>;
 };
 
 function handler<T>(hook: Hook<T>): T {
@@ -100,8 +100,10 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
     });
 
     it('adds the secureHeaders nonce to every script and style', async () => {
-      const { html, nonce } = await requestCspPage(renderPage, mode === 'dev');
+      const { html, nonce, csp } = await requestCspPage(renderPage, mode === 'dev');
       expectNonced(html, nonce);
+      // The policy already allows the nonce for styles, so it stays as the app wrote it.
+      expect(csp.match(/'nonce-/g)).toHaveLength(2);
       expect(html).toContain('window.__head = 1');
       if (framework.frameworkScript) {
         expect(html).toContain(framework.frameworkScript);
@@ -113,8 +115,19 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
     });
 
     it('uses a nonce the app sets itself without secureHeaders', async () => {
-      const { html, nonce } = await requestCspPage(renderPage, mode === 'dev', 'custom');
+      const { html, nonce, csp } = await requestCspPage(renderPage, mode === 'dev', 'custom');
       expectNonced(html, nonce);
+      expect(csp.match(/'nonce-/g)).toHaveLength(2);
+    });
+
+    it('allows dev styles when the app lists its nonce for scripts only', async () => {
+      const { html, nonce, csp } = await requestCspPage(
+        renderPage,
+        mode === 'dev',
+        'custom-scripts-only',
+      );
+      expectNonced(html, nonce);
+      expect(csp.includes(`style-src 'self' 'nonce-${nonce}'`)).toBe(mode === 'dev');
     });
   });
 }

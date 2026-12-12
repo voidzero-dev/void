@@ -28,18 +28,23 @@ const STRICT_CSP = {
   styleSrc: ["'self'", NONCE],
 };
 
-/** The docs' example for an app that writes its own CSP header. */
-const customCsp = defineMiddleware(async (c, next) => {
-  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
-  c.set('secureHeadersNonce', nonce);
-  c.header(
-    'Content-Security-Policy',
-    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
-  );
-  await next();
-});
+/**
+ * The docs' example for an app that writes its own CSP header. `scriptsOnly`
+ * lists the nonce for scripts and keeps styles to `'self'`.
+ */
+const customCsp = (scriptsOnly: boolean) =>
+  defineMiddleware(async (c, next) => {
+    const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+    c.set('secureHeadersNonce', nonce);
+    const style = scriptsOnly ? "'self'" : `'self' 'nonce-${nonce}'`;
+    c.header(
+      'Content-Security-Policy',
+      `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src ${style}`,
+    );
+    await next();
+  }) as MiddlewareHandler;
 
-export type CspSource = 'secureHeaders' | 'custom';
+export type CspSource = 'secureHeaders' | 'custom' | 'custom-scripts-only';
 
 /**
  * A Hono app with a strict nonce CSP, as an app would write it: from
@@ -53,9 +58,9 @@ export function createCspApp(source: CspSource = 'secureHeaders'): {
   const routing = createRoutingRuntime(app, { nodeTarget: true });
   app.use(routing.contextMiddleware);
   app.use(
-    source === 'custom'
-      ? (customCsp as MiddlewareHandler)
-      : secureHeaders({ contentSecurityPolicy: STRICT_CSP }),
+    source === 'secureHeaders'
+      ? secureHeaders({ contentSecurityPolicy: STRICT_CSP })
+      : customCsp(source === 'custom-scripts-only'),
   );
   return { app, routing };
 }
@@ -96,7 +101,7 @@ export async function requestCspPage(
   render: PageRender,
   dev: boolean,
   source?: CspSource,
-): Promise<{ html: string; nonce: string }> {
+): Promise<{ html: string; nonce: string; csp: string }> {
   const { app } = createCspApp(source);
   const assets = createClientAssetTags(
     {
@@ -135,8 +140,7 @@ export async function requestCspPage(
   const response = await app.request('/');
   expect(response.status).toBe(200);
   const nonce = cspNonce(response);
-  // The app's header stays as it wrote it, with one nonce per directive.
-  expect(response.headers.get('content-security-policy')?.match(/'nonce-/g)).toHaveLength(2);
+  const csp = response.headers.get('content-security-policy') ?? '';
   const html = await response.text();
   expect(html).toContain('__resolveDeferred');
 
@@ -148,5 +152,5 @@ export async function requestCspPage(
   expect(json).toContain('window.__head = 1');
   expect(json).not.toContain(cspNonce(navigation));
 
-  return { html, nonce };
+  return { html, nonce, csp };
 }

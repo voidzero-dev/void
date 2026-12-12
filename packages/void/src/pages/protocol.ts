@@ -324,8 +324,9 @@ function prepareAssetTags(assetTags: AssetTags, nonce: string | undefined): Asse
     css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, styleNonce)]
       .filter(Boolean)
       .join('\n'),
-    // The app's CSP already allows its own nonce. A generated one goes into the policy.
-    devCssNonce: nonce ? undefined : styleNonce,
+    // A policy can list the app's nonce for scripts only, so the style directive
+    // still gets checked. One that already allows the nonce stays unchanged.
+    devCssNonce: styleNonce,
     nonce,
   };
 }
