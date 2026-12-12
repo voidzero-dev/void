@@ -2,9 +2,12 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { analyzeApplicationSync } from '../../src/application-analysis.ts';
+import { readConfig } from '../../src/config.ts';
 import type { RoomActionContext } from '../../src/runtime/ws/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
 import type { TestEnv } from '../../src/testing/index.ts';
+import { testEnvMiniflare } from '../../src/testing/rooms.ts';
 
 declare module 'void/routes' {
   interface WebSocketRouteMap {
@@ -15,6 +18,7 @@ declare module 'void/routes' {
       actions: {
         kick: (context: RoomActionContext, userId: string) => { closed: number };
         whoami: (context: RoomActionContext) => string | null;
+        names: (context: RoomActionContext) => Array<string | null>;
         stats: (context: RoomActionContext) => Promise<{
           id: string;
           joins?: number;
@@ -39,6 +43,8 @@ import { defineRoom } from 'void/ws';
 import { label } from '~lib/label';
 
 export default defineRoom({
+  // Room names are case-insensitive, so two paths can reach one instance.
+  key: ({ params }) => 'room=' + params.room.toLowerCase(),
   messages: {
     client: object({ type: literal('say'), text: string() }),
     server: object({ type: literal('said'), text: string(), userId: nullable(string()) }),
@@ -49,7 +55,7 @@ export default defineRoom({
     }
   },
   async onConnect(ctx) {
-    ctx.connection.setState({ userId: ctx.user?.id ?? null });
+    ctx.connection.setState({ userId: ctx.user?.id ?? null, name: ctx.user?.name ?? null });
     await ctx.storage.put('joins', ((await ctx.storage.get('joins')) ?? 0) + 1);
   },
   async onMessage(ctx, message) {
@@ -77,6 +83,9 @@ export default defineRoom({
     },
     whoami() {
       return getUser()?.id ?? null;
+    },
+    names(ctx) {
+      return ctx.room.getConnections().map((connection) => connection.state?.name);
     },
     async stats(ctx) {
       const rows = await db.all(sql\`SELECT text FROM notes WHERE room = \${ctx.id} ORDER BY id\`);
@@ -230,6 +239,40 @@ describe('TestEnv.room()', () => {
     await expect(socket.send({ type: 'say', text: 'boom' })).rejects.toThrow('The room broke');
     await socket.send({ type: 'say', text: 'still here' });
     expect(socket.received).toEqual([{ type: 'said', text: 'still here', userId: null }]);
+  });
+
+  it('keeps settling after the room hibernates', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    const socket = await lobby.connect();
+    await socket.send({ type: 'say', text: 'before' });
+
+    const [route] = analyzeApplicationSync(root, { config: readConfig(root) }).websockets;
+    await testEnvMiniflare.get(t)?.unsafeEvictDurableObject('', route.className, {
+      name: 'room=lobby',
+      webSockets: 'hibernate',
+    });
+    await socket.send({ type: 'say', text: 'after' });
+
+    expect(socket.received.map((message) => message.text)).toEqual(['before', 'after']);
+  }, 15_000);
+
+  it('passes a user with any name to the room', async () => {
+    const lobby = t.room('/testing/[room]', { params: { room: 'lobby' } });
+    const name = '山田 花子';
+
+    await lobby.connect({ user: { ...ada, name } });
+
+    expect(await t.run(() => lobby.actions.names())).toEqual([name]);
+  });
+
+  it('tracks connections by the room they reach', async () => {
+    const upper = await t.room('/testing/[room]', { params: { room: 'Lobby' } }).connect({
+      user: ada,
+    });
+    const lower = t.room('/testing/[room]', { params: { room: 'lobby' } });
+
+    expect(await lower.actions.kick('u1')).toEqual({ closed: 1 });
+    expect(upper.closed).toEqual({ code: 4001, reason: 'kicked' });
   });
 
   it('rejects unknown actions', async () => {

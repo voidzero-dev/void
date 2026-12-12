@@ -22,6 +22,9 @@ const ROUTE_HEADER = 'x-void-test-route';
 const AUTH_HEADER = 'x-void-test-auth';
 const SETTLE_TIMEOUT_MS = 5000;
 
+/** @internal The Miniflare behind each test env, so tests can evict a room. */
+export const testEnvMiniflare: WeakMap<object, Miniflare> = new WeakMap();
+
 const resolve = (specifier: string) =>
   JSON.stringify(fileURLToPath(import.meta.resolve(specifier)));
 
@@ -45,7 +48,7 @@ const reviveDates = (_key, value) =>
 // Stands in for Better Auth: the test names the user and session.
 const resolveAuthState = async (request) => {
   const value = request.headers.get(${JSON.stringify(AUTH_HEADER)});
-  return value ? JSON.parse(value, reviveDates) : null;
+  return value ? JSON.parse(decodeURIComponent(value), reviveDates) : null;
 };
 
 function instrument(Base, binding) {
@@ -81,11 +84,24 @@ function instrument(Base, binding) {
         this.#inFlight--;
       }
     }
+    // The count lives on the socket too: hibernation drops this object's fields but keeps the
+    // attachment. The field covers sockets the room closed while handling the message.
     webSocketMessage(webSocket, message) {
       const token = tokenOf(webSocket);
       return this.#track(() => super.webSocketMessage(webSocket, message)).finally(() => {
         this.#received.set(token, (this.#received.get(token) ?? 0) + 1);
+        try {
+          const attachment = webSocket.deserializeAttachment();
+          webSocket.serializeAttachment({ ...attachment, __voidTestReceived: (attachment.__voidTestReceived ?? 0) + 1 });
+        } catch {}
       });
+    }
+    #receivedBy(token) {
+      const counts = this.state
+        .getWebSockets()
+        .filter((webSocket) => tokenOf(webSocket) === token)
+        .map((webSocket) => webSocket.deserializeAttachment()?.__voidTestReceived ?? 0);
+      return Math.max(this.#received.get(token) ?? 0, ...counts);
     }
     webSocketClose(webSocket, code, reason, wasClean) {
       const token = tokenOf(webSocket);
@@ -100,7 +116,7 @@ function instrument(Base, binding) {
     async __voidTestSettle(expected, marker) {
       const ready =
         this.#inFlight === 0 &&
-        Object.entries(expected.received).every(([token, count]) => (this.#received.get(token) ?? 0) >= count) &&
+        Object.entries(expected.received).every(([token, count]) => this.#receivedBy(token) >= count) &&
         expected.closed.every((token) => this.#closed.has(token));
       if (!ready) return { value: null };
       const errors = this.#errors.splice(0);
@@ -173,6 +189,10 @@ export default class extends WorkerEntrypoint {
   }
   async action(path, params, name, args) {
     return { value: await getRoom(path, { params, env: this.env }).actions[name](...args) };
+  }
+  room(path, params) {
+    const route = __getWebSocketRoute(path);
+    return JSON.stringify([route.bindingName, buildWebSocketInstanceId(route, params)]);
   }
   settle(path, params, expected, marker) {
     return stubFor(this.env, path, params).__voidTestSettle(expected, marker);
@@ -265,14 +285,19 @@ type Connection = {
   seen: Set<number>;
 };
 
-/** Encode Dates so the user and session keep them through the request header. */
+/**
+ * Encode Dates so the user and session keep them, and percent-encode the JSON: header values
+ * can't carry characters outside Latin-1, such as many display names.
+ */
 function encodeAuth(value: AuthState): string {
-  return JSON.stringify(
-    value,
-    function replacer(this: Record<string, unknown>, key: string, entry: unknown) {
-      const raw = this[key];
-      return raw instanceof Date ? { $date: raw.toISOString() } : entry;
-    },
+  return encodeURIComponent(
+    JSON.stringify(
+      value,
+      function replacer(this: Record<string, unknown>, key: string, entry: unknown) {
+        const raw = this[key];
+        return raw instanceof Date ? { $date: raw.toISOString() } : entry;
+      },
+    ),
   );
 }
 
@@ -289,6 +314,8 @@ type SettleReport = {
 
 /** The default export of the generated Worker, as Miniflare exposes it to Node. */
 type RoomWorker = {
+  /** The Durable Object a path and params reach, after the route's `key`. */
+  room(path: string, params: Record<string, string>): Promise<string>;
   action(...args: Array<unknown>): Promise<{ value: unknown }>;
   settle(...args: Array<unknown>): Promise<{ value: SettleReport | null }>;
   reset(): Promise<void>;
@@ -332,8 +359,18 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
   const fetcher: unknown = await miniflare.getWorker();
   const worker = fetcher as RoomWorker;
 
+  // Group connections by the Durable Object they reach. A route's `key` can send two paths to
+  // one instance, and a close or broadcast there reaches both.
+  const rooms = new Map<string, string>();
+  async function roomOf(path: string, params: Record<string, string>): Promise<string> {
+    const request = JSON.stringify([path, params]);
+    const room = rooms.get(request) ?? (await worker.room(publicRoutePattern(path), params));
+    rooms.set(request, room);
+    return room;
+  }
+
   async function settle(path: string, params: Record<string, string>): Promise<void> {
-    const connections = groups.get(JSON.stringify([path, params])) ?? [];
+    const connections = groups.get(await roomOf(path, params)) ?? [];
     const closing = new Set<string>();
     // A room-side close reaches `onClose` only after the client answers, so settle again.
     for (let round = 0; round < 10; round++) {
@@ -433,8 +470,8 @@ export async function createRoomDriver(miniflare: Miniflare): Promise<{
         }
       });
       socket.accept();
-      const key = JSON.stringify([path, params]);
-      groups.set(key, [...(groups.get(key) ?? []), connection]);
+      const room = await roomOf(path, params);
+      groups.set(room, [...(groups.get(room) ?? []), connection]);
       await settle(path, params);
       return {
         received: connection.received,

@@ -26,7 +26,7 @@ import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
 import { withRuntimeRequest } from '../runtime/env/runtime.ts';
 import type { ActionHandle } from '../runtime/ws/room.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
-import { buildRoomWorker, createRoomDriver } from './rooms.ts';
+import { buildRoomWorker, createRoomDriver, testEnvMiniflare } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
 export type { TestConnectOptions } from './rooms.ts';
@@ -348,7 +348,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     }
   };
 
-  return {
+  const testEnv: TestEnv = {
     env,
     async run(fn, runOptions = {}) {
       assertOpen();
@@ -406,4 +406,8 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     dispose,
     [Symbol.asyncDispose]: dispose,
   };
+  if (miniflare) {
+    testEnvMiniflare.set(testEnv, miniflare);
+  }
+  return testEnv;
 }
