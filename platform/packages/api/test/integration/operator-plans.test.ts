@@ -259,6 +259,13 @@ describe('operator installation plans', () => {
     expect(
       (await change('/free/set', { limits: { imageTransformationsPerMonth: 1000 } })).status,
     ).toBe(200);
+    const copied = await change('/add', {
+      id: 'team',
+      name: 'Team',
+      copyFrom: 'pro',
+      limits: { imageTransformationsPerMonth: 50_000 },
+    });
+    expect(copied.status).toBe(200);
 
     const enabled = await req(
       '/free/set',

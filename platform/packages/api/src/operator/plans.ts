@@ -82,7 +82,8 @@ function catalogWriteOptions(context: Context<ApiEnv>) {
 /**
  * While Images is off the saved catalog leaves the Images limit out, so an edit
  * would be dropped and the next `--images` would apply the built-in default
- * instead. Resending the current value, as the admin form does, is not an edit.
+ * instead. Resending the current value, as the admin form does, is not an edit;
+ * for a new plan that is the value of the plan it copies.
  */
 function assertImagesLimitEditable(
   context: Context<ApiEnv>,
@@ -99,7 +100,7 @@ function assertImagesLimitEditable(
   ) {
     return;
   }
-  const current = previous.plans.find((plan) => plan.id === id)?.limits;
+  const current = previous.plans.find((plan) => plan.id === (id ?? body.copyFrom))?.limits;
   if (
     (limits as Record<string, unknown>).imageTransformationsPerMonth !==
     current?.imageTransformationsPerMonth
