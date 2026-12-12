@@ -198,6 +198,7 @@ export default defineConfig({
       // Ship the standalone @cloudflare/autoconfig converter without the project migration CLI
       // and its dependencies.
       // Import only vite-plus/package.json to embed the tested starter toolchain.
+      // Import only @astrojs/cloudflare/package.json to embed the tested Astro adapter release.
       // Bundle dependency-free ci-info so the CLI interactivity gate (isWranglerNonInteractiveOrCI)
       // adds no runtime dependency.
       onlyBundle: [...packageJson.inlinedDependencies, ...packageJson.manifestOnlyDependencies],

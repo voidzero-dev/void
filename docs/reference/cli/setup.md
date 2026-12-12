@@ -59,7 +59,7 @@ Vite+ is the recommended toolchain. Vite+ starters include [`@cloudflare/oxlint-
 
 Vite+ projects install dependencies through `vp install`; no global Vite+ installation is required. Void preserves existing package-manager versions and lockfiles. New Vite+ projects without a package-manager configuration use pnpm without pinning a version.
 
-In an existing app, Void adds missing dependencies and scripts and updates the Vite config. If it cannot edit your config, it prints the snippet to add.
+In an existing app, Void adds missing dependencies and scripts and updates the Vite config. In an Astro app, it adds `@astrojs/cloudflare` and updates the Astro config with the adapter and `voidPlugin()`. If it cannot edit your config, it prints the snippet to add.
 
 The wizard configures TypeScript and environment declarations. If you skip sign-in during setup, run `void connect` when you’re ready to deploy. See the [Quickstart](../../guide/quickstart.md).
 
