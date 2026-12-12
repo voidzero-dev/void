@@ -11,7 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from 'vite';
+import { build, createLogger, createServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
@@ -88,7 +88,7 @@ function callConfigureServer(
     throw new Error('configureServer not callable');
   }
   const server = {
-    httpServer: { once() {} },
+    httpServer: { once() {}, off() {} },
     middlewares: { use() {} },
     ...serverOverrides,
   };
@@ -475,6 +475,39 @@ export default (controller, env) => env.run();`,
     });
     expect(env.consume).toHaveBeenCalledOnce();
   });
+
+  it('logs a cron file that fails to scan during dev and picks it up once fixed', async () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'crons'));
+    const logger = createLogger('silent');
+    const error = vi.spyOn(logger, 'error');
+    const server = await createServer({
+      root,
+      configFile: false,
+      customLogger: logger,
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null },
+      plugins: [frameworkTriggersPlugin(root, { devTriggerToken: 'tk' })],
+    });
+    try {
+      const dispatchPath = frameworkTriggersDispatchPath(root);
+      const before = readFileSync(dispatchPath, 'utf8');
+      const job = join(root, 'crons', 'nightly.ts');
+      writeFileSync(job, '');
+      expect(() => server.watcher.emit('add', job)).not.toThrow();
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining("cron: Invalid job file 'nightly.ts'"),
+        expect.anything(),
+      );
+      expect(readFileSync(dispatchPath, 'utf8')).toBe(before);
+
+      writeFileSync(job, 'export const cron = "0 0 * * *";\nexport default async () => {};\n');
+      server.watcher.emit('change', job);
+      expect(readFileSync(dispatchPath, 'utf8')).toContain('"0 0 * * *"');
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe('nitroDevTriggerInjectPlugin', () => {
@@ -801,4 +834,52 @@ describe('analogDevTriggerInjectPlugin', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith();
   });
+});
+
+// A restart sets up the new dev server before it closes the old one.
+describe('Nitro and Analog dev trigger files', () => {
+  it.each([
+    [
+      'analog',
+      analogDevTriggerInjectPlugin,
+      ['cron-trigger.ts', 'queue-trigger.ts'].map((file) =>
+        join('src', 'server', 'routes', 'api', '__void', file),
+      ),
+    ],
+    [
+      'nitro',
+      (root: string) => nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
+      [join('server', 'middleware', '__void-dev-trigger.ts')],
+    ],
+  ])(
+    'keeps the %s trigger files for the dev server that replaces it on a restart',
+    (_name, plugin, files) => {
+      const root = createTempRoot();
+      const exitListeners = process.listenerCount('exit');
+      const closeServer: Array<() => void> = [];
+      const startServer = () =>
+        callConfigureServer(plugin(root), {
+          httpServer: {
+            off() {},
+            once(_event: string, cb: () => void) {
+              closeServer.push(cb);
+            },
+          },
+        });
+
+      startServer();
+      startServer();
+      closeServer[0]();
+      for (const file of files) {
+        expect(existsSync(join(root, file))).toBe(true);
+      }
+      expect(process.listenerCount('exit')).toBe(exitListeners + 1);
+
+      closeServer[1]();
+      for (const file of files) {
+        expect(existsSync(join(root, file))).toBe(false);
+      }
+      expect(process.listenerCount('exit')).toBe(exitListeners);
+    },
+  );
 });
