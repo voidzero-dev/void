@@ -34,7 +34,7 @@ const bindingTypes: Array<[path: string, name: string, type: string]> = [
   ['ai', 'binding', 'Ai'],
   ['browser', 'binding', 'BrowserRun'],
   ['analytics', 'binding', 'AnalyticsSQLBinding'],
-  ['images', 'binding', 'ImagesBinding'],
+  ['images', 'binding', 'VoidImagesBinding'],
   ['stream', 'binding', 'StreamBinding'],
   ['media', 'binding', 'MediaBinding'],
   ['version_metadata', 'binding', 'WorkerVersionMetadata'],
