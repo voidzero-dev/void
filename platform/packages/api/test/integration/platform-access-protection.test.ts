@@ -381,6 +381,44 @@ describe('Access-protected platform requests', () => {
     expect((await operation('/webhooks/github')).status).toBe(403);
   });
 
+  it('exempts only the token-authenticated ISR revalidate route from Access', async () => {
+    const project = await createTestProject(env.db, user.id, 'protected-isr');
+    const token = await hmacSignState(project.id, env.JWT_SECRET);
+    const revalidate = (path: string, credential?: string, method = 'POST') =>
+      app.fetch(
+        new Request(`${origin}${path}`, {
+          method,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(credential ? { 'x-void-internal': credential } : {}),
+          },
+          body: method === 'POST' ? JSON.stringify({ paths: ['/about'] }) : undefined,
+        }),
+        env,
+      );
+    const route = `/internal/revalidate/${project.id}`;
+
+    expect((await revalidate(route, token)).status).toBe(200);
+    expect((await revalidate(route)).status).toBe(401);
+    const forged = await revalidate(route, 'forged');
+    expect(forged.status).toBe(403);
+    expect(await forged.json()).toEqual({ error: 'invalid internal auth' });
+    for (const path of [
+      `${route}/extra`,
+      `/internal/revalidatex/${project.id}`,
+      `/internal/revalidate%2F${project.id}`,
+      '/internal/revalidate',
+      '/internal/unrecognized',
+    ]) {
+      const response = await revalidate(path, token);
+      expect(response.status, path).toBe(403);
+      expect(await response.json(), path).toMatchObject({ error: 'access_required' });
+    }
+    const get = await revalidate(route, token, 'GET');
+    expect(get.status).toBe(403);
+    expect(await get.json()).toMatchObject({ error: 'access_required' });
+  });
+
   it('allows narrow machine operations only with the separate Void authority', async () => {
     const access = await assertion({ service: true });
     expect((await request('/health', access)).status).toBe(403);
