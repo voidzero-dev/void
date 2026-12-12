@@ -58,6 +58,24 @@ declare module 'void/routes' {
 }
 
 describe('typed HTTP execution', () => {
+  it("keeps a raw Response's headers over ones middleware set before the handler", async () => {
+    const app = new Hono();
+    app.use(async (c, next) => {
+      c.header('X-A', 'mw');
+      await next();
+    });
+    app.get(
+      '/raw',
+      createHttpRouteHandler(
+        async () => ({ GET: () => new Response('ok', { headers: { 'x-a': 'handler' } }) }),
+        'GET',
+      ),
+    );
+    const response = await app.request('/raw');
+    expect(response.headers.get('x-a')).toBe('handler');
+    await expect(response.text()).resolves.toBe('ok');
+  });
+
   it('keeps directory denials out of the native asset fallback', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);
