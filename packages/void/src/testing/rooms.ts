@@ -497,7 +497,8 @@ export async function createRoomDriver(
           received: [],
           response: new Response(body, {
             status: response.status,
-            headers: Object.fromEntries(response.headers),
+            // Pairs, not an object: an object keeps only the last Set-Cookie.
+            headers: [...response.headers],
           }),
           closed: null,
           send: () => Promise.reject(new Error('testing: The room turned this connection away.')),

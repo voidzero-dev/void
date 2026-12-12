@@ -73,6 +73,12 @@ export default defineRoom({
     if (new URL(ctx.request.url).searchParams.has('empty')) {
       return new Response(null, { status: 204 });
     }
+    if (new URL(ctx.request.url).searchParams.has('cookies')) {
+      const headers = new Headers();
+      headers.append('set-cookie', 'a=1; Path=/');
+      headers.append('set-cookie', 'b=2; Path=/');
+      return new Response('Signed out', { status: 401, headers });
+    }
   },
   async onConnect(ctx) {
     if (new URL(ctx.request.url).searchParams.has('explode')) {
@@ -263,6 +269,9 @@ describe('TestEnv.room()', () => {
     const empty = await lobby.connect({ request: new Request('https://example.com/?empty') });
     expect(empty.response?.status).toBe(204);
     expect(empty.response?.body).toBeNull();
+
+    const cookies = await lobby.connect({ request: new Request('https://example.com/?cookies') });
+    expect(cookies.response?.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/']);
   });
 
   it('runs actions without the caller’s user', async () => {
