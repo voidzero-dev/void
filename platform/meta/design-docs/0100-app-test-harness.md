@@ -169,10 +169,16 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
 - **Scope.** `run()` calls `withRuntimeEnv` with a fresh request scope, then
   `authContext.run`. Two `run()` calls never share a D1 session or a cached client, just
   as two requests don't.
-- **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
-  drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
-  object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
-  workerd took about 430 ms.
+- **Reset.** `reset()` empties the bindings in place and deletes every KV key and R2
+  object. A captured binding keeps working. Restarting workerd took about 430 ms.
+  - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`.
+    A reset deletes the rows of every app and auth table in one batch with foreign keys
+    deferred, and empties `sqlite_sequence` so AUTOINCREMENT IDs restart as after a fresh
+    migrate. The migration records stay.
+  - A reset rebuilds instead (drop everything, migrate again) when the schema differs from
+    the recorded one, when migrations inserted rows, or when the database has virtual
+    tables, whose data lives in shadow tables a `DELETE` doesn't keep consistent.
+  - Other D1 bindings have no migrations and are dropped.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
 - **Rooms.** With `rooms: true`, the env builds the app's WebSocket routes into a Worker
   and runs it in the same Miniflare as D1, KV and R2, so room callbacks and `run()`
@@ -180,8 +186,15 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - The build uses Vite with the app's `resolve` and `define` settings and Void's server
     plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
     including framework plugins, are left out: rooms are server modules, and a framework
-    plugin would set up a client build. On the websockets playground the env takes about
-    2.3 s to create, under heavy machine load.
+    plugin would set up a client build.
+  - The build is cached in `node_modules/.cache/void/testing`. The key covers the
+    generated entry, Void's version, the lockfile and the plugin options. Each key keeps a
+    manifest of the files the build read: the Vite config and its imports, and every module
+    in the output. App files count by content, installed packages by size and mtime. A
+    build writes to a temporary directory and renames it into place, so parallel test files
+    never see half a build. Older builds are pruned after a minute.
+  - Lazy start was considered and left out. `env` holds binding objects that Miniflare
+    returns asynchronously, so a lazy env would need async access.
   - The generated Worker exports each room class wrapped in a test-only subclass. Its
     `resolveAuthState` reads the user and session the test passes, in place of Better
     Auth. Actions go through `getRoom()` from the Worker's default entrypoint, called over
@@ -216,11 +229,14 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
   - scope isolation between `run()` calls;
   - the user and session stubs;
   - binding detection and configured names;
-  - `vars`, `reset()`, migration failures and `dispose()`.
+  - `vars`, `reset()`, migration failures and `dispose()`;
+  - a reset restarting AUTOINCREMENT IDs, keeping foreign keys and the migration records,
+    emptying auth tables, and rebuilding a schema a test changed.
 - `test/integration/testing-rooms.test.ts` builds a fixture app's room from the built
   package and covers connect, broadcast, `void/db` shared with `run()`, actions without the
   caller's user, closes from either side running `onClose`, rejected connections, hook
-  errors, one instance per id and `reset()`.
+  errors, one instance per id and `reset()`. It also checks that a cached build is reused
+  and that editing the room or a file it imports builds again.
 - `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
   against the built package. That covers the export, the schema-aware `void/db` and
   `reset()`. Another case drives the websockets playground's chat room.

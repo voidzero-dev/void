@@ -55,7 +55,7 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place and applies migrations again. The binding objects in `t.env` stay the same.
+`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place: it deletes every row, so IDs start again at 1, and keeps the migrated schema. If a test changed the schema, the reset rebuilds it from your migrations. The binding objects in `t.env` stay the same.
 
 Each `t.run()` call runs like one request. Inside it, `void/db`, `void/kv` and `void/storage` reach the test bindings, and `setSession()` and `getBookmark()` work. Use `t.env` to reach the bindings directly, for example `t.env.DB` to prepare rows.
 
@@ -131,7 +131,7 @@ it('counts visits', async () => {
 
 ## Rooms {#rooms}
 
-`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build adds about two seconds to the test file.
+`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build is cached in `node_modules/.cache/void`, so only the first test file after you change a room, a file it imports or your Vite config waits for it.
 
 For example, with the chat room from the [WebSockets guide](./websockets.md#defineroom) and the `ada` user from above:
 
