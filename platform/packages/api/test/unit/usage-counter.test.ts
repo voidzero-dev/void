@@ -1789,6 +1789,8 @@ describe('UsageCounter ownership changes', () => {
       JWT_SECRET,
       'p1',
       new Date(ownershipStartedAt),
+      undefined,
+      true,
     );
   });
 
@@ -2050,6 +2052,8 @@ describe('UsageCounter ownership changes', () => {
         JWT_SECRET,
         'retained',
         new Date('2026-02-01T00:00:00.000Z'),
+        undefined,
+        true,
       );
       expect(storage.data.get('state')).toMatchObject({
         billingPeriodStart: '2026-02-01T00:00:00.000Z',
@@ -2988,5 +2992,94 @@ describe('UsageCounter Browser Run metering', () => {
 
     expect(res.status).toBe(200);
     expect(kv.store.get('browser-block:p3')).toBe('1');
+  });
+});
+
+describe('UsageCounter AI usage read failures', () => {
+  beforeEach(async () => {
+    // Exercise the real GraphQL read so a failed response reaches the alarm as it would in production.
+    const actual = await vi.importActual<typeof import('../../src/routes/usage.ts')>(
+      '../../src/routes/usage.ts',
+    );
+    vi.mocked(queryProjectAiUsage).mockReset().mockImplementation(actual.queryProjectAiUsage);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['an HTTP error', () => new Response('upstream unavailable', { status: 502 })],
+    [
+      'GraphQL errors',
+      () => Response.json({ data: null, errors: [{ message: 'dataset temporarily unavailable' }] }),
+    ],
+  ])('keeps AI blocks and the last sample when the read returns %s', async (_label, response) => {
+    const fetchMock = vi.fn(async () => response());
+    vi.stubGlobal('fetch', fetchMock);
+    const { counter, kv, storage } = makeCounter({
+      plan: 'solo',
+      totalNeurons: 400_000,
+      aiSuspended: true,
+      projectSlugs: { p1: 'app' },
+      projectOwnershipStarts: { p1: '2026-01-01T00:00:00.000Z' },
+      projectNeurons: { p1: 400_000 },
+    });
+    kv.store.set('ai-block:p1', '1');
+    const before = structuredClone(storage.data.get('state'));
+
+    await expect(counter.alarm()).rejects.toThrow('AI usage query');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(kv.store.get('ai-block:p1')).toBe('1');
+    expect(storage.data.get('state')).toEqual(before);
+    expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+  });
+
+  it('leaves a new billing period for the scheduler when the read fails during an alarm rollover', async () => {
+    const period = '2026-01-01T00:00:00.000Z';
+    const nextPeriod = '2026-02-01T00:00:00.000Z';
+    vi.mocked(getUser).mockResolvedValue({
+      id: 'u1',
+      plan: 'solo',
+      billing_cycle_start: period,
+    } as never);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('upstream unavailable', { status: 502 })),
+    );
+    const { counter, kv, storage } = makeCounter({
+      plan: 'solo',
+      billingPeriodStart: period,
+      billingPeriodInitialized: true,
+      totalNeurons: 400_000,
+      aiSuspended: true,
+      projectSlugs: { p1: 'app' },
+      projectNeurons: { p1: 400_000 },
+    });
+    kv.store.set('ai-block:p1', '1');
+    const before = structuredClone(storage.data.get('state'));
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-02-01T00:30:00Z');
+      await expect(counter.alarm()).rejects.toThrow('AI usage query');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // The new period lifts last period's blocks, but the period itself is
+    // committed only by a successful alarm or the scheduler's rollover.
+    expect(kv.store.get('ai-block:p1')).toBeUndefined();
+    expect(storage.data.get('state')).toEqual(before);
+
+    const res = await counter.fetch(rolloverRequest(nextPeriod, 'solo', 'u1'));
+    expect(await res.json()).toMatchObject({ rolled: true });
+    expect(storage.data.get('state')).toMatchObject({
+      billingPeriodStart: nextPeriod,
+      totalNeurons: 0,
+      projectNeurons: {},
+      aiSuspended: false,
+    });
   });
 });

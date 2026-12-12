@@ -1038,6 +1038,10 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
         this.env.JWT_SECRET,
         projectId,
         since,
+        undefined,
+        // A failed read is unknown usage, not zero. Throw before any state or
+        // block changes so the last sample and existing AI blocks stay in place.
+        true,
       );
       state.projectNeurons[projectId] = result.neurons;
     }
