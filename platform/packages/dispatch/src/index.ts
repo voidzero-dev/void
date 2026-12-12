@@ -39,6 +39,7 @@ import {
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isSharedCacheableResponse,
+  usesCspNonce,
   SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
@@ -2727,6 +2728,8 @@ async function revalidateInBackground(
       !fallbackResult.applied &&
       (ttl === 0 ||
         hasSharedCacheOptOut(response) ||
+        // The page now sends a CSP nonce, so it renders live from here on.
+        usesCspNonce(response.headers) ||
         (routing.type === 'framework' && !isHtmlResponse(response)))
     ) {
       // Evict the stale shared entry ONLY on an AUTHORITATIVE opt-out render of the

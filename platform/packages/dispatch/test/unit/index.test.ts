@@ -926,6 +926,8 @@ describe('ISR (stale-while-revalidate)', () => {
             headers: {
               'Content-Type': 'text/html',
               'Content-Security-Policy': `script-src 'self' 'nonce-${nonce}'`,
+              // Page data would fill the Pages JSON variant of a stored page.
+              'x-void-page-data': '{"component":"Dashboard","props":{}}',
             },
           });
         },
@@ -949,6 +951,48 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(nonces[0]).not.toBe(nonces[1]);
       expect(kvStore.has(key)).toBe(false);
       expect(edgeCacheStore.size).toBe(0);
+    });
+
+    it('evicts a cached page and its JSON variant once a refresh sends a nonce', async () => {
+      const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
+      edgeCacheStore.set(
+        jsonKey,
+        currentSharedCacheResponse(Response.json({ component: 'Dashboard', props: {} })),
+      );
+      const { env, workerFetch, kvStore } = createEnv({
+        routing,
+        assets: {
+          [key]: {
+            body: '<html>v1</html>',
+            createdAt: Date.now() - 20_000,
+            ttl: 10,
+            headers: { 'Content-Type': 'text/html' },
+          },
+        },
+        workerFetchImpl: async () =>
+          new Response('<html>v2</html>', {
+            headers: {
+              'Content-Type': 'text/html',
+              'Content-Security-Policy-Report-Only': "script-src 'nonce-abc'",
+              'x-void-page-data': '{"component":"Dashboard","props":{"v":2}}',
+            },
+          }),
+      });
+      const ctx = createCtx();
+      const stale = await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
+      expect(stale.headers.get('x-isr-cache')).toBe('STALE');
+      expect(await stale.text()).toBe('<html>v1</html>');
+      await waitForBackgroundTasks(ctx);
+      expect(kvStore.has(key)).toBe(false);
+      expect(edgeCacheStore.size).toBe(0);
+
+      const next = await app.fetch(
+        new Request('https://my-app.void.app/dashboard'),
+        env,
+        createCtx(),
+      );
+      expect(await next.text()).toBe('<html>v2</html>');
+      expect(workerFetch).toHaveBeenCalledTimes(2);
     });
 
     it('renders live instead of serving a KV entry stored with a nonce', async () => {

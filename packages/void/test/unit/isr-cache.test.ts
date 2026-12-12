@@ -825,20 +825,28 @@ describe('handleIsr', () => {
   });
 
   describe('CSP nonce', () => {
+    // Page data would fill the Pages JSON variant of a stored page.
+    const PAGE_DATA = '{"component":"Post","props":{}}';
+
     // A real secureHeaders render, or a Report-Only policy an app writes itself.
     function nonceRender(header: 'secureHeaders' | 'Content-Security-Policy-Report-Only') {
       if (header === 'secureHeaders') {
         const { app } = createCspApp();
         // The fixture leaves out the secure-headers types, which name this key.
-        app.get('*', (c) =>
-          c.html(`<script nonce="${c.get('secureHeadersNonce' as never)}">1</script>`),
-        );
+        app.get('*', (c) => {
+          c.header('x-void-page-data', PAGE_DATA);
+          return c.html(`<script nonce="${c.get('secureHeadersNonce' as never)}">1</script>`);
+        });
         return vi.fn(async (request: Request) => app.fetch(request));
       }
       return vi.fn(async () => {
         const nonce = crypto.randomUUID();
         return new Response(`<script nonce="${nonce}">1</script>`, {
-          headers: { 'content-type': 'text/html', [header]: `script-src 'nonce-${nonce}'` },
+          headers: {
+            'content-type': 'text/html',
+            [header]: `script-src 'nonce-${nonce}'`,
+            'x-void-page-data': PAGE_DATA,
+          },
         });
       });
     }
@@ -889,6 +897,34 @@ describe('handleIsr', () => {
       await flush();
       expect(await readIsrCache(env, HOST, '/blog/post')).not.toBeNull();
       expect(edge.store.has(htmlEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    });
+
+    it('evicts a cached page and its JSON variant once a refresh sends a nonce', async () => {
+      const { kv, store } = createKvMock();
+      const env = makeEnv(kv);
+      seedEntry(store, '/blog/post', {
+        body: '<html>v1</html>',
+        createdAt: BASE - 20_000,
+        ttl: 10,
+      });
+      const jsonKey = jsonEdgeKey(HOST, '/blog/post', DPL);
+      const json = Response.json({ component: 'Post', props: {} });
+      markSharedCachePolicy(json.headers);
+      edge.store.set(jsonKey, json);
+      const render = nonceRender('Content-Security-Policy-Report-Only');
+
+      const { ctx, flush } = createCtx();
+      const stale = await handleIsr(htmlRequest(), env, ctx, OPTS, render);
+      expect(stale!.headers.get('x-isr-cache')).toBe('STALE');
+      expect(await stale!.text()).toBe('<html>v1</html>');
+      await flush();
+      expect(await readIsrCache(env, HOST, '/blog/post')).toBeNull();
+      expect(edge.store.has(jsonKey)).toBe(false);
+
+      vi.setSystemTime(BASE + 86_400_000);
+      const next = await handleIsr(htmlRequest(), env, createCtx().ctx, OPTS, render);
+      expect(await next!.text()).toContain('<script nonce=');
+      expect(render).toHaveBeenCalledTimes(2);
     });
 
     it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {

@@ -25,6 +25,7 @@ import {
   SHARED_CACHE_POLICY_HEADER,
   serializeHeaders,
   shouldBypassIsr,
+  usesCspNonce,
 } from './core.ts';
 import type { IsrCacheEntry, IsrCacheMetadata, QueryAllowlist } from './core.ts';
 import { isrCacheKey, isrCachePrefix, isrCacheVariantPrefix, isrEdgeCacheUrl } from './index.ts';
@@ -46,6 +47,7 @@ export {
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   unpackIsrValue,
+  usesCspNonce,
   type IsrCacheEntry,
   type IsrCacheMetadata,
 } from './core.ts';
@@ -488,6 +490,9 @@ async function revalidateInBackground(
       }
     } else if (
       isUncacheableRender(response, ttl, htmlOnly) ||
+      // The page now sends a nonce, so it renders live. Drop the copy it replaces,
+      // which would otherwise keep serving. A cold miss has nothing to drop.
+      (response.status === 200 && usesCspNonce(response.headers)) ||
       ((response.status === 404 || response.status === 410) &&
         Date.now() - staleSinceMs > ISR_STALE_EVICT_GRACE_MS)
     ) {

@@ -32,6 +32,7 @@ export {
   SHARED_CACHE_POLICY_VERSION,
   markSharedCachePolicy,
   unpackIsrValue,
+  usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
 export type { IsrCacheEntry, IsrCacheMetadata } from '@void/isr/core';

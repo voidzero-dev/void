@@ -28,7 +28,7 @@ export function hasCurrentSharedCachePolicy(response: Response): boolean {
  * A CSP nonce must be new on every response, so a stored copy would hand every
  * visitor the same one. Such responses render live instead of being shared.
  */
-function usesCspNonce(headers: Headers): boolean {
+export function usesCspNonce(headers: Headers): boolean {
   return ['content-security-policy', 'content-security-policy-report-only'].some((name) =>
     /(?:^|[\s;,])'nonce-/i.test(headers.get(name) ?? ''),
   );
