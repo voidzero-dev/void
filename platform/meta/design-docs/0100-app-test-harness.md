@@ -1,0 +1,207 @@
+---
+title: Test harness for Void apps
+status: accepted
+created: 2026-12-12
+---
+
+# Test harness for Void apps
+
+The [testing guide](../../../docs/guide/testing.md) tells apps to `vi.mock()` every binding.
+That is enough for a KV counter. It doesn't work for code that relies on real SQL, on applied
+migrations, or on Void's request scope. Apps that want real bindings have found their own
+way: Bastion builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
+handlers inside `withRuntimeEnv({ DB }, fn)` from `void/_env`. That is a private export, and
+Bastion's setup is the only way to run `void/db` code the way rooms and resolvers run it.
+Bastion asked for a supported `void/test`.
+
+Void now ships `void/testing`, a small Node-side harness built on Miniflare, and a
+regression test for `void/db` inside a room.
+
+## What apps need
+
+- **D1 with migrations applied.** Use the app's own `db/migrations/*.sql` in the order
+  `void db migrate` applies them, and resolve the schema-aware `void/db` the way the app
+  does.
+- **R2 and KV.** Use real local implementations, so tests cover `put` options, listing and
+  metadata.
+- **Void's runtime scope.** `void/db`, `void/kv` and `void/storage` resolve bindings through
+  `envContext`. `void/db` also caches its client and D1 session per request with
+  `getRuntimeRequestResource`. Outside the scope, `setSession()` and `getBookmark()` throw,
+  and each `db` access opens an uncached session on the primary. A test has to enter the
+  same scope that a route, room or queue handler enters.
+- **Rooms.** Call room actions and hooks (`onConnect`, `onMessage`) with their context, and
+  see what they broadcast or send.
+- **Auth stubs.** `getUser()` and `getSession()` read `authContext`. A test needs to set a
+  user without running Better Auth.
+
+## What exists
+
+- [`withRuntimeEnv`](../../../packages/void/src/runtime/env/runtime.ts) enters both scopes:
+  `envContext` and a fresh request-resource map. Every Void entry point uses it, including
+  each Durable Object callback in [`ws/server.ts`](../../../packages/void/src/runtime/ws/server.ts).
+  It is exported as `void/_env`. The underscore marks it as unsupported: generated code and
+  the virtual `void/db` import it as `#self/_env`.
+- `void/email/testing` already sets the pattern for a test-only subpath. It ships
+  `createEmailTestHarness` and `createInboundTestHarness` and is documented in the email
+  guides.
+- `miniflare` is already a runtime dependency of `void`. Version 5 replaced the v4 options
+  shape: Void's own tests wrap every config in `convertV4MiniflareOptions`. An app that
+  copies Bastion's setup also inherits that churn.
+- Void's tests never use `@cloudflare/vitest-pool-workers`. Unit tests such as
+  `db-session.test.ts` and `auth-d1-database.test.ts` get bindings from Node-side Miniflare
+  (`getD1Database`) and call `withRuntimeEnv` directly. Integration tests such as
+  `websocket-room-actions.test.ts` and `db-session.test.ts` build a generated Worker with
+  Vite and run it in Miniflare with `dispatchFetch`.
+- Under Vitest, `voidPlugin()` runs without the Cloudflare Vite plugin (#762). `void/db`,
+  `@schema` and other virtual modules still resolve, but no Worker or local D1 is started.
+- Nothing in Void runs `void/db` inside a room handler. `websocket-room-actions.test.ts`
+  covers actions and Durable Object storage only.
+
+A probe confirmed the core assumption. With Miniflare 5.20261207.1 in Node 24, the
+Node-side `getD1Database()` proxy works with `void/db` (including the `withSession` call)
+and with `void/storage` under `withRuntimeEnv`. A cold start for D1, R2 and KV took about
+570 ms.
+
+## Options
+
+### A. Recommend `@cloudflare/vitest-pool-workers` with a Void preset
+
+The upstream pool runs tests inside workerd. It provides per-test isolated storage,
+`applyD1Migrations`, `SELF.fetch` and `runInDurableObject`. Long term it gives the best
+fidelity, and an upstream API should be preferred over a wrapper. It can't be the
+supported path today:
+
+- The latest version, 0.23.0 (2026-10-07), requires `vitest ^4.1`. Vite+ ships Vitest 5.1.2,
+  so `vp test` can't load it.
+- It pins `wrangler` 4.124.0 and `miniflare` 5.20260815.0-alpha. An app would get a second
+  workerd beside the one that Void pins.
+- It reads a Wrangler config. Void apps don't author one: Void generates it at build time.
+  A preset would have to emit that config and keep it in sync with `voidPlugin()`. The last
+  attempt to run the Cloudflare Vite plugin under Vitest failed at startup (#762).
+- Inside workerd, `void/db` would find `DB` through `cloudflare:workers`. Request scope and
+  `authContext` would still be missing, so apps would still need a Void helper to enter
+  them.
+
+### B. A small `void/testing` built on Node-side Miniflare (recommended)
+
+Void owns the Miniflare setup, migration order, binding names and scopes, so it can keep
+them in step with the runtime. Tests run in Node with the app's `vite.config.ts`, the
+setup the testing guide already documents. The catch: the code under test runs in Node
+rather than workerd, and room storage is simulated (see below).
+
+The core primitive takes any env, so the helper also works inside the pool once that
+supports Vitest 5. Option B doesn't rule out option A later.
+
+## Decisions
+
+- The subpath is `void/testing`, after `void/email/testing`.
+- `createTestEnv()` creates only the bindings that Void detects in the app, using the
+  analysis that `vp dev` uses.
+- Each test file gets one env. `reset()` empties it between tests.
+- No seed script in v1.
+- `void/_env` stays internal. Docs and the shipped skill point apps to `void/testing`.
+- It ships in two PRs: bindings with `run()` first, then `room()`.
+
+## API
+
+`void/testing` is a Node-only subpath. Its `package.json` export has only `types` and
+`import`.
+
+```ts
+export type TestEnvOptions = {
+  /** Project root. Defaults to process.cwd(). */
+  root?: string;
+  /** Plain values or bindings to add. They replace detected bindings of the same name. */
+  vars?: Record<string, unknown>;
+};
+
+export type TestRunOptions = {
+  /** The user that getUser() returns. Defaults to the session's user. */
+  user?: AuthUser | null;
+  /** The state that getSession() returns. */
+  session?: AuthState | null;
+};
+
+export type TestEnv = {
+  readonly env: Record<string, unknown>;
+  run<T>(fn: () => T | Promise<T>, options?: TestRunOptions): Promise<T>;
+  reset(): Promise<void>;
+  dispose(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+};
+
+export function createTestEnv(options?: TestEnvOptions): Promise<TestEnv>;
+```
+
+The second PR adds `room(definition, { params })`. Through it a test can:
+
+- call actions, typed like `getRoom().actions`;
+- `connect({ user })` to run `onBeforeConnect` and `onConnect`;
+- `send(event)` to validate an event against `messages.client` and run `onMessage`;
+- read `received` for what `send` and `broadcast` delivered;
+- `close()` to run `onClose`;
+- use `storage` with in-memory get, put, delete and list.
+
+Every callback runs inside `run()`. The [testing guide](../../../docs/guide/testing.md)
+shows usage.
+
+### Behavior
+
+- **Bindings.** `analyzeApplicationSync()` decides which of D1, KV and R2 the app needs.
+  D1 is needed when the app uses a database, auth or checked-in migrations. Names come
+  from `inference.bindings`, and default to `DB`, `KV` and `STORAGE`. Like `vp dev`, it
+  also creates D1, KV and R2 bindings declared in a Wrangler config or in `worker`. One
+  in-memory Miniflare instance provides them. An app that uses none of them starts no
+  Miniflare.
+- **Migrations.** `collectMigrations()` gives the same files as `void db migrate`, without
+  `seed.sql`. They run through the D1 migration handler's unversioned path, which records
+  `_void_migrations` the way a deployed Worker does. When auth is enabled, the Better Auth
+  tables follow from the same schema as `vp dev` (`resolveLocalVoidAuthMigration()`). Only
+  Void's own D1 binding gets migrations.
+- **Scope.** `run()` enters a new request scope with its env, then `authContext.run`. Two
+  `run()` calls never share a D1 session or a cached client, just as two requests don't.
+  That holds for a nested `run()`, even on another env: `withRuntimeEnv` would reuse the
+  outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
+- **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
+  drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
+  object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
+  workerd took about 430 ms.
+  - A reset expects no binding work in flight. A multipart R2 upload started before it can
+    still complete after it and bring the object back. The R2 binding can't list open
+    uploads, so invalidating them would mean wrapping the bucket. The guide tells tests to
+    await uploads before resetting instead.
+- **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
+- **Rooms.** `createHookContext` and `createRoomController` in `ws/server.ts` take a small
+  socket and state interface, so the Durable Object and the harness build the same
+  contexts. Storage is an in-memory `Map` behind the key-value subset of
+  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test those
+  through the built Worker.
+- **Not covered.** These need the built Worker:
+  - middleware;
+  - route handlers over HTTP;
+  - real Better Auth sessions;
+  - `getRoom()` across Durable Objects.
+
+  A later `createTestApp()` could build the Worker once per file and expose `fetch`, as
+  Void's integration tests do.
+
+- **Later.** A `runWithEnv(env, fn)` export could put the same scope around bindings from
+  `@cloudflare/vitest-pool-workers`, once that supports Vitest 5.
+
+## Tests
+
+- `test/unit/testing-env.test.ts` covers:
+  - migrations, D1, KV and R2 through `void/db`, `void/kv` and `void/storage`;
+  - scope isolation between `run()` calls;
+  - the user and session stubs;
+  - binding detection and configured names;
+  - `vars`, `reset()`, migration failures and `dispose()`.
+- `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
+  against the built package. That covers the export, the schema-aware `void/db` and
+  `reset()`.
+- `test/integration/websocket-room-db.test.ts` is the regression test for `void/db` inside a
+  room. Through the generated Worker, `onMessage` writes and a `getRoom()` action reads,
+  each with `setSession()` and `getBookmark()`. It runs with both the package's `void/db`
+  and the one `drizzlePlugin` generates. Two concurrent messages each start without a D1
+  session. Without `withRuntimeEnv` around the Durable Object's message callback, it
+  fails.

@@ -287,6 +287,10 @@
       "import": "./dist/runtime/email/testing.mjs",
       "require": "./dist/runtime/email/testing.mjs"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.mts",
+      "import": "./dist/testing/index.mjs"
+    },
     "./sandbox": {
       "types": "./dist/runtime/sandbox/index.d.mts",
       "import": "./dist/runtime/sandbox/index.mjs",
