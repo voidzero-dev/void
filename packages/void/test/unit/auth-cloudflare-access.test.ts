@@ -190,13 +190,16 @@ describe('cloudflareAccess() options', () => {
     expect(() => cloudflareAccess({ teamDomain: value as string, audience: AUD })).toThrow();
   });
 
-  it('signs nobody in, and says so, when the audience is empty', () => {
+  it('signs nobody in, and says so, when the audience is empty', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      expect(resolveIdentitySource({ teamDomain: TEAM, audience: '' })).toBeNull();
-      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [] })).toBeNull();
-      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [' ', ''] })).toBeNull();
-      expect(resolveIdentitySource({ teamDomain: TEAM, audience: [AUD] })).not.toBeNull();
+      // Invalid rather than missing, so a dev user doesn't stand in either.
+      const withToken = new Headers({ 'cf-access-jwt-assertion': await sign() });
+      for (const audience of ['', [], [' ', '']]) {
+        const source = resolveIdentitySource({ teamDomain: TEAM, audience });
+        expect(await source(withToken)).toEqual(INVALID);
+        expect(await source(new Headers())).toEqual(INVALID);
+      }
       expect(error).toHaveBeenCalledWith(expect.stringContaining('audience (AUD) tag'));
     } finally {
       error.mockRestore();

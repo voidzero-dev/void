@@ -2,7 +2,7 @@ import type { BetterAuthPlugin, Session, User } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
 import { parseSessionOutput, parseUserOutput } from 'better-auth/db';
-import { MISSING, nonEmptyString, resolveIdentitySource } from './cloudflare-access-identity.ts';
+import { nonEmptyString, resolveIdentitySource } from './cloudflare-access-identity.ts';
 import type {
   AccessCheck,
   AccessIdentitySource,
@@ -135,7 +135,7 @@ async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccess
 }
 
 function createPlugin(
-  source: AccessIdentitySource | null,
+  source: AccessIdentitySource,
   devUser: CloudflareAccessOptions['devUser'],
   bound: VoidAuthRequest | null,
 ): BetterAuthPlugin {
@@ -172,7 +172,7 @@ function createPlugin(
             // there is nothing to check, so no session starts.
             const request = bound?.request ?? ctx.request;
             const action = decideSession({
-              access: source ? await source(headers) : MISSING,
+              access: await source(headers),
               devIdentity,
               sessionEmail: current?.email ?? null,
               allowStart: request

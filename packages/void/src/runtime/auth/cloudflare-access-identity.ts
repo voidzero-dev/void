@@ -58,7 +58,7 @@ export type AccessCheck =
   | { status: 'invalid' }
   | { status: 'unavailable' };
 
-export const MISSING: AccessCheck = { status: 'missing' };
+const MISSING: AccessCheck = { status: 'missing' };
 const INVALID: AccessCheck = { status: 'invalid' };
 const UNAVAILABLE: AccessCheck = { status: 'unavailable' };
 
@@ -221,18 +221,19 @@ function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessId
 }
 
 /**
- * The identity source for `options`. Throws for an unusable team domain; an
- * empty audience gives `null`, which signs nobody in, so an override that
- * holds no AUD tags fails closed.
+ * The identity source for `options`. Throws for an unusable team domain. An
+ * empty audience disables sign-in: every request is `invalid`, never
+ * `missing`, so an override that holds no AUD tags fails closed and the dev
+ * user doesn't stand in.
  */
-export function resolveIdentitySource(options: AccessIdentityOptions): AccessIdentitySource | null {
+export function resolveIdentitySource(options: AccessIdentityOptions): AccessIdentitySource {
   const teamDomain = normalizeTeamDomain(options.teamDomain);
   const audiences = normalizeAudiences(options.audience);
   if (audiences.length === 0) {
     logOnce(
       "cloudflareAccess() needs the Access application's audience (AUD) tag. Nobody can sign in until it is set.",
     );
-    return null;
+    return async () => INVALID;
   }
   return accessJwtSource(teamDomain, audiences);
 }
