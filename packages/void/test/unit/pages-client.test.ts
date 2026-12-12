@@ -4581,6 +4581,18 @@ describe('page client prefetch', () => {
     expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
   });
 
+  it('discards a refresh prefetch superseded by an action', async () => {
+    const { router, pagePrefetch } = await createRouter(() => {});
+    Object.assign(window.location, { pathname: '/~ada' });
+
+    const refresh = router.refresh();
+    const action = router.visit('/~ada', { method: 'post', data: { name: 'Ada' } });
+    await Promise.all([refresh, action]);
+
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(pagePrefetch).not.toHaveBeenCalled();
+  });
+
   it("doesn't call it for an action, which clears every page prefetch", async () => {
     const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
 
