@@ -18,6 +18,7 @@ export {
   isFrameworkDocumentRequest,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   isrCacheResponse,
   isStale,
   normalizePageDataForJsonCache,

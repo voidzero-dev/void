@@ -38,6 +38,7 @@ import {
   isrEdgeCacheKeyJson,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
@@ -1634,10 +1635,9 @@ const dispatcher = {
           if (
             !unlisted &&
             ttl > 0 &&
-            workerResponse.status === 200 &&
+            isSharedCacheableResponse(workerResponse) &&
             (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
             !isApiPath(effectiveMissPathname) &&
-            !hasSharedCacheOptOut(workerResponse) &&
             (!missFallbackApplied ||
               isFallbackTargetCacheable(
                 routing.pages,
@@ -2163,12 +2163,11 @@ const dispatcher = {
         // gap, so the gate is correct as both consistency and hardening.)
         if (
           isrTtl > 0 &&
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           routing.ssr &&
           !isApiPath(pathname) &&
           !hasExtension(pathname) &&
           (routing.type !== 'framework' || isHtmlResponse(response)) &&
-          !hasSharedCacheOptOut(response) &&
           (!writebackFallbackApplied ||
             isFallbackTargetCacheable(routing.pages, pathname, response, routing.pathRevalidate))
         ) {
@@ -2686,10 +2685,9 @@ async function revalidateInBackground(
     // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
     if (
       ttl > 0 &&
-      response.status === 200 &&
+      isSharedCacheableResponse(response) &&
       (routing.type !== 'framework' || isHtmlResponse(response)) &&
       !isApiPath(effectiveBgPathname) &&
-      !hasSharedCacheOptOut(response) &&
       (!fallbackResult.applied ||
         isFallbackTargetCacheable(
           routing.pages,
@@ -2979,9 +2977,7 @@ function workerAnsweredPath(routing: RoutingEntry, listed: boolean | undefined):
 
 /** Apply the same origin/cached response policy to static reads and writes. */
 function isStaticCacheResponseEligible(response: Response): boolean {
-  return (
-    response.status === 200 && !isEventStreamResponse(response) && !hasSharedCacheOptOut(response)
-  );
+  return isSharedCacheableResponse(response) && !isEventStreamResponse(response);
 }
 
 /** Only entries written under the current shared-cache policy are safe to serve. */

@@ -909,6 +909,95 @@ describe('ISR (stale-while-revalidate)', () => {
     expect(await response.text()).toBe('<html>cached</html>');
   });
 
+  describe('CSP nonce', () => {
+    const routing = { workerName: 'user-app', projectId: 'proj_1', ssr: true, revalidate: 60 };
+    const key = 'proj_1/isr/v3/legacy/my-app.void.app/dashboard';
+    const nonceHeaders = {
+      'Content-Type': 'text/html',
+      'Content-Security-Policy': "script-src 'self' 'nonce-stored'",
+    };
+
+    it('renders a page whose CSP uses a nonce live each time and never stores it', async () => {
+      const { env, workerFetch, kvStore } = createEnv({
+        routing,
+        workerFetchImpl: async () => {
+          const nonce = crypto.randomUUID();
+          return new Response(`<script nonce="${nonce}">1</script>`, {
+            headers: {
+              'Content-Type': 'text/html',
+              'Content-Security-Policy': `script-src 'self' 'nonce-${nonce}'`,
+            },
+          });
+        },
+      });
+      const nonces: Array<string | undefined> = [];
+      for (let i = 0; i < 2; i++) {
+        const ctx = createCtx();
+        const response = await app.fetch(
+          new Request('https://my-app.void.app/dashboard'),
+          env,
+          ctx,
+        );
+        const nonce = /'nonce-([^']+)'/.exec(
+          response.headers.get('Content-Security-Policy') ?? '',
+        )?.[1];
+        expect(await response.text()).toBe(`<script nonce="${nonce}">1</script>`);
+        nonces.push(nonce);
+        await waitForBackgroundTasks(ctx);
+      }
+      expect(workerFetch).toHaveBeenCalledTimes(2);
+      expect(nonces[0]).not.toBe(nonces[1]);
+      expect(kvStore.has(key)).toBe(false);
+      expect(edgeCacheStore.size).toBe(0);
+    });
+
+    it('renders live instead of serving a KV entry stored with a nonce', async () => {
+      const { env, workerFetch } = createEnv({
+        routing,
+        assets: {
+          [key]: {
+            body: '<script nonce="stored">1</script>',
+            createdAt: Date.now(),
+            ttl: 60,
+            headers: nonceHeaders,
+          },
+        },
+        workerResponse: new Response('<html>live</html>', {
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      });
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/dashboard'),
+        env,
+        createCtx(),
+      );
+      expect(await response.text()).toBe('<html>live</html>');
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+
+    it('renders live instead of serving an edge entry stored with a nonce', async () => {
+      edgeCacheStore.set(
+        'https://my-app.void.app/dashboard?__void_isr=legacy',
+        currentSharedCacheResponse(
+          new Response('<script nonce="stored">1</script>', { headers: nonceHeaders }),
+        ),
+      );
+      const { env, workerFetch } = createEnv({
+        routing,
+        workerResponse: new Response('<html>live</html>', {
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      });
+      const response = await app.fetch(
+        new Request('https://my-app.void.app/dashboard'),
+        env,
+        createCtx(),
+      );
+      expect(await response.text()).toBe('<html>live</html>');
+      expect(workerFetch).toHaveBeenCalledOnce();
+    });
+  });
+
   it('renders an ISR page when the platform KV read fails', async () => {
     const { env, workerFetch } = createEnv({
       routing: { workerName: 'user-app', projectId: 'proj_1', ssr: true, revalidate: 60 },
