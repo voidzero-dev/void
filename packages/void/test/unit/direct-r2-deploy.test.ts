@@ -674,6 +674,20 @@ describe('Worker module uploads', () => {
     expect(enabled.finalizeCalls).toHaveLength(1);
   });
 
+  it('makes no Flagship check for a v9 Images app without flags', async () => {
+    const state = installPlatformMocks({ capabilities: { flagship: false } });
+    fetchMock.mockClear();
+    await deployWorker(directOrigin, workerFiles(), ['/index.html'], {
+      ...workerManifest,
+      version: 9,
+      bindings: { images: 'IMAGES' },
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain(
+      directOrigin + '/capabilities',
+    );
+    expect(state.finalizeCalls).toHaveLength(1);
+  });
+
   it('rejects a conflicting v8 binding before contacting the platform', async () => {
     const manifest: DeployManifest = {
       ...workerManifest,
