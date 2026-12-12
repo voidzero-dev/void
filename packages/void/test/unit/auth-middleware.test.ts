@@ -153,7 +153,7 @@ describe('runVoidAuthMiddleware response headers', () => {
         response: null,
         headers: new Headers({ 'cache-control': 'no-store', pragma: 'no-cache' }),
       });
-      app.get('/private', (c) => c.text('content', 200, { 'cache-control': 'public, max-age=60' }));
+      app.get('/private', (c) => c.text('content', 200, { 'cache-control': 'max-age=60' }));
       const response = await app.request(
         'http://localhost/private',
         { headers: { [header]: 'synthetic-credential' } },
@@ -187,7 +187,8 @@ describe('runVoidAuthMiddleware response headers', () => {
       { headers: { cookie: 'session=current' } },
       { BETTER_AUTH_SECRET: 'test-secret' },
     );
-    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('cache-control')).toBe('private, max-age=600');
+    expect(response.headers.has('pragma')).toBe(false);
     expect(response.headers.has('cdn-cache-control')).toBe(false);
     expect(response.headers.has('surrogate-control')).toBe(false);
   });
@@ -215,7 +216,7 @@ describe('runVoidAuthMiddleware response headers', () => {
       },
       headers: new Headers({ 'cache-control': 'no-store', pragma: 'no-cache' }),
     });
-    app.get('/private', (c) => c.text('content', 200, { 'cache-control': 'public, max-age=60' }));
+    app.get('/private', (c) => c.text('content', 200, { 'cache-control': 'max-age=60' }));
     const response = await app.request('http://localhost/private', undefined, {
       BETTER_AUTH_SECRET: 'test-secret',
     });

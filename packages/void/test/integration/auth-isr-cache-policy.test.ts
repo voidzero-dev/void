@@ -6,11 +6,14 @@ import type { NotFoundHandler } from 'hono';
 import { etag } from 'hono/etag';
 import { describe, expect, it } from 'vite-plus/test';
 import { createVoidAuthRuntime } from '../../src/runtime/auth/better-auth-shared.ts';
+import type { VoidAuthConfig } from '../../src/runtime/auth/index.ts';
+import { defineHandler } from '../../src/runtime/handler/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingHeaderRule } from '../../src/runtime/routing/index.ts';
 import {
   createAssetNotFound,
+  createPageGetHandler,
   createPagesFallback,
   createSsrFallback,
 } from '../../src/runtime/routing/pages.ts';
@@ -293,22 +296,46 @@ describe('real authenticated Better Auth session cache policy', () => {
     {
       withEtag = false,
       fallback,
-    }: { withEtag?: boolean; fallback?: (app: Hono) => NotFoundHandler } = {},
+      userConfig,
+    }: {
+      withEtag?: boolean;
+      fallback?: (app: Hono) => NotFoundHandler;
+      userConfig?: VoidAuthConfig;
+    } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
     const runtime = createVoidAuthRuntime('sqlite', async () => {});
+    const authOptions = { ...options, userConfig };
     const app = new Hono();
     if (fallback) {
       app.notFound(fallback(app));
     }
-    app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, options, database));
+    app.use(async (c, next) => runtime.runVoidAuthMiddleware(c, next, authOptions, database));
     app.on(['GET', 'POST'], '/api/auth/*', (c) =>
-      runtime.handleVoidAuthRequest(c, options, database),
+      runtime.handleVoidAuthRequest(c, authOptions, database),
     );
     if (withEtag) {
       app.use('/api/report', etag());
     }
     app.get('/api/report', (c) => c.text('report', 200, routeHeaders));
+    app.get(
+      '/report',
+      createPageGetHandler({
+        componentId: 'report',
+        load: async () => ({
+          loader: defineHandler((c) => {
+            for (const [name, value] of Object.entries(routeHeaders)) {
+              c.header(name, value);
+            }
+            return { title: 'Report' };
+          }),
+        }),
+        render: async (page) => `<main>${JSON.stringify(page.props)}</main>`,
+        assets: async () => ({ css: '', body: '', preloads: '' }),
+        headConfig: null,
+        renderOptions: {},
+      }),
+    );
     const signUp = await app.request(
       'https://app.test/api/auth/sign-up/email',
       {
@@ -356,20 +383,84 @@ describe('real authenticated Better Auth session cache policy', () => {
 
   it.each([
     null,
-    'public, max-age=60',
     'no-cache',
+    'public',
+    'public, no-cache',
+    'public, s-maxage=600',
     'private="set-cookie", max-age=60',
     'private',
     'private, max-age=60',
+    'public, private, max-age=60',
     'private, no-cache="set-cookie"',
-    'no-cache="x,private,y", public, max-age=600',
-    'no-cache="x,no-store,y", public, max-age=600',
-    String.raw`no-cache="a\",no-store,b", public, max-age=600`,
+    'no-cache="x,private,y", max-age=600',
+    'no-cache="x,no-store,y", max-age=600',
+    String.raw`no-cache="a\",no-store,b", max-age=600`,
+    'no-cache="x,public,y", max-age=600',
   ])('applies the session lookup no-store to a route policy of %s', async (policy) => {
     const { app, cookie } = await signedInApp(policy ? { 'cache-control': policy } : {});
     const response = await app.request('https://app.test/api/report', { headers: { cookie } }, env);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('pragma')).toBe('no-cache');
+  });
+
+  describe.each([
+    ['an API route', '/api/report'],
+    ['a Pages route', '/report'],
+  ])('a public route policy on %s', (_label, path) => {
+    it.each([
+      ['public, max-age=3600', 'private, max-age=3600'],
+      ['public, max-age=31536000, immutable', 'private, max-age=31536000, immutable'],
+      [
+        'Public, max-age=60, stale-while-revalidate=600, s-maxage=600',
+        'private, max-age=60, stale-while-revalidate=600',
+      ],
+      [
+        'no-cache="x,no-store,y", public, max-age=600',
+        'private, no-cache="x,no-store,y", max-age=600',
+      ],
+    ])('keeps %s for this browser only', async (policy, expected) => {
+      const { app, cookie } = await signedInApp({
+        'cache-control': policy,
+        'cdn-cache-control': 'max-age=600',
+      });
+      const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe(expected);
+      expect(response.headers.has('pragma')).toBe(false);
+      expect(response.headers.has('cdn-cache-control')).toBe(false);
+      expect(response.headers.has('set-cookie')).toBe(false);
+    });
+
+    it('applies no-store when the session lookup refreshes the cookie', async () => {
+      const { app, cookie } = await signedInApp(
+        { 'cache-control': 'public, max-age=3600' },
+        { userConfig: { session: { updateAge: 0 } } },
+      );
+      const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.getSetCookie().join()).toContain('better-auth.session_token=');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('pragma')).toBe('no-cache');
+    });
+
+    it('applies no-store when the route sets a cookie', async () => {
+      const { app, cookie } = await signedInApp({
+        'cache-control': 'public, max-age=3600',
+        'set-cookie': 'theme=dark; Path=/',
+      });
+      const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.getSetCookie()).toEqual(['theme=dark; Path=/']);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    });
+
+    it('keeps the public policy for an anonymous request', async () => {
+      const { app } = await signedInApp({ 'cache-control': 'public, max-age=3600' });
+      const response = await app.request('https://app.test' + path, undefined, env);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('public, max-age=3600');
+      expect(response.headers.has('pragma')).toBe(false);
+    });
   });
 
   it('answers a signed-in repeat request with 304 through etag()', async () => {
