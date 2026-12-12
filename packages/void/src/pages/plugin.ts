@@ -88,7 +88,7 @@ type CreatePagesPluginOptions = {
  * The files that are not app source: the build output of every environment, and
  * assets that never take part in a chunk hash.
  */
-function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
+export function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
   const dirs = new Set<string>(['dist']);
   const add = (dir: unknown) => {
     if (typeof dir === 'string') {
@@ -113,7 +113,11 @@ function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]
  * env vars Vite exposes, and the app's `define` entries. Two builds that differ
  * only here still emit different chunks, so the id has to cover them.
  */
-function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): PagesBuildInputs {
+export function clientBuildInputs(
+  root: string,
+  userConfig: UserConfig,
+  mode: string,
+): PagesBuildInputs {
   const { envDir } = userConfig;
   // `false` skips the .env files, but shell values still reach the client.
   const env = loadEnv(
@@ -311,7 +315,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           return resolved;
         }
         // One id per build for every environment: computePagesBuildId keeps the
-        // first one until buildApp ends, whichever plugin instance asks.
+        // first one until the build ends (the Worker bundle for ISR builds, buildApp
+        // otherwise), whichever plugin instance asks.
         const buildId = computePagesBuildId(
           root,
           buildIdExcludes(root, userConfig),

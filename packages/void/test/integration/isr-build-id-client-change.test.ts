@@ -1,0 +1,129 @@
+import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import spawn from 'cross-spawn';
+import { describe, expect, it, onTestFinished } from 'vite-plus/test';
+import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
+
+const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
+
+/** Run `vp build` without blocking, so the integration project's test timeout still applies. */
+function viteBuild(cwd: string): Promise<void> {
+  const child = spawn('vp', ['build'], {
+    cwd,
+    env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+  });
+  onTestFinished(() => {
+    child.kill();
+  });
+  let output = '';
+  child.stdout?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  child.stderr?.on('data', (chunk: Buffer) => (output += chunk.toString()));
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`vp build exited with ${String(code)}\n${output}`));
+      }
+    });
+  });
+}
+
+/**
+ * The fallback ISR namespace baked into the built Worker. The minifier inlines it where the
+ * entry falls back from the version metadata binding.
+ */
+function isrBuildId(root: string): string {
+  const dir = join(root, 'dist/ssr');
+  const ids = new Set<string>();
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.js')) {
+      continue;
+    }
+    const code = readFileSync(join(entry.parentPath, entry.name), 'utf8');
+    for (const match of code.matchAll(
+      /__VOID_VERSION_METADATA\??\.id\s*\?\?\s*["'`]([0-9a-f]{64})["'`]/g,
+    )) {
+      ids.add(match[1]);
+    }
+  }
+  expect([...ids]).toHaveLength(1);
+  return [...ids][0];
+}
+
+/** The client output, which a change only the browser sees renames. */
+function clientFiles(root: string): Array<string> {
+  return readdirSync(join(root, 'dist/client'), { recursive: true, encoding: 'utf8' })
+    .filter((file) => file.endsWith('.js') || file.endsWith('.css'))
+    .sort();
+}
+
+function edit(path: string, update: (source: string) => string): void {
+  writeFileSync(path, update(readFileSync(path, 'utf8')));
+}
+
+// Each setup returns a writer for a client-only change: the server bundle stays the same,
+// while the client chunks get new names and the old ones leave with the next deploy.
+const cases = [
+  {
+    // A Pages component's CSS is in the server graph too, so it reaches the server bundle.
+    // Browser-only code does not, and without deploy recovery no client build id does either.
+    name: 'a Pages app without deploy recovery',
+    playground: 'playground/named-layouts',
+    setup(root: string) {
+      edit(join(root, 'vite.config.ts'), (source) =>
+        source.replace('voidReact()', 'voidReact({ deployRecovery: false })'),
+      );
+      edit(
+        join(root, 'pages/layout.tsx'),
+        (source) => `import { mark } from './client-mark.ts';\nmark();\n${source}`,
+      );
+      return (variant: string) =>
+        writeFileSync(
+          join(root, 'pages/client-mark.ts'),
+          [
+            'export function mark(): void {',
+            '  if (!import.meta.env.SSR) {',
+            `    document.documentElement.dataset.mark = ${JSON.stringify(variant)};`,
+            '  }',
+            '}',
+            '',
+          ].join('\n'),
+        );
+    },
+  },
+  {
+    name: 'an app with routing.revalidate and no Pages',
+    playground: 'playground/ssr',
+    setup(root: string) {
+      edit(join(root, 'void.config.ts'), (source) =>
+        source.replace('worker: {', 'routing: { revalidate: 60 },\n  worker: {'),
+      );
+      edit(join(root, 'src/main.client.tsx'), (source) => `import './style.css';\n${source}`);
+      return (variant: string) =>
+        writeFileSync(join(root, 'src/style.css'), `body { color: ${variant}; }\n`);
+    },
+  },
+];
+
+describe('fallback ISR build id', () => {
+  it.each(cases)('changes after a client-only change in $name', async ({ playground, setup }) => {
+    const app = createIsolatedPlayground(ROOT, playground);
+    onTestFinished(() => app.cleanup());
+    const write = setup(app.root);
+    const build = async (variant: string) => {
+      write(variant);
+      rmSync(join(app.root, 'dist'), { recursive: true, force: true });
+      await viteBuild(app.root);
+      return { id: isrBuildId(app.root), client: clientFiles(app.root) };
+    };
+
+    const first = await build('red');
+    expect(await build('red')).toEqual(first);
+    const changed = await build('blue');
+    expect(changed.client).not.toEqual(first.client);
+    expect(changed.id).not.toBe(first.id);
+  });
+});
