@@ -17,7 +17,12 @@ import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from './response.ts';
+import {
+  FORWARDED_SESSION_HEADER,
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  upgradeSessionCookies,
+} from './response.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -506,32 +511,15 @@ function createCookieForwarder(): CookieForwarder {
   };
 }
 
-/** `request` with its `Cookie` header updated by `setCookies`, as a browser would send it next. */
-function withSetCookies(request: Request, setCookies: Array<string>): Request {
-  const cookies = new Map<string, string>();
-  for (const pair of request.headers.get('cookie')?.split(';') ?? []) {
-    const equals = pair.indexOf('=');
-    if (equals > 0) {
-      cookies.set(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim());
-    }
-  }
-  for (const cookie of setCookies) {
-    const [pair = '', ...attributes] = cookie.split(';');
-    const value = pair.slice(pair.indexOf('=') + 1).trim();
-    if (
-      value === '' ||
-      attributes.some((attribute) => /^\s*max-age\s*=\s*0\s*$/i.test(attribute))
-    ) {
-      cookies.delete(cookieName(cookie));
-    } else {
-      cookies.set(cookieName(cookie), value);
-    }
-  }
+/** `request` with the session cookie `pair` in place of any it sent. */
+function withSessionCookie(request: Request, pair: string): Request {
+  const name = cookieName(pair);
+  const cookies = (request.headers.get('cookie') ?? '')
+    .split(';')
+    .map((cookie) => cookie.trim())
+    .filter((cookie) => cookie !== '' && cookieName(cookie) !== name);
   const headers = new Headers(request.headers);
-  headers.delete('cookie');
-  if (cookies.size > 0) {
-    headers.set('cookie', Array.from(cookies, ([name, value]) => `${name}=${value}`).join('; '));
-  }
+  headers.set('cookie', [...cookies, pair].join('; '));
   return new Request(request, { headers });
 }
 
@@ -733,8 +721,11 @@ export function createVoidAuthRuntime(
     database: AuthDatabase,
   ): Promise<AuthState | null> {
     const auth = await createVoidAuth(request, env, runtime, database);
+    // Only the Worker's WebSocket forwarding sets this header; it strips any copy a client sent.
+    const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+    const lookup = forwarded ? withSessionCookie(request, forwarded) : request;
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(request, auth),
+      headers: await sessionHeaders(lookup, auth),
       asResponse: false,
       returnHeaders: true,
     });
@@ -774,12 +765,16 @@ export function createVoidAuthRuntime(
     c.set('user', state?.user ?? null);
     c.set('session', state?.session ?? null);
 
-    // A WebSocket route's Durable Object resolves the session again from the forwarded
-    // upgrade. Give it the cookies this lookup set, such as a session a plugin just started,
-    // so it finds the same session instead of starting another.
-    const lookupCookies = result.headers?.getSetCookie() ?? [];
-    if (lookupCookies.length > 0 && c.req.header('upgrade')?.toLowerCase() === 'websocket') {
-      c.req.raw = withSetCookies(c.req.raw, lookupCookies);
+    if (c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+      const { name } = (await auth.$context).authCookies.sessionToken;
+      const pair = result.headers
+        ?.getSetCookie()
+        .map((cookie) => cookie.split(';', 1)[0] ?? '')
+        .find((cookie) => cookieName(cookie) === name);
+      // An empty value clears the cookie; the room then finds no session either way.
+      if (pair && pair !== `${name}=`) {
+        upgradeSessionCookies.set(c.req.raw, pair);
+      }
     }
 
     const authEndpoint = c.req.path === '/api/auth' || c.req.path.startsWith('/api/auth/');
