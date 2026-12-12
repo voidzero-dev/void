@@ -765,10 +765,10 @@ export function createVoidAuthRuntime(
     c.set('user', state?.user ?? null);
     c.set('session', state?.session ?? null);
 
-    if (c.req.header('upgrade')?.toLowerCase() === 'websocket') {
+    const lookupCookies = result.headers?.getSetCookie() ?? [];
+    if (lookupCookies.length > 0 && c.req.header('upgrade')?.toLowerCase() === 'websocket') {
       const { name } = (await auth.$context).authCookies.sessionToken;
-      const pair = result.headers
-        ?.getSetCookie()
+      const pair = lookupCookies
         .map((cookie) => cookie.split(';', 1)[0] ?? '')
         .find((cookie) => cookieName(cookie) === name);
       // An empty value clears the cookie; the room then finds no session either way.
