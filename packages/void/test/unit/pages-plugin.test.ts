@@ -7,7 +7,10 @@ import { createPagesPlugin, resolvePrefetchConfig } from '../../src/pages/plugin
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageScanResult } from '../../src/pages/types.ts';
 
-vi.mock('../../src/pages/scan.ts', () => ({ scanPages: vi.fn() }));
+vi.mock('../../src/pages/scan.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/pages/scan.ts')>()),
+  scanPages: vi.fn(),
+}));
 
 type Hook<T> = T | { handler: T };
 type PagesPluginHooks = {
@@ -106,6 +109,56 @@ describe('shared Pages plugin scan lifecycle', () => {
     await expect(renderer).resolves.toContain('after.tsx');
     await expect(client).resolves.toContain('after.tsx');
     expect(scanPages).toHaveBeenCalledTimes(2);
+  });
+
+  it('reloads open tabs only when a saved page adds or removes clientProps', async () => {
+    const scanned = (clientProps: boolean): PageScanResult => ({
+      ...scanWithLayout('layout.tsx'),
+      pages: [
+        {
+          componentPath: 'index.tsx',
+          island: false,
+          clientProps,
+        } as PageScanResult['pages'][number],
+      ],
+    });
+    vi.mocked(scanPages).mockResolvedValueOnce(scanned(true));
+    const plugin = setup();
+    plugin.config({}, { command: 'serve' });
+    await handler(plugin.buildStart)();
+    const events = new Map<string, (path: string) => Promise<void>>();
+    const send = vi.fn();
+    plugin.configureServer({
+      watcher: {
+        on(event: string, callback: (path: string) => Promise<void>) {
+          return events.set(event, callback);
+        },
+      },
+      environments: { client: { hot: { send }, moduleGraph: { getModuleById: () => undefined } } },
+      config: { logger: { error: vi.fn() } },
+    });
+    const file = join(pagesDir, 'index.tsx');
+    const save = (source: string) => {
+      writeFileSync(file, source);
+      return events.get('change')!(file);
+    };
+
+    // An edit that keeps the export is the page's hot update to apply.
+    await save('export const clientProps = () => ({ edited: true });\nexport default () => null;');
+    // A half-typed save leaves the last scan alone, and Vite shows the syntax error.
+    await save('export const clientProps = () => ({\nexport default () => null;');
+    expect(send).not.toHaveBeenCalled();
+    expect(scanPages).toHaveBeenCalledTimes(1);
+
+    vi.mocked(scanPages).mockResolvedValueOnce(scanned(false));
+    await save('export default () => null;');
+    expect(scanPages).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'full-reload' });
+
+    // The rescan recorded that the export is gone.
+    await save('export default () => <main />;');
+    expect(scanPages).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it('propagates build scan errors and allows a later lazy load to retry', async () => {

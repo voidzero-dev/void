@@ -130,8 +130,10 @@ export function readStaticExports(
   filename: string,
   source: string,
   names: ReadonlySet<string>,
-): StaticExports {
-  return staticExports(asAstProgram(parseSync(filename, source).program), names);
+): StaticExports & { parseErrors: boolean } {
+  const { program, errors } = parseSync(filename, source);
+  // The parser recovers from errors, so a half-typed file reads as if it exported less.
+  return { ...staticExports(asAstProgram(program), names), parseErrors: errors.length > 0 };
 }
 
 export function unwrapStaticExpression(node: AstNode | undefined): AstNode | undefined {

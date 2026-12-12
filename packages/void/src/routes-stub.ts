@@ -79,6 +79,45 @@ export type PagePrefetch<P extends PagePath | void = void> = (
   // oxlint-disable-next-line quality/no-unknown-returns -- Void only waits for the promise; a data client's request may resolve to anything.
 ) => void | Promise<unknown>;
 
+/** What a page's `clientProps` export receives. */
+export type PageClientPropsArgs<Params = Record<string, string>> = {
+  /** The destination page's params, from the client route match after `routing.rewrites`. */
+  params: Params;
+  /** The destination URL's raw query values. Repeated keys become arrays. */
+  query: Record<string, string | Array<string>>;
+  /** The destination URL, before `routing.rewrites` apply. */
+  url: URL;
+};
+
+/** Each page pattern's loader props, augmented by .void/routes.d.ts. */
+export interface PagePropsMap {}
+
+/**
+ * Loader props as `clientProps` returns them. A deferred prop must be a promise of its
+ * value, such as `Promise.resolve(cached)`. A page without a loader takes no props.
+ */
+export type PageClientPropsResult<Props> = {
+  [K in keyof Props]: [Props[K]] extends [never]
+    ? never
+    : Props[K] extends PromiseLike<infer V>
+      ? PromiseLike<V>
+      : Props[K];
+};
+
+/**
+ * A page's `clientProps` export: the props a client navigation renders the page with,
+ * without running its loader. Pass the page's pattern to type the params and require
+ * the loader's props, such as `PageClientProps<'/users/[id]'>`. Return `undefined` to
+ * run the loader for this navigation.
+ */
+export type PageClientProps<P extends PagePath | void = void> = (
+  args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,
+) =>
+  | ([P] extends [keyof PagePropsMap]
+      ? PageClientPropsResult<PagePropsMap[P & keyof PagePropsMap]>
+      : Record<string, unknown>)
+  | undefined;
+
 /** Percent-encoded spellings of patterns with encoded fixed segments, augmented by .void/routes.d.ts. */
 export interface EncodedRoutePathMap {}
 

@@ -77,6 +77,108 @@ export const loader = defineHandler(async (c) => {
 
 A prefetch counts as a client navigation. The navigation that follows reuses the prefetched result, so this loader stays cheap on hover too.
 
+### Rendering Without the Loader {#client-props}
+
+The loader above still costs a round trip on every client navigation, even though it returns almost nothing. A press without a hover, a tap, the keyboard, `router.visit()` and Back all wait for it. To skip it, export `clientProps` from the page component instead of branching in the loader:
+
+```ts
+// pages/projects/index.server.ts
+import { projects } from '@schema';
+import { defineHandler } from 'void';
+import { db } from 'void/db';
+
+export type Project = typeof projects.$inferSelect;
+// Undefined when the page reads its client cache instead.
+export type Props = { projects: Array<Project> | undefined };
+
+export const loader = defineHandler<Props>(async () => {
+  // A full page load renders the data, and the page seeds its cache with it.
+  return { projects: await db.select().from(projects) };
+});
+```
+
+::: code-group
+
+```tsx [React]
+// pages/projects/index.tsx
+import type { PageClientProps } from 'void/routes';
+import type { Props } from './index.server';
+
+// Client navigations render at once and read the client cache.
+export const clientProps: PageClientProps<'/projects'> = () => ({ projects: undefined });
+
+export default function ProjectsPage(props: Props) {
+  // Seeds the cache with props.projects when present, and reads or fetches it otherwise.
+}
+```
+
+```vue [Vue]
+<!-- pages/projects/index.vue -->
+<script lang="ts">
+import type { PageClientProps } from 'void/routes';
+
+// Client navigations render at once and read the client cache.
+export const clientProps: PageClientProps<'/projects'> = () => ({ projects: undefined });
+</script>
+
+<script setup lang="ts">
+import type { Props } from './index.server';
+
+const props = defineProps<Props>();
+// Seeds the cache with props.projects when present, and reads or fetches it otherwise.
+</script>
+```
+
+```svelte [Svelte]
+<!-- pages/projects/index.svelte -->
+<script module lang="ts">
+  import type { PageClientProps } from 'void/routes';
+
+  // Client navigations render at once and read the client cache.
+  export const clientProps: PageClientProps<'/projects'> = () => ({ projects: undefined });
+</script>
+
+<script lang="ts">
+  import type { Props } from './index.server';
+
+  let { projects }: Props = $props();
+  // Seeds the cache with projects when present, and reads or fetches it otherwise.
+</script>
+```
+
+```tsx [Solid]
+// pages/projects/index.tsx
+import type { PageClientProps } from 'void/routes';
+import type { Props } from './index.server';
+
+// Client navigations render at once and read the client cache.
+export const clientProps: PageClientProps<'/projects'> = () => ({ projects: undefined });
+
+export default function ProjectsPage(props: Props) {
+  // Seeds the cache with props.projects when present, and reads or fetches it otherwise.
+}
+```
+
+:::
+
+When a link, `router.visit()`, or Back and Forward lead to the page, Void renders it with the props `clientProps` returns as soon as the page's code loads. It sends no request to the server. A full page load, `router.refresh()` and form actions still run the loader. Prefetching the page loads its code and calls its [client `prefetch`](#prefetching-client-data). It also calls `clientProps`, and fetches page data only when it returns `undefined`. The navigation calls `clientProps` again, so keep it cheap and free of side effects.
+
+`clientProps` receives the page's `params`, the URL's raw `query` and the `url`, like a client `prefetch`. `PageClientProps<'/projects'>` requires it to return the loader's `Props`, so the page component doesn't change. Return `undefined` to run the loader for that navigation, for example when your cache can't answer. Return a promise for each [deferred prop](#deferred-props), even one you already have the value for, such as `Promise.resolve(cached)`. The page renders at once and receives the value when the promise settles. Take those promises from a client cache that the page's [`prefetch`](#prefetching-client-data) export warms, rather than starting requests in `clientProps`. Void calls `prefetch` first, on prefetches and on visits, so the cache already holds its pending requests. While the prefetch context is still loading for the first time, `clientProps` doesn't wait for it.
+
+`clientProps` ships with the page component, so the server bundle loads its imports too. Keep browser-only code inside the function.
+
+Nothing on the server runs for these navigations, so the page takes over what the server would do:
+
+- **Sign-in and redirects.** Middleware and the loader don't run, so an expired session or a redirect shows up only when the page's own data requests reach the server. When your data client gets a `401`, call `router.refresh()`: it runs middleware and the loader again, so their redirect to sign in applies.
+- **Shared data.** Layouts keep the [shared data](./layouts.md#shared-data) of the last page the server rendered. After the Void [auth client](../auth.md#4-sign-out) signs in or out, the next navigation asks the server for the new session's.
+- **Head.** `head()` doesn't run. The previous page's head is replaced by your site and middleware defaults, so set the page's title with [`useHead`](./head.md#use-head).
+- **Query.** The loader's query schema doesn't run. On a page that sets [`exposeQuery`](../type-safety.md#page-query), `usePageQuery()` returns the URL's raw query after these navigations: strings, without the schema's defaults. Read query values from the `query` that `clientProps` receives instead.
+- **Status.** A client navigation has no HTTP status. Render the page's own not-found or error state from what your data client returns.
+- **URLs the server answers differently.** The browser's route match decides: every URL that matches the page, including through [`routing.rewrites`](../edge/rewrites.md#client-navigation), renders from `clientProps`, even if the server would answer it with a [server route](../server-routing.md), a file in `public/`, or a middleware rewrite to another page. Return `undefined` for URLs the page doesn't serve, especially from a catch-all page such as `[...slug]`. A URL that matches no page in the browser requests page data as usual, so a middleware rewrite from such a URL to the page still works.
+- **Deployments.** If a new deployment removed the page's code, the navigation asks the server instead and the tab reloads once, as for any other page. Otherwise the tab keeps its build until its next request for page data.
+
+Scroll restoration, `useNavigation()`, view transitions and `useRouter().page` behave as for any navigation that finishes at once.
+
 ### Prefetches
 
 `c.isPrefetch()` returns `true` only when the page is prefetched. Use it to keep prefetches cheap, for example to skip slow work that the navigation does anyway:

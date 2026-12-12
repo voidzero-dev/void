@@ -854,6 +854,188 @@ export function registerSharedClientTests({
     }
   });
 
+  describe('a page with clientProps', () => {
+    const source = (page: Page) => page.getByTestId('client-props-source').textContent();
+    const heading = (page: Page, name: string) =>
+      page.getByRole('heading', { name: `Profile ${name}`, exact: true }).waitFor();
+
+    /**
+     * Opens the hub and records every page-data request after it, as "path purpose",
+     * and every uncaught page error.
+     */
+    async function openHub() {
+      const page = await newPage();
+      const pageErrors: Array<string> = [];
+      page.on('pageerror', (error) => pageErrors.push(error.message));
+      const pageDataRequests: Array<string> = [];
+      page.on('request', (request) => {
+        if (request.headers()['x-voidpages'] === 'true') {
+          const purpose = request.headers()['purpose'] ?? 'visit';
+          pageDataRequests.push(`${new URL(request.url()).pathname} ${purpose}`);
+        }
+      });
+      await page.goto(BASE + '/client-props');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+      return { page, pageDataRequests, pageErrors };
+    }
+
+    it('renders an already-resolved deferred prop once the page commits', async () => {
+      const { page, pageDataRequests, pageErrors } = await openHub();
+      try {
+        await page.click('a[href="/client-props/ada"]');
+        await heading(page, 'ada');
+        await page.getByTestId('client-props-visits').getByText('Visits: 2').waitFor();
+        // The hub, which reads its own props, never rendered with the destination's.
+        expect(pageErrors).toEqual([]);
+        expect(pageDataRequests).toEqual([]);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('renders from clientProps without waiting on page data, on links and Back', async () => {
+      const { page, pageDataRequests } = await openHub();
+      try {
+        // Page data would never arrive, so the page can only render without it.
+        await page.route('**/client-props/**', async (route) => {
+          if (route.request().headers()['x-voidpages'] === 'true') {
+            return;
+          }
+          await route.fallback();
+        });
+        await page.click('a[href="/client-props/ada"]');
+        await heading(page, 'ada');
+        expect(await source(page)).toBe('client');
+        expect(page.url()).toBe(BASE + '/client-props/ada');
+
+        await page.click('a[href="/client-props/bob"]');
+        await heading(page, 'bob');
+        await page.goBack();
+        await heading(page, 'ada');
+        expect(await source(page)).toBe('client');
+        expect(page.url()).toBe(BASE + '/client-props/ada');
+
+        expect(pageDataRequests).toEqual([]);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it("drops the previous page's head and keeps the layout's shared data", async () => {
+      const { page } = await openHub();
+      const description = () => page.locator('meta[name="description"]').count();
+      try {
+        expect(await description()).toBe(1);
+        await page.click('a[href="/client-props/ada"]');
+        await heading(page, 'ada');
+        // React's playground sets a titleTemplate; the others have none.
+        await page.waitForFunction(() => /^Profile ada( \| .+)?$/.test(document.title));
+        // The hub's head() added the description; the site defaults have none.
+        expect(await description()).toBe(0);
+        expect(await page.locator('nav').textContent()).toMatch(/ Pages Demo/);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('prefetches its code but no page data', async () => {
+      const { page, pageDataRequests } = await openHub();
+      try {
+        await page.hover('a[href="/client-props/grace"]');
+        await page.waitForTimeout(300);
+        await page.click('a[href="/client-props/grace"]');
+        await heading(page, 'grace');
+        expect(await source(page)).toBe('client');
+        expect(pageDataRequests).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('runs the loader when clientProps returns undefined, and on router.refresh()', async ({
+      expect,
+    }) => {
+      const { page, pageDataRequests } = await openHub();
+      try {
+        await page.click('a[href="/client-props/loader"]');
+        await heading(page, 'loader');
+        expect(await source(page)).toBe('loader');
+        expect(pageDataRequests).toEqual(['/client-props/loader visit']);
+
+        await page.click('a[href="/client-props/bob"]');
+        await heading(page, 'bob');
+        expect(await source(page)).toBe('client');
+        await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+        await expect.poll(() => source(page)).toBe('loader');
+        expect(pageDataRequests).toEqual(['/client-props/loader visit', '/client-props/bob visit']);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('asks the server for a URL only middleware rewrites to the page', async () => {
+      const { page, pageDataRequests } = await openHub();
+      try {
+        await page.click('a[href="/client-props-alias/ada"]');
+        await heading(page, 'ada');
+        expect(await source(page)).toBe('loader');
+        expect(pageDataRequests).toEqual(['/client-props-alias/ada visit']);
+        expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    if (coverage === 'full') {
+      it('reloads once when a newer deployment removed its code', async () => {
+        const { page, pageDataRequests } = await openHub();
+        try {
+          const loaded = new Set(
+            await page.evaluate(() =>
+              performance.getEntriesByType('resource').map((entry) => entry.name),
+            ),
+          );
+          // The tab's build is gone: chunks it has not loaded fail, and the server
+          // answers page data from another build.
+          let deployed = true;
+          await page.route('**/*', async (route) => {
+            const request = route.request();
+            if (request.headers()['x-voidpages'] === 'true') {
+              deployed = false;
+              const response = await route.fetch();
+              await route.fulfill({
+                response,
+                headers: { ...response.headers(), 'x-voidpages-build': 'newer-build' },
+              });
+            } else if (
+              deployed &&
+              request.resourceType() === 'script' &&
+              !loaded.has(request.url())
+            ) {
+              await route.abort();
+            } else {
+              await route.fallback();
+            }
+          });
+          await Promise.all([page.waitForEvent('load'), page.click('a[href="/client-props/ada"]')]);
+          await heading(page, 'ada');
+          expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBeUndefined();
+          expect(page.url()).toBe(BASE + '/client-props/ada');
+          expect(await source(page)).toBe('loader');
+          expect(pageDataRequests).toEqual(['/client-props/ada visit']);
+        } finally {
+          await page.context().close();
+        }
+      });
+    }
+  });
+
   if (coverage === 'smoke') {
     it('SPA navigation: home → users', async () => {
       const page = await newPage();

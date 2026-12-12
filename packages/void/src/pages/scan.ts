@@ -109,58 +109,74 @@ type PageServerMetadata = {
   warnings: Array<string>;
 };
 
-type ComponentLayout = {
+type ComponentExports = {
   layout: string | false | undefined;
-  /** Layout exports the scan ignores, reported once by scanPages. */
+  /**
+   * Whether the page exports `clientProps` in any form. The client router reads this
+   * before it loads the page, to skip the page-data request without waiting for the import.
+   */
+  clientProps: boolean;
+  /** Exports the scan ignores, reported once by scanPages. */
   warnings: Array<string>;
+  /** A script block that mentions `layout`, `clientProps` or `export *` does not parse, so the exports may be missing. */
+  parseErrors: boolean;
 };
 
-const LAYOUT_EXPORT: ReadonlySet<string> = new Set(['layout']);
-
-function mayExportLayout(source: string): boolean {
-  return source.includes('layout') || mayExportAll(source);
-}
-
-/** The first script block that declares a readable layout wins; warnings only apply when none does. */
-function componentLayout(source: string, filename: string): ComponentLayout {
-  if (!mayExportLayout(source)) {
-    return { layout: undefined, warnings: [] };
-  }
+/**
+ * Reads a page component's `layout` and, unless it is an island, `clientProps`
+ * exports. The first script block that declares a readable layout wins.
+ */
+export function componentExports(
+  source: string,
+  filename: string,
+  readClientProps = true,
+): ComponentExports {
+  const names = new Set(readClientProps ? ['layout', 'clientProps'] : ['layout']);
+  const mayExport = (code: string) =>
+    [...names].some((name) => code.includes(name)) || mayExportAll(code);
+  let layout: string | false | undefined;
+  let clientProps = false;
   let ignored: string | undefined;
   let exportsAll = false;
+  let parseErrors = false;
   for (const script of scriptBlocks(source, filename)) {
-    if (!mayExportLayout(script.source)) {
+    if (!mayExport(script.source)) {
       continue;
     }
-    const exports = readStaticExports(script.filename, script.source, LAYOUT_EXPORT);
+    const exports = readStaticExports(script.filename, script.source, names);
+    parseErrors ||= exports.parseErrors;
     const initializer = exports.initializers.get('layout');
     const value = staticLiteral(initializer);
-    if (typeof value === 'string' || value === false) {
-      return { layout: value, warnings: [] };
+    const readable = typeof value === 'string' || value === false;
+    if (layout === undefined && readable) {
+      layout = value;
     }
-    // `export let layout` in a Svelte instance script declares a prop of that name.
+    // An export in a Svelte instance script declares a prop of that name.
     if (script.instance) {
       continue;
     }
+    clientProps ||=
+      exports.initializers.has('clientProps') || exports.unreadable.has('clientProps');
     exportsAll ||= exports.exportsAll;
     if (exports.unreadable.has('layout')) {
       ignored ??= `pages: layout in '${filename}' is ignored. Declare it in that file as \`export const layout = '<name>'\`; re-exported layouts and other export forms are not read.`;
-    } else if (initializer) {
+    } else if (initializer && !readable) {
       ignored ??= `pages: layout in '${filename}' is ignored. It must be a string literal or \`false\`, such as \`export const layout = 'landing'\`.`;
     }
   }
-  if (ignored) {
-    return { layout: undefined, warnings: [ignored] };
+  if (layout === undefined && ignored) {
+    return { layout, clientProps, warnings: [ignored], parseErrors };
   }
-  if (exportsAll) {
-    return {
-      layout: undefined,
-      warnings: [
-        `pages: '${filename}' uses \`export * from\`. Void does not read a layout export through it, so declare layout in that file with \`export const\`.`,
-      ],
-    };
-  }
-  return { layout: undefined, warnings: [] };
+  const hidden = [...names].filter((name) =>
+    name === 'layout' ? layout === undefined : !clientProps,
+  );
+  const warnings =
+    exportsAll && hidden.length > 0
+      ? [
+          `pages: '${filename}' uses \`export * from\`. Void does not read a ${hidden.join(' or ')} export through it, so declare ${hidden.join(' and ')} in that file instead.`,
+        ]
+      : [];
+  return { layout, clientProps, warnings, parseErrors };
 }
 
 const TRANSPARENT_EXPRESSION_TYPES = new Set([
@@ -548,6 +564,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     // Extract frontmatter metadata and layout from .md files, or layout from component files
     let metadata: { title?: string; description?: string } | undefined;
     let layout: string | false | undefined;
+    let clientProps = false;
 
     if (ext === '.md') {
       // Imported here because most apps have no Markdown pages.
@@ -557,10 +574,11 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
         layout: extractFrontmatterLayout(source, matter),
       })));
     } else {
-      const component = deriveFromSource(join(pagesDir, file), 'page-layout', (source) =>
-        componentLayout(source, file),
+      const component = deriveFromSource(join(pagesDir, file), 'page-exports', (source) =>
+        componentExports(source, file, !island),
       );
       layout = component.layout;
+      clientProps = component.clientProps;
       warnPageSettings(pagesDir, component.warnings);
     }
 
@@ -580,6 +598,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       island,
       metadata: metadata ? { ...metadata } : undefined,
       layout,
+      ...(clientProps && { clientProps }),
       ...(route.env ? { env: route.env } : {}),
     });
   }

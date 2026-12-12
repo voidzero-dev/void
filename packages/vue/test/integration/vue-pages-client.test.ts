@@ -23,6 +23,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
@@ -424,6 +425,17 @@ describe('vue-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.vue'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.vue'),
     hmrKeepsState: true,
+    prepareHmr: prepareForViteHmr,
+    waitForHmr: waitForViteHmr,
+  });
+
+  defineSharedClientPropsDevTests({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/client-props/[name].vue'),
+    // Editing a Vue page's plain <script> drops its runtime props until the next navigation.
+    // Enable once that fix is on main.
+    pending: true,
     prepareHmr: prepareForViteHmr,
     waitForHmr: waitForViteHmr,
   });

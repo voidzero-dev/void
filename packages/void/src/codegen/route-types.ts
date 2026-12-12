@@ -151,6 +151,45 @@ function pageQueryLines(
 }
 
 /**
+ * `PagePropsMap`: each page pattern's loader props, which `PageClientProps<P>` must
+ * return. Every page is listed, so the type holds before a scan sees a new
+ * `clientProps` export. A pattern served by a `.dev` + `.prod` pair takes either
+ * page's props.
+ */
+function pagePropsLines(
+  pages: Array<PageDefinition>,
+  pagesDir: string | undefined,
+  outDir: string,
+): Array<string> {
+  if (!pagesDir || pages.length === 0) {
+    return [];
+  }
+  const propsByPattern = new Map<string, Array<string>>();
+  for (const page of pages) {
+    const props =
+      page.serverPath !== null && page.methods.includes('loader')
+        ? `PageLoaderProps<typeof import(${JSON.stringify(relative(outDir, `${pagesDir}/${page.serverPath}`))})>`
+        : 'Record<string, never>';
+    const entries = propsByPattern.get(page.pattern);
+    if (entries) {
+      entries.push(props);
+    } else {
+      propsByPattern.set(page.pattern, [props]);
+    }
+  }
+  const lines: Array<string> = [
+    '  type PageLoaderProps<M> = M extends { loader: { __output: infer R } } ? R : Record<string, never>;',
+    '  export interface PagePropsMap {',
+  ];
+  for (const [pattern, entries] of propsByPattern) {
+    lines.push(`    ${JSON.stringify(publicRoutePattern(pattern))}: ${entries.join(' | ')};`);
+    legacyRouteAlias(lines, 'PagePropsMap', pattern);
+  }
+  lines.push('  }');
+  return lines;
+}
+
+/**
  * Generate .void/routes.d.ts content.
  *
  * Uses `typeof import(...)` so TypeScript resolves all types.
@@ -418,6 +457,21 @@ export function generateRouteTypes(
     '    args: PagePrefetchArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
     '  ) => void | Promise<unknown>;',
     '',
+    '  export type PageClientPropsArgs<Params = Record<string, string>> = {',
+    '    params: Params;',
+    '    query: Record<string, string | Array<string>>;',
+    '    url: URL;',
+    '  };',
+    '  export interface PagePropsMap {}',
+    // A deferred prop (a promise on the client) must be a promise of its value.
+    '  export type PageClientPropsResult<Props> = {',
+    '    [K in keyof Props]: [Props[K]] extends [never] ? never',
+    '      : Props[K] extends PromiseLike<infer V> ? PromiseLike<V> : Props[K];',
+    '  };',
+    '  export type PageClientProps<P extends PagePath | void = void> = (',
+    '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
+    '  ) => ([P] extends [keyof PagePropsMap] ? PageClientPropsResult<PagePropsMap[P & keyof PagePropsMap]> : Record<string, unknown>) | undefined;',
+    '',
     '  export interface PageQueryMap {}',
     '  export type PageQueryInput<P> = P extends keyof PageQueryMap',
     "    ? PageQueryMap[P]['input']",
@@ -429,6 +483,7 @@ export function generateRouteTypes(
     '    : Record<string, string | Array<string>>;',
     '',
     ...pageQueryLines(scan.pages.pages, pagesDir, outDir),
+    ...pagePropsLines(scan.pages.pages, pagesDir, outDir),
     '',
     // `routeUrl()` returns `/caf%C3%A9%20menu` for `/café menu`, so accept that spelling too.
     '  export interface EncodedRoutePathMap {',

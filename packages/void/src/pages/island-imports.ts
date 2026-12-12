@@ -26,6 +26,19 @@ type ScriptBlock = {
 
 const SCRIPT_ATTRIBUTE_RE = /([^\s"'=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
 
+/** The extension that parses a script block: JSX needs `.tsx` or `.jsx`. */
+function scriptExtension(attributes: string): string {
+  for (const [, name, doubleQuoted, singleQuoted, bare] of attributes.matchAll(
+    SCRIPT_ATTRIBUTE_RE,
+  )) {
+    const lang = doubleQuoted ?? singleQuoted ?? bare;
+    if (name === 'lang' && (lang === 'tsx' || lang === 'jsx')) {
+      return `.${lang}`;
+    }
+  }
+  return '.ts';
+}
+
 /** `<script module>` (Svelte 5) or `<script context="module">` (Svelte 4). */
 function isSvelteModuleScript(attributes: string): boolean {
   for (const [, name, doubleQuoted, singleQuoted, bare] of attributes.matchAll(
@@ -63,14 +76,13 @@ export function scriptBlocks(code: string, filename: string): Array<ScriptBlock>
   if (!/\.(?:vue|svelte)$/.test(filename)) {
     return [{ source: code, offset: 0, filename }];
   }
-  const scriptFilename = filename.replace(/\.(?:vue|svelte)$/, '.ts');
   const svelte = filename.endsWith('.svelte');
   return [...code.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].map((match) => {
     const source = match[2];
     const block: ScriptBlock = {
       source,
       offset: match.index + match[0].indexOf(source),
-      filename: scriptFilename,
+      filename: filename.replace(/\.(?:vue|svelte)$/, scriptExtension(match[1])),
     };
     if (svelte && !isSvelteModuleScript(match[1])) {
       block.instance = true;
