@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
@@ -22,6 +23,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 
@@ -213,6 +215,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
 
 describe('vue-pages client (dev)', () => {
   let child: ChildProcess | undefined;
+  let devServerOutput = () => '';
 
   beforeAll(
     async () => {
@@ -222,6 +225,7 @@ describe('vue-pages client (dev)', () => {
         serverTimeout,
       );
       DEV_BASE = server.base;
+      devServerOutput = server.output;
     },
     process.platform === 'win32' ? 60_000 : 30_000,
   );
@@ -338,12 +342,96 @@ describe('vue-pages client (dev)', () => {
     },
   );
 
+  it('page component HMR keeps props after code edits in either script block', async () => {
+    const pageFile = join(fixture.root, 'pages/users/[id].vue');
+    const original = readFileSync(pageFile, 'utf8');
+    // Each block renders a value, so every step can wait for the edit it made.
+    const withScripts = original
+      .replace('<script lang="ts">', '<script lang="ts">\nexport const label = "plain-0";')
+      .replace(
+        'const props = defineProps<Props>();',
+        'const props = defineProps<Props>();\nconst setupLabel = "setup-0";',
+      )
+      .replace(
+        '<h1>{{ user.name }}</h1>',
+        '<h1>{{ user.name }}</h1>\n    <p id="labels">{{ label }} {{ setupLabel }}</p>',
+      );
+
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const diagnostics = collectBrowserDiagnostics(page);
+    const expectLabels = async (labels: string) => {
+      await page.waitForFunction(
+        (text) => document.querySelector('#labels')?.textContent === text,
+        labels,
+      );
+      expect(await page.textContent('h1')).toBe('Alice');
+    };
+
+    try {
+      writeFileSync(pageFile, withScripts);
+      // The server must render this version before the page loads, or its hot update races the edits.
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
+        expectBody: '<p id="labels">plain-0 setup-0</p>',
+      });
+      await prepareForViteHmr(page);
+      await page.goto(`${DEV_BASE}/users/1`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await waitForViteHmr(page);
+      await page.evaluate(() => {
+        window.__hmr_marker = true;
+      });
+
+      try {
+        const plainEdit = withScripts.replace('"plain-0"', '"plain-1"');
+        writeFileSync(pageFile, plainEdit);
+        await expectLabels('plain-1 setup-0');
+        // Vite's watcher drops a change to a file within 50ms of the previous one, and Linux reports
+        // the first edit at once, so a quick hot update would hide the next edit from the server.
+        await delay(100);
+
+        writeFileSync(pageFile, plainEdit.replace('"setup-0"', '"setup-1"'));
+        await expectLabels('plain-1 setup-1');
+        expect(await page.evaluate(() => window.__hmr_marker === true)).toBe(true);
+      } catch (error) {
+        // Tell a change the server never saw from a hot update the page never applied.
+        const ssr = await (await fetch(`${DEV_BASE}/users/1`)).text();
+        console.error(
+          [
+            diagnostics(),
+            `Page #app: ${(await page.evaluate(() => document.querySelector('#app')?.innerHTML ?? '')).slice(0, 2000)}`,
+            `SSR labels: ${/<p id="labels">[^<]*<\/p>/.exec(ssr)?.[0] ?? ssr.slice(0, 2000)}`,
+            `File on disk:\n${readFileSync(pageFile, 'utf8')}`,
+            devServerOutput().slice(-6000),
+          ].join('\n\n'),
+        );
+        throw error;
+      }
+    } finally {
+      await context.close();
+      writeFileSync(pageFile, original);
+      await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
+        expectBody: '<h1>Alice</h1>',
+        rejectBody: 'id="labels"',
+      });
+    }
+  });
+
   defineSharedIslandHmrTests({
     getBase: () => DEV_BASE,
     getBrowser: () => browser,
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.vue'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.vue'),
     hmrKeepsState: true,
+    prepareHmr: prepareForViteHmr,
+    waitForHmr: waitForViteHmr,
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/users/[id].vue'),
     prepareHmr: prepareForViteHmr,
     waitForHmr: waitForViteHmr,
   });

@@ -7,6 +7,7 @@ import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages
 import { pagesPlugin as solidPagesPlugin } from '../../../solid/src/plugin-pages.ts';
 import { pagesPlugin as sveltePagesPlugin } from '../../../svelte/src/plugin-pages.ts';
 import { pagesPlugin as vuePagesPlugin } from '../../../vue/src/plugin-pages.ts';
+import { PAGE_HOT_EXPORTS } from '../../src/pages/page-hot.ts';
 
 type Hook<T> = T | { handler: T; filter?: { id: RegExp } };
 type PagesPluginHooks = {
@@ -19,6 +20,13 @@ type PagesPluginHooks = {
   resolveId: Hook<(id: string) => string | undefined>;
   load: Hook<(id: string) => Promise<string | undefined>>;
   configureServer: (server: unknown) => void;
+  transform: Hook<
+    (
+      this: { environment: { config: { consumer: string } } },
+      code: string,
+      id: string,
+    ) => { code: string } | undefined
+  >;
 };
 
 function handler<T>(hook: Hook<T>): T {
@@ -315,5 +323,32 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await events.get('unlink')!(added);
     expect(await handler(plugin.load)(moduleIds[0])).not.toContain(`added.${adapter.extension}`);
     expect(await handler(plugin.load)(moduleIds[1])).not.toContain(`added.${adapter.extension}`);
+  });
+
+  it('makes only browser page modules record hot updates in the dev client', async () => {
+    const { plugin, pagesDir, write } = setup();
+    const page = write(`users/[id].${adapter.extension}`);
+    const helper = write(`_private/helper.${adapter.extension}`);
+    const island = write(`index.island.${adapter.extension}`);
+    const layout = write(`layout.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'serve' });
+    await handler(plugin.buildStart)();
+    const transform = (id: string, consumer = 'client') =>
+      handler(plugin.transform).call({ environment: { config: { consumer } } }, 'code', id);
+
+    const { filter } = plugin.transform as { filter: { id: RegExp } };
+    expect(filter.id.test(page)).toBe(true);
+    expect(filter.id.test(join(pagesDir + '-other', `about.${adapter.extension}`))).toBe(false);
+
+    const result = transform(page);
+    expect(PAGE_HOT_EXPORTS).toContain('prefetch');
+    expect(result?.code).toContain(
+      `import.meta.hot.acceptExports(${JSON.stringify(PAGE_HOT_EXPORTS)},`,
+    );
+    expect(result?.code).toContain(`.set("users/[id]", module)`);
+    for (const id of [helper, island, layout, `${page}?vue&type=style&index=0&lang.css`]) {
+      expect(transform(id)).toBeUndefined();
+    }
+    expect(transform(page, 'server')).toBeUndefined();
   });
 });

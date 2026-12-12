@@ -334,6 +334,7 @@ export default extendConfig(
               { text: 'SSG', link: '/guide/ssg' },
               { text: 'Image Generation', link: '/guide/image-generation' },
               { text: 'Open Graph Images', link: '/guide/og-images' },
+              { text: 'Image Transformations', link: '/guide/images' },
             ],
           },
           {

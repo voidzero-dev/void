@@ -1239,6 +1239,26 @@ describe('createVoidRouter', () => {
       expect(late.scrollIntoView).toHaveBeenCalledOnce();
     });
 
+    it('keeps the hash visit in control when the previous page scroll frame runs', async () => {
+      const late = stubLateHashTarget('details');
+      const requestFrame = vi.fn<typeof requestAnimationFrame>();
+      vi.stubGlobal('requestAnimationFrame', requestFrame);
+      const { router } = await createTestRouter();
+
+      await router.visit('/next');
+      window.location.pathname = '/next';
+      await router.visit('#details');
+      vi.mocked(window.scrollTo).mockClear();
+
+      for (const [frame] of requestFrame.mock.calls) {
+        frame(0);
+      }
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
     it.each(['wheel', 'keydown', 'pointerdown'])(
       'stops waiting for a late hash target after %s',
       async (type) => {
@@ -4875,6 +4895,73 @@ describe('page client prefetch', () => {
     await settle();
     expect(pagePrefetch).toHaveBeenCalledOnce();
     expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('visits with the edited hook after a one-shot hover prefetch', async () => {
+    const edited = { default: {}, prefetch: vi.fn() };
+    const hot: { module?: typeof edited } = {};
+    const { router, pagePrefetch } = await createRouter(() => {}, {
+      hotPageModule: () => hot.module,
+    });
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    hot.module = edited;
+    await router.visit('/~ada');
+    expect(edited.prefetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'uses an edit while context loads (visit after edit: %s)',
+    async (visit) => {
+      const edited = { default: {}, prefetch: vi.fn() };
+      const hot: { module?: typeof edited } = {};
+      const context = controlledPromise<object>();
+      const loading = controlledPromise<void>();
+      const { router, pagePrefetch } = await createRouter(() => {}, {
+        hotPageModule: () => hot.module,
+        prefetchContext: async () => [
+          {
+            default: () => {
+              loading.resolve();
+              return context.promise;
+            },
+          },
+        ],
+      });
+      await router.prefetch('/~ada');
+      await loading.promise;
+      hot.module = edited;
+      if (visit) {
+        await router.visit('/~ada');
+      }
+      context.resolve({});
+      await settle();
+      expect(pagePrefetch).not.toHaveBeenCalled();
+      expect(edited.prefetch).toHaveBeenCalledOnce();
+      expect(router.isPrefetched('/~ada')).toBe(true);
+    },
+  );
+
+  it('calls the newest prefetch after a hot update, even within cacheFor', async () => {
+    const hot: { module?: { default: unknown; prefetch: unknown } } = {};
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      hotPageModule: (id) => (id === 'people/[username]' ? hot.module : undefined),
+    });
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const edited = vi.fn(() => Promise.resolve());
+    hot.module = { default: {}, prefetch: edited };
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(edited).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
   });
 });
 

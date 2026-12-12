@@ -490,10 +490,7 @@ export function registerSharedClientTests({
 
       // Stands in for Suspense or client-fetched content that commits after the route.
       await page.getByTestId('scroll-row-60').evaluate((row) => {
-        const target = document.createElement('h3');
-        target.id = 'late-details';
-        target.textContent = 'Late details';
-        row.append(target);
+        row.insertAdjacentHTML('beforeend', '<h3 id="late-details">Late details</h3>');
       });
       await page.waitForFunction(() => {
         const target = document.getElementById('late-details');

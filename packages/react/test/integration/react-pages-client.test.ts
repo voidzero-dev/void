@@ -22,6 +22,7 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -29,6 +30,8 @@ import { decodePageData, deserializePageData } from '../../../void/src/pages/ser
 
 declare global {
   interface Window {
+    __VOID_HOT_PAGES__?: { files: Set<string> };
+    __getReactRefreshIgnoredExports?: (options: { id: string }) => Array<string>;
     __SPA_MARKER?: boolean;
     __visitAwaitObserved?: string | null;
     __visitAwaitRenders?: number;
@@ -1189,6 +1192,34 @@ describe('react-pages client (dev)', () => {
     }
   });
 
+  it('keeps React Refresh exports ignored by other integrations', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.addInitScript(() => {
+        window.__getReactRefreshIgnoredExports = ({ id }) => [`meta:${id}`];
+      });
+      await page.goto(`${DEV_BASE}/users/1`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const ignored = await page.evaluate(() => {
+        const file = Array.from(window.__VOID_HOT_PAGES__?.files ?? []).find((id) =>
+          id.endsWith('/pages/users/[id].tsx'),
+        );
+        if (!file) {
+          throw new Error('The users page was not registered for hot updates.');
+        }
+        return {
+          component: window.__getReactRefreshIgnoredExports?.({ id: '/Widget.tsx' }),
+          page: window.__getReactRefreshIgnoredExports?.({ id: file }),
+          file,
+        };
+      });
+      expect(ignored.component).toEqual(['meta:/Widget.tsx']);
+      expect(ignored.page).toEqual(expect.arrayContaining([`meta:${ignored.file}`, 'prefetch']));
+    } finally {
+      await page.close();
+    }
+  });
+
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'React' });
 
   it('dev: head tags, pages protocol, form handling, API coexistence', async () => {
@@ -1421,6 +1452,12 @@ describe('react-pages client (dev)', () => {
     counterFile: () => join(REACT_PAGES_ROOT, 'pages/blog/_Counter.tsx'),
     islandFile: () => join(REACT_PAGES_ROOT, 'pages/blog/index.island.tsx'),
     hmrKeepsState: true,
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(REACT_PAGES_ROOT, 'pages/users/[id].tsx'),
   });
 });
 

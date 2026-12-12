@@ -140,6 +140,28 @@ socket.send({ type: 'chat.message', text: 'hello' });
 
 `connect()` resolves relative URLs against the current origin and automatically uses `ws:` or `wss:`. It also buffers messages until the socket opens and reconnects by default.
 
+### Custom sockets
+
+By default `connect()` opens the socket with the global `WebSocket`. Pass `createWebSocket` to construct it yourself, for example to send headers from a Node client. Browsers can't set WebSocket headers, so this is only for server runtimes.
+
+This Node client connects to an app behind Cloudflare Access with [undici](https://undici.nodejs.org/)'s `WebSocket`:
+
+```ts
+import { WebSocket } from 'undici';
+import { connect } from 'void/ws';
+
+const socket = connect('/notifications', {
+  baseURL: 'https://app.example.com',
+  createWebSocket: (url, protocols) =>
+    new WebSocket(url, {
+      protocols,
+      headers: { 'cf-access-token': process.env.CF_ACCESS_TOKEN ?? '' },
+    }),
+});
+```
+
+`connect()` calls `createWebSocket` with the resolved `ws:` or `wss:` URL on every connect and reconnect, so read short-lived tokens inside it. The socket it returns must implement the standard WebSocket API.
+
 ## Typed messages
 
 Define schemas for messages sent by the client and server:
@@ -248,6 +270,31 @@ Every hook receives a context with:
 - `ctx.request`: the HTTP request in `onBeforeConnect`, `onConnect`, and `onRequest`. In `onMessage` and `onClose`, it is a placeholder without headers, cookies, or query. To keep request data, save it in `onConnect` with `ctx.connection.setState()` in rooms or `ctx.socket.setState()` in `defineWebSocket()`. Read it later from `ctx.connection.state` or `ctx.socket.state`.
 - `ctx.env`
 - `ctx.storage`
+
+`ctx.params` is a `Record<string, string>`. To read a route's params by name, cast it with `WebSocketParams` and the route's pattern:
+
+```ts
+// routes/hosts/[host].ws.ts
+import * as v from 'valibot';
+import { defineRoom, type WebSocketParams } from 'void/ws';
+
+type Params = WebSocketParams<'/hosts/[host]'>; // { host: string }
+
+export default defineRoom({
+  messages: {
+    client: v.object({ type: v.literal('ping') }),
+    server: v.object({ type: v.literal('pong'), host: v.string() }),
+  },
+  async onMessage(ctx) {
+    const { host } = ctx.params as Params;
+    await ctx.connection.send({ type: 'pong', host });
+  },
+});
+```
+
+TypeScript reports a pattern that no WebSocket route uses, and a param name the route doesn't have.
+
+Connection state survives hibernation because Cloudflare stores it with the socket, together with the connection's params, user, and session. Cloudflare limits this data to 16 KiB (16,384 bytes) once serialized. Void's own fields take about 0.1 KB, or about 0.7 KB with a signed-in user, plus any fields your auth config adds to the user or session. If the total goes over the limit, `setState()` throws. Keep ids and small flags in connection state. Save larger data in `ctx.storage` under a key that includes `ctx.connection.id` (`ctx.socket.id` in `defineWebSocket()`), and delete it in `onClose`.
 
 If a route does not define `onRequest()`, non-WebSocket requests return `426 Upgrade Required`.
 

@@ -108,15 +108,22 @@ export type StoredWorkerModule = Readonly<{
   uploaded: Date;
 }>;
 
-/** Every object in a project's store, by hash, from paginated listings. */
+/**
+ * Every object in a project's store, by hash, from paginated listings. The
+ * listing grows with the store, so it logs its pages and time under `purpose`.
+ */
 export async function listStoredWorkerModules(
   r2: Pick<R2Bucket, 'list'>,
   projectId: string,
+  purpose: string,
 ): Promise<Map<string, StoredWorkerModule>> {
   const prefix = workerModulePrefix(projectId);
   const stored = new Map<string, StoredWorkerModule>();
+  const startedAt = Date.now();
+  let pages = 0;
   let cursor: string | undefined;
   do {
+    pages++;
     const page = await r2.list({ prefix, ...(cursor ? { cursor } : {}) });
     for (const object of page.objects) {
       const hash = workerModuleKeyHash(projectId, object.key);
@@ -131,6 +138,13 @@ export async function listStoredWorkerModules(
     }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
+  console.info('[worker-modules] store listed', {
+    projectId,
+    purpose,
+    pages,
+    keys: stored.size,
+    durationMs: Date.now() - startedAt,
+  });
   return stored;
 }
 
@@ -259,7 +273,7 @@ export async function collectWorkerModules(
       }
     }
     const unreferenced: Array<string> = [];
-    for (const [hash, object] of await listStoredWorkerModules(r2, projectId)) {
+    for (const [hash, object] of await listStoredWorkerModules(r2, projectId, 'collect')) {
       if (!referenced.has(hash) && object.uploaded.getTime() < now - WORKER_MODULE_PROTECTION_MS) {
         unreferenced.push(object.key);
       }

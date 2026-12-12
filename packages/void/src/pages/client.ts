@@ -91,6 +91,7 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {
   createRouterPageReader,

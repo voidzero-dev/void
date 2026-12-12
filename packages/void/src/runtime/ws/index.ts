@@ -13,6 +13,11 @@ export type WebSocketInstanceKey = (context: { params: ParamsRecord }) => string
 type WsEntry<P extends keyof WebSocketRouteMap> = WebSocketRouteMap[P];
 type ParamsOf<P extends keyof WebSocketRouteMap> =
   WsEntry<P> extends { params: infer T } ? T : Record<string, never>;
+/**
+ * The params of WebSocket route pattern `P`, such as `{ host: string }` for `/hosts/[host]`.
+ * Hook and action contexts type `ctx.params` loosely; cast it to read the route's params.
+ */
+export type WebSocketParams<P extends keyof WebSocketRouteMap> = ParamsOf<P>;
 type ClientEventOf<P extends keyof WebSocketRouteMap> =
   WsEntry<P> extends { client: infer T } ? T : never;
 type ServerEventOf<P extends keyof WebSocketRouteMap> =
@@ -207,12 +212,35 @@ export type VoidSocketCloseEvent = {
   wasClean?: boolean;
 };
 
+/**
+ * The WebSocket members `connect()` uses. Any standard WebSocket implementation, such as
+ * the browser's or undici's, satisfies it.
+ */
+export interface WebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: 'message', listener: (event: { data: string }) => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: { code?: number; reason?: string; wasClean?: boolean }) => void,
+  ): void;
+  addEventListener(type: 'open' | 'error', listener: (event: unknown) => void): void;
+}
+
 export type ConnectCommonOptions = {
   baseURL?: string;
   reconnect?: boolean;
   reconnectDelayMs?: number;
   maxReconnectAttempts?: number;
   protocols?: string | Array<string>;
+  /**
+   * Creates the socket instead of `new WebSocket(url, protocols)`. Called on every connect
+   * and reconnect with the resolved `ws:` or `wss:` URL. Use it where the global WebSocket
+   * can't do what you need, such as sending headers from a server runtime. The socket must
+   * implement the standard WebSocket API.
+   */
+  createWebSocket?: (url: string, protocols?: string | Array<string>) => WebSocketLike;
 };
 
 type ConnectOptions<P extends keyof WebSocketRouteMap> = ConnectCommonOptions &
@@ -228,7 +256,7 @@ type ListenerMap<ServerEvent> = {
 };
 
 export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
-  private socket: WebSocket | null = null;
+  private socket: WebSocketLike | null = null;
   private readonly listeners: ListenerSets<ServerEventOf<P>> = {
     message: new Set(),
     open: new Set(),
@@ -256,13 +284,20 @@ export class VoidSocket<P extends keyof WebSocketRouteMap & string> {
     }
   }
 
-  private connect(): void {
+  private createSocket(): WebSocketLike {
+    const { createWebSocket, protocols } = this.options;
+    if (createWebSocket) {
+      return createWebSocket(this.url, protocols);
+    }
     const WebSocketCtor = (globalThis as { WebSocket?: typeof WebSocket }).WebSocket;
     if (!WebSocketCtor) {
       throw new Error('ws: WebSocket is not available in this runtime.');
     }
+    return new WebSocketCtor(this.url, protocols);
+  }
 
-    this.socket = new WebSocketCtor(this.url, this.options.protocols);
+  private connect(): void {
+    this.socket = this.createSocket();
     this.socket.addEventListener('open', () => {
       this.reconnectAttempts = 0;
       const queued = this.buffer.splice(0);

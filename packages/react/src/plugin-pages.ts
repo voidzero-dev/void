@@ -5,6 +5,8 @@ import type { Plugin } from 'vite';
 import {
   createPagesPlugin,
   generateComponentManifest,
+  PAGE_HOT_EXPORTS,
+  PAGE_HOT_GLOBAL,
   resolveEffectiveLayoutChain,
   resolvePrefetchConfig,
 } from 'void/pages';
@@ -31,13 +33,19 @@ export const ISLAND_COMPONENT_EXTENSIONS = ['.tsx', '.jsx', '.ts', '.js'] as con
 
 // SSR HTML bypasses transformIndexHtml, so @vitejs/plugin-react cannot inject
 // its Fast Refresh preamble. Without it, the dev client entry fails to load.
-export const REACT_REFRESH_PREAMBLE = `
+export const REACT_REFRESH_PREAMBLE: string = `
 <script type="module">
   import RefreshRuntime from "/@react-refresh"
   RefreshRuntime.injectIntoGlobalHook(window)
   window.$RefreshReg$ = () => {}
   window.$RefreshSig$ = () => (type) => type
   window.__vite_plugin_react_preamble_installed__ = true
+  // Page modules accept updates to the exports the router reads (see void/pages' page-hot.ts).
+  const previousIgnoredExports = window.__getReactRefreshIgnoredExports
+  window.__getReactRefreshIgnoredExports = (options) => {
+    const ignored = previousIgnoredExports?.call(window, options) ?? []
+    return window.${PAGE_HOT_GLOBAL}?.files.has(options.id) ? [...ignored, ...${JSON.stringify(PAGE_HOT_EXPORTS)}] : ignored
+  }
 </script>`;
 
 export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
@@ -233,6 +241,7 @@ function generateClientEntry(
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
 	import { startReactPages } from "@void/react/pages-client";
+	import { latestHotPageModule } from "void/pages-client";
 	import { parseCacheFor } from "void/pages-prefetch";
 	
 	${generateComponentManifest(scan, pagesDir)}
@@ -243,6 +252,7 @@ function generateClientEntry(
 	  routeMeta,
   boundaryManifest,
   dev: import.meta.env.DEV,
+  hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
 	  matchRoute,
 	  prefetchContext: ${prefetchContext},
 	  routingRules: ${JSON.stringify(routingRules)},

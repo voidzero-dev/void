@@ -2190,7 +2190,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(worker);
   });
 
-  it('keeps a stored module the run lists with another size for the next deploy to replace', async () => {
+  it('fails a deploy whose stored module has another size and keeps it for the next deploy to replace', async () => {
     mockCfApi();
     const worker = 'export default {};';
     const wrong = 'export default { old: 1 };';
@@ -2203,8 +2203,9 @@ describe('durable execution of modules in the content-addressed store', () => {
     const deleted = await storeDeletes(async () => {
       message = await run(id);
     });
-    // The run stops before execution, and the object stays as it is.
-    expect(message!.ack).not.toHaveBeenCalled();
+    // The streamed size check fails the upload; the object stays as it is.
+    expect(message!.ack).toHaveBeenCalledOnce();
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
     expect(deleted).toEqual([]);
     expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);
     const [module] = describeModules({ 'index.js': worker });
@@ -2251,27 +2252,47 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await (await r2.get(key))?.text()).toBe(worker);
   });
 
-  it('keeps a store module another deploy replaced after the run listed it', async () => {
-    mockCfApi();
-    const worker = 'export default {};';
-    const { workerInput } = await uploadToStore({ 'index.js': worker });
-    const key = storeKey(workerInput.modules[0].sha256);
+  it('runs a store deploy without listing the store again', async () => {
+    const events: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async () => {
+        events.push('upload');
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
     const response = await post(crypto.randomUUID(), workerPayload(workerInput));
     const id = response.headers.get('x-void-deployment-id')!;
     const r2 = env.STATIC_ASSETS_R2;
-    await r2.put(key, 'export default { old: 1 };');
-    // The run lists the wrong size; a conditional PUT then repairs the object.
     const list = r2.list.bind(r2);
     vi.spyOn(r2, 'list').mockImplementation(async (options?: R2ListOptions) => {
-      const page = await list(options);
       if (options?.prefix === `worker-modules/${project.id}/`) {
-        await r2.put(key, worker);
+        events.push('store list');
       }
-      return page;
+      return list(options);
     });
-    // The run stops before execution and is retried later.
     const message = await run(id);
-    expect(message.ack).not.toHaveBeenCalled();
-    expect(await (await r2.get(key))?.text()).toBe(worker);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect((await getDeployment(env.db, id))?.status).toBe('live');
+    // Only the collector lists the store, once the deploy is done.
+    expect(events).toEqual(['upload', 'store list']);
+  });
+
+  it('fails a deploy whose stored module disappears after admission', async () => {
+    mockCfApi();
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    await env.STATIC_ASSETS_R2.delete(storeKey(workerInput.modules[0].sha256));
+    const message = await run(id);
+    // The upload reads the module and fails before cutover.
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(await getDeployment(env.db, id)).toMatchObject({
+      status: 'failed',
+      error_message: expect.stringContaining('Durable deployment input is missing'),
+    });
+    expect(await env.db.select().from(deployments)).not.toContainEqual(
+      expect.objectContaining({ status: 'live' }),
+    );
   });
 });

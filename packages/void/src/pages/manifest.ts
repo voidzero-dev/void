@@ -140,7 +140,7 @@ function matchRoute(path) {
 
 const REGEX_SYNTAX = '.*+?^${}()|[]\\';
 
-function escapeRegex(text: string): string {
+export function escapeRegex(text: string): string {
   let literal = '';
   for (const char of text) {
     literal += REGEX_SYNTAX.includes(char) ? '\\' + char : char;

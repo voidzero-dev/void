@@ -229,6 +229,18 @@ export async function uploadAssetBuckets(
 
   let completionJwt = '';
   const reads = new AbortController();
+  const startedAt = Date.now();
+  const readMs: Array<number> = [];
+  let uploadedFiles = 0;
+  let uploadedBytes = 0;
+  const timedLoad = async (hash: string) => {
+    const readStartedAt = Date.now();
+    try {
+      return await load(hash);
+    } finally {
+      readMs.push(Date.now() - readStartedAt);
+    }
+  };
 
   // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
   let concurrency = UPLOAD_CONCURRENCY;
@@ -271,16 +283,30 @@ export async function uploadAssetBuckets(
       await acquireSlot();
       try {
         reads.signal.throwIfAborted();
+        const readStartedAt = Date.now();
         parts ??= await abortable(
-          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
+          resolveAssetUploadParts(bucket, bucketIndex, timedLoad, reads.signal),
           reads.signal,
         );
+        const postStartedAt = Date.now();
         const { body, contentType } = createBase64MultipartBody(parts);
 
         const result = await postAssetUpload(accountId, jwt, body, contentType);
         if (result) {
           completionJwt = result;
         }
+        const bytes = parts.reduce((sum, part) => sum + part.entry.bytes.byteLength, 0);
+        uploadedFiles += parts.length;
+        uploadedBytes += bytes;
+        console.info('[assets] bucket uploaded', {
+          bucket: bucketIndex + 1,
+          buckets: buckets.length,
+          files: parts.length,
+          bytes,
+          readMs: postStartedAt - readStartedAt,
+          postMs: Date.now() - postStartedAt,
+          attempts: attempts + 1,
+        });
         return;
       } catch (err) {
         // A missing hash or a failed load is not retried.
@@ -355,6 +381,19 @@ export async function uploadAssetBuckets(
   // Use allSettled so a late bucket failure doesn't abort the deploy when the
   // completion JWT was already received (CF confirmed all hashes are present).
   const results = await Promise.allSettled(tasks);
+  readMs.sort((a, b) => a - b);
+  const percentile = (p: number) =>
+    readMs[Math.min(readMs.length - 1, Math.floor(readMs.length * p))];
+  console.info('[assets] upload done', {
+    buckets: tasks.length,
+    files: uploadedFiles,
+    bytes: uploadedBytes,
+    durationMs: Date.now() - startedAt,
+    reads: readMs.length,
+    readP50Ms: percentile(0.5),
+    readP90Ms: percentile(0.9),
+    readMaxMs: readMs.at(-1),
+  });
 
   if (completionJwt) {
     return completionJwt;

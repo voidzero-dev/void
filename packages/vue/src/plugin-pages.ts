@@ -403,7 +403,7 @@ import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, re
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
 import { PageErrorBoundary } from "@void/vue/pages-boundary";
-import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -448,7 +448,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         return nextTick();
       },
     },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
     prefetchContext: ${prefetchContext},
     routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},
@@ -492,16 +492,25 @@ const app = createVoidApp({
     provide("__void_navigation", navigation);
 
     return () => {
-      if (!currentComponent.value) return null;
-      patchProps(currentComponent.value, currentProps.value);
+      const comp = currentComponent.value;
+      if (!comp) return null;
+      const props = currentProps.value;
+      const key = currentPageKey.value;
+      const generation = boundaryGeneration.value;
       const boundaries = pageBoundarySlots(boundaryManifest, currentPageId, components);
-      const wrap = (node, depth) => boundaries.filter(b => b.depth === depth).reduce((child, boundary) => h(PageErrorBoundary, { boundary, generation: boundaryGeneration.value, dev: import.meta.env.DEV, onFailure: () => router.flush(routeUrl.value) }, { default: () => child }), node);
-      let vnode = h(currentComponent.value, { ...currentProps.value, key: currentPageKey.value });
+      // Slots build their children on each call: a Vue HMR reload re-renders only the parent
+      // layout or boundary after it drops the patched props from the page definition.
+      const wrap = (render, depth) => boundaries.filter(b => b.depth === depth).reduce((child, boundary) => () => h(PageErrorBoundary, { boundary, generation, dev: import.meta.env.DEV, onFailure: () => router.flush(routeUrl.value) }, { default: child }), render);
+      let render = () => {
+        patchProps(comp, props);
+        return h(comp, { ...props, key });
+      };
       for (let i = currentLayouts.value.length - 1; i >= 0; i--) {
-        const inner = wrap(vnode, i + 1);
-        vnode = h(currentLayouts.value[i], null, { default: () => inner });
+        const layout = currentLayouts.value[i];
+        const inner = wrap(render, i + 1);
+        render = () => h(layout, null, { default: inner });
       }
-      return wrap(vnode, 0);
+      return wrap(render, 0)();
     };
   }
 });${
