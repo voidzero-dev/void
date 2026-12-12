@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { assert, expect } from 'vite-plus/test';
 import { defer } from '../../src/pages/defer.ts';
+import { defineMiddleware } from '../../src/runtime/handler/index.ts';
 import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingRuntime } from '../../src/runtime/routing/index.ts';
@@ -27,12 +28,35 @@ const STRICT_CSP = {
   styleSrc: ["'self'", NONCE],
 };
 
-/** A Hono app with a strict nonce CSP from `secureHeaders`, as an app would write it. */
-export function createCspApp(): { app: Hono; routing: RoutingRuntime } {
+/** The docs' example for an app that writes its own CSP header. */
+const customCsp = defineMiddleware(async (c, next) => {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  c.set('secureHeadersNonce', nonce);
+  c.header(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
+  );
+  await next();
+});
+
+export type CspSource = 'secureHeaders' | 'custom';
+
+/**
+ * A Hono app with a strict nonce CSP, as an app would write it: from
+ * `secureHeaders`, or from its own middleware that sets the same context key.
+ */
+export function createCspApp(source: CspSource = 'secureHeaders'): {
+  app: Hono;
+  routing: RoutingRuntime;
+} {
   const app = new Hono();
   const routing = createRoutingRuntime(app, { nodeTarget: true });
   app.use(routing.contextMiddleware);
-  app.use(secureHeaders({ contentSecurityPolicy: STRICT_CSP }));
+  app.use(
+    source === 'custom'
+      ? (customCsp as MiddlewareHandler)
+      : secureHeaders({ contentSecurityPolicy: STRICT_CSP }),
+  );
   return { app, routing };
 }
 
@@ -71,8 +95,9 @@ type PageRender = PageRouteOptions['render'];
 export async function requestCspPage(
   render: PageRender,
   dev: boolean,
+  source?: CspSource,
 ): Promise<{ html: string; nonce: string }> {
-  const { app } = createCspApp();
+  const { app } = createCspApp(source);
   const assets = createClientAssetTags(
     {
       entryId: 'client.ts',
@@ -110,7 +135,7 @@ export async function requestCspPage(
   const response = await app.request('/');
   expect(response.status).toBe(200);
   const nonce = cspNonce(response);
-  // The app's header stays as secureHeaders wrote it, with one nonce per directive.
+  // The app's header stays as it wrote it, with one nonce per directive.
   expect(response.headers.get('content-security-policy')?.match(/'nonce-/g)).toHaveLength(2);
   const html = await response.text();
   expect(html).toContain('__resolveDeferred');

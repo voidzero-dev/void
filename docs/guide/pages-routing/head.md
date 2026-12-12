@@ -191,6 +191,23 @@ The copy button on Markdown code blocks uses an inline script that is built into
 scriptSrc: ["'self'", NONCE, "'sha256-…'"],
 ```
 
+If your middleware writes the header itself, generate a nonce for each request and set it as `secureHeadersNonce`, the key `secureHeaders` uses, before calling `next()`:
+
+```ts
+// middleware/01.csp.ts
+import { defineMiddleware } from 'void';
+
+export default defineMiddleware(async (c, next) => {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  c.set('secureHeadersNonce', nonce);
+  c.header(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
+  );
+  await next();
+});
+```
+
 The nonce changes on every request, so it doesn't suit [prerendered](../edge/prerendering.md) or [ISR](../edge/revalidation.md) pages, which replay stored HTML. Use hashes in the policy for those pages.
 
 ## HeadDescriptor

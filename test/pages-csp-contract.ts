@@ -20,7 +20,11 @@ const { expectNonced, requestCspPage } = (await import(
   join(import.meta.dirname, '../packages/void/test/fixtures/csp-page-app.ts')
 )) as {
   expectNonced: (html: string, nonce: string) => void;
-  requestCspPage: (render: RenderPage, dev: boolean) => Promise<{ html: string; nonce: string }>;
+  requestCspPage: (
+    render: RenderPage,
+    dev: boolean,
+    source?: 'custom',
+  ) => Promise<{ html: string; nonce: string }>;
 };
 
 function handler<T>(hook: Hook<T>): T {
@@ -106,6 +110,11 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
         expect(html).toContain('<meta property="csp-nonce"');
         expect(html).toContain('h1{color:red}');
       }
+    });
+
+    it('uses a nonce the app sets itself without secureHeaders', async () => {
+      const { html, nonce } = await requestCspPage(renderPage, mode === 'dev', 'custom');
+      expectNonced(html, nonce);
     });
   });
 }
