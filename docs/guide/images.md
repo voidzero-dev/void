@@ -21,7 +21,7 @@ export default defineConfig({
 });
 ```
 
-Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` are typed as promises so the same code runs on a [Void platform](#void-platform). Await them; awaiting also works on Cloudflare. Code that uses them without `await` needs it added, and a helper that takes the binding can type it as `VoidImagesBinding`.
+Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` return values on Cloudflare and promises on a [Void platform](#void-platform), so they are typed as either. Await them, which works on both. Code that uses them without `await` needs it added, and a helper that takes the binding can type it as `VoidImagesBinding`.
 
 ## Resize an upload {#usage}
 
