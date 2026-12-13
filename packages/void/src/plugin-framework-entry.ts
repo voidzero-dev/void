@@ -154,8 +154,8 @@ export function getOriginalFrameworkEntry(
  * delegates to the framework's original entry.
  *
  * For PostgreSQL and MySQL, both shapes run the framework inside Void's request scope
- * (`withRuntimeEnv`), so void/db keeps one client per request. TanStack Start dev scopes just the
- * imported Worker bindings for SQLite apps, keeping D1 reads on the primary.
+ * (`withRuntimeEnv`), so void/db keeps one client per request. In dev, SQLite apps run with just
+ * the imported Worker bindings in scope, keeping D1 reads on the primary.
  *
  * We emit two shapes of the wrapper depending on the Vite command:
  *
@@ -222,7 +222,7 @@ export function generateClassATriggerWrapper(
   let scope: 'withRuntimeEnv' | 'withRuntimeBindings' | undefined;
   if (dialect !== 'sqlite') {
     scope = 'withRuntimeEnv';
-  } else if (!isBuild && framework === 'tanstack-start') {
+  } else if (!isBuild) {
     // The Vite module runner can resolve the runtime's dynamic Workers import after fetch starts.
     scope = 'withRuntimeBindings';
   }

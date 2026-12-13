@@ -21,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import {
   findTanStackStartPackage,
+  generateClassATriggerWrapper,
   getOriginalFrameworkEntry,
   hasVinextMiddleware,
 } from '../../src/plugin-framework-entry.ts';
@@ -533,6 +534,22 @@ export default {
   },
 };
 `);
+    },
+  );
+
+  it.each(['react-router', 'vinext-app', 'vinext-pages'] as const)(
+    'scopes the imported bindings only in %s dev for a D1 app',
+    (framework) => {
+      const root = createTanStackRoot();
+      const wrapper = (isBuild: boolean) =>
+        readFileSync(
+          generateClassATriggerWrapper(root, framework, 'entry', isBuild, 'sqlite'),
+          'utf8',
+        );
+      const dev = wrapper(false);
+      expect(dev).toContain(workerEnvImports);
+      expect(dev).toContain('    return withRuntimeBindings(workerEnv, async () => {\n');
+      expect(wrapper(true)).not.toContain('withRuntimeBindings');
     },
   );
 
