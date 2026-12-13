@@ -9,6 +9,7 @@ import {
   onTestFinished,
   vi,
 } from 'vite-plus/test';
+import { CACHE_MAX_BODY_BYTES } from '../../src/cloudflare-read-budget-store.ts';
 import app from '../../src/index.ts';
 import { VISIT_QUERIES_TIMEOUT_MS } from '../../src/routes/project-analytics.ts';
 import { projectAnalyticsOffKey } from '../../src/routing-records.ts';
@@ -908,6 +909,533 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
       expect((await getAnalytics(project.id, reader.jwt, '', counter)).status).toBe(200);
       expect(queries).toHaveLength(6);
     });
+  });
+});
+
+type BreakdownBody = {
+  projectId: string;
+  range: string;
+  by: Array<string>;
+  limit: number;
+  estimated: boolean;
+  enabled: boolean;
+  settingPending: boolean;
+  pathsHidden: boolean;
+  hosts: Array<string>;
+  filter: { host: string | null; path: string | null; traffic: string };
+  rows: Array<{ path?: string; userAgent?: string; views: number }> | null;
+  truncated: boolean;
+  stale?: { cachedAt: string; reason: string; retryAfterSeconds: number };
+};
+
+/** Answer every Analytics Engine query with `rows`, recording the SQL. */
+function mockBreakdown(rows: Array<unknown> = []): Array<string> {
+  const queries: Array<string> = [];
+  mockCfApi({
+    analyticsQuery: (_url, init) => {
+      queries.push(String(init?.body));
+      return Response.json({ data: rows });
+    },
+  });
+  return queries;
+}
+
+async function getBreakdown(
+  projectId: string,
+  jwt: string,
+  query = '',
+  extraEnv: Record<string, unknown> = {},
+): Promise<Response> {
+  return app.fetch(
+    new Request(`http://localhost/projects/${projectId}/analytics/breakdown${query}`, {
+      headers: { Authorization: `Bearer ${jwt}` },
+    }),
+    { ...env, ...extraEnv },
+  );
+}
+
+describe('GET /projects/:id/analytics/breakdown', () => {
+  it('refuses a non-member without querying analytics', async () => {
+    const { project } = await setup();
+    const stranger = await createTestUser(env.db, 'stranger');
+    const queries = mockBreakdown();
+
+    const res = await getBreakdown(project.id, stranger.jwt, '?by=path');
+
+    expect(res.status).toBe(403);
+    expect(queries).toHaveLength(0);
+  });
+
+  it('groups views by path and user agent in one query', async () => {
+    const { reader, project } = await setup();
+    const queries = mockBreakdown([
+      { path: '/', userAgent: 'Mozilla/5.0 Chrome/131', views: '12.6' },
+      { path: '/docs', userAgent: '', views: 3 },
+    ]);
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path,userAgent');
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, max-age=60');
+    const body = await res.json<BreakdownBody>();
+    expect(body).toMatchObject({
+      projectId: project.id,
+      range: '7d',
+      by: ['path', 'userAgent'],
+      limit: 100,
+      estimated: true,
+      enabled: true,
+      settingPending: false,
+      pathsHidden: false,
+      hosts: ['shop.void.app'],
+      filter: { host: null, path: null, traffic: 'human' },
+    });
+    // A row written before dispatch stored the user agent keeps ''.
+    expect(body.rows).toEqual([
+      { path: '/', userAgent: 'Mozilla/5.0 Chrome/131', views: 13 },
+      { path: '/docs', userAgent: '', views: 3 },
+    ]);
+    expect(queries).toHaveLength(1);
+    const [sql] = queries;
+    expect(sql).toContain('blob8 AS path');
+    expect(sql).toContain('blob16 AS userAgent');
+    expect(sql).toContain('SUM(_sample_interval * double5) AS views');
+    expect(sql).toContain(`blob1 = '${project.id}'`);
+    expect(sql).toContain('AND double5 > 0');
+    expect(sql).toContain("AND blob15 = ''");
+    expect(sql).toContain('GROUP BY path, userAgent');
+    expect(sql).toContain('ORDER BY views DESC, path ASC, userAgent ASC');
+    // Every limit reads the largest one; the answer is sliced to `limit`.
+    expect(sql).toContain('LIMIT 1000');
+  });
+
+  it.each([
+    ['path', ['path'], 'blob8 AS path', 'blob16'],
+    ['userAgent', ['userAgent'], 'blob16 AS userAgent', 'blob8'],
+  ])('groups by %s alone', async (by, columns, select, absent) => {
+    const { reader, project } = await setup();
+    const row = by === 'path' ? { path: '/', views: 4 } : { userAgent: 'curl/8.0', views: 4 };
+    const queries = mockBreakdown([row]);
+
+    const res = await getBreakdown(project.id, reader.jwt, `?by=${by}&limit=5&traffic=all`);
+
+    expect(res.status).toBe(200);
+    const body = await res.json<BreakdownBody>();
+    expect(body.by).toEqual(columns);
+    expect(body.limit).toBe(5);
+    expect(body.rows).toEqual([row]);
+    const [sql] = queries;
+    expect(sql).toContain(select);
+    expect(sql).not.toContain(absent);
+    expect(sql).toContain(`GROUP BY ${by}`);
+    expect(sql).toContain(`ORDER BY views DESC, ${by} ASC`);
+    expect(sql).toContain('LIMIT 1000');
+    expect(sql).not.toContain('blob15');
+  });
+
+  it('filters bots, a project host and an escaped path', async () => {
+    const { reader, project } = await setup();
+    const queries = mockBreakdown();
+    const path = String.raw`/it's\here`;
+
+    const res = await getBreakdown(
+      project.id,
+      reader.jwt,
+      `?by=userAgent&traffic=bots&host=SHOP.void.app&path=${encodeURIComponent(path)}`,
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json<BreakdownBody>()).filter).toEqual({
+      host: 'shop.void.app',
+      path,
+      traffic: 'bots',
+    });
+    const [sql] = queries;
+    expect(sql).toContain("AND blob15 != ''");
+    expect(sql).toContain("AND blob9 = 'shop.void.app'");
+    expect(sql).toContain(String.raw`AND blob8 = '/it\'s\\here'`);
+    expect(sql).not.toContain(path);
+  });
+
+  it.each([
+    ['', 'invalid by parameter'],
+    ['?by=ua', 'invalid by parameter'],
+    ['?by=userAgent,path', 'invalid by parameter'],
+    ['?by=path,path', 'invalid by parameter'],
+    ['?by=blob1', 'invalid by parameter'],
+    ['?by=path&limit=0', 'invalid limit parameter'],
+    ['?by=path&limit=1001', 'invalid limit parameter'],
+    ['?by=path&limit=-1', 'invalid limit parameter'],
+    ['?by=path&limit=1.5', 'invalid limit parameter'],
+    ['?by=path&limit=1e2', 'invalid limit parameter'],
+    ['?by=path&limit=abc', 'invalid limit parameter'],
+    ['?by=path&range=1y', 'invalid range parameter'],
+    ['?by=path&traffic=robots', 'invalid traffic parameter'],
+    ['?by=path&host=evil.example.com', 'invalid host parameter'],
+    ['?by=path&path=no-slash', 'invalid path parameter'],
+    ['?by=path&path=/a%0Ab', 'invalid path parameter'],
+  ])('rejects %s without querying analytics', async (query, error) => {
+    const { reader, project } = await setup();
+    const queries = mockBreakdown();
+
+    const res = await getBreakdown(project.id, reader.jwt, query);
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error });
+    expect(queries).toHaveLength(0);
+  });
+
+  it('accepts the largest limit', async () => {
+    const { reader, project } = await setup();
+    const queries = mockBreakdown();
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path&limit=1000');
+
+    expect(res.status).toBe(200);
+    expect(queries[0]).toContain('LIMIT 1000');
+  });
+
+  it.each(['path', 'userAgent', 'path,userAgent'])(
+    'reads nothing for by=%s in minimal runtime-log mode',
+    async (by) => {
+      const { reader, project } = await setup();
+      const budget = readBudgetNamespace();
+      // Rows written before the switch to minimal still hold paths and user agents.
+      const queries = mockBreakdown([{ path: '/old', userAgent: 'old', views: 2 }]);
+      const minimal = {
+        PLATFORM_RUNTIME_LOGS: 'minimal',
+        SANDBOX_CONCURRENCY_COUNTER: budget.namespace,
+      };
+
+      const res = await getBreakdown(project.id, reader.jwt, `?by=${by}`, minimal);
+
+      expect(res.status).toBe(200);
+      expect(await res.json<BreakdownBody>()).toMatchObject({ pathsHidden: true, rows: null });
+      expect(queries).toHaveLength(0);
+      expect(budget.calls.begin).toBe(0);
+
+      const filtered = await getBreakdown(project.id, reader.jwt, `?by=${by}&path=/`, minimal);
+      expect(filtered.status).toBe(400);
+      expect(await filtered.json()).toMatchObject({ error: 'invalid path parameter' });
+    },
+  );
+
+  it('still returns stored views while analytics is off', async () => {
+    const { reader, project } = await setup();
+    await env.db
+      .update(projects)
+      .set({ analytics_enabled: false })
+      .where(eq(projects.id, project.id));
+    mockBreakdown([{ path: '/', views: 3 }]);
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path');
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      enabled: false,
+      settingPending: false,
+      rows: [{ path: '/', views: 3 }],
+    });
+  });
+
+  it('answers 503 without the Analytics Engine body when the query fails', async () => {
+    const { reader, project } = await setup();
+    mockCfApi({ analyticsQuery: () => new Response('upstream secret', { status: 500 }) });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path');
+
+    expect(res.status).toBe(503);
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ error: 'analytics unavailable' });
+    expect(text).not.toContain('upstream');
+  });
+
+  it('answers analytics unavailable on an Analytics Engine query-limit 429', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response(
+          'Resource limit: Your query requires too much memory. Try simplifying the query or narrowing the time range.',
+          { status: 429, headers: { 'Content-Type': 'text/plain' } },
+        ),
+    });
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path,userAgent', counter);
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(budget.calls.rateLimit).toBe(0);
+  });
+
+  it('answers analytics unavailable when the query misses the deadline', async () => {
+    const { reader, project } = await setup();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const deadline = new AbortController();
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
+      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
+    );
+    let signal: AbortSignal | undefined;
+    mockCfApi({
+      analyticsQuery: async (_url, init) => {
+        signal = init?.signal ?? undefined;
+        deadline.abort();
+        return new Promise<Response>(() => {});
+      },
+    });
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path');
+
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('returns no rows under the dev bypass without querying analytics', async () => {
+    const { reader, project } = await setup();
+    const queries = mockBreakdown();
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=userAgent', {
+      DEV_AUTH_BYPASS: 'true',
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ rows: [], by: ['userAgent'] });
+    expect(queries).toHaveLength(0);
+  });
+});
+
+describe('GET /projects/:id/analytics/breakdown cache and read budget', () => {
+  it('spends one unit and serves a repeat within 60 s from the cache', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    const queries = mockBreakdown([{ path: '/', views: 7 }]);
+
+    const first = await getBreakdown(project.id, reader.jwt, '?by=path', counter);
+    expect(first.status).toBe(200);
+    expect(queries).toHaveLength(1);
+    const state = budget.storage.get('cf-read-budget-v1') as { slots: Array<Array<number>> };
+    expect(state.slots.reduce((sum, slot) => sum + slot[1], 0)).toBe(1);
+
+    clock.advance(20_000);
+    const second = await getBreakdown(project.id, reader.jwt, '?by=path', counter);
+    expect(second.headers.get('Cache-Control')).toBe('private, max-age=40');
+    expect(await second.json()).toMatchObject({ rows: [{ path: '/', views: 7 }] });
+    expect(queries).toHaveLength(1);
+  });
+
+  it('keys the cache by by, range, traffic, host, path and project, apart from /analytics', async () => {
+    const { reader, project } = await setup();
+    const other = await createTestProject(env.db, reader.id, 'other');
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const queries = mockBreakdown();
+    const count = async (read: () => Promise<Response>) => {
+      const before = queries.length;
+      expect((await read()).status).toBe(200);
+      return queries.length - before;
+    };
+    const breakdown = (projectId: string, query: string) => () =>
+      getBreakdown(projectId, reader.jwt, query, counter);
+
+    expect(await count(breakdown(project.id, '?by=path'))).toBe(1);
+    expect(await count(breakdown(project.id, '?by=path'))).toBe(0);
+    expect(await count(breakdown(project.id, '?by=userAgent'))).toBe(1);
+    expect(await count(breakdown(project.id, '?by=path,userAgent'))).toBe(1);
+    // `limit` only slices the cached copy.
+    expect(await count(breakdown(project.id, '?by=path&limit=10'))).toBe(0);
+    expect(await count(breakdown(project.id, '?by=path&range=24h'))).toBe(1);
+    expect(await count(breakdown(project.id, '?by=path&traffic=all'))).toBe(1);
+    expect(await count(breakdown(project.id, '?by=path&host=shop.void.app'))).toBe(1);
+    expect(await count(breakdown(project.id, '?by=path&path=/a'))).toBe(1);
+    expect(await count(breakdown(other.id, '?by=path'))).toBe(1);
+    // The overview report has its own entry: 6 queries, not a cached breakdown.
+    expect(await count(() => getAnalytics(project.id, reader.jwt, '', counter))).toBe(6);
+    expect(await count(breakdown(project.id, '?by=path'))).toBe(0);
+  });
+
+  it('serves the last copy, marked stale, when the budget is used up', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 1 }).namespace };
+    const clock = freezeTime();
+    const queries = mockBreakdown([{ userAgent: 'curl/8.0', views: 2 }]);
+    expect((await getBreakdown(project.id, reader.jwt, '?by=userAgent', counter)).status).toBe(200);
+    const cachedAt = new Date().toISOString();
+
+    clock.advance(61_000);
+    const res = await getBreakdown(project.id, reader.jwt, '?by=userAgent', counter);
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    const body = await res.json<BreakdownBody>();
+    expect(body).toMatchObject({ rows: [{ userAgent: 'curl/8.0', views: 2 }], enabled: true });
+    expect(body.stale).toMatchObject({ cachedAt, reason: 'rate_limited' });
+    expect(queries).toHaveLength(1);
+  });
+
+  it('serves every limit from one read, one budget unit and one cached copy', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace({ limit: 1 });
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    freezeTime();
+    const rows = Array.from({ length: 5 }, (_, index) => ({ path: `/${index}`, views: 5 - index }));
+    const queries = mockBreakdown(rows);
+
+    const two = await getBreakdown(project.id, reader.jwt, '?by=path&limit=2', counter);
+    expect(two.status).toBe(200);
+    expect(await two.json()).toMatchObject({ limit: 2, rows: rows.slice(0, 2), truncated: false });
+
+    const four = await getBreakdown(project.id, reader.jwt, '?by=path&limit=4', counter);
+    expect(four.status).toBe(200);
+    expect(await four.json()).toMatchObject({ limit: 4, rows: rows.slice(0, 4), truncated: false });
+
+    const all = await getBreakdown(project.id, reader.jwt, '?by=path&limit=1000', counter);
+    expect(all.status).toBe(200);
+    expect(await all.json()).toMatchObject({ limit: 1000, rows, truncated: false });
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain('LIMIT 1000');
+    expect(budget.calls.begin).toBe(1);
+    const state = budget.storage.get('cf-read-budget-v1') as { slots: Array<Array<number>> };
+    expect(state.slots.reduce((sum, slot) => sum + slot[1], 0)).toBe(1);
+  });
+
+  it('cuts a breakdown too large for the shared cache, so its copy is still stored', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace({ limit: 1 });
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    const clock = freezeTime();
+    // 1000 rows of a 512-byte path and user agent: about 1 MB unless cut.
+    const rows = Array.from({ length: 1000 }, (_, index) => ({
+      path: `/${String(index).padStart(4, '0')}${'p'.repeat(507)}`,
+      userAgent: 'u'.repeat(512),
+      views: 1000 - index,
+    }));
+    const queries = mockBreakdown(rows);
+
+    const first = await getBreakdown(
+      project.id,
+      reader.jwt,
+      '?by=path,userAgent&limit=1000',
+      counter,
+    );
+    expect(first.status).toBe(200);
+    const text = await first.text();
+    expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(CACHE_MAX_BODY_BYTES);
+    const body = JSON.parse(text) as BreakdownBody;
+    expect(body.truncated).toBe(true);
+    expect(body.rows?.length).toBeGreaterThan(0);
+    expect(body.rows?.length).toBeLessThan(1000);
+    expect(body.rows?.[0]?.views).toBe(1000);
+
+    // The budget is spent; the copy comes from the counter, not this isolate.
+    clock.advance(61_000);
+    const stale = await getBreakdown(
+      project.id,
+      reader.jwt,
+      '?by=path,userAgent&limit=1000',
+      counter,
+    );
+    expect(stale.status).toBe(200);
+    const staleBody = await stale.json<BreakdownBody>();
+    expect(staleBody.stale).toMatchObject({ reason: 'rate_limited' });
+    expect(staleBody.rows).toEqual(body.rows);
+    expect(staleBody.truncated).toBe(true);
+
+    // A limit the cut copy still fills is not truncated, fresh or stale.
+    const kept = body.rows?.length ?? 0;
+    const staleFew = await getBreakdown(
+      project.id,
+      reader.jwt,
+      '?by=path,userAgent&limit=3',
+      counter,
+    );
+    expect(staleFew.status).toBe(200);
+    const staleFewBody = await staleFew.json<BreakdownBody>();
+    expect(staleFewBody.stale).toMatchObject({ reason: 'rate_limited' });
+    expect(staleFewBody).toMatchObject({
+      limit: 3,
+      rows: body.rows?.slice(0, 3),
+      truncated: false,
+    });
+    const staleFull = await getBreakdown(
+      project.id,
+      reader.jwt,
+      `?by=path,userAgent&limit=${kept}`,
+      counter,
+    );
+    expect(await staleFull.json()).toMatchObject({
+      limit: kept,
+      rows: body.rows,
+      truncated: false,
+    });
+    const staleOver = await getBreakdown(
+      project.id,
+      reader.jwt,
+      `?by=path,userAgent&limit=${kept + 1}`,
+      counter,
+    );
+    expect(await staleOver.json()).toMatchObject({
+      limit: kept + 1,
+      rows: body.rows,
+      truncated: true,
+    });
+    expect(queries).toHaveLength(1);
+  });
+
+  it('marks a sliced breakdown truncated only when the cut left fewer than limit rows', async () => {
+    const { reader, project } = await setup();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace().namespace };
+    const rows = Array.from({ length: 1000 }, (_, index) => ({
+      path: `/${String(index).padStart(4, '0')}${'p'.repeat(507)}`,
+      userAgent: 'u'.repeat(512),
+      views: 1000 - index,
+    }));
+    const queries = mockBreakdown(rows);
+
+    const few = await getBreakdown(project.id, reader.jwt, '?by=path,userAgent&limit=3', counter);
+    expect(few.status).toBe(200);
+    const fewBody = await few.json<BreakdownBody>();
+    expect(fewBody).toMatchObject({ limit: 3, truncated: false });
+    expect(fewBody.rows?.map((row) => row.views)).toEqual([1000, 999, 998]);
+
+    const many = await getBreakdown(
+      project.id,
+      reader.jwt,
+      '?by=path,userAgent&limit=1000',
+      counter,
+    );
+    const manyBody = await many.json<BreakdownBody>();
+    expect(manyBody.limit).toBe(1000);
+    expect(manyBody.truncated).toBe(true);
+    expect(manyBody.rows?.length).toBeLessThan(1000);
+    expect(manyBody.rows?.slice(0, 3)).toEqual(fewBody.rows);
+    expect(queries).toHaveLength(1);
+  });
+
+  it('answers 503 platform busy after a Cloudflare 429 with nothing cached', async () => {
+    const { reader, project } = await setup();
+    const budget = readBudgetNamespace();
+    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mockCfApi({
+      analyticsQuery: () =>
+        new Response('slow down', { status: 429, headers: { 'Retry-After': '120' } }),
+    });
+
+    const res = await getBreakdown(project.id, reader.jwt, '?by=path', counter);
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('Retry-After')).toBe('120');
+    const text = await res.text();
+    expect(JSON.parse(text)).toMatchObject({ error: 'platform busy', retryAfterSeconds: 120 });
+    expect(text).not.toContain('slow down');
+    expect(budget.calls.rateLimit).toBe(1);
   });
 });
 

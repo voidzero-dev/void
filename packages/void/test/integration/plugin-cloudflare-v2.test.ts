@@ -547,8 +547,7 @@ INSERT INTO users VALUES ('${name}');`,
     const metadataPath = join(dirname(getRootConfigPath(root)), 'void-containers.json');
     writeFileSync(metadataPath, JSON.stringify({ workerDirectory: '../outside' }));
     await expect(prepareCfBuildOutput(root)).rejects.toThrow('Invalid Void Container');
-    // Two real Vite builds take about four seconds, near the default timeout.
-  }, 15_000);
+  });
 
   it('preserves app-relative Container image paths when writing the built Worker config', async () => {
     const root = project();
@@ -717,7 +716,6 @@ export default {
         AUTHORED: { type: 'unsafe:durable_object_namespace', class_name: 'Elsewhere' },
       });
     },
-    15_000,
   );
 
   it('preserves resource identities, required secrets and compatibility settings', () => {

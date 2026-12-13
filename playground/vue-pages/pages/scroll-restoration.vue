@@ -14,6 +14,7 @@ const anchorForm = useForm('/scroll-restoration?typedAnchor', {});
     <output data-testid="scroll-page">{{ page }}</output>
     <button @click="action('/scroll-restoration?anchor')">Redirect to anchor</button>
     <Form :form="anchorForm"><button type="submit">Submit to anchor</button></Form>
+    <Link href="/scroll-restoration?page=late#late-details">Late anchor</Link>
     <section
       v-for="row in 80"
       :key="row"

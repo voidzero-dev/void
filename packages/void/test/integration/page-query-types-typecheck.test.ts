@@ -337,6 +337,33 @@ it('accepts URL values for an input the schema types as unknown', () => {
   expectClean(result, result);
 });
 
+it('includes raw query values only on exposed pages that can skip the loader', () => {
+  const server = `${pageWithSchema('{ page?: string }', '{ page: number }')}export const exposeQuery = true;\n`;
+  const result = typecheck(
+    [
+      { ...page('/count', 'count.server.ts'), clientProps: true },
+      page('/total', 'total.server.ts'),
+    ],
+    {
+      'pages/count.server.ts': server,
+      'pages/total.server.ts': server,
+      'check.ts': [
+        "import type { PageQuery } from 'void/routes';",
+        "declare const count: PageQuery<'/count'>;",
+        '// @ts-expect-error the client can render raw URL values without running the loader',
+        'count.page.toFixed();',
+        '// @ts-expect-error a client navigation can omit a key that has a server default',
+        'count.page.toString();',
+        "if (typeof count.page === 'number') count.page.toFixed();",
+        "const repeated: PageQuery<'/count'> = { page: ['1', '2'] };",
+        "declare const total: PageQuery<'/total'>;",
+        'total.page.toFixed();',
+      ].join('\n'),
+    },
+  );
+  expectClean(result, result);
+});
+
 it('includes both parsed and raw query types for a conditional opt-in', () => {
   const result = typecheck([page('/count', 'count.server.ts')], {
     'pages/count.server.ts': `${pageWithSchema('{ page?: string }', '{ page: number }')}

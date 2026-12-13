@@ -10,16 +10,22 @@ or [platform](./platform/README.md) guidance when working there.
 - For a bug fix, reproduce the failure through the affected entry point. Get a regression
   test failing on the original code, then passing with the fix. For generated code, exercise
   the generated Worker or a real consumer build. A source-string assertion can pass while
-  the shipped feature is broken.
+  the shipped feature is broken. If a fix grows past about 100 production lines, or a review
+  finding survives two rounds, revisit the approach before adding more code.
 - Check which consumers share a change. Pages behavior can reach React, Vue, Svelte and
   Solid. Deployment changes can reach both native Cloudflare and managed Void. Cover the
   affected paths, including an existing installation when defaults or persisted data change.
-  Look for existing helpers and upstream APIs before adding a wrapper. Surface unresolved
-  API or default choices before implementing them.
+  Look for existing helpers and upstream APIs before adding a wrapper. Keep Void's API small:
+  when Hono or another upstream already covers a need, such as `secureHeaders` middleware or
+  `ContextVariableMap` augmentation, make Void work with it instead of adding a Void option.
+  Add Void API only where there is no upstream escape hatch. Surface unresolved API or default
+  choices before implementing them. Once implemented, state the choices made and why, and list
+  known gaps in the user docs and PR description.
 - Review the current PR head. Trace callers and try the case most likely to break. Keep the
   verdict short and say which behavior you verified, where a finding occurs, and what still
   needs verification. For CI failures, inspect the failing job and step. Verify the current
-  head's checks before reporting green.
+  head's checks before reporting green. Don't name private or customer apps in public PRs,
+  issues, commits or test fixtures.
 
 ## Verification
 

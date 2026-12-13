@@ -1,3 +1,4 @@
+import { matchLiteralPattern } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { retryWithBackoff } from '../cf-api.ts';
@@ -23,6 +24,27 @@ import {
 import type { UserWorkerMigrationResult } from './migrations.ts';
 import { requireActiveDeployAccess } from './recovery.ts';
 import { CF_READINESS_RETRY } from './shared.ts';
+
+/** Check the packaged Worker's capability and whether SPA assets intercept its endpoint. */
+export function candidateServesReadiness(manifest: DeployManifest) {
+  if (manifest.workerReadiness !== true) {
+    return false;
+  }
+  const config = manifest.assetConfig;
+  if (
+    config?.not_found_handling === 'single-page-application' &&
+    config.run_worker_first !== true
+  ) {
+    const rules = Array.isArray(config.run_worker_first) ? config.run_worker_first : [];
+    const matched = rules.filter((rule) =>
+      matchLiteralPattern(rule.replace(/^!/, ''), '/__void/ready'),
+    );
+    if (matched.length === 0 || matched.some((rule) => rule.startsWith('!'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export async function migrateDeploymentWorker(input: {
   readonly manifest: DeployManifest;
@@ -57,14 +79,16 @@ export async function migrateDeploymentWorker(input: {
   } = input;
 
   let migrationsApplied = 0;
-  if (manifest.migrations && manifest.migrations.pending > 0) {
-    input.currentStep = 'migration';
-    markPhase('migrate');
-    logger.info('status_transition', 'status_change', {
-      from: input.currentStatus,
-      to: 'migrating',
-    });
-    if (!cutoverProtected) {
+  const pending = (manifest.migrations?.pending ?? 0) > 0;
+  // Every candidate that can answer the probe must start before cutover.
+  if (pending || candidateServesReadiness(manifest)) {
+    input.currentStep = pending ? 'migration' : 'readiness';
+    markPhase(pending ? 'migrate' : 'readiness');
+    if (pending && !cutoverProtected) {
+      logger.info('status_transition', 'status_change', {
+        from: input.currentStatus,
+        to: 'migrating',
+      });
       await updateDeploymentStatus(context.get('db'), deployment.id, 'migrating');
       input.currentStatus = 'migrating';
     }
@@ -138,6 +162,10 @@ export async function migrateDeploymentWorker(input: {
       );
     } catch {
       throw new Error(`${readinessError} (${readinessFailure})`);
+    }
+    if (!manifest.migrations || !pending) {
+      markPhase('worker_ready');
+      return { migrationsApplied };
     }
 
     if (manifest.migrationMode === 'skip') {

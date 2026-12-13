@@ -16,8 +16,12 @@ type BundleEntry =
 /**
  * Replace the placeholder with a digest of every output file, so an unchanged app gets
  * the same id and any change to the bundle gets a new one.
+ *
+ * The client builds after the server, so a change only the client sees cannot reach this
+ * digest through its output. `clientBuildId`, a hash of what the client is built from,
+ * stands in for it: cached pages then never outlive the hashed client files they link to.
  */
-export function stampIsrBuildId(bundle: Record<string, BundleEntry>): void {
+export function stampIsrBuildId(bundle: Record<string, BundleEntry>, clientBuildId = ''): void {
   const entries = Object.values(bundle);
   const chunks = entries.filter(
     (entry): entry is Extract<BundleEntry, { type: 'chunk' }> =>
@@ -26,7 +30,7 @@ export function stampIsrBuildId(bundle: Record<string, BundleEntry>): void {
   if (chunks.length === 0) {
     return;
   }
-  const hash = createHash('sha256');
+  const hash = createHash('sha256').update(clientBuildId).update('\0');
   for (const entry of [...entries].sort((a, b) => (a.fileName < b.fileName ? -1 : 1))) {
     hash.update(entry.fileName).update('\0');
     hash.update(entry.type === 'chunk' ? entry.code : entry.source).update('\0');

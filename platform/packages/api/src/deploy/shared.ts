@@ -134,13 +134,6 @@ export function deployErrorCauses(error: unknown, message: string): Array<string
   return causes;
 }
 
-// Bounded concurrency for the R2 head check that verifies declared assets
-// were actually uploaded by the CLI before the JSON-mode deploy proceeds.
-// 20 matches R2's typical head-throughput sweet spot — verifying 5000
-// assets at this concurrency completes in well under the deploy heartbeat
-// interval.
-export const R2_HEAD_VERIFY_CONCURRENCY = 20;
-
 // Keep each project-row-lock tenure bounded while reconciling external asset
 // stores. A fresh retained/in-flight hash snapshot is taken for every batch.
 export const ASSET_GC_LOCK_BATCH = 100;

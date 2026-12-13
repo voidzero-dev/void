@@ -17,9 +17,12 @@ import {
   assertPagesClientBuild,
   registerSharedClientTests,
   registerSharedDevSsrTest,
+  writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedClientPropsDevTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 
@@ -35,6 +38,7 @@ let browser: Browser;
 
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
+  writeHeadOverrideFixture(fixture.root, 'svelte');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.svelte'),
     `<script>
@@ -164,6 +168,18 @@ describe('svelte-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.svelte'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.svelte'),
     hmrKeepsState: false,
+  });
+
+  defineSharedClientPropsDevTests({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/client-props/[name].svelte'),
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/users/[id].svelte'),
   });
 });
 

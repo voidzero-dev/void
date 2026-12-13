@@ -16,6 +16,8 @@ update:
     # The Kit 2 fixture requires adapter 7. Review catalog Kit 3 and adapter 8 explicitly.
     - '@sveltejs/kit'
     - '@sveltejs/adapter-cloudflare'
+    # Void's Astro integration requires adapter 14. Review adapter 15 explicitly.
+    - '@astrojs/cloudflare'
 
 allowBuilds:
   '@astryxdesign/core': false
@@ -52,6 +54,7 @@ catalog:
   '@astryxdesign/theme-neutral': 0.7.20
   '@stylexjs/stylex': 0.19.2
   '@angular/build': ^22.3.0
+  # Adapter 15 removes configPath and changes the build output layout used by Void's Astro preset.
   '@astrojs/cloudflare': ^14.4.10
   '@cloudflare/autoconfig': ^0.18.0
   '@cloudflare/build-output-utils': 1.0.0

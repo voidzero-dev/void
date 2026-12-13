@@ -114,7 +114,7 @@ describe('protected platform health checks', () => {
     },
   );
 
-  it('uses app-management authority for scoped health access without platform Access protection', async () => {
+  it('leaves the health exception of a managed app setup to project Zero Trust', async () => {
     const { env, input } = fixture(true);
     const deployment = createPlatformDeploymentManifest({
       ...input.plan.deployment,
@@ -130,22 +130,19 @@ describe('protected platform health checks', () => {
       identityProviderIds: [],
       policyIds: [],
     });
-    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
-      env.transport.request,
-    );
+    const appManagement = vi
+      .spyOn(PlatformCloudflareClient.prototype, 'request')
+      .mockImplementation(env.transport.request);
     await ensurePlatformAccessHealthChecks({
       ...input,
       plan: { ...input.plan, deployment },
       manifest: { ...input.manifest, deployment },
       checkpoint: { appAccessSetupJson },
     });
-    expect([...env.apps.values()]).toMatchObject([
-      {
-        domain: `${deployment.resources.dispatchWorker}.account.workers.dev/health`,
-        policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
-      },
-    ]);
-    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    // The shared application will open /health with a public path override.
+    expect(appManagement).toHaveBeenCalled();
+    expect(env.apps.size).toBe(0);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
   it.each([false, true])(
     'creates and reuses only the reserved health path (workers.dev: %s)',
@@ -313,6 +310,118 @@ describe('protected platform health checks', () => {
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 
+  it('retires its own bypass once an Access application has the /health public path override', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [bypass] = env.apps.keys();
+    const shared = {
+      id: 'project-zero-trust',
+      name: 'Project Zero Trust',
+      type: 'self_hosted',
+      domain: '*.apps.example.com',
+      destinations: [
+        { type: 'public', uri: '*.apps.example.com' },
+        {
+          type: 'public',
+          uri: 'void-platform-health.apps.example.com',
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    };
+    env.apps.set(shared.id, structuredClone(shared));
+
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()]).toEqual([shared]);
+    expect(env.calls.filter((call) => call.method === 'DELETE')).toEqual([
+      expect.objectContaining({ path: `apps/${bypass}` }),
+    ]);
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
+
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('clears a missing legacy checkpoint when Default-Deny has a verified replacement', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [id] = env.apps.keys();
+    env.apps.delete(id);
+    env.organization.deny_unmatched_requests = true;
+    const hostname = 'void-platform-health.apps.example.com';
+    const replacement = {
+      id: 'shared',
+      name: 'Shared',
+      type: 'self_hosted',
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    };
+    env.apps.set(replacement.id, replacement);
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()]).toEqual([replacement]);
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('preserves an installer application converted in place to a health override', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [original] = env.apps.values();
+    const id = String(original.id);
+    const hostname = 'void-platform-health.apps.example.com';
+    const converted = {
+      ...original,
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+      policies: [{ id: 'employees' }],
+    };
+    env.apps.set(id, converted);
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks(input);
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.apps.get(id)).toEqual(converted);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
+  it('checks the recorded health policy before retiring it in favor of a different app', async () => {
+    const { env, input } = fixture();
+    await ensurePlatformAccessHealthChecks(input);
+    const [original] = env.apps.values();
+    original.policies = [
+      { decision: 'allow', include: [{ email_domain: { domain: 'example.com' } }] },
+    ];
+    const hostname = 'void-platform-health.apps.example.com';
+    env.apps.set('shared', {
+      id: 'shared',
+      type: 'self_hosted',
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+    });
+    env.calls.length = 0;
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('Access policy');
+    expect(env.apps.get(String(original.id))).toEqual(original);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
+
   it('does not create resources when the operator chose externally managed Access', async () => {
     const { env, input } = fixture();
     input.checkpoint.accessSetupSpecJson = JSON.stringify({ mode: 'existing' });
@@ -402,12 +511,11 @@ describe('platform hostnames under account Default-Deny', () => {
     const { env, input, plan } = publicInstall({ email: true });
     const notices: Array<string> = [];
     await ensurePlatformAccessHealthChecks({ ...input, notify: (m) => notices.push(m) });
-    const { apiWorker, proxyWorker, emailGatewayWorker, dispatchWorker } =
-      plan.deployment.resources;
+    const { apiWorker, proxyWorker, emailGatewayWorker } = plan.deployment.resources;
     expect(domains(env)).toEqual(
       [
         `${apiWorker}.account.workers.dev`,
-        `${dispatchWorker}.account.workers.dev/health`,
+        platformAccessHealthTargets(plan)[0].destination.split('/')[0],
         `${emailGatewayWorker}.account.workers.dev`,
         `${proxyWorker}.account.workers.dev`,
       ].sort((a, b) => a.localeCompare(b)),
@@ -435,6 +543,38 @@ describe('platform hostnames under account Default-Deny', () => {
     }
     await ensurePlatformAccessHealthChecks(input);
     expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(4);
+  });
+
+  it('keeps the installer-owned override on resume when a shared project application exists', async () => {
+    const { env, input, plan } = publicInstall();
+    const { destination, key } = platformAccessHealthTargets(plan)[0];
+    await ensurePlatformAccessHealthChecks(input);
+    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
+      key + '-override'
+    ];
+    expect(recorded?.id).toBeTruthy();
+    const hostname = destination.slice(0, -'/health'.length);
+    env.apps.set('shared', {
+      id: 'shared',
+      type: 'self_hosted',
+      domain: '*.account.workers.dev',
+      destinations: [{ type: 'public', uri: '*.account.workers.dev' }],
+    });
+    await ensurePlatformAccessHealthChecks(input);
+    expect(env.apps.get(recorded.id)).toMatchObject({
+      domain: hostname,
+      destinations: [
+        {
+          type: 'public',
+          uri: hostname,
+          overrides: [{ behavior: 'public', path_pattern: '/health' }],
+        },
+      ],
+      policies: [{ decision: 'deny' }],
+    });
+    expect(
+      JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[key + '-override'].id,
+    ).toBe(recorded.id);
   });
 
   it('creates the platform applications concurrently and records each one', async () => {
@@ -467,11 +607,11 @@ describe('platform hostnames under account Default-Deny', () => {
   });
 
   it('keeps account-wide production Worker Access in charge of platform hostnames', async () => {
-    const { env, input, plan } = publicInstall();
+    const { env, input } = publicInstall();
     env.apps.set('all', { id: 'all', destinations: [{ type: 'all_workers' }] });
     await ensurePlatformAccessHealthChecks(input);
     expect([...env.apps.values()].flatMap((app) => (app.id === 'all' ? [] : [app.domain]))).toEqual(
-      [plan.deployment.resources.dispatchWorker + '.account.workers.dev/health'],
+      [platformAccessHealthTargets(input.plan)[0].destination.split('/')[0]],
     );
   });
 
@@ -541,10 +681,9 @@ describe('platform hostnames under account Default-Deny', () => {
     });
     expect(env.apps.get(manual.id)).toEqual(manual);
     expect(domains(env)).toEqual(
-      [
-        manual.domain,
-        `${plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
-      ].sort((a, b) => a.localeCompare(b)),
+      [manual.domain, platformAccessHealthTargets(plan)[0].destination.split('/')[0]].sort((a, b) =>
+        a.localeCompare(b),
+      ),
     );
   });
 
@@ -552,9 +691,7 @@ describe('platform hostnames under account Default-Deny', () => {
     const off = publicInstall();
     delete off.env.organization.deny_unmatched_requests;
     await ensurePlatformAccessHealthChecks(off.input);
-    expect(domains(off.env)).toEqual([
-      `${off.plan.deployment.resources.dispatchWorker}.account.workers.dev/health`,
-    ]);
+    expect(domains(off.env)).toEqual([]);
 
     const { env, input } = fixture(true);
     env.organization.deny_unmatched_requests = true;

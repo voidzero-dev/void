@@ -77,6 +77,7 @@ function routerWithVisit(visit: VoidRouter['visit']): VoidRouter {
     get params() {
       return {};
     },
+    page: null,
     get _pageQuery() {
       return {};
     },
@@ -85,6 +86,7 @@ function routerWithVisit(visit: VoidRouter['visit']): VoidRouter {
     prefetch: vi.fn(),
     flush: vi.fn(),
     flushAll: vi.fn(),
+    isPrefetched: vi.fn(() => false),
   };
 }
 

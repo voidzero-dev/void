@@ -54,6 +54,7 @@ import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import { assetPackKey } from './asset-pack.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -414,12 +415,22 @@ export async function publishWorkerDeployment(input: {
         const committed = lockedProject?.active_deployment_id
           ? await getDeployment(tx, lockedProject.active_deployment_id)
           : null;
+        // Put back only the hosts that still run this release. The deployment
+        // that took over may already have moved the rest to its own release,
+        // in a fence that commits before it goes live. The project still
+        // points at the release it replaces, so moving those hosts back to it
+        // would send the new release live on old hosts.
         await reconcileManagedDurableObjects(
           context.env,
           tx,
           projectId,
           committed?.id ?? null,
           committed?.manifest ? (JSON.parse(committed.manifest) as DeployManifest) : null,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          deployment.id,
         );
       })
       .catch((restoreError: unknown) => {
@@ -446,6 +457,12 @@ export async function publishWorkerDeployment(input: {
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
   try {
+    // Only release uploads need the unlocked pass. Idle scripts are small,
+    // and carry no deployment identity: publish them inside the cutover fence
+    // so a superseded idle upload cannot land after its replacement goes live.
+    const activeClasses = new Set(
+      manifest.durableObjects?.bindings.map(({ className }) => className),
+    );
     await reconcileManagedDurableObjects(
       context.env,
       context.get('db'),
@@ -454,7 +471,7 @@ export async function publishWorkerDeployment(input: {
       manifest,
       undefined,
       input.deadline,
-      undefined,
+      projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
       assertOwnsCutover,
     );
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
@@ -554,6 +571,17 @@ export async function publishWorkerDeployment(input: {
   ]).catch(() => {
     // Stale markers are harmless once PostgreSQL is live.
   });
+  // Only the live deployment's asset pack is read (design doc 0099).
+  if (input.previousActiveDeploymentId) {
+    await context.env.STATIC_ASSETS_R2.delete(
+      assetPackKey(projectId, input.previousActiveDeploymentId),
+    ).catch((error: unknown) => {
+      input.logger.warn('retention_cleanup', 'previous_asset_pack_delete_failed', {
+        previousDeploymentId: input.previousActiveDeploymentId,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
 
   markPhase('retention_cleanup');
   const retentionLimit = planLimits.retainedDeployments;

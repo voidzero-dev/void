@@ -111,7 +111,7 @@ The file can include [3xx redirects](./redirects) too. Rules in `void.config.ts`
 
 ## Client navigation
 
-In Pages apps, the client router applies `routing.rewrites` the same way the server does. A `<Link href="/docs">` prefetches and renders the `/en/docs` page, and the address bar keeps `/docs`.
+In Pages apps, the client router applies `routing.rewrites` the same way the server does. A `<Link href="/docs">` prefetches and renders the `/en/docs` page, and the address bar keeps `/docs`. [`matchPage()`](../../reference/api/pages.md#matchpage) applies them too.
 
 Middleware rewrites, `routing.fallbacks` and `_redirects` rules run only on the server. A `Link` to one of those URLs still navigates, because the server applies the rule when the router requests the page, but it does not prefetch.
 

@@ -1,5 +1,6 @@
 import type {
   Context,
+  ContextVariableMap,
   Env,
   HonoRequest,
   Input,
@@ -58,9 +59,24 @@ export interface CloudContextVariables {
 
 export type { CloudBindings } from '../env/bindings.ts';
 
+// Include the variables apps add to Hono's `ContextVariableMap`, such as
+// `secureHeadersNonce` from `hono/secure-headers`. Hono's `Context<any>` has
+// them, and TypeScript tries overloads with the subtype relation first, which
+// requires optional properties. Without them, a validator from `validator()`
+// would not be a subtype of a CloudContext middleware, and `defineHandler()`
+// would skip the overload that keeps a `withValidator` leaf's types.
+// A variable declared in both keeps its `CloudContextVariables` type: an
+// intersection would narrow an app's `string | null` to Hono's `string`.
 export type CloudEnv = Env & {
   Bindings: CloudBindings;
-  Variables: CloudContextVariables;
+  Variables: CloudContextVariables & Omit<ContextVariableMap, DeclaredVariableKeys>;
+};
+// The keys of `CloudContextVariables` without its index signature, which
+// would otherwise omit every key.
+type DeclaredVariableKeys = keyof {
+  [
+    K in keyof CloudContextVariables as string extends K ? never : number extends K ? never : K
+  ]: unknown;
 };
 
 declare module 'hono' {
@@ -115,6 +131,28 @@ declare module 'hono' {
      * and `c.rewrite()` in middleware both set the flag.
      */
     isRewritten: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page for a client-side
+     * navigation or a prefetch, and `false` for a full page load.
+     *
+     * A prefetch counts as a client navigation: its result is what the
+     * navigation that follows renders. Answers in a page's loader and the
+     * middleware passed to its `defineHandler()`, before the loader returns; returns
+     * `false` elsewhere.
+     */
+    isClientNavigation: () => boolean;
+
+    /**
+     * Returns `true` when the Pages client requested this page to prefetch it,
+     * such as on hover.
+     *
+     * Calling it makes the response vary between prefetches and navigations, so
+     * the navigation that follows a prefetch requests the page again. Answers in a
+     * page's loader and the middleware passed to its `defineHandler()`, before the
+     * loader returns; returns `false` elsewhere.
+     */
+    isPrefetch: () => boolean;
   }
 }
 
@@ -620,3 +658,5 @@ export type { ValidatorSlots, HandlerInput } from './validator.ts';
 export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
+export { matchPage } from '../../pages/match.ts';
+export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';

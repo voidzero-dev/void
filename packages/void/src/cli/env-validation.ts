@@ -187,12 +187,8 @@ export async function fetchRemoteSecretNames(
   client: PlatformClient,
   projectId: string,
 ): Promise<Array<string>> {
-  try {
-    const secrets = await client.listSecrets(projectId);
-    return secrets.map((s) => s.name);
-  } catch {
-    return [];
-  }
+  const secrets = await client.listSecrets(projectId);
+  return secrets.map((s) => s.name);
 }
 
 // Self-host (`void deploy --platform cloudflare`) secret gate. It checks the vars the

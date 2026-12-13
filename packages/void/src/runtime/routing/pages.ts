@@ -6,6 +6,7 @@ import {
   markActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import {
   handlesPageLoaderNotFound,
   ownsLoaderNotFoundBoundary,
@@ -316,7 +317,7 @@ export async function renderDirectoryNotFound(
     if (response.status === 404) {
       return response;
     }
-    return errors.createResponse(c.req.raw, 404, 'Not Found');
+    return errors.createResponse(c.req.raw, 404, 'Not Found', undefined, requestNonce(c));
   }
   return errors.serveCustomPage(c, 404, 'Not Found');
 }
@@ -438,7 +439,12 @@ export function createSsrFallback(options: {
   nodeTarget?: boolean;
   fallbackRules?: Array<RoutingRule>;
   load: () => Promise<SsrModule>;
-  assets: (request: Request, env: Context['env']) => Promise<ClientAssetTags>;
+  assets: (
+    request: Request,
+    env: Context['env'],
+    componentId: undefined,
+    nonce: string | undefined,
+  ) => Promise<ClientAssetTags>;
   assetsDir?: string;
 }): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
@@ -482,7 +488,7 @@ export function createSsrFallback(options: {
       throw new Error('ssr: Invalid entry. Export render(c, assetTags).');
     }
     return options.routing.preserveNotFound(
-      await render(c, await options.assets(c.req.raw, c.env)),
+      await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
     );
   };
 }

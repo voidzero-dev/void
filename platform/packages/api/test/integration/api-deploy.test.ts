@@ -1,3 +1,4 @@
+import { createDeployArtifact, createDeployUploadPayload } from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -63,6 +64,8 @@ import {
   CF_ACCOUNT_ID,
   JWT_SECRET,
   readBudgetNamespace,
+  answersReadiness,
+  readyDispatchNamespace,
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
@@ -105,6 +108,7 @@ beforeEach(async () => {
   // clear builds first (mirrors deploy-token-scope.test.ts).
   await env.db.delete(builds);
   await clearTables(env.db);
+  env.DISPATCH = readyDispatchNamespace();
 });
 
 afterEach(() => {
@@ -436,13 +440,17 @@ describe('POST /projects/:id/deploy', () => {
                   subRequestsPerInvocation: 70,
                 },
               };
-              await writePlanCatalog(env.db, {
-                ...catalog,
-                revision: 1,
-                plans: changePlan
-                  ? [...catalog.plans, changed]
-                  : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
-              });
+              await writePlanCatalog(
+                env.db,
+                {
+                  ...catalog,
+                  revision: 1,
+                  plans: changePlan
+                    ? [...catalog.plans, changed]
+                    : catalog.plans.map((plan) => (plan.id === 'free' ? changed : plan)),
+                },
+                { images: false },
+              );
               if (changePlan) {
                 await updateUserPlan(env.db, user.id, 'team');
               }
@@ -488,7 +496,8 @@ describe('POST /projects/:id/deploy', () => {
     mockCfApi();
     const originalDispatch = env.DISPATCH;
     const dispatch = vi.fn();
-    env.DISPATCH = { get: dispatch };
+    // Only the readiness probe reaches the candidate.
+    env.DISPATCH = answersReadiness({ get: dispatch });
     try {
       const response = await app.fetch(
         await buildDeployRequest(env, project.id, user.jwt, {
@@ -979,10 +988,14 @@ describe('POST /projects/:id/deploy', () => {
       expect(await env.ROUTING.get(project.slug, 'json')).toMatchObject({ workerName, type });
       expect((await getProject(env.db, project.id))?.type).toBe(type);
       expect(workerUploads()).toBe(uploadsBeforeRollback);
-      expect(put.mock.calls.some(([key]) => key.startsWith('worker-bundles/'))).toBe(false);
-      expect(
-        (await env.STATIC_ASSETS_R2.list({ prefix: `worker-bundles/${project.id}/` })).objects,
-      ).toEqual([]);
+      // Only the asset packs (design doc 0099) live under the bundle prefix.
+      const bundled = (key: string) =>
+        key.startsWith('worker-bundles/') && !key.endsWith('/assets.pack');
+      expect(put.mock.calls.some(([key]) => bundled(key))).toBe(false);
+      const { objects } = await env.STATIC_ASSETS_R2.list({
+        prefix: `worker-bundles/${project.id}/`,
+      });
+      expect(objects.filter(({ key }) => bundled(key))).toEqual([]);
     },
   );
 
@@ -4158,6 +4171,160 @@ describe('POST /projects/:id/deploy', () => {
         }
       },
     );
+
+    it('accepts a prepared framework artifact sent through the upload payload helper with a CLI version', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'legacy-artifact');
+      mockCfApi();
+      mockSetTimeout();
+      const previous = env.DISPATCH;
+      const fetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
+      env.DISPATCH = { get: () => ({ fetch }) } as unknown as DispatchNamespace;
+      try {
+        const artifact = createDeployArtifact({
+          manifest: { version: 3, type: 'void', assetManifestVersion: 2, bindings: {} },
+          assetManifest: {},
+          workerFiles: {
+            'index.js': btoa(
+              'export default { fetch(req) { return new URL(req.url).pathname === "/" ? new Response("home") : new Response("Not Found", {status: 404}) } }',
+            ),
+          },
+        });
+        const payload = createDeployUploadPayload(artifact, {
+          source: null,
+          commit: null,
+          repositoryUrl: null,
+          commitUrl: null,
+          gitRef: null,
+          preflight: null,
+        });
+        const request = new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
+            'x-void-cli-version': '0.20.0',
+          },
+          body: JSON.stringify(payload),
+        });
+        const events = parseDeployStream(await (await app.fetch(request, env)).text());
+        expect(events.at(-1)).toMatchObject({ event: 'done' });
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        env.DISPATCH = previous;
+      }
+    });
+
+    it('does not cut over to a candidate without pending migrations that fails readiness', async () => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'readiness-without-migrations');
+      const fetchMock = mockCfApi();
+      const initial = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          workers: { 'index.js': 'export default {fetch(){return new Response("first")}}' },
+        }),
+        env,
+      );
+      expect(parseDeployStream(await initial.text()).at(-1)).toMatchObject({ event: 'done' });
+      const source = (await getProject(env.db, project.id))!.active_deployment_id;
+      const sourceRouting = await env.ROUTING.get(project.slug, 'json');
+
+      // The runtime validates env before it answers /__void/ready, so a
+      // required secret left unset fails every request, the probe included.
+      const readyPaths: Array<string> = [];
+      const originalDispatch = env.DISPATCH;
+      env.DISPATCH = {
+        get: (workerName: string) => ({
+          fetch: async (request: Request) => {
+            readyPaths.push(`${workerName} ${new URL(request.url).pathname}`);
+            return new Response('Error: Missing required environment variable STRIPE_KEY', {
+              status: 500,
+            });
+          },
+        }),
+      } as unknown as DispatchNamespace;
+      try {
+        const request = await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: {}, workerReadiness: true },
+          workers: { 'index.js': 'export default {fetch(){throw new Error("STRIPE_KEY")}}' },
+        });
+        const res = await app.fetch(request, env);
+        expect(res.status).toBe(200);
+        const events = parseDeployStream(await res.text());
+        expect(requireEvent<DeployEvent>(events, 'worker_readiness')).toBeDefined();
+        expect(events.at(-1)).toMatchObject({
+          event: 'error',
+          step: 'readiness',
+          message: expect.stringContaining(
+            'worker readiness probe failed: new worker not reachable after retries (last readiness response was HTTP 500: Error: Missing required environment variable STRIPE_KEY)',
+          ),
+        });
+        expect(readyPaths.length).toBeGreaterThan(1);
+        expect(readyPaths.every((call) => call.endsWith(' /__void/ready'))).toBe(true);
+        const candidateWorker = readyPaths[0].split(' ')[0];
+
+        expect((await getProject(env.db, project.id))!.active_deployment_id).toBe(source);
+        expect(await env.ROUTING.get(project.slug, 'json')).toEqual(sourceRouting);
+        const failed = await env.db
+          .select({ status: deployments.status })
+          .from(deployments)
+          .where(eq(deployments.project_id, project.id))
+          .orderBy(desc(deployments.created_at))
+          .limit(1);
+        expect(failed[0]?.status).toBe('failed');
+        // Compensation removes the candidate Worker, as for a failed migration probe.
+        expect(
+          fetchMock.mock.calls.some(
+            (args: Array<unknown>) =>
+              typeof args[0] === 'string' &&
+              args[0].endsWith(`/scripts/${candidateWorker}`) &&
+              (args[1] as RequestInit | undefined)?.method === 'DELETE',
+          ),
+        ).toBe(true);
+      } finally {
+        env.DISPATCH = originalDispatch;
+      }
+    });
+
+    it.each([
+      ['an SPA with API routes', ['/api', '/api/*']],
+      ['a pure SPA', undefined],
+    ])(
+      'does not probe %s whose CLI 0.10.4 asset config serves the shell for /__void/ready',
+      async (_label, runWorkerFirst) => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'readiness-old-spa');
+        mockCfApi();
+        // Static Assets answers every path outside run_worker_first with index.html.
+        const dispatch = vi.fn(
+          async () =>
+            new Response('<!doctype html><div id="app"></div>', {
+              headers: { 'content-type': 'text/html' },
+            }),
+        );
+        env.DISPATCH = { get: () => ({ fetch: dispatch }) } as unknown as DispatchNamespace;
+        const request = await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: {
+            version: 3,
+            bindings: {},
+            assetConfig: {
+              not_found_handling: 'single-page-application',
+              ...(runWorkerFirst ? { run_worker_first: runWorkerFirst } : {}),
+            },
+          },
+        });
+        request.headers.set('x-void-cli-version', '0.10.4');
+
+        const res = await app.fetch(request, env);
+        expect(res.status).toBe(200);
+        const events = parseDeployStream(await res.text());
+        expect(events.at(-1)).toMatchObject({ event: 'done' });
+        expect(
+          events.some((event) => isDeployEvent(event) && event.event === 'worker_readiness'),
+        ).toBe(false);
+        expect(dispatch).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('does not delete new worker when deploy succeeds (routing switched)', async () => {
@@ -5936,7 +6103,7 @@ describe('Deploy with prerendering', () => {
           }),
       ),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -5992,7 +6159,7 @@ describe('Deploy with prerendering', () => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     // Shrink only the per-page prerender timeout so the test does not wait 30 seconds.
     vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 50 : ms));
-    env.DISPATCH = {
+    env.DISPATCH = answersReadiness({
       get: vi.fn().mockReturnValue({
         fetch: vi.fn((request: Request) =>
           new URL(request.url).pathname === '/slow'
@@ -6004,7 +6171,7 @@ describe('Deploy with prerendering', () => {
               ),
         ),
       }),
-    };
+    });
     mockCfApi();
 
     const res = await app.fetch(
@@ -6036,7 +6203,7 @@ describe('Deploy with prerendering', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'prerender-cap');
     const dispatchGet = vi.fn();
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
     mockCfApi();
     const prerender = Array.from({ length: 1001 }, (_, index) => `/pages/${index}`);
 
@@ -6127,11 +6294,11 @@ describe('Deploy with prerendering', () => {
   it('does not prewarm non-HTML output from a framework prerender path', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'framework-prerender-json');
-    env.DISPATCH = {
+    env.DISPATCH = answersReadiness({
       get: vi
         .fn()
         .mockReturnValue({ fetch: vi.fn().mockResolvedValue(Response.json({ data: true })) }),
-    };
+    });
     mockCfApi();
 
     const response = await app.fetch(
@@ -6176,7 +6343,7 @@ describe('Deploy with prerendering', () => {
           }),
       ),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6224,7 +6391,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6303,7 +6470,7 @@ describe('Deploy with prerendering', () => {
       });
     });
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6376,7 +6543,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6436,7 +6603,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6497,7 +6664,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6561,7 +6728,7 @@ describe('Deploy with prerendering', () => {
     const dispatchGet = vi.fn().mockReturnValue({
       fetch: vi.fn().mockRejectedValue(new Error('Worker crashed')),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6602,7 +6769,7 @@ describe('Deploy with prerendering', () => {
         return new Response('<html>ok</html>', { status: 200 });
       }),
     });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6637,7 +6804,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -6695,7 +6862,7 @@ describe('Deploy with prerendering', () => {
         }),
     );
     const dispatchGet = vi.fn().mockReturnValue({ fetch: dispatchFetch });
-    env.DISPATCH = { get: dispatchGet };
+    env.DISPATCH = answersReadiness({ get: dispatchGet });
 
     mockCfApi();
 
@@ -7609,6 +7776,234 @@ describe('validateManifestShape — limits', () => {
       expect(validateManifestShape({ ...base, limits: { cpuMs } })).toMatch(
         /limits\.cpuMs must be a positive integer/,
       );
+    }
+  });
+});
+
+describe('asset packs (design doc 0099)', () => {
+  const site = { 'index.html': '<h1>hi</h1>', 'assets/app.js': "console.log('hi')" };
+  const hashOf = (path: string, content: string) =>
+    computeAssetHash(new TextEncoder().encode(content).buffer, `/${path}`);
+  const packKey = (projectId: string, deploymentId: string) =>
+    `worker-bundles/${projectId}/${deploymentId}/assets.pack`;
+
+  /** Bodies Cloudflare's asset upload received, read to the end as Cloudflare would. */
+  function recordAssetUploads(): Array<string> {
+    const bodies: Array<string> = [];
+    mockCfApi({
+      assetUpload: async (_url, init) => {
+        bodies.push(await new Response(init!.body).text());
+        return cfSuccess({ jwt: 'test-completion-jwt' });
+      },
+    });
+    return bodies;
+  }
+
+  /** Keys the deploy reads from the assets bucket. */
+  function recordReads(): Array<string> {
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    const keys: Array<string> = [];
+    vi.spyOn(r2, 'get').mockImplementation(async (key: string, options?: R2GetOptions) => {
+      keys.push(key);
+      return get(key, options);
+    });
+    return keys;
+  }
+
+  async function deploy(projectId: string, jwt: string, assets: Record<string, string>) {
+    const res = await app.fetch(await buildDeployRequest(env, projectId, jwt, { assets }), env);
+    const events = await readAllEvents(res);
+    const live = (await getProject(env.db, projectId))!.active_deployment_id;
+    return { events, live };
+  }
+
+  async function firstDeploy(slug: string) {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, slug);
+    const bodies = recordAssetUploads();
+    const { live } = await deploy(project.id, user.jwt, site);
+    expect(live).toBeTruthy();
+    bodies.length = 0;
+    return { user, project, bodies, base: live! };
+  }
+
+  it('stores the requested assets and reads them back with one GET on the next deploy', async () => {
+    const { user, project, bodies, base } = await firstDeploy('asset-pack-round-trip');
+    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).not.toBeNull();
+    const reads = recordReads();
+    const info = vi.spyOn(console, 'info');
+
+    const { live } = await deploy(project.id, user.jwt, site);
+
+    expect(live).not.toBe(base);
+    expect(reads.filter((key) => key === packKey(project.id, base))).toHaveLength(1);
+    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toEqual([]);
+    // Pack hits are not store reads in the deploy timing log.
+    expect(
+      info.mock.calls
+        .filter(([line]) => line === '[assets] upload done')
+        .map(([, fields]): unknown => fields),
+    ).toEqual([expect.objectContaining({ reads: 0 })]);
+    expect(bodies.join('')).toContain(btoa(site['index.html']));
+    expect(bodies.join('')).toContain(btoa(site['assets/app.js']));
+    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, live!))).not.toBeNull();
+    // Only the live deployment's pack is kept.
+    expect(await env.STATIC_ASSETS_R2.head(packKey(project.id, base))).toBeNull();
+  });
+
+  it('goes live when the previous pack cannot be deleted', async () => {
+    const { user, project, base } = await firstDeploy('asset-pack-delete-fails');
+    const r2 = env.STATIC_ASSETS_R2;
+    const remove = r2.delete.bind(r2);
+    vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
+      if (keys === packKey(project.id, base)) {
+        throw new Error('delete unavailable');
+      }
+      await remove(keys);
+    });
+
+    const { events, live } = await deploy(project.id, user.jwt, site);
+
+    expect(events.at(-1)).toMatchObject({ event: 'done' });
+    expect(live).not.toBe(base);
+    expect(await r2.head(packKey(project.id, base))).not.toBeNull();
+  });
+
+  it('reads only assets the live pack lacks from the store', async () => {
+    const { user, project } = await firstDeploy('asset-pack-partial');
+    const reads = recordReads();
+    const changed = "console.log('changed')";
+
+    const { live, events } = await deploy(project.id, user.jwt, {
+      ...site,
+      'assets/app.js': changed,
+    });
+
+    expect(events.at(-1)).toMatchObject({ event: 'done' });
+    expect(live).toBeTruthy();
+    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toEqual([
+      `assets/${project.id}/${hashOf('assets/app.js', changed)}`,
+    ]);
+  });
+
+  it.each([
+    ['missing', () => null],
+    ['truncated', (bytes: Uint8Array) => bytes.subarray(0, bytes.byteLength - 1)],
+  ])('reads the store when the live pack is %s', async (_label, damage) => {
+    const { user, project, base } = await firstDeploy(`asset-pack-${_label}`);
+    const key = packKey(project.id, base);
+    const bytes = new Uint8Array(await (await env.STATIC_ASSETS_R2.get(key))!.arrayBuffer());
+    const damaged = damage(bytes);
+    await (damaged ? env.STATIC_ASSETS_R2.put(key, damaged) : env.STATIC_ASSETS_R2.delete(key));
+    const reads = recordReads();
+
+    const { live, events } = await deploy(project.id, user.jwt, site);
+
+    expect(events.at(-1)).toMatchObject({ event: 'done' });
+    expect(live).not.toBe(base);
+    expect(reads.filter((key) => key.startsWith(`assets/${project.id}/`))).toHaveLength(2);
+  });
+
+  it('fails a deploy whose stored asset differs from its hash and removes the object', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'asset-pack-tampered-store');
+    const bodies = recordAssetUploads();
+    const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    const key = `assets/${project.id}/${hashOf('index.html', site['index.html'])}`;
+    await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const events = await readAllEvents(await app.fetch(request, env));
+
+    expect(events.at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining('differs from its hash. It was removed from storage.'),
+    });
+    expect(bodies).toEqual([]);
+    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
+    expect((await getProject(env.db, project.id))!.active_deployment_id).toBeNull();
+  });
+
+  it('keeps the digest error and the object when removing it fails', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'asset-pack-removal-fails');
+    recordAssetUploads();
+    const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    const hash = hashOf('index.html', site['index.html']);
+    const key = `assets/${project.id}/${hash}`;
+    await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
+    const r2Error = new Error('R2 delete failed');
+    vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockRejectedValue(r2Error);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const events = await readAllEvents(await app.fetch(request, env));
+
+    expect(events.at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining('differs from its hash. Removing it from storage failed.'),
+    });
+    // The marker is written before the delete, so preflight already asks for it.
+    expect(await env.STATIC_ASSETS_R2.head(`revoked-assets/${project.id}/${hash}`)).not.toBeNull();
+    expect(await env.STATIC_ASSETS_R2.head(key)).not.toBeNull();
+  });
+
+  it('asks for a removed asset again although the live deployment lists it', async () => {
+    const { user, project, base } = await firstDeploy('asset-pack-removed-preflight');
+    await env.STATIC_ASSETS_R2.delete(packKey(project.id, base));
+    const key = `assets/${project.id}/${hashOf('index.html', site['index.html'])}`;
+    const request = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    const manifest = Object.fromEntries(
+      Object.entries(site).map(([path, content]) => [
+        `/${path}`,
+        { hash: hashOf(path, content), size: new TextEncoder().encode(content).byteLength },
+      ]),
+    );
+    await env.STATIC_ASSETS_R2.put(key, '<h1>no</h1>');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await readAllEvents(await app.fetch(request, env))).at(-1)).toMatchObject({
+      event: 'error',
+    });
+    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
+
+    const preflight = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assetManifest: manifest }),
+      }),
+      env,
+    );
+    expect(await preflight.json()).toEqual({ needed: ['/index.html'], total: 2, skipped: 1 });
+
+    // A deploy that skips the upload stops at admission, before the upload.
+    const skipped = await buildDeployRequest(env, project.id, user.jwt, { assets: site });
+    await env.STATIC_ASSETS_R2.delete(key);
+    expect((await readAllEvents(await app.fetch(skipped, env))).at(-1)).toMatchObject({
+      event: 'error',
+      step: 'asset_verify',
+    });
+    expect((await deploy(project.id, user.jwt, site)).live).not.toBe(base);
+  });
+
+  it('fails a deploy whose live pack slice differs and removes only the pack', async () => {
+    const { user, project, bodies, base } = await firstDeploy('asset-pack-tampered-pack');
+    const key = packKey(project.id, base);
+    const bytes = new Uint8Array(await (await env.STATIC_ASSETS_R2.get(key))!.arrayBuffer());
+    bytes[bytes.byteLength - 1] ^= 1;
+    await env.STATIC_ASSETS_R2.put(key, bytes);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const { events, live } = await deploy(project.id, user.jwt, site);
+
+    expect(events.at(-1)).toMatchObject({ event: 'error' });
+    expect(bodies).toEqual([]);
+    expect(live).toBe(base);
+    expect(await env.STATIC_ASSETS_R2.head(key)).toBeNull();
+    for (const [path, content] of Object.entries(site)) {
+      expect(
+        await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${hashOf(path, content)}`),
+      ).not.toBeNull();
     }
   });
 });

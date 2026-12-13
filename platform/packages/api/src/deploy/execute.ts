@@ -141,6 +141,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // runtime — narrow by hand. The ApiEnv route registry guarantees the
   // path matched.
   const projectId = context.req.param('id') as string;
+  const startedAt = Date.now();
   const access = await requireProjectRouteCapability(context, projectId, 'deploy');
   if (access instanceof Response) {
     return access;
@@ -683,6 +684,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
+  if (
+    incomingManifest.bindings.images !== undefined &&
+    !getPlatformCapabilities(context.env).images
+  ) {
+    return capabilityUnavailable(context, 'images');
+  }
 
   // Reject worker files for static manifest types. Without this check a
   // malformed CLI could send `workerFiles` for a `'spa'` / `'static'`
@@ -762,6 +769,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // reaper, placeholder insert. Once the placeholder row exists, every
   // later failure must route through the catch / finally below to avoid
   // leaving it stranded in `pending`.
+  const stagingStartedAt = Date.now();
   const stagedInput = !durable
     ? null
     : uploadedInput
@@ -796,6 +804,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
+  const transactionStartedAt = Date.now();
   try {
     precheckResult = await context.get('db').transaction(async (tx) => {
       recoveredSecurityScan = null;
@@ -882,7 +891,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         .where(
           and(
             eq(deploymentOperations.project_id, projectId),
-            drizzleSql`${deploymentOperations.status} <> 'terminal'`,
+            drizzleSql`${deploymentOperations.status} NOT IN ('cleaning', 'terminal')`,
           ),
         )
         .limit(1);
@@ -1170,7 +1179,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       // Store modules must still exist. The collector takes this lock too, and
       // the module index written below protects them once this commits.
       if (workerInput && storeInput) {
-        const stored = await listStoredWorkerModules(context.env.STATIC_ASSETS_R2, projectId);
+        const stored = await listStoredWorkerModules(
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+          'admission',
+        );
         const missing = [
           ...new Set(
             workerInput.modules
@@ -1244,6 +1257,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
     throw err;
   }
+  const transactionEndedAt = Date.now();
   if (recoveredDeploymentId) {
     await publishRecentAssetDeployments(
       context.get('db'),
@@ -1320,6 +1334,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   const currentLiveDeployment = precheckResult.currentLiveDeployment;
   project = precheckResult.project;
   const originalActiveDeploymentId = currentLiveDeployment?.id ?? null;
+  logger.info('admission', 'admitted', {
+    execution: execution !== undefined,
+    gatesMs: stagingStartedAt - startedAt,
+    stagingMs: transactionStartedAt - stagingStartedAt,
+    transactionMs: transactionEndedAt - transactionStartedAt,
+    afterTransactionMs: Date.now() - transactionEndedAt,
+  });
 
   if (durable) {
     await dispatchDeploymentOperation(context.env, context.get('db'), preDeployment.id).catch(

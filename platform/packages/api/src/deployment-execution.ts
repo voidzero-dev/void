@@ -390,10 +390,12 @@ export function deploymentEventPage(operation: DeploymentOperation, since: numbe
         event: 'heartbeat' as const,
         deploymentId: operation.id,
         step:
-          operation.status === 'recovering'
-            ? 'recovery'
-            : (operation.progress_step ?? operation.events.at(-1)?.event.event ?? 'queued'),
-        status: operation.status,
+          operation.status === 'cleaning'
+            ? 'cleanup'
+            : operation.status === 'recovering'
+              ? 'recovery'
+              : (operation.progress_step ?? operation.events.at(-1)?.event.event ?? 'queued'),
+        status: operation.status === 'cleaning' ? ('running' as const) : operation.status,
         ...(typeof operation.progress_quiet_ms === 'number' && {
           quietMs: Math.max(0, operation.progress_quiet_ms),
         }),
@@ -618,7 +620,7 @@ export async function processDeploymentBatch(
         // The executor reports from here on; until its first heartbeat, the
         // claim is its last sign of life.
         progress_at: sql`LOCALTIMESTAMP`,
-        status: sql`CASE WHEN status = 'queued' THEN 'running' ELSE 'recovering' END`,
+        status: sql`CASE WHEN status = 'queued' THEN 'running' WHEN status = 'cleaning' THEN 'cleaning' ELSE 'recovering' END`,
       })
       .where(and(eq(deploymentOperations.id, id), claimableOperation()))
       .returning();
@@ -631,7 +633,7 @@ export async function processDeploymentBatch(
       status: operation.status,
     });
     try {
-      if (operation.status === 'recovering') {
+      if (operation.status === 'recovering' || operation.status === 'cleaning') {
         const { settleExpiredDeployment } = await import('./deployment-recovery.ts');
         const result = await settleExpiredDeployment(env, db, id);
         if (!result.terminal || !result.event) {
@@ -673,7 +675,7 @@ export async function processDeploymentBatch(
       // used for an incomplete recovery instead of retaining its hard lifetime.
       // An interrupted initial execution still needs the full lease because
       // its provisioning or remotely committed SQL may be unresolved.
-      if (operation.status === 'recovering') {
+      if (operation.status === 'recovering' || operation.status === 'cleaning') {
         await db
           .update(deploymentOperations)
           .set({ lease_expires_at: sql`now() + interval '1 minute'` })

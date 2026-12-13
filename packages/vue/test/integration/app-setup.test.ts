@@ -14,6 +14,7 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
+import { withAppSetup } from './app-setup-config.ts';
 
 const VALUE = '2026-01-02T00:00:00.000Z';
 const APP_STATE_ID = '__VOID_APP_STATE__';
@@ -71,10 +72,7 @@ beforeAll(async () => {
     join(fixture.root, 'node_modules/@void/md'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  const source = readFileSync(config, 'utf8').replace(
-    'voidVue()',
-    "voidVue({ appSetup: './src/vue-app.ts' }), voidMarkdown()",
-  );
+  const source = withAppSetup(readFileSync(config, 'utf8'), './src/vue-app.ts', ', voidMarkdown()');
   writeFileSync(config, `import { voidMarkdown } from '@void/md/plugin';\n${source}`);
   mkdirSync(join(fixture.root, 'src'), { recursive: true });
   writeFileSync(join(fixture.root, 'src/vue-app.ts'), APP_SETUP);
@@ -309,10 +307,7 @@ it('preserves explicit HTTP responses when an app error handler is installed wit
   const app = createIsolatedPlayground(workspace, 'playground/vue-pages');
   try {
     const config = join(app.root, 'vite.config.ts');
-    writeFileSync(
-      config,
-      readFileSync(config, 'utf8').replace('voidVue()', "voidVue({ appSetup: './app-setup.ts' })"),
-    );
+    writeFileSync(config, withAppSetup(readFileSync(config, 'utf8'), './app-setup.ts'));
     writeFileSync(
       join(app.root, 'app-setup.ts'),
       `import type { App } from 'vue';

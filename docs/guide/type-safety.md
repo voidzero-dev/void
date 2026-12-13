@@ -292,6 +292,8 @@ function showPending() {
 
 For `?status=paid`, `query.page` is the number `1` from the schema. Without `exposeQuery`, or if the schema doesn't return a plain object, the page sees the raw URL values instead.
 
+A page that exports [`clientProps`](./pages-routing/loaders.md#client-props) can skip its loader on client navigations. Its query type also includes raw URL values. For example, `query.page` is `undefined` when the URL omits it and the loader doesn't run.
+
 On a prerendered page, `usePageQuery()` reflects the build: an empty query or the exposed schema defaults. Read `useRouter().query` if you need the visitor’s current URL.
 
 Pages without a query schema accept any `RouteQuery`. HTTP handlers don't participate in page query typing. For `.dev` and `.prod` page variants, `void prepare` checks links against both schemas; a dev server or production build checks its own variant.
@@ -540,6 +542,8 @@ export default defineMiddleware(async (c, next) => {
 ```
 
 Now `c.get("requestId")` returns `string` everywhere, with no assertion needed. Multiple augmentations across files are [merged together](https://www.typescriptlang.org/docs/handbook/declaration-merging.html).
+
+Variables that Hono middleware add to Hono's `ContextVariableMap` are typed too. For example, with [`secureHeaders`](https://hono.dev/docs/middleware/builtin/secure-headers) from `hono/secure-headers`, `c.get("secureHeadersNonce")` returns `string | undefined`.
 
 ## Custom Binding Types
 

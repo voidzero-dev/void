@@ -26,11 +26,13 @@ import {
   collectAndHashAssets,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
+import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
@@ -182,6 +184,7 @@ export async function prepareDeployArtifact(
     {
       bindings,
       browser: resolveBrowserBinding(config, bindings),
+      images: resolveImagesBinding(config),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
@@ -225,6 +228,9 @@ export async function prepareDeployArtifact(
     config.routing?.revalidate,
     config.routing?.isr !== false,
   );
+  if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
+    manifest.workerReadiness = true;
+  }
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir);
   return {
     artifact: createDeployArtifact({

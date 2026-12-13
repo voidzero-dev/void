@@ -24,6 +24,9 @@ describe('formatDeployFailureMessage', () => {
   });
 
   it('names the step the platform failed at', () => {
+    expect(deployFailureHeadline('readiness')).toBe(
+      'Deploy failed while checking that the new Worker starts',
+    );
     expect(deployFailureHeadline('migration')).toBe('Deploy failed while running migrations');
     expect(deployFailureHeadline('durable_objects')).toBe(
       'Deploy failed while updating Durable Objects',

@@ -86,7 +86,7 @@ type UploadedBinding = {
 /** Deploys the manifest and returns the bindings of each application Worker upload. */
 async function deploy(
   manifest: TestManifest,
-  options: { secret?: string } = {},
+  options: { secret?: string; env?: TestEnv } = {},
 ): Promise<{
   status: number;
   body: string;
@@ -99,7 +99,10 @@ async function deploy(
     await createTestProjectSecret(env.db, env, project.id, options.secret, 'secret-value');
   }
   const fetchMock = mockCfApi();
-  const res = await app.fetch(buildDeployRequest(project.id, user.jwt, manifest), env);
+  const res = await app.fetch(
+    buildDeployRequest(project.id, user.jwt, manifest),
+    options.env ?? env,
+  );
   const body = await res.text();
   const uploads: Array<Array<UploadedBinding>> = [];
   for (const [url, init] of fetchMock.mock.calls) {
@@ -225,5 +228,62 @@ describe('Browser Run binding in managed deployments', () => {
     expect(result.status).toBe(400);
     expect(result.body).toContain(error);
     expect(result.uploads).toEqual([]);
+  });
+});
+
+describe('Images binding in managed deployments', () => {
+  const withImages = (images: boolean): TestEnv => ({
+    ...env,
+    PLATFORM_CAPABILITIES: JSON.stringify({
+      ai: true,
+      customDomains: true,
+      email: true,
+      githubActions: true,
+      githubOAuth: true,
+      googleOAuth: true,
+      managedBuilds: true,
+      sandbox: true,
+      images,
+    }),
+  });
+
+  it('binds the app to the proxy Images entrypoint when the operator enables Images', async () => {
+    const result = await deploy(
+      { version: 9, bindings: { images: 'IMAGES' } },
+      { env: withImages(true) },
+    );
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.uploads).not.toHaveLength(0);
+    for (const bindings of result.uploads) {
+      expect(bindings.filter(({ type }) => type === 'images')).toEqual([]);
+      expect(bindings.filter(({ name }) => name === 'IMAGES')).toEqual([
+        {
+          type: 'service',
+          name: 'IMAGES',
+          service: expect.any(String),
+          entrypoint: 'Images',
+          props: { projectId: result.projectId },
+        },
+      ]);
+    }
+  });
+
+  it.each([
+    ['an installation without Images', () => withImages(false)],
+    ['the hosted platform', () => env],
+  ])('refuses an Images binding on %s before uploading', async (_case, target) => {
+    const result = await deploy({ version: 9, bindings: { images: 'IMAGES' } }, { env: target() });
+
+    expect(result.status).toBe(501);
+    expect(result.body).toContain('does not enable Cloudflare Images');
+    expect(result.uploads).toEqual([]);
+  });
+
+  it('advertises Images only when the operator enables it', async () => {
+    const capabilities = async (target: TestEnv) =>
+      (await app.fetch(new Request('https://api.test/capabilities'), target)).json();
+    expect(await capabilities(env)).toMatchObject({ images: false });
+    expect(await capabilities(withImages(true))).toMatchObject({ images: true });
   });
 });

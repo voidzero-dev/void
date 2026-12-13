@@ -2,8 +2,11 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import type { ProjectAnalyticsBody } from '../../src/cli/analytics-api-types.ts';
-import { analyticsLines, formatAge, sparkline } from '../../src/cli/analytics.ts';
+import type {
+  ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
+} from '../../src/cli/analytics-api-types.ts';
+import { analyticsLines, breakdownLines, formatAge, sparkline } from '../../src/cli/analytics.ts';
 import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
@@ -212,6 +215,142 @@ describe('analytics output', () => {
   });
 });
 
+const CHROME =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+function breakdown(
+  overrides: Partial<ProjectAnalyticsBreakdownBody> = {},
+): ProjectAnalyticsBreakdownBody {
+  return {
+    projectId: 'project_1',
+    range: '7d',
+    from: '2026-11-29T12:00:00Z',
+    to: '2026-12-06T12:00:00Z',
+    by: ['path', 'userAgent'],
+    limit: 100,
+    estimated: true,
+    enabled: true,
+    settingPending: false,
+    pathsHidden: false,
+    hosts: ['oxc.rs'],
+    filter: { host: 'oxc.rs', path: null, traffic: 'human' },
+    rows: [
+      { path: '/docs/guide', userAgent: CHROME, views: 4210 },
+      { path: '/', userAgent: 'curl/8.7.1', views: 1904 },
+      { path: '/blog', userAgent: '', views: 12 },
+    ],
+    ...overrides,
+  };
+}
+
+function renderBreakdown(body: ProjectAnalyticsBreakdownBody, columns = 120): Array<string> {
+  return breakdownLines(body, { columns }).map((line) => stripVTControlCharacters(line));
+}
+
+describe('analytics --by output', () => {
+  it('prints views, path and user agent, and labels user agents recorded before they were stored', () => {
+    expect(renderBreakdown(breakdown(), 100)).toEqual([
+      'Views by path and user agent (7d, oxc.rs)',
+      ' Views  Path         User agent',
+      '≈4,210  /docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, lik…',
+      '≈1,904  /            curl/8.7.1',
+      '   ≈12  /blog        (not recorded)',
+      '(not recorded): no user agent was stored, as for views from before the platform kept them.',
+    ]);
+  });
+
+  it('gives a path table the whole width, and cuts what does not fit', () => {
+    const long = `/${'a'.repeat(60)}`;
+    const lines = renderBreakdown(
+      breakdown({
+        by: ['path'],
+        estimated: false,
+        rows: [
+          { path: long, views: 9 },
+          { path: '/', views: 3 },
+        ],
+      }),
+      40,
+    );
+    expect(lines).toEqual([
+      'Views by path (7d, oxc.rs)',
+      'Views  Path',
+      `    9  /${'a'.repeat(31)}…`,
+      '    3  /',
+    ]);
+  });
+
+  it('prints a user agent table with the traffic note and says when --limit cut it', () => {
+    const lines = renderBreakdown(
+      breakdown({
+        by: ['userAgent'],
+        limit: 2,
+        filter: { host: null, path: '/docs', traffic: 'all' },
+        rows: [
+          { userAgent: CHROME, views: 10 },
+          { userAgent: 'GPTBot/1.2', views: 4 },
+        ],
+      }),
+      140,
+    );
+    expect(lines).toEqual([
+      'Views by user agent (7d, all hosts, /docs)',
+      'The table below counts humans and AI & bots.',
+      'Views  User agent',
+      `  ≈10  ${CHROME}`,
+      '   ≈4  GPTBot/1.2',
+      'Showing the top 2. Use --limit to change it.',
+    ]);
+  });
+
+  it('says when the platform left rows out to keep the response small', () => {
+    const lines = renderBreakdown(
+      breakdown({
+        by: ['path'],
+        limit: 1000,
+        truncated: true,
+        rows: [
+          { path: '/a', views: 5 },
+          { path: '/b', views: 2 },
+        ],
+      }),
+    );
+    expect(lines.slice(-1)).toEqual([
+      'Showing the top 2: more rows did not fit in one response. Use --path or --host to narrow it.',
+    ]);
+  });
+
+  it('drops terminal control sequences a visitor put in a path or user agent', () => {
+    const lines = breakdownLines(
+      breakdown({ rows: [{ path: '/x\u001b]0;pwned\u0007', userAgent: 'a\u001b[2Jb', views: 1 }] }),
+      { columns: 120 },
+    );
+    expect(lines.join('\n')).not.toContain('\u001b]0');
+    expect(lines.join('\n')).not.toContain('\u001b[2J');
+  });
+
+  it('explains minimal runtime logs, an empty range and a busy platform', () => {
+    expect(renderBreakdown(breakdown({ pathsHidden: true, rows: null }))).toEqual([
+      'This platform does not record page paths or user agents.',
+      'Views by path and user agent (7d, oxc.rs)',
+    ]);
+    expect(renderBreakdown(breakdown({ rows: [] }))).toEqual([
+      'Views by path and user agent (7d, oxc.rs)',
+      'No page views in the last 7 days.',
+    ]);
+    const stale = breakdownLines(
+      breakdown({
+        rows: [],
+        stale: { cachedAt: '2026-12-07T11:57:30Z', reason: 'rate_limited', retryAfterSeconds: 240 },
+      }),
+      { columns: 120, now: new Date('2026-12-07T12:00:00Z') },
+    ).map((line) => stripVTControlCharacters(line));
+    expect(stale[0]).toBe(
+      'Showing data from 2 minutes ago because the platform is busy. Run again in about 4 minutes for fresh numbers.',
+    );
+  });
+});
+
 /** The rendered lines without the dim/color codes the CLI adds itself. */
 function output(lines: string): string {
   return lines
@@ -235,6 +374,8 @@ describe('void project analytics', () => {
     host: 'shop.example.com',
     path: '/blog',
     traffic: 'bots',
+    by: [],
+    limit: 100,
     json: true,
   };
 
@@ -256,6 +397,104 @@ describe('void project analytics', () => {
       host: 'shop.example.com',
       path: '/blog',
     });
+  });
+
+  it('reads --by from the breakdown route with every filter and the limit', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const body = breakdown();
+    const fetchMock = vi.fn(async (_input: unknown) => Response.json(body));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...show, by: ['path', 'userAgent'], limit: 25 });
+    captured.restore();
+
+    expect(JSON.parse(captured.output())).toEqual(body);
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.pathname).toBe('/projects/project_1/analytics/breakdown');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      by: 'path,userAgent',
+      range: '30d',
+      traffic: 'bots',
+      limit: '25',
+      host: 'shop.example.com',
+      path: '/blog',
+    });
+  });
+
+  it('prints the --by table', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(vi.fn(async () => Response.json(breakdown({ by: ['userAgent'] })))),
+    );
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...show, by: ['userAgent'], json: false });
+    captured.restore();
+    const text = stripVTControlCharacters(captured.output());
+    expect(text).toContain('Views by user agent (7d, oxc.rs)');
+    expect(text).toContain('≈1,904  curl/8.7.1');
+  });
+
+  it('prints the path and user agent table, labelling an empty user agent', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(breakdown()))));
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...show, by: ['path', 'userAgent'], json: false });
+    captured.restore();
+    const lines = stripVTControlCharacters(captured.output()).split('\n');
+    expect(lines).toContain('Views by path and user agent (7d, oxc.rs)');
+    expect(lines.find((line) => line.includes('/docs/guide'))).toContain('≈4,210');
+    expect(lines.find((line) => line.includes('/blog'))).toContain('(not recorded)');
+  });
+
+  it('prints no table when the platform keeps no paths or user agents', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(
+        vi.fn(async () =>
+          Response.json(breakdown({ by: ['userAgent'], pathsHidden: true, rows: null })),
+        ),
+      ),
+    );
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...show, by: ['userAgent'], json: false });
+    captured.restore();
+    const text = stripVTControlCharacters(captured.output());
+    expect(text).toContain('This platform does not record page paths or user agents.');
+    expect(text).not.toContain('User agent');
+  });
+
+  it('asks for a platform upgrade when the platform has analytics but no breakdown', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(vi.fn(async () => new Response('404 Not Found', { status: 404 }))),
+    );
+    await expect(runProjectCommand(root, { ...show, by: ['path'], json: false })).rejects.toThrow(
+      'This Void platform does not support --by yet.',
+    );
+  });
+
+  it('uses the platform message for a refused --by request', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    vi.stubGlobal(
+      'fetch',
+      withPlatformDiscovery(
+        vi.fn(async () =>
+          Response.json(
+            {
+              error: 'invalid host parameter',
+              message: "Use one of this project's hosts: oxc.rs.",
+            },
+            { status: 400 },
+          ),
+        ),
+      ),
+    );
+    await expect(runProjectCommand(root, { ...show, by: ['path'], json: false })).rejects.toThrow(
+      "Use one of this project's hosts: oxc.rs.",
+    );
   });
 
   it.each([

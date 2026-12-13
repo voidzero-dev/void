@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { PAGES_PROTOCOL_VERSION } from '@void/edge';
@@ -11,6 +12,7 @@ import { readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
 import { readConfig } from './config.ts';
 import { voidLog, voidWarn } from './log.ts';
+import { PAGES_PRERENDER_HEADER } from './pages/request-kind.ts';
 import {
   outputFileForPath,
   prerenderRateLimitPlugin,
@@ -351,7 +353,7 @@ async function createCloudflarePrerenderRunner(options: {
       return mf.dispatchFetch(`http://localhost${path}`, {
         headers: {
           Accept: 'application/json',
-          Purpose: 'prefetch',
+          [PAGES_PRERENDER_HEADER]: 'true',
           'X-VoidPages': 'true',
           'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
         },
@@ -439,25 +441,30 @@ type NodeRunnerConfig =
   | { mode: 'collect-and-render'; ssrDir: string; clientDir: string };
 
 async function runNodePrerenderRunner<T>(root: string, config: NodeRunnerConfig): Promise<T> {
-  const runnerPath = join(root, '.void', 'prerender-runner.mjs');
+  const runPath = join(root, '.void', `prerender-${randomUUID()}`);
+  const runnerPath = `${runPath}.mjs`;
+  const resultPath = `${runPath}.json`;
   mkdirSync(dirname(runnerPath), { recursive: true });
   writeFileSync(
     runnerPath,
     `
 import { pathToFileURL } from "node:url";
 import { dirname, join } from "node:path";
-import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404 } from ${JSON.stringify(prerenderRenderUrl)};
+import { readPrerenderPathsResponse, renderPrerenderPaths, renderBoundary404, withPrerender } from ${JSON.stringify(prerenderRenderUrl)};
 
 const config = JSON.parse(process.argv[2]);
 const { mode, ssrDir, clientDir } = config;
 
 const appUrl = pathToFileURL(join(ssrDir, "app.js")).href;
 const app = await import(appUrl);
-const fetch = app.default?.fetch;
-if (!fetch) {
+const appFetch = app.default?.fetch;
+if (!appFetch) {
   console.error("[void] No default export with fetch() found in app.js");
   process.exit(1);
 }
+// Every request runs in the prerender scope that render code reads through
+// isPrerender(), as the Cloudflare worker entry does for its runner binding.
+const fetch = (request, env) => withPrerender(() => appFetch(request, env));
 
 // The second argument is the Hono env. Its marker is what lets the built app
 // answer path discovery; HTTP servers never pass it.
@@ -476,52 +483,70 @@ async function renderPaths(paths) {
     paths, clientDir,
     (path) => fetch(new Request("http://localhost" + path)),
     (path) => fetch(new Request("http://localhost" + path, {
-      headers: { "Accept": "application/json", "Purpose": "prefetch", "X-VoidPages": "true", "X-VoidPages-Version": ${JSON.stringify(PAGES_PROTOCOL_VERSION)} },
+      headers: { "Accept": "application/json", ${JSON.stringify(PAGES_PRERENDER_HEADER)}: "true", "X-VoidPages": "true", "X-VoidPages-Version": ${JSON.stringify(PAGES_PROTOCOL_VERSION)} },
     })),
     undefined,
     "node",
   );
 }
 
+// App code may log to stdout or keep timers alive, so the result goes to a file
+// and the runner exits once pending stdout and stderr have flushed.
+const { writeFileSync } = await import("node:fs");
+function writeResult(result) {
+  writeFileSync(config.resultPath, JSON.stringify(result));
+  process.stderr.write("", () => process.stdout.write("", () => process.exit()));
+}
+
 if (mode === "collect") {
-  process.stdout.write(JSON.stringify({ paths: await collectPaths() }));
+  writeResult({ paths: await collectPaths() });
 } else {
   const paths = await collectPaths();
   const result = await renderPaths(paths);
   if (clientDir) await renderBoundary404(clientDir, () => fetch(new Request("http://localhost/__void/static-not-found"), { __VOID_PRERENDER: "1" }));
-  process.stdout.write(JSON.stringify({ paths, ...result }));
+  writeResult({ paths, ...result });
 }
 `,
   );
 
   try {
     return await new Promise<T>((resolve, reject) => {
-      execFile(
+      const child = spawn(
         process.execPath,
-        [runnerPath, JSON.stringify(config)],
-        { env: buildEnv(), cwd: root, maxBuffer: 10 * 1024 * 1024 },
-        (error, stdout, stderr) => {
-          if (stderr) {
-            process.stderr.write(stderr);
-          }
-          if (error) {
-            reject(new Error(`Prerender child process failed: ${error.message}`));
-            return;
-          }
-          try {
-            // The generated child writes the result for this runner operation.
-            resolve(JSON.parse(stdout) as T);
-          } catch {
-            reject(new Error(`Failed to parse prerender output: ${stdout}`));
-          }
+        [runnerPath, JSON.stringify({ ...config, resultPath })],
+        {
+          env: buildEnv(),
+          cwd: root,
+          stdio: ['ignore', 'pipe', 'pipe'],
         },
       );
+      // Stream app logs as they arrive so their size is not capped.
+      child.stdout.on('data', (chunk: Buffer) => process.stdout.write(chunk));
+      child.stderr.on('data', (chunk: Buffer) => process.stderr.write(chunk));
+      child.on('error', (error) => {
+        reject(new Error(`Prerender child process failed: ${error.message}`));
+      });
+      child.on('close', (code, signal) => {
+        if (code !== 0) {
+          reject(new Error(`Prerender child process failed with ${signal ?? `exit code ${code}`}`));
+          return;
+        }
+        try {
+          // The generated child writes the result for this runner operation.
+          resolve(JSON.parse(readFileSync(resultPath, 'utf8')) as T);
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          reject(new Error(`Failed to read prerender result: ${reason}`, { cause }));
+        }
+      });
     });
   } finally {
-    try {
-      unlinkSync(runnerPath);
-    } catch {
-      // Ignore cleanup failures for the temporary prerender runner.
+    for (const file of [runnerPath, resultPath]) {
+      try {
+        unlinkSync(file);
+      } catch {
+        // Ignore cleanup failures for the temporary prerender runner files.
+      }
     }
   }
 }

@@ -976,6 +976,9 @@ const dispatcher = {
         durationMs: Date.now() - startTime,
         slug: slug ?? url.hostname,
         ...(failureKind && { failureKind }),
+        userAgent: viewRequest.headers.get('User-Agent'),
+        path: viewPathname,
+        host: url.hostname,
       };
       // Exactly one row per request: billing sums every row. A page view only
       // adds fields to that row, and any failure here falls back to the plain row.

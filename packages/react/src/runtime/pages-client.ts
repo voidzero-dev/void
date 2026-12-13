@@ -16,10 +16,12 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
+  createRouterPageReader,
   createPageNavigationEngine,
   idleNavigationState,
   isAbortError,
   isCallSiteActionError,
+  matchRouterPage,
   refreshPage,
   pageBoundarySlots,
   showTerminalPageError,
@@ -58,11 +60,15 @@ type ReactComponent = ComponentModule['default'];
 export type ReactPagesConfig = Readonly<{
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  hotPageModule?: (id: string) => ComponentModule | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean }>;
+  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
+  /** Like `matchRoute`, with the page's params. */
+  /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
+  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
   routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
@@ -237,9 +243,11 @@ function prerenderedRouteUrl(pageData: ReactPageData): string | null {
 function navigationForResource(resource: PageNavigationResource): NavigationState {
   const method = resource.method.toUpperCase();
   const isSubmitting = method !== 'GET';
+  const location = new URL(resource.fetchUrl + resource.hash, window.location.origin);
   return {
     state: isSubmitting ? 'submitting' : 'loading',
-    location: new URL(resource.fetchUrl + resource.hash, window.location.origin),
+    location,
+    page: matchRouterPage(location, window.location.origin),
     method:
       method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE'
         ? method
@@ -303,6 +311,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
 }
 
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
+  const readPage = createRouterPageReader();
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
@@ -317,6 +326,9 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     },
     get params() {
       return {};
+    },
+    get page() {
+      return readPage(this.url);
     },
     get _pageQuery() {
       return EMPTY_QUERY;
@@ -338,6 +350,9 @@ function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter 
     },
     flushAll() {
       engine.flushAll();
+    },
+    isPrefetched(href) {
+      return engine.isPrefetched(href);
     },
   };
   return router;
@@ -873,6 +888,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     layoutTree: config.layoutTree,
     routeMeta: config.routeMeta,
     matchRoute: config.matchRoute,
+    prefetchContext: config.prefetchContext,
     routingRules: config.routingRules,
     staticPageData: config.staticPageData,
     staticPageDataFastPath: config.staticPageDataFastPath,
@@ -884,9 +900,10 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     scrollRestoration: config.scrollRestoration,
     boundaryManifest: config.boundaryManifest,
     dev: config.dev,
+    hotPageModule: config.hotPageModule,
   }).catch((error: unknown) => {
     if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
-      showTerminalPageError();
+      showTerminalPageError(undefined, { error, dev: config.dev });
     }
     throw error;
   });
@@ -934,6 +951,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
                 resource
                   ? (resource.resolvedUrl ?? resource.fetchUrl + resource.hash)
                   : currentUrl(),
+                { error, dev: config.dev },
               );
             },
           }

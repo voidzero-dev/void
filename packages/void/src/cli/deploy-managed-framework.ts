@@ -29,12 +29,13 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCountBold, printDone } from './output.ts';
+import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
   buildFrameworkManifest,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './package.ts';
 import { formatProjectCommand, resolveProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
@@ -70,6 +71,9 @@ export async function runFrameworkDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
+  if (resolveImagesBinding(voidConfig) !== undefined) {
+    await client.requireImagesSupport();
+  }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
   }
@@ -90,6 +94,7 @@ export async function runFrameworkDeploy(
           env: buildEnv({ ...MANAGED_DEPLOY_BUILD_ENV }, { localBinRoot: root }),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );
@@ -181,7 +186,8 @@ export async function runFrameworkDeploy(
   }
 
   // Wrap in place, without re-bundling, when internal deploy endpoints are needed.
-  if (needsWrapper(wrapperFeatures)) {
+  const wrapped = needsWrapper(wrapperFeatures);
+  if (wrapped) {
     log.step('Generating wrapper...');
     await generateDeployWrapperIfNeeded(root, actualWorkerDir, actualWorkerMain, wrapperFeatures);
     log.info('Wrapper generated');
@@ -211,16 +217,11 @@ export async function runFrameworkDeploy(
   });
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
-  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
     skipped,
   });
-
-  if (skipped > 0) {
-    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
-  }
 
   progress.start('package');
   s.start('Packaging...');
@@ -241,6 +242,7 @@ export async function runFrameworkDeploy(
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
     browser: browserBinding,
+    images: resolveImagesBinding(voidConfig),
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,
@@ -260,6 +262,9 @@ export async function runFrameworkDeploy(
     fallbackRules,
     dialect,
   });
+  if (wrapped) {
+    manifest.workerReadiness = true;
+  }
   if (skipMigrations) {
     manifest.migrationMode = 'skip';
   }
@@ -302,6 +307,7 @@ export async function runFrameworkDeploy(
       prerenderedPages: prerender?.length,
       revalidate,
       framework: detected.name,
+      timing: progress.timing(),
     },
     result.url,
   );

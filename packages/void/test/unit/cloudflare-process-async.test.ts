@@ -149,7 +149,10 @@ describe('Cloudflare operation child', () => {
       },
       clear() {},
     } as unknown as SpinnerResult;
-    const progress = { suffix: () => ' · 1s elapsed' } as unknown as DeployProgress;
+    const progress = {
+      step: () => '',
+      suffix: () => ' · 1s elapsed',
+    } as unknown as DeployProgress;
     const s = withDeployEstimate(spinner, progress, true);
     s.start('Uploading the Worker and assets...');
     try {

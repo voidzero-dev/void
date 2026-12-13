@@ -1,7 +1,9 @@
 import { extname } from 'node:path/posix';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
+import { revokedAssetsPrefix } from './asset-inventory.ts';
 import { retryWithBackoff } from './cf-api.ts';
+import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -30,16 +32,22 @@ export type AssetManifestEntry = Readonly<{
 export type AssetEntry = Readonly<{
   bytes: Uint8Array;
   contentType: string;
+  /** The extension Cloudflare's asset hash covers, without the dot. */
+  extension: string;
 }>;
 
-/** Resolve upload metadata using the first manifest path for each content hash. */
-export function resolveAssetContentTypes(
+/** An asset's bytes differ from its hash. */
+export class AssetDigestError extends Error {
+  constructor(readonly hash: string) {
+    super(`Asset ${hash} in storage differs from its hash.`);
+  }
+}
+
+/** Upload metadata for each content hash, from the first manifest path that has it. */
+export function resolveAssetTypes(
   manifest: Readonly<Record<string, AssetManifestEntry>>,
   hashes: ReadonlyArray<string>,
-): Map<string, string> {
-  if (hashes.length === 0) {
-    return new Map();
-  }
+): (hash: string) => Omit<AssetEntry, 'bytes'> {
   const pending = new Set(hashes);
   const paths = new Map<string, string>();
   for (const [path, entry] of Object.entries(manifest)) {
@@ -50,7 +58,10 @@ export function resolveAssetContentTypes(
       }
     }
   }
-  return new Map(hashes.map((hash) => [hash, getContentType(paths.get(hash) ?? '')]));
+  return (hash) => {
+    const path = paths.get(hash) ?? '';
+    return { contentType: getContentType(path), extension: extname(path).slice(1) };
+  };
 }
 
 type UploadSessionResponse = Readonly<{
@@ -200,10 +211,41 @@ export async function createAssetUploadSession(
   );
 }
 
+/** Times the store reads an asset upload makes, for its deploy timing log. */
+export function assetReadTimer() {
+  const readMs: Array<number> = [];
+  return {
+    async time<T>(read: Promise<T>): Promise<T> {
+      const startedAt = Date.now();
+      try {
+        return await read;
+      } finally {
+        readMs.push(Date.now() - startedAt);
+      }
+    },
+    fields() {
+      const sorted = [...readMs].sort((a, b) => a - b);
+      const percentile = (p: number) =>
+        sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))];
+      return {
+        reads: sorted.length,
+        readP50Ms: percentile(0.5),
+        readP90Ms: percentile(0.9),
+        readMaxMs: sorted.at(-1),
+      };
+    },
+  };
+}
+
+export type AssetReadTimer = ReturnType<typeof assetReadTimer>;
+
 /**
  * Step 2: Upload asset file contents for each bucket.
  *
- * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). On CF gateway
+ * Buckets are uploaded concurrently (up to UPLOAD_CONCURRENCY). A bucket's
+ * files are loaded only once it holds an upload slot, and are dropped once it
+ * is sent or before it waits to retry, so memory holds at most
+ * UPLOAD_CONCURRENCY buckets rather than every asset. On CF gateway
  * errors (524), concurrency drops to 1 and gateway-specific backoff applies.
  * Gateway errors get several free retries before counting against the attempt
  * limit, matching Wrangler's behavior.
@@ -212,11 +254,17 @@ export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  assetsByHash: Map<string, AssetEntry>,
+  load: (hash: string) => Promise<AssetEntry | undefined>,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
-  }: { retryDelayMs?: number; gatewayDelayMs?: number } = {},
+    readTimer = assetReadTimer(),
+  }: {
+    retryDelayMs?: number;
+    gatewayDelayMs?: number;
+    /** Times the loader's store reads; pack and in-memory hits are not reads. */
+    readTimer?: AssetReadTimer;
+  } = {},
 ): Promise<string> {
   if (!buckets.some((bucket) => bucket.length > 0)) {
     console.log('[assets] all assets cached — session JWT is completion token');
@@ -224,6 +272,10 @@ export async function uploadAssetBuckets(
   }
 
   let completionJwt = '';
+  const reads = new AbortController();
+  const startedAt = Date.now();
+  let uploadedFiles = 0;
+  let uploadedBytes = 0;
 
   // Adaptive concurrency — shared across bucket tasks, drops to 1 on 524
   let concurrency = UPLOAD_CONCURRENCY;
@@ -255,6 +307,7 @@ export async function uploadAssetBuckets(
     let attempts = 0;
     let bucketGatewayErrors = 0;
     let lastErr: unknown;
+    let parts: ReadonlyArray<AssetUploadPart> | undefined;
 
     while (true) {
       // Short-circuit: another bucket already got the JWT — upload is complete
@@ -264,18 +317,49 @@ export async function uploadAssetBuckets(
 
       await acquireSlot();
       try {
-        const parts = resolveAssetUploadParts(bucket, bucketIndex, assetsByHash);
-        const { body, contentType } = createBase64MultipartBody(parts);
-
-        const result = await postAssetUpload(accountId, jwt, body, contentType);
+        reads.signal.throwIfAborted();
+        const readStartedAt = Date.now();
+        parts ??= await abortable(
+          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
+          reads.signal,
+        );
+        const postStartedAt = Date.now();
+        const upload = createBase64MultipartBody(parts);
+        // Bytes that differ from their hash fail the bucket, whatever the
+        // receiver answers.
+        const result = await postAssetUpload(accountId, jwt, upload.body, upload.contentType).catch(
+          async (error: unknown) => {
+            throw await upload.end().then(
+              () => error,
+              (ended: unknown) => (ended instanceof AssetDigestError ? ended : error),
+            );
+          },
+        );
+        await upload.end();
         if (result) {
           completionJwt = result;
         }
+        const bytes = parts.reduce((sum, part) => sum + part.entry.bytes.byteLength, 0);
+        uploadedFiles += parts.length;
+        uploadedBytes += bytes;
+        console.info('[assets] bucket uploaded', {
+          bucket: bucketIndex + 1,
+          buckets: buckets.length,
+          files: parts.length,
+          bytes,
+          readMs: postStartedAt - readStartedAt,
+          postMs: Date.now() - postStartedAt,
+          attempts: attempts + 1,
+        });
         return;
       } catch (err) {
-        if (err instanceof AssetHashMissError) {
+        // A missing hash, a failed load or bytes that differ are not retried.
+        if (!parts || err instanceof AssetDigestError) {
+          // A failed source read cannot be retried as an HTTP upload. Prevent
+          // other buckets from opening new reads while their siblings finish.
+          reads.abort(err);
           throw err;
-        } // non-retriable
+        }
         lastErr = err;
         if (attempts >= MAX_UPLOAD_RETRIES) {
           break;
@@ -283,6 +367,9 @@ export async function uploadAssetBuckets(
       } finally {
         releaseSlot();
       }
+      // Drop the files while waiting, so a bucket holds them only with a slot;
+      // the retry reads them again.
+      parts = undefined;
 
       // Error path — slot already released, backoff outside the concurrency limit
       console.warn(
@@ -338,6 +425,13 @@ export async function uploadAssetBuckets(
   // Use allSettled so a late bucket failure doesn't abort the deploy when the
   // completion JWT was already received (CF confirmed all hashes are present).
   const results = await Promise.allSettled(tasks);
+  console.info('[assets] upload done', {
+    buckets: tasks.length,
+    files: uploadedFiles,
+    bytes: uploadedBytes,
+    durationMs: Date.now() - startedAt,
+    ...readTimer.fields(),
+  });
 
   if (completionJwt) {
     return completionJwt;
@@ -413,35 +507,53 @@ type AssetUploadPart = Readonly<{
   entry: AssetEntry;
 }>;
 
-function resolveAssetUploadParts(
+async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
-  assetsByHash: Map<string, AssetEntry>,
-): ReadonlyArray<AssetUploadPart> {
-  return bucket.map((hash) => {
-    const entry = assetsByHash.get(hash);
-    if (!entry) {
-      throw new AssetHashMissError(
-        `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found in assetsByHash. ` +
-          `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
-          `but the corresponding file was not included in the upload.`,
-      );
-    }
-    return { hash, entry };
-  });
+  load: (hash: string) => Promise<AssetEntry | undefined>,
+  signal: AbortSignal,
+): Promise<ReadonlyArray<AssetUploadPart>> {
+  const parts: Array<AssetUploadPart> = [];
+  await uploadPool(
+    bucket,
+    R2_CONCURRENCY,
+    async (hash, index) => {
+      const entry = await load(hash);
+      if (!entry) {
+        throw new AssetHashMissError(
+          `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
+            `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
+            `but the corresponding file was not included in the upload.`,
+        );
+      }
+      parts[index] = { hash, entry };
+    },
+    signal,
+  );
+  return parts;
 }
 
 type AssetUploadBody = {
   body: ReadableStream<Uint8Array>;
   contentType: string;
+  /**
+   * Stop the body if the receiver answered before reading all of it. Rejects
+   * with the part whose bytes differed from its hash, or because the body did
+   * not end, so no part goes unchecked.
+   */
+  end: () => Promise<void>;
 };
 
 function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): AssetUploadBody {
   const boundary = `----void-assets-${Math.random().toString(36).slice(2)}`;
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  let stream!: TransformStreamDefaultController<Uint8Array>;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    start: (controller) => {
+      stream = controller;
+    },
+  });
   const writer = writable.getWriter();
-
-  void (async () => {
+  const done = (async () => {
     try {
       for (const { hash, entry } of parts) {
         await writer.write(
@@ -451,17 +563,39 @@ function createBase64MultipartBody(parts: ReadonlyArray<AssetUploadPart>): Asset
               `Content-Type: ${entry.contentType}\r\n\r\n`,
           ),
         );
-        await writeBase64Bytes(writer, entry.bytes);
+        // Check Cloudflare's hash before the part ends, so a body with
+        // differing bytes stops before its closing boundary.
+        const hasher = createHasher();
+        for (const chunk of base64Chunks(entry.bytes)) {
+          hasher.update(chunk);
+          await writer.write(chunk);
+        }
+        hasher.update(textEncoder.encode(entry.extension));
+        if (digestToAssetHash(hasher.finalize()) !== hash) {
+          throw new AssetDigestError(hash);
+        }
         await writer.write(textEncoder.encode('\r\n'));
       }
       await writer.write(textEncoder.encode(`--${boundary}--\r\n`));
       await writer.close();
     } catch (err) {
       await writer.abort(err);
+      throw err;
     }
   })();
+  // `end` reports the failure; the body may fail before it is called.
+  done.catch(() => {});
 
-  return { body: readable, contentType: `multipart/form-data; boundary=${boundary}` };
+  return {
+    body: readable,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    end: async () => {
+      // A body that already ended ignores this. Unlike an abort, it releases
+      // a write waiting on a receiver that stopped reading.
+      stream.error(new Error('The asset upload ended before its body was sent.'));
+      await done;
+    },
+  };
 }
 
 const BASE64_CHUNK_BYTES = 48 * 1024; // 48 KiB raw → 64 KiB of base64 output
@@ -472,15 +606,6 @@ const BASE64_CHUNK_BYTES = 48 * 1024; // 48 KiB raw → 64 KiB of base64 output
 function* base64Chunks(bytes: Uint8Array): Generator<Uint8Array> {
   for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
     yield textEncoder.encode(bytesToBase64(bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)));
-  }
-}
-
-async function writeBase64Bytes(
-  writer: WritableStreamDefaultWriter<Uint8Array>,
-  bytes: Uint8Array,
-): Promise<void> {
-  for (const chunk of base64Chunks(bytes)) {
-    await writer.write(chunk);
   }
 }
 
@@ -774,6 +899,7 @@ export async function deleteProjectAssets(r2: R2Bucket, projectId: string): Prom
   await paginatedR2Delete(r2, `worker-bundles/${projectId}/`);
   // The project's content-addressed Worker module store (design doc 0097).
   await paginatedR2Delete(r2, `worker-modules/${projectId}/`);
+  await paginatedR2Delete(r2, revokedAssetsPrefix(projectId));
   await paginatedR2Delete(r2, isrObjectPrefix(projectId));
   // Security scan inputs, backlog and raw results (spec §6.2).
   await paginatedR2Delete(r2, `security-scans/${projectId}/`);

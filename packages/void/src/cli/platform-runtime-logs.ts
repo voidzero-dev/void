@@ -12,6 +12,10 @@ const CONCURRENCY = 4;
 export const MINIMAL_RUNTIME_LOGS_NOTE =
   'Log messages, exception messages and URLs are not recorded on this platform.';
 
+/** Printed by `void project requests` when the platform answers `runtimeLogs: 'minimal'`. */
+export const MINIMAL_REQUEST_DETAIL_NOTE =
+  'Request paths and user agents are not recorded on this platform.';
+
 export type PlatformRuntimeLogsClient = Pick<
   PlatformCloudflareClient,
   'listDispatchNamespaceScripts' | 'patchDispatchNamespaceScriptSettings'

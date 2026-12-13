@@ -195,6 +195,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
       'platform: Removing protection does not accept an Access application configuration.',
     );
   }
+  const mayReplacePublicAccessApplications = args.target === 'enable' && spec?.mode !== 'existing';
   const reviewed = {
     action: args.target,
     installationId: manifest.id,
@@ -202,7 +203,9 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
     origins,
     ...(spec ? { cloudflareAccess: spec } : {}),
     revokeHumanSessions: true,
-    retainAccessApplications: true,
+    ...(mayReplacePublicAccessApplications
+      ? { mayReplacePublicAccessApplications }
+      : { retainAccessApplications: true }),
     disableUnprotectedWorkerAlternateOrigins: args.target === 'enable',
   };
   if (args.plan) {
@@ -241,6 +244,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
       credential: platformOperatorCredentialLabel(credential),
     });
     let protection = null;
+    let replacedPublicAccessHostnames: ReadonlyArray<string> = [];
     const checkpoint = { ...recovery };
     const save = (values: Record<string, string>) => {
       Object.assign(checkpoint, values);
@@ -306,6 +310,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
             save,
             yes: args.yes,
           });
+          replacedPublicAccessHostnames = prepared?.replacedPublicAccessHostnames ?? [];
           protection = parsePlatformAccessProtection(prepared?.protection);
           if (!protection) {
             throw new Error('platform: Access protection could not be verified.');
@@ -320,10 +325,16 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
         }
       } finally {
         try {
+          const updatedAt = new Date().toISOString();
+          // Enabling may restore Void's public applications under new IDs.
           currentManifest = checkpointPlatformAccessResources(
-            currentManifest,
-            checkpoint.accessProvisioningJson,
-            new Date().toISOString(),
+            checkpointPlatformAccessResources(
+              currentManifest,
+              checkpoint.accessProvisioningJson,
+              updatedAt,
+            ),
+            checkpoint.accessHealthProvisioningJson,
+            updatedAt,
           );
           writeInstallationManifest(currentManifest);
           await releaseDatabase.checkpoint?.(currentManifest);
@@ -385,11 +396,24 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
     writePendingInstallationSecrets(currentManifest, checkpoint);
     promoteInstallationSecrets(currentManifest);
     console.log(
-      JSON.stringify({ ...result, protection, retainedAccessApplications: true }, null, 2),
+      JSON.stringify(
+        {
+          ...result,
+          protection,
+          ...(args.target === 'disable' && { retainedAccessApplications: true }),
+          ...(replacedPublicAccessHostnames.length > 0 && { retainedAccessApplications: false }),
+          replacedPublicAccessHostnames,
+        },
+        null,
+        2,
+      ),
     );
     if (!args.json) {
       printSuccess(
-        'Platform protection updated. Sign in again with void platform auth login. Existing Access applications and policies were retained.',
+        'Platform protection updated. Sign in again with void platform auth login.' +
+          (replacedPublicAccessHostnames.length
+            ? ` This run replaced the public Access applications for ${replacedPublicAccessHostnames.join(', ')}.`
+            : ''),
       );
     }
   } finally {

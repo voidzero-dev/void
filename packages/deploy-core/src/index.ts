@@ -12,6 +12,7 @@ export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
@@ -296,6 +297,8 @@ export type DeployManifest = {
     hyperdrive?: Array<string>;
     /** Browser Run binding name. Requires manifest version 6 or later. */
     browser?: string;
+    /** Cloudflare Images binding name. Requires manifest version 9 or later. */
+    images?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
   };
@@ -321,6 +324,8 @@ export type DeployManifest = {
   prerender?: Array<string>;
   assetConfig?: AssetConfig;
   vars?: Record<string, string>;
+  /** The packaged Worker answers GET /__void/ready. Older platforms ignore this hint. */
+  workerReadiness?: true;
   workerMain?: string;
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;

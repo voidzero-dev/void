@@ -1,6 +1,6 @@
 import { isVisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
-import type { VisitTraffic } from './analytics-api-types.ts';
+import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
 import { parseSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
 import type { SubcommandDef } from './subcommand-prompt.ts';
@@ -44,7 +44,10 @@ export const projectSubcommands: Array<SubcommandDef> = [
     hint: 'on | off',
     description: 'Show page views, top pages, referrers, and AI & bot traffic',
   },
-  { name: 'requests', description: 'Show request-level traffic (status, method, timing)' },
+  {
+    name: 'requests',
+    description: 'Show recent requests (status, timing, path, user agent)',
+  },
   {
     name: 'rollback',
     arg: '[deployId]',
@@ -162,14 +165,74 @@ export type ProjectAnalyticsArgs =
       host: string;
       path: string;
       traffic: VisitTraffic;
+      /** Group views on these columns; empty for the usual report. */
+      by: Array<AnalyticsBreakdownColumn>;
+      /** Rows of the `--by` table. */
+      limit: number;
       json: boolean;
     }
   | { subcommand: 'analytics'; action: 'on' | 'off'; projectSlug: string; json: boolean };
 
 const ANALYTICS_USAGE =
-  'project: Usage: void project analytics [on|off] [--range 24h|7d|30d|90d] [--host <host>] [--path <path>] [--traffic human|bots|all] [--project <slug>] [--json].';
-const ANALYTICS_VALUE_FLAGS = new Set(['--range', '--host', '--path', '--traffic', '--project']);
-const ANALYTICS_READ_FLAGS = new Set(['--range', '--host', '--path', '--traffic']);
+  'project: Usage: void project analytics [on|off] [--range 24h|7d|30d|90d] [--host <host>] [--path <path>] [--traffic human|bots|all] [--by path|ua|path,ua] [--limit <n>] [--project <slug>] [--json].';
+const ANALYTICS_VALUE_FLAGS = new Set([
+  '--range',
+  '--host',
+  '--path',
+  '--traffic',
+  '--by',
+  '--limit',
+  '--project',
+]);
+const ANALYTICS_READ_FLAGS = new Set([
+  '--range',
+  '--host',
+  '--path',
+  '--traffic',
+  '--by',
+  '--limit',
+]);
+const BREAKDOWN_DEFAULT_LIMIT = 100;
+const BREAKDOWN_MAX_LIMIT = 1000;
+const REQUESTS_DEFAULT_LIMIT = 200;
+const REQUESTS_MAX_LIMIT = 500;
+
+/** `--by path`, `ua` or both, in any order, as API columns with the path first. */
+function parseBreakdownBy(value: string): Array<AnalyticsBreakdownColumn> {
+  const tokens = value.split(',');
+  const path = tokens.includes('path');
+  const ua = tokens.includes('ua');
+  if (
+    tokens.length > 2 ||
+    tokens.some((token) => token !== 'path' && token !== 'ua') ||
+    tokens.length !== Number(path) + Number(ua)
+  ) {
+    throw new Error(`project: Invalid --by '${value}'. Use path, ua, or path,ua.`);
+  }
+  const by: Array<AnalyticsBreakdownColumn> = [];
+  if (path) {
+    by.push('path');
+  }
+  if (ua) {
+    by.push('userAgent');
+  }
+  return by;
+}
+
+/** A whole number from 1 to `max`, written in digits only. */
+function parseLimit(value: string, max: number): number {
+  let digits = value !== '' && value.length <= String(max).length;
+  for (const char of value) {
+    if (char < '0' || char > '9') {
+      digits = false;
+    }
+  }
+  const limit = Number(value);
+  if (!digits || limit < 1 || limit > max) {
+    throw new Error(`project: Invalid --limit '${value}'. Use a whole number from 1 to ${max}.`);
+  }
+  return limit;
+}
 
 function isVisitTraffic(value: string): value is VisitTraffic {
   return value === 'human' || value === 'bots' || value === 'all';
@@ -225,6 +288,11 @@ function parseAnalyticsArgs(rest: Array<string>): ProjectAnalyticsArgs {
   if (path && !path.startsWith('/')) {
     throw new Error(`project: Invalid --path '${path}'. A path starts with "/".`);
   }
+  const byValue = values.get('--by');
+  const limitValue = values.get('--limit');
+  if (limitValue !== undefined && byValue === undefined) {
+    throw new Error('project: --limit is used only with --by.');
+  }
   return {
     subcommand: 'analytics',
     action,
@@ -233,6 +301,11 @@ function parseAnalyticsArgs(rest: Array<string>): ProjectAnalyticsArgs {
     host: values.get('--host') ?? '',
     path,
     traffic,
+    by: byValue === undefined ? [] : parseBreakdownBy(byValue),
+    limit:
+      limitValue === undefined
+        ? BREAKDOWN_DEFAULT_LIMIT
+        : parseLimit(limitValue, BREAKDOWN_MAX_LIMIT),
     json,
   };
 }
@@ -301,7 +374,7 @@ export type ProjectArgs =
       deployment: string;
       level: string;
     }
-  | { subcommand: 'requests'; status: string; range: string }
+  | { subcommand: 'requests'; status: string; range: string; limit: number; json: boolean }
   | { subcommand: 'rollback'; deployId: string; platform?: 'cloudflare' }
   | { subcommand: 'preview'; action: '' }
   | { subcommand: 'preview'; action: 'delete'; name: string; platform?: 'cloudflare' }
@@ -421,6 +494,8 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
   if (subcommand === 'requests') {
     let status = '';
     let range = '1h';
+    let limit = REQUESTS_DEFAULT_LIMIT;
+    let json = false;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--status' && rest[i + 1]) {
         const value = rest[++i];
@@ -432,11 +507,15 @@ export function parseProjectArgs(args: Array<string>): ProjectArgs {
         status = value;
       } else if (rest[i] === '--range' && rest[i + 1]) {
         range = rest[++i];
+      } else if (rest[i] === '--limit' && rest[i + 1]) {
+        limit = parseLimit(rest[++i], REQUESTS_MAX_LIMIT);
+      } else if (rest[i] === '--json') {
+        json = true;
       } else {
         throw new Error(`project: Unexpected argument '${rest[i]}'.`);
       }
     }
-    return { subcommand, status, range };
+    return { subcommand, status, range, limit, json };
   }
 
   if (subcommand === 'rollback') {

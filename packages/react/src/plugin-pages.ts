@@ -5,6 +5,8 @@ import type { Plugin } from 'vite';
 import {
   createPagesPlugin,
   generateComponentManifest,
+  PAGE_HOT_EXPORTS,
+  PAGE_HOT_GLOBAL,
   resolveEffectiveLayoutChain,
   resolvePrefetchConfig,
 } from 'void/pages';
@@ -31,26 +33,48 @@ export const ISLAND_COMPONENT_EXTENSIONS = ['.tsx', '.jsx', '.ts', '.js'] as con
 
 // SSR HTML bypasses transformIndexHtml, so @vitejs/plugin-react cannot inject
 // its Fast Refresh preamble. Without it, the dev client entry fails to load.
-export const REACT_REFRESH_PREAMBLE = `
-<script type="module">
+// The renderer wraps it in a module script with the request's CSP nonce.
+const REACT_REFRESH_PREAMBLE = `
   import RefreshRuntime from "/@react-refresh"
   RefreshRuntime.injectIntoGlobalHook(window)
   window.$RefreshReg$ = () => {}
   window.$RefreshSig$ = () => (type) => type
   window.__vite_plugin_react_preamble_installed__ = true
-</script>`;
+  // Page modules accept updates to the exports the router reads (see void/pages' page-hot.ts).
+  const previousIgnoredExports = window.__getReactRefreshIgnoredExports
+  window.__getReactRefreshIgnoredExports = (options) => {
+    const ignored = previousIgnoredExports?.call(window, options) ?? []
+    return window.${PAGE_HOT_GLOBAL}?.files.has(options.id) ? [...ignored, ...${JSON.stringify(PAGE_HOT_EXPORTS)}] : ignored
+  }
+`;
 
-export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plugin {
+/** Generated code for `preamble(nonce)`, which renders the dev preamble script. */
+export function preambleFunction(isDev: boolean): string {
+  return `const PREAMBLE = ${JSON.stringify(isDev ? REACT_REFRESH_PREAMBLE : '')};
+const preamble = (nonce) => PREAMBLE && \`<script type="module"\${nonceAttr(nonce)}>\${PREAMBLE}</script>\`;`;
+}
+
+export type ReactPagesPluginOptions = PagesPluginOptions & {
+  /**
+   * React's `progressiveChunkSize`: once the page passes this many bytes, finished
+   * `<Suspense>` boundaries over 500 bytes stream after the shell instead of inline.
+   * Defaults to `Infinity`, so only boundaries still waiting on data stream later.
+   */
+  progressiveChunkSize?: number;
+};
+
+export function pagesPlugin(pagesDir: string, options?: ReactPagesPluginOptions): Plugin {
   const root = options?.root ?? dirname(pagesDir);
   const pagesOptimizeEntries = `${relative(root, pagesDir)}/**/*.{js,jsx,ts,tsx}`;
   return createPagesPlugin(pagesDir, {
     name: 'void-react:pages',
     root,
     deployRecovery: options?.deployRecovery,
+    prefetchContext: options?.prefetch?.context,
     generateRenderer(scan, isDev) {
-      return generateRendererModule(scan, pagesDir, isDev);
+      return generateRendererModule(scan, pagesDir, isDev, options?.progressiveChunkSize);
     },
-    generateClient(scan, staticPageData, routingRules) {
+    generateClient(scan, staticPageData, routingRules, prefetchContext) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -59,6 +83,7 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         staticPageData,
         options?.scrollRestoration,
         routingRules,
+        prefetchContext,
       );
     },
     async config({ isDev, scan }) {
@@ -194,16 +219,26 @@ function clientOptimizeEntries(
   );
 }
 
-function generateRendererModule(scan: PageScanResult, pagesDir: string, isDev: boolean): string {
-  const preambleScript = isDev ? REACT_REFRESH_PREAMBLE : '';
+function generateRendererModule(
+  scan: PageScanResult,
+  pagesDir: string,
+  isDev: boolean,
+  progressiveChunkSize?: number,
+): string {
+  // String(), not JSON: JSON writes Infinity as null.
+  const chunkSizeOption =
+    progressiveChunkSize === undefined
+      ? ''
+      : `\n\t    progressiveChunkSize: ${String(progressiveChunkSize)},`;
 
   return `
 import { renderReactPage } from "@void/react/pages-server";
+import { nonceAttr } from "void/pages-head";
 
 ${generateComponentManifest(scan, pagesDir)}
 
-	const PREAMBLE_SCRIPT = ${JSON.stringify(preambleScript)};
-	
+${preambleFunction(isDev)}
+
 	export async function renderPage(pageObj, assetTags, requestUrl) {
 	  return renderReactPage({
 	    pageObj,
@@ -211,10 +246,10 @@ ${generateComponentManifest(scan, pagesDir)}
 	    components,
 	    layoutTree,
 	    requestUrl,
-	    preambleScript: PREAMBLE_SCRIPT,
+	    preambleScript: preamble(assetTags.nonce),${chunkSizeOption}
 	  });
 }
-renderPage.preambleScript = PREAMBLE_SCRIPT;
+renderPage.preamble = preamble;
 `;
 }
 
@@ -226,10 +261,12 @@ function generateClientEntry(
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
   routingRules: Array<ClientRoutingRule> = [],
+  prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
 	import { startReactPages } from "@void/react/pages-client";
+	import { latestHotPageModule } from "void/pages-client";
 	import { parseCacheFor } from "void/pages-prefetch";
 	
 	${generateComponentManifest(scan, pagesDir)}
@@ -240,7 +277,9 @@ function generateClientEntry(
 	  routeMeta,
   boundaryManifest,
   dev: import.meta.env.DEV,
+  hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
 	  matchRoute,
+	  prefetchContext: ${prefetchContext},
 	  routingRules: ${JSON.stringify(routingRules)},
 	  staticPageData: ${!!staticPageData?.enabled},
 	  staticPageDataFastPath: ${!!staticPageData?.fastPath},

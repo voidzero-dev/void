@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'pathslash';
 import { normalizePath } from 'vite';
-import type { Plugin } from 'vite';
+import type { Environment, Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
 import { readRootWranglerConfig } from './cli/wrangler.ts';
 import { scanJobsSync } from './crons/scan.ts';
@@ -90,7 +90,16 @@ export function frameworkTriggersPlugin(root: string, options: FrameworkTriggers
         if (!isInteresting(file)) {
           return;
         }
-        writeDispatch();
+        try {
+          writeDispatch();
+        } catch (error) {
+          // Keep the previous dispatch file and the dev server running until the file is fixed.
+          server.config.logger.error(error instanceof Error ? error.message : String(error), {
+            error: error instanceof Error ? error : undefined,
+            timestamp: true,
+          });
+          return;
+        }
         // In the Class A composition, `envPlugin.config` ignores `.void/` in the
         // watcher, so Vite never invalidates the cached dispatch module itself.
         for (const env of Object.values(server.environments)) {
@@ -278,6 +287,40 @@ function removeGitignoreLines(root: string, lines: ReadonlyArray<string>): void 
   }
 }
 
+const DEV_FILE_CLAIMS: unique symbol = Symbol.for('void.devTriggerFiles.v1');
+
+/**
+ * Removes `paths` when the last dev server in this process that wrote them closes. Vite sets up
+ * the new server before it closes the old one on a restart, so the files must outlive the old one.
+ * Kept on `globalThis` so a new copy of this module sees the same counts.
+ */
+function holdDevFiles(paths: ReadonlyArray<string>): () => void {
+  const store = globalThis as typeof globalThis & { [DEV_FILE_CLAIMS]?: Map<string, number> };
+  const claims = (store[DEV_FILE_CLAIMS] ??= new Map<string, number>());
+  for (const path of paths) {
+    claims.set(path, (claims.get(path) ?? 0) + 1);
+  }
+  let held = true;
+  const release = () => {
+    if (!held) {
+      return;
+    }
+    held = false;
+    process.off('exit', release);
+    for (const path of paths) {
+      const servers = (claims.get(path) ?? 1) - 1;
+      if (servers > 0) {
+        claims.set(path, servers);
+      } else {
+        claims.delete(path);
+        rmSync(path, { force: true });
+      }
+    }
+  };
+  process.once('exit', release);
+  return release;
+}
+
 const NITRO_MIDDLEWARE_FILENAME = '__void-dev-trigger.ts';
 
 function nitroMiddlewareSource(dispatchPath: string): string {
@@ -334,6 +377,7 @@ export function nitroDevTriggerInjectPlugin(
   root: string,
   options: { serverDir: 'server' | 'src/server' },
 ): Plugin {
+  const releases = new WeakMap<Environment, () => void>();
   const middlewareRelative = `${options.serverDir}/middleware/${NITRO_MIDDLEWARE_FILENAME}`;
   const middlewarePath = join(root, middlewareRelative);
   const dispatchPath = frameworkTriggersDispatchPath(root);
@@ -343,20 +387,16 @@ export function nitroDevTriggerInjectPlugin(
     writeFileSync(middlewarePath, nitroMiddlewareSource(dispatchPath));
   };
 
-  const cleanup = () => {
-    rmSync(middlewarePath, { force: true });
-  };
-
   return {
     name: 'void:nitro-dev-trigger-inject',
     apply: 'serve',
     configureServer(server) {
       ensureFile();
       ensureGitignoreLines(root, [middlewareRelative]);
-      server.httpServer?.once('close', cleanup);
-      // Also clean up on process exit (Vite's close hook only fires on
-      // graceful shutdown, not on Ctrl-C in some shells).
-      process.once('exit', cleanup);
+      releases.set(server.environments.client, holdDevFiles([middlewarePath]));
+    },
+    closeBundle() {
+      releases.get(this.environment)?.();
     },
   };
 }
@@ -424,6 +464,7 @@ export default defineEventHandler(async (event) => {
  * user-facing URL stays consistent with the other frameworks.
  */
 export function analogDevTriggerInjectPlugin(root: string): Plugin {
+  const releases = new WeakMap<Environment, () => void>();
   const routeDir = join(root, ANALOG_ROUTE_DIR_RELATIVE);
   const routePaths = ANALOG_TRIGGERS.map(
     (trigger) => ({ ...trigger, path: join(routeDir, `${trigger.file}.ts`) }) as const,
@@ -437,12 +478,6 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
     mkdirSync(routeDir, { recursive: true });
     for (const { user, path } of routePaths) {
       writeFileSync(path, analogRouteSource(dispatchPath, user));
-    }
-  };
-
-  const cleanup = () => {
-    for (const { path } of routePaths) {
-      rmSync(path, { force: true });
     }
   };
 
@@ -518,8 +553,10 @@ export function analogDevTriggerInjectPlugin(root: string): Plugin {
       };
       server.middlewares.use(proxy);
 
-      server.httpServer?.once('close', cleanup);
-      process.once('exit', cleanup);
+      releases.set(server.environments.client, holdDevFiles(routePaths.map(({ path }) => path)));
+    },
+    closeBundle() {
+      releases.get(this.environment)?.();
     },
   };
 }
@@ -689,6 +726,7 @@ export function astroDevTriggerInjectPlugin(root: string): Plugin {
       const cleanup = () => {
         if (held) {
           held = false;
+          process.off('exit', cleanup);
           release();
         }
       };

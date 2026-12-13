@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -16,6 +16,7 @@ import {
   initIslands,
   mergeDataIntoHref,
   readPageQuery,
+  registerPageMatcher,
   ssrProxy,
   submitIslandAction,
   submitAction,
@@ -61,7 +62,7 @@ type TestRouterConfig = Partial<Omit<VoidRouterConfig, 'adapter'>> & {
 
 function stubClientGlobals(origin = 'http://localhost') {
   const documentStub = {
-    createElement: vi.fn(() => ({ appendChild: vi.fn(), style: {} })),
+    createElement: vi.fn(() => ({ appendChild: vi.fn(), setAttribute: vi.fn(), style: {} })),
     getElementById: vi.fn((id: string) => {
       if (id === '__VOID_PAGE_DATA__') {
         return {
@@ -847,6 +848,67 @@ describe('createVoidRouter', () => {
     },
   );
 
+  it.each(['navigation', 'prefetch'] as const)(
+    'reads the page-data file instead of document-only props in prerendered HTML (%s)',
+    async (operation) => {
+      stubClientGlobals();
+      const htmlPageData = {
+        component: 'home',
+        props: { kind: 'document' },
+        url: '/docs',
+        errors: null,
+        documentProps: true,
+      };
+      const filePageData = {
+        component: 'home',
+        props: { kind: 'navigation' },
+        url: '/docs',
+        errors: null,
+      };
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString() {
+            return {
+              getElementById: (id: string) =>
+                id === '__VOID_PAGE_DATA__'
+                  ? { textContent: serializePageData(htmlPageData) }
+                  : null,
+            };
+          }
+        },
+      );
+      const fetchMock = vi.fn(async (input: string) =>
+        input === '/_void/pages/docs.json'
+          ? Response.json(filePageData)
+          : new Response('<html></html>', { headers: { 'Content-Type': 'text/html' } }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      // Without the fast path, a navigation is answered by the prerendered HTML first.
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: false,
+        adapter: { applyUpdate },
+      });
+      try {
+        if (operation === 'navigation') {
+          await router.visit('/docs');
+          expect(applyUpdate.mock.calls[0][0]).toMatchObject(filePageData);
+        } else {
+          await expect(router.prefetch('/docs')).resolves.toEqual(filePageData);
+        }
+        expect(fetchMock.mock.calls.map(([input]) => input)).toEqual([
+          '/docs',
+          '/_void/pages/docs.json',
+        ]);
+      } finally {
+        router.flushAll();
+      }
+    },
+  );
+
   it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
     'preserves scroll for an in-place %s action',
     async (method) => {
@@ -1021,6 +1083,25 @@ describe('createVoidRouter', () => {
     expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/destination#details');
   });
 
+  it('scrolls to the decoded ID of an encoded fragment on another page', async () => {
+    const documentStub = stubClientGlobals();
+    const scrollIntoView = vi.fn();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/next', errors: null })),
+    );
+    const { router } = await createTestRouter();
+    vi.stubGlobal('document', {
+      ...documentStub,
+      getElementById: vi.fn((id: string) => (id === 'café' ? { scrollIntoView } : null)),
+    });
+
+    await router.visit('/next#café');
+
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/next#caf%C3%A9');
+    expect(scrollIntoView).toHaveBeenCalledOnce();
+  });
+
   it.each([undefined, false])(
     'resets action scroll with override %s when leaving the page',
     async (preserveScroll) => {
@@ -1059,6 +1140,208 @@ describe('createVoidRouter', () => {
     await submitAction(router, '/editor?save', { method: 'POST', preserveScroll: false });
 
     expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+  });
+
+  describe('late hash targets', () => {
+    function stubLateHashTarget(id: string) {
+      const documentStub = stubClientGlobals();
+      const observers: Array<{ callback: () => void; disconnected: boolean }> = [];
+      vi.stubGlobal(
+        'MutationObserver',
+        class {
+          entry: { callback: () => void; disconnected: boolean };
+          constructor(callback: () => void) {
+            this.entry = { callback, disconnected: false };
+            observers.push(this.entry);
+          }
+          observe() {}
+          disconnect() {
+            this.entry.disconnected = true;
+          }
+        },
+      );
+      const listeners = new Map<string, EventListener>();
+      Object.assign(window, {
+        addEventListener: vi.fn(
+          (type: string, listener: EventListener, options?: AddEventListenerOptions) => {
+            listeners.set(type, listener);
+            options?.signal?.addEventListener('abort', () => {
+              if (listeners.get(type) === listener) {
+                listeners.delete(type);
+              }
+            });
+          },
+        ),
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          pageJson({ component: 'home', props: {}, url: url.split('#')[0], errors: null }),
+        ),
+      );
+      const scrollIntoView = vi.fn();
+      let rendered = false;
+      const getElementById = documentStub.getElementById;
+      documentStub.getElementById = vi.fn((elementId: string) =>
+        rendered && elementId === id ? { scrollIntoView } : getElementById(elementId),
+      ) as typeof getElementById;
+      return {
+        observers,
+        listeners,
+        cancelListeners: () =>
+          ['wheel', 'keydown', 'pointerdown'].filter((type) => listeners.has(type)),
+        scrollIntoView,
+        render() {
+          rendered = true;
+          for (const observer of observers) {
+            if (!observer.disconnected) {
+              observer.callback();
+            }
+          }
+        },
+      };
+    }
+
+    it('scrolls to a hash target that renders after the navigation commits', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+
+      // The target is not there yet, so the page starts at the top.
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+      expect(late.cancelListeners()).toEqual([]);
+    });
+
+    it('scrolls to the decoded ID of a late target with an encoded fragment', async () => {
+      const late = stubLateHashTarget('café');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#café');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+    });
+
+    it('scrolls to a late target of a same-page hash visit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('#details');
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the hash visit in control when the previous page scroll frame runs', async () => {
+      const late = stubLateHashTarget('details');
+      const requestFrame = vi.fn<typeof requestAnimationFrame>();
+      vi.stubGlobal('requestAnimationFrame', requestFrame);
+      const { router } = await createTestRouter();
+
+      await router.visit('/next');
+      window.location.pathname = '/next';
+      await router.visit('#details');
+      vi.mocked(window.scrollTo).mockClear();
+
+      for (const [frame] of requestFrame.mock.calls) {
+        frame(0);
+      }
+      late.render();
+
+      expect(late.scrollIntoView).toHaveBeenCalledOnce();
+      expect(window.scrollTo).not.toHaveBeenCalled();
+    });
+
+    it.each(['wheel', 'keydown', 'pointerdown'])(
+      'stops waiting for a late hash target after %s',
+      async (type) => {
+        const late = stubLateHashTarget('details');
+        const { router } = await createTestRouter();
+
+        await router.visit('/next#details');
+        late.listeners.get(type)!(new Event(type));
+        late.render();
+
+        expect(late.scrollIntoView).not.toHaveBeenCalled();
+        expect(late.observers.every((observer) => observer.disconnected)).toBe(true);
+        expect(late.cancelListeners()).toEqual([]);
+      },
+    );
+
+    it('stops waiting for a late hash target when another visit starts', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      await router.visit('/other');
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target while the next visit is still loading', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+
+      await router.visit('/next#details');
+      const response = controlledPromise<Response>();
+      vi.mocked(fetch).mockImplementationOnce(() => response.promise);
+      const slow = router.visit('/slow');
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/slow', expect.anything()));
+      late.render();
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      response.resolve(pageJson({ component: 'home', props: {}, url: '/slow', errors: null }));
+      await slow;
+    });
+
+    it('does not start waiting from a frame queued before a newer visit', async () => {
+      const late = stubLateHashTarget('details');
+      const frames: Array<FrameRequestCallback> = [];
+      vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+        frames.push(callback);
+        return frames.length;
+      });
+      const { router } = await createTestRouter();
+
+      await router.visit('/a#details');
+      const next = router.visit('/b', { preserveScroll: true });
+      await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith('/b', expect.anything()));
+      // The first visit's scroll frame runs after the second visit has started.
+      for (const frame of frames.splice(0)) {
+        frame(0);
+      }
+      await next;
+      late.render();
+
+      expect(window.scrollTo).toHaveBeenCalledWith(0, 0);
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+    });
+
+    it('stops waiting for a late hash target after the time limit', async () => {
+      const late = stubLateHashTarget('details');
+      const { router } = await createTestRouter();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        await router.visit('/next#details');
+        vi.advanceTimersByTime(9999);
+        expect(late.observers.some((observer) => !observer.disconnected)).toBe(true);
+        vi.advanceTimersByTime(1);
+        late.render();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(late.scrollIntoView).not.toHaveBeenCalled();
+      expect(late.cancelListeners()).toEqual([]);
+    });
   });
 
   it('exposes the default prefetch strategy to Links', async () => {
@@ -1429,6 +1712,43 @@ describe('createVoidRouter', () => {
 
     await expect(router.prefetch('/users')).resolves.toEqual(pageData);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refetches a wildcard Vary response for a visit', async () => {
+    stubClientGlobals();
+    const payload = { component: 'home', props: {} };
+    const prefetched = pageJson(payload);
+    prefetched.headers.set('Vary', '*');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(prefetched)
+      .mockResolvedValueOnce(pageJson(payload));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter();
+    await router.prefetch('/next');
+    await router.visit('/next');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a Purpose-varying empty response for prefetches and visits in place', async () => {
+    stubClientGlobals();
+    const applyUpdate = vi.fn();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 204, headers: { Vary: 'Purpose' } }))
+      .mockResolvedValueOnce(pageJson({ component: 'home', props: { kind: 'visit' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = await createTestRouter({
+      adapter: { applyUpdate },
+      routeMeta: { home: { prerender: false } },
+    });
+    await expect(router.prefetch('/next')).resolves.toBeNull();
+    await expect(router.prefetch('/next')).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await router.visit('/next');
+    expect(window.location.href).toBeUndefined();
+    expect(applyUpdate.mock.calls[0]?.[0].props).toEqual({ kind: 'visit' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('streams navigation without waiting for an unfinished prefetch', async () => {
@@ -1813,7 +2133,7 @@ describe('createVoidRouter', () => {
           component: 'users',
           props: {},
           params: {},
-          shared: {},
+          shared: { viewer: 'alice' },
           url: '/users',
           errors: null,
         }),
@@ -1849,9 +2169,64 @@ describe('createVoidRouter', () => {
       await expect(router.visit('/users')).resolves.toMatchObject({
         component: 'error',
         props: { error: { status: 500, message: 'Internal Server Error' } },
+        // Layouts around the boundary read the page's shared data, as on the server.
+        shared: { viewer: 'alice' },
       });
       await router.visit('/users');
       expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      router.flushAll();
+    }
+  });
+
+  it('shows the failure on the terminal screen in dev when the boundary layout fails too', async () => {
+    const documentStub = stubClientGlobals();
+    window.location.href = 'http://localhost/';
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockImplementation(() =>
+          Promise.resolve(pageJson({ component: 'users', props: {}, url: '/users', errors: null })),
+        ),
+    );
+    const layoutFailure = new SyntaxError('Unexpected token in layout.tsx');
+    const { router } = await createTestRouter({
+      dev: true,
+      components: {
+        home: loadComponent,
+        users: loadComponent,
+        error: loadComponent,
+        layout: async () => {
+          throw layoutFailure;
+        },
+      },
+      layoutTree: { users: ['layout'], error: ['layout'] },
+      matchRoute: () => 'users',
+      boundaryManifest: {
+        plans: {
+          error: {
+            id: 'error',
+            componentId: '_error',
+            directory: '',
+            filePath: '_error.tsx',
+            kind: 'error',
+            source: 'users',
+            layouts: ['layout'],
+          },
+        },
+        pages: { users: { errors: ['error'], catches: [{ depth: 0, plan: 'error' }] } },
+      },
+    });
+    try {
+      await expect(router.visit('/users')).rejects.toBe(layoutFailure);
+      expect(consoleError).toHaveBeenCalledWith(layoutFailure);
+      expect(documentStub.body.replaceChildren).toHaveBeenCalledTimes(1);
+      const created = documentStub.createElement.mock.results.map(
+        (result) => (result.value as { textContent?: string }).textContent,
+      );
+      expect(created).toContain('SyntaxError: Unexpected token in layout.tsx');
     } finally {
       router.flushAll();
     }
@@ -2732,6 +3107,39 @@ describe('createVoidRouter', () => {
     expect(resolveDeferred).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1);
   });
 
+  it('settles a deferred prop whose value is undefined', async () => {
+    stubClientGlobals();
+    vi.mocked(document.getElementById).mockImplementation((id: string) => {
+      if (id === '__VOID_PAGE_DATA__') {
+        return {
+          textContent: JSON.stringify({
+            component: 'home',
+            deferredKeys: { stats: 'stats' },
+            props: { stats: { loading: true, value: null, error: null } },
+          }),
+        } as HTMLElement;
+      }
+      if (id === 'app') {
+        return { getAttribute: vi.fn(() => null) } as unknown as HTMLElement;
+      }
+      return null;
+    });
+    const resolveDeferred = vi.fn((_ref, value) => ({ loading: false, value, error: null }));
+    const { start } = await createTestRouter({
+      adapter: {
+        createDeferred: vi.fn(() => ({ loading: true, value: null, error: null })),
+        isLoading: vi.fn((ref) => Boolean(ref?.loading)),
+        rejectDeferred: vi.fn(),
+        resolveDeferred,
+      },
+    });
+    start();
+
+    (window as unknown as DeferredTestWindow).__resolveDeferred('stats', undefined);
+
+    expect(resolveDeferred).toHaveBeenCalledExactlyOnceWith(expect.anything(), undefined);
+  });
+
   it('keeps the committed page deferred registry alive while a new navigation is pending', async () => {
     stubClientGlobals();
     vi.mocked(document.getElementById).mockImplementation((id: string) => {
@@ -3021,6 +3429,22 @@ describe('createVoidRouter other-origin visits', () => {
     return { router, fetchMock, applyUpdate };
   }
 
+  it('keeps the pending page empty for an external destination with a local pathname', async () => {
+    stubClientGlobals();
+    vi.stubGlobal(Symbol.for('void.pages.matcher'), undefined);
+    registerPageMatcher((path) => ({ id: 'users', pattern: path, captures: [] }), []);
+    const onNavigationChange = vi.fn();
+    const { router } = await createTestRouter({ onNavigationChange });
+    await router.visit('https://other.example/users');
+    expect(onNavigationChange).toHaveBeenCalledWith({
+      state: 'loading',
+      method: 'GET',
+      location: new URL('https://other.example/users'),
+      page: null,
+    });
+    expect(window.location.href).toBe('https://other.example/users');
+  });
+
   it.each([
     ['GET', '/users'],
     ['GET', 'capacitor://localhost/users'],
@@ -3047,6 +3471,22 @@ describe('createVoidRouter other-origin visits', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(applyUpdate).toHaveBeenCalledTimes(1);
     expect(window.location.href).toBeUndefined();
+  });
+
+  it.each(['/users', 'capacitor://localhost/users'])(
+    'prefetches %s on the Capacitor origin',
+    async (url) => {
+      const { router, fetchMock } = await createRouter('capacitor://localhost');
+      await router.prefetch(url);
+      expect(fetchMock).toHaveBeenCalledWith('/users', expect.anything());
+    },
+  );
+
+  it('does not prefetch another Capacitor host', async () => {
+    const { router, fetchMock } = await createRouter('capacitor://localhost');
+    await router.prefetch('capacitor://other/users');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(router.isPrefetched('capacitor://other/users')).toBe(false);
   });
 
   it('does not fetch another Capacitor host for GET navigation', async () => {
@@ -3986,4 +4426,1321 @@ it('settles result-only actions without a page commit and preserves newer visits
   expect(await preview()).toEqual({ ok: true, pageData: undefined });
   expect(window.location.href).toBe('/preview/3?save');
   expect(fetch).toHaveBeenCalledOnce();
+});
+
+/** The people page's response for `url`, with the params the server matched. */
+function peoplePage(url: string, component = 'people/[username]'): Response {
+  const username = /(?:~|\/people\/)([^/?#]+)/.exec(url)?.[1];
+  return pageJson({ component, props: {}, url, query: {}, params: username ? { username } : {} });
+}
+
+describe('page client prefetch', () => {
+  const people: PageDefinition = {
+    componentId: 'people/[username]',
+    componentPath: 'people/[username].tsx',
+    pattern: '/people/:username',
+    params: ['username'],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+  };
+  const source = generateComponentManifest(
+    { pages: [people], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const { matchRoute, __voidMatchRoute } = new Function(
+    `${source}\nreturn { matchRoute, __voidMatchRoute };`,
+  )() as Pick<VoidRouterConfig, 'matchRoute'> & {
+    __voidMatchRoute: Parameters<typeof registerPageMatcher>[0];
+  };
+  const manifest = { matchRoute };
+  // The generated client entry registers the manifest's matcher; it supplies the params.
+  beforeEach(() => {
+    registerPageMatcher(
+      __voidMatchRoute,
+      clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    );
+  });
+  afterEach(() => {
+    registerPageMatcher(() => null, []);
+  });
+
+  async function createRouter(prefetch: (args: unknown) => unknown, config: TestRouterConfig = {}) {
+    stubClientGlobals();
+    const response = { current: null as Promise<Response> | null };
+    const fetch = vi.fn(async (url: string) => (await response.current) ?? peoplePage(url));
+    vi.stubGlobal('fetch', fetch);
+    const pagePrefetch = vi.fn(prefetch);
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': async () => ({ default: {}, prefetch: pagePrefetch }),
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+      ...config,
+    });
+    return { router, fetch, pagePrefetch, response };
+  }
+
+  // Longer than the 1 ms cacheFor some cases use.
+  const settle = () =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
+
+  it('calls the page prefetch once within cacheFor, with the rewritten params', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada?tab=posts&tag=a&tag=b');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(pagePrefetch).toHaveBeenCalledWith({
+      params: { username: 'ada' },
+      query: { tab: 'posts', tag: ['a', 'b'] },
+      url: new URL('http://localhost/~ada?tab=posts&tag=a&tag=b'),
+      context: {},
+    });
+
+    await router.prefetch('/~ada?tab=posts&tag=a&tag=b');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    await router.prefetch('/~grace');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+    expect(pagePrefetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { username: 'grace' } }),
+    );
+  });
+
+  it('calls it again once cacheFor has passed', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('calls it as a visit starts, before the page data arrives', async () => {
+    const { router, pagePrefetch, response } = await createRouter(() => Promise.resolve());
+    const data = controlledPromise<Response>();
+    response.current = data.promise;
+
+    const visit = router.visit('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(pagePrefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ params: { username: 'ada' } }),
+    );
+
+    data.resolve(pageJson({ component: 'people/[username]', props: {}, url: '/~ada', query: {} }));
+    await visit;
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+  });
+
+  it('skips the visit call when the URL was prefetched within cacheFor', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada');
+    await settle();
+    await router.visit('/~ada#bio');
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+  });
+
+  it('retries a rejected call on the next prefetch and keeps the rejection to itself', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.reject(new Error('offline')));
+
+    await expect(router.prefetch('/~ada')).resolves.toBeDefined();
+    await settle();
+    await router.prefetch('/~ada');
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('waits for a pending call within cacheFor instead of starting another', async () => {
+    const pending = controlledPromise<void>();
+    const { router, pagePrefetch } = await createRouter(() => pending.promise);
+
+    await router.prefetch('/~ada');
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('counts a page as prefetched only once its context is ready and the hook starts', async () => {
+    const context = controlledPromise<object>();
+    const loading = controlledPromise<void>();
+    const { router, pagePrefetch } = await createRouter(() => {}, {
+      prefetchContext: async () => [
+        {
+          default: () => {
+            loading.resolve();
+            return context.promise;
+          },
+        },
+      ],
+    });
+
+    await router.prefetch('/~ada');
+    await loading.promise;
+    await router.visit('/~ada');
+    expect(pagePrefetch).not.toHaveBeenCalled();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    context.resolve({});
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it.each(['flush', 'flushAll', 'session change'] as const)(
+    'discards pending page imports and context factories on %s',
+    async (reason) => {
+      stubClientGlobals();
+      const events = new EventTarget();
+      window.addEventListener = events.addEventListener.bind(events);
+      vi.stubGlobal('fetch', async (url: string) => peoplePage(url));
+      const chunk = controlledPromise<void>();
+      const context = controlledPromise<object>();
+      const loadingContext = controlledPromise<void>();
+      const hook = vi.fn();
+      const load = vi
+        .fn(async () => ({ default: {}, prefetch: hook }))
+        .mockImplementationOnce(async () => {
+          await chunk.promise;
+          return { default: {}, prefetch: hook };
+        });
+      const { router } = await createTestRouter({
+        ...manifest,
+        components: { home: loadComponent, 'people/[username]': load },
+        prefetchContext: async () => [
+          {
+            default: () => {
+              loadingContext.resolve();
+              return context.promise;
+            },
+          },
+        ],
+      });
+      const ada = '/people/ada';
+      const grace = '/people/grace';
+      await router.prefetch(ada);
+      await router.prefetch(grace);
+      await loadingContext.promise;
+      if (reason === 'flush') {
+        router.flush(ada);
+        router.flush(grace);
+      } else if (reason === 'flushAll') {
+        router.flushAll();
+      } else {
+        events.dispatchEvent(new Event('void:session-change'));
+      }
+      chunk.resolve();
+      context.resolve({});
+      await settle();
+      expect(hook).not.toHaveBeenCalled();
+      expect(router.isPrefetched(ada)).toBe(false);
+      expect(router.isPrefetched(grace)).toBe(false);
+
+      await router.prefetch(ada);
+      await settle();
+      expect(hook).toHaveBeenCalledOnce();
+      expect(router.isPrefetched(ada)).toBe(true);
+    },
+  );
+
+  it('lets a call that never settles expire after cacheFor', async () => {
+    const { router, pagePrefetch } = await createRouter(() => new Promise<void>(() => {}));
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores URLs on another origin', async () => {
+    const { router, fetch, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await expect(router.prefetch('https://example.com/people/ada')).resolves.toBeUndefined();
+    await settle();
+
+    expect(pagePrefetch).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('lets router.flush() call it again', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada');
+    await settle();
+    router.flush('/~ada');
+    await router.prefetch('/~ada');
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('builds the context once, on the first call, from each factory in order', async () => {
+    const client = { name: 'data client' };
+    const integration = vi.fn(() => ({ client, source: 'integration' }));
+    const app = vi.fn(async () => ({ source: 'app' }));
+    const prefetchContext = vi.fn(async () => [{ default: integration }, { default: app }]);
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      prefetchContext,
+    });
+    expect(prefetchContext).not.toHaveBeenCalled();
+
+    await router.prefetch('/~ada');
+    await router.prefetch('/~grace');
+    await settle();
+
+    expect(prefetchContext).toHaveBeenCalledOnce();
+    expect(integration).toHaveBeenCalledOnce();
+    expect(app).toHaveBeenCalledOnce();
+    expect(pagePrefetch.mock.calls.map(([args]) => (args as { context: unknown }).context)).toEqual(
+      [
+        { client, source: 'app' },
+        { client, source: 'app' },
+      ],
+    );
+  });
+
+  it.each([
+    ['an import', () => Promise.reject(new Error('chunk failed'))],
+    [
+      'a factory',
+      async () => [
+        {
+          default: () => {
+            throw new Error('not ready');
+          },
+        },
+      ],
+    ],
+    ['a module without a factory', async () => [{ default: { client: {} } }]],
+  ])('retries the context after %s fails, without counting the call', async (_case, failure) => {
+    const prefetchContext = vi
+      .fn<() => Promise<ReadonlyArray<{ default?: unknown }>>>()
+      .mockImplementationOnce(failure)
+      .mockImplementation(async () => [{ default: () => ({ ready: true }) }]);
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      prefetchContext,
+    });
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).not.toHaveBeenCalled();
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(prefetchContext).toHaveBeenCalledTimes(2);
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(pagePrefetch).toHaveBeenCalledWith(
+      expect.objectContaining({ context: { ready: true } }),
+    );
+  });
+
+  it('skips pages without a prefetch export and leaves the context unloaded', async () => {
+    stubClientGlobals();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => peoplePage(url)),
+    );
+    const prefetchContext = vi.fn(async () => [{ default: () => ({}) }]);
+    const { router } = await createTestRouter({
+      components: { home: loadComponent, 'people/[username]': loadComponent },
+      ...manifest,
+      prefetchContext,
+    });
+
+    await router.prefetch('/people/ada');
+    await router.visit('/people/ada');
+    await settle();
+
+    expect(prefetchContext).not.toHaveBeenCalled();
+  });
+
+  it('calls it once for every spelling of the same destination', async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada?tab=posts');
+    await router.prefetch('http://localhost/~ada?tab=posts');
+    await router.prefetch('/people/ada?tab=posts#bio');
+    await router.prefetch(new URL('http://localhost/people/ada?tab=posts'));
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    await router.prefetch('/people/ada?tab=likes');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+
+    router.flush('/people/ada?tab=posts');
+    await router.prefetch('/~ada?tab=posts');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    [undefined, 1],
+    [1, 2],
+  ])("throttles a visit's call by the Link's cacheFor (%s)", async (cacheFor, calls) => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada', cacheFor === undefined ? {} : { _prefetchCacheFor: cacheFor });
+    await settle();
+    await router.prefetch('/~ada');
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledTimes(calls);
+  });
+
+  it('calls it again on router.refresh() and keeps the page prefetched', async () => {
+    const { router, pagePrefetch, response } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada?tab=posts', { _prefetchCacheFor: '1ms' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(false);
+
+    // The test globals don't follow history, so point the location at the page.
+    Object.assign(window.location, { pathname: '/~ada', search: '?tab=posts' });
+    const data = controlledPromise<Response>();
+    response.current = data.promise;
+    const refresh = router.refresh();
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+    expect(pagePrefetch).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: { username: 'ada' }, query: { tab: 'posts' } }),
+    );
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
+
+    data.resolve(peoplePage('/~ada?tab=posts'));
+    await refresh;
+    expect(router.isPrefetched('/~ada?tab=posts')).toBe(true);
+  });
+
+  it('discards a refresh prefetch superseded by an action', async () => {
+    const { router, pagePrefetch } = await createRouter(() => {});
+    Object.assign(window.location, { pathname: '/~ada' });
+
+    const refresh = router.refresh();
+    const action = router.visit('/~ada', { method: 'post', data: { name: 'Ada' } });
+    await Promise.all([refresh, action]);
+
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(pagePrefetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an already fresh prefetch visible while a refresh starts', async () => {
+    const { router, pagePrefetch } = await createRouter(() => {});
+    Object.assign(window.location, { pathname: '/~ada' });
+    await router.prefetch('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const refresh = router.refresh();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+    await refresh;
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't call it for an action, which clears every page prefetch", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada', { method: 'post', data: { name: 'Ada' } });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it("doesn't call it again when a Link with cacheFor 0 is clicked after hovering", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    // `Link` passes its `cacheFor` to both: the hover's prefetch and the click's visit.
+    await router.prefetch('/~ada', { cacheFor: 0 });
+    await settle();
+    await router.visit('/~ada', { _prefetchCacheFor: 0 });
+    await settle();
+
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a prefetch with cacheFor '0s' for the next visit only", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("calls it on every visit with cacheFor '0s'", async () => {
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("lets a visit use up a pending prefetch with cacheFor '0s'", async () => {
+    const call = controlledPromise<void>();
+    const { router, pagePrefetch } = await createRouter(() => call.promise);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+    await router.visit('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('visits with the edited hook after a one-shot hover prefetch', async () => {
+    const edited = { default: {}, prefetch: vi.fn() };
+    const hot: { module?: typeof edited } = {};
+    const { router, pagePrefetch } = await createRouter(() => {}, {
+      hotPageModule: () => hot.module,
+    });
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+
+    hot.module = edited;
+    await router.visit('/~ada');
+    expect(edited.prefetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'uses an edit while context loads (visit after edit: %s)',
+    async (visit) => {
+      const edited = { default: {}, prefetch: vi.fn() };
+      const hot: { module?: typeof edited } = {};
+      const context = controlledPromise<object>();
+      const loading = controlledPromise<void>();
+      const { router, pagePrefetch } = await createRouter(() => {}, {
+        hotPageModule: () => hot.module,
+        prefetchContext: async () => [
+          {
+            default: () => {
+              loading.resolve();
+              return context.promise;
+            },
+          },
+        ],
+      });
+      await router.prefetch('/~ada');
+      await loading.promise;
+      hot.module = edited;
+      if (visit) {
+        await router.visit('/~ada');
+      }
+      context.resolve({});
+      await settle();
+      expect(pagePrefetch).not.toHaveBeenCalled();
+      expect(edited.prefetch).toHaveBeenCalledOnce();
+      expect(router.isPrefetched('/~ada')).toBe(true);
+    },
+  );
+
+  it('calls the newest prefetch after a hot update, even within cacheFor', async () => {
+    const hot: { module?: { default: unknown; prefetch: unknown } } = {};
+    const { router, pagePrefetch } = await createRouter(() => Promise.resolve(), {
+      hotPageModule: (id) => (id === 'people/[username]' ? hot.module : undefined),
+    });
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    const edited = vi.fn(() => Promise.resolve());
+    hot.module = { default: {}, prefetch: edited };
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledOnce();
+    expect(edited).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+});
+
+describe('router.isPrefetched()', () => {
+  const people: PageDefinition = {
+    componentId: 'people/[username]',
+    componentPath: 'people/[username].tsx',
+    pattern: '/people/:username',
+    params: ['username'],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+  };
+  const source = generateComponentManifest(
+    { pages: [people], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const { matchRoute, __voidMatchRoute } = new Function(
+    `${source}\nreturn { matchRoute, __voidMatchRoute };`,
+  )() as Pick<VoidRouterConfig, 'matchRoute'> & {
+    __voidMatchRoute: Parameters<typeof registerPageMatcher>[0];
+  };
+  const manifest = { matchRoute };
+  // The generated client entry registers the manifest's matcher; it supplies the params.
+  beforeEach(() => {
+    registerPageMatcher(
+      __voidMatchRoute,
+      clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    );
+  });
+  afterEach(() => {
+    registerPageMatcher(() => null, []);
+  });
+
+  async function createRouter(page: Record<string, unknown>, chunk?: Promise<void>) {
+    stubClientGlobals();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => peoplePage(url)),
+    );
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': async () => {
+          await chunk;
+          return { default: {}, ...page };
+        },
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    });
+    return router;
+  }
+
+  const settle = () =>
+    new Promise<void>((resolve) => {
+      setTimeout(resolve, 5);
+    });
+
+  it('is true while the page prefetch is running', async () => {
+    const call = controlledPromise<void>();
+    const router = await createRouter({ prefetch: () => call.promise });
+
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    call.resolve();
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('consumes a one-shot prefetch when the link is clicked before its chunk arrives', async () => {
+    const chunk = controlledPromise<void>();
+    const prefetch = vi.fn();
+    const router = await createRouter({ prefetch }, chunk.promise);
+
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    const visit = router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    chunk.resolve();
+    await visit;
+    expect(prefetch).toHaveBeenCalledOnce();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+    expect(prefetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('is true after a visit starts the page prefetch', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it("is false while the page's code is still loading", async () => {
+    const chunk = controlledPromise<void>();
+    const router = await createRouter({ prefetch: () => Promise.resolve() }, chunk.promise);
+
+    const visit = router.visit('/~ada');
+    await settle();
+    // The page data has arrived, but `prefetch` hasn't been called yet.
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    chunk.resolve();
+    await visit;
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('is false after the page prefetch rejects', async () => {
+    const router = await createRouter({ prefetch: () => Promise.reject(new Error('offline')) });
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('is false once cacheFor has passed', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('is false for a page without a prefetch export', async () => {
+    const router = await createRouter({});
+
+    await router.prefetch('/~ada');
+    await router.visit('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('gives every spelling of a destination the same answer', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+
+    await router.prefetch('/people/ada?tab=posts');
+    await settle();
+
+    for (const href of [
+      '/~ada?tab=posts',
+      '~ada?tab=posts',
+      'http://localhost/~ada?tab=posts#bio',
+      '/people/ada?tab=posts',
+    ]) {
+      expect(router.isPrefetched(href), href).toBe(true);
+    }
+    for (const href of [
+      '/~ada',
+      '/~ada?tab=likes',
+      '/~grace?tab=posts',
+      'https://example.com/~ada?tab=posts',
+    ]) {
+      expect(router.isPrefetched(href), href).toBe(false);
+    }
+
+    router.flush('/~ada?tab=posts');
+    expect(router.isPrefetched('/people/ada?tab=posts')).toBe(false);
+  });
+
+  it('is false once the response renders another page than the one prefetched', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    // Middleware rewrites /~ada to the home page, which the browser can't know.
+    const rewritten = { current: true };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        peoplePage(url, rewritten.current ? 'home' : 'people/[username]'),
+      ),
+    );
+
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(true);
+
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(router.isPrefetched('/people/ada')).toBe(false);
+
+    // The next response that renders the matched page counts again.
+    rewritten.current = false;
+    router.flush('/~ada');
+    await router.prefetch('/~ada');
+    await settle();
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('checks the page that renders after a redirect', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    await router.prefetch('/people/grace');
+    await settle();
+    // /people/ada redirects to /people/grace, which middleware renders as the home page.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const response = peoplePage('/people/grace', 'home');
+        Object.defineProperties(response, {
+          redirected: { value: true },
+          url: { value: 'http://localhost/people/grace' },
+        });
+        return response;
+      }),
+    );
+
+    await router.visit('/people/ada');
+    expect(router.isPrefetched('/people/grace')).toBe(false);
+  });
+
+  it('is false when the response renders the page with other params', async () => {
+    const router = await createRouter({ prefetch: () => Promise.resolve() });
+    // Middleware rewrites /~me to the signed-in user's page.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => peoplePage('/people/ada')),
+    );
+    await router.prefetch('/~me');
+    await settle();
+    expect(router.isPrefetched('/~me')).toBe(true);
+
+    await router.visit('/~me');
+    expect(router.isPrefetched('/~me')).toBe(false);
+  });
+
+  it('keeps the first page load mark when the prefetches are flushed', async () => {
+    stubClientGlobals();
+    // The server rendered /~ada as the home page.
+    Object.assign(window.location, { pathname: '/~ada' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => peoplePage(url)),
+    );
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': async () => ({ default: {}, prefetch: () => Promise.resolve() }),
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    });
+
+    // Only a response that renders the matched page clears the mark.
+    router.flushAll();
+    await router.prefetch('/~ada');
+    await settle();
+    expect(router.isPrefetched('/~ada')).toBe(false);
+  });
+
+  it('is false during SSR', () => {
+    expect(createSsrRouter('/~ada').isPrefetched('/~ada')).toBe(false);
+  });
+});
+
+describe('page clientProps', () => {
+  type PageModule = { default: unknown; [key: string]: unknown };
+  const people: PageDefinition = {
+    componentId: 'people/[username]',
+    componentPath: 'people/[username].tsx',
+    pattern: '/people/:username',
+    params: ['username'],
+    catchAll: false,
+    serverPath: null,
+    methods: [],
+    prerenderMode: 'auto',
+    shouldPrerender: false,
+    ssrMode: 'auto',
+    renderMode: 'server',
+    clientProps: true,
+  };
+  const source = generateComponentManifest(
+    { pages: [people], layouts: [], namedLayouts: [] },
+    '/project/pages',
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+  const { __voidMatchRoute, ...manifest } = new Function(
+    `${source}\nreturn { routeMeta, matchRoute, __voidMatchRoute };`,
+  )() as Pick<VoidRouterConfig, 'routeMeta' | 'matchRoute'> & {
+    __voidMatchRoute: Parameters<typeof registerPageMatcher>[0];
+  };
+  // The generated client entry registers the manifest's matcher; it supplies the params.
+  beforeEach(() => {
+    registerPageMatcher(
+      __voidMatchRoute,
+      clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+    );
+  });
+  afterEach(() => {
+    registerPageMatcher(() => null, []);
+  });
+
+  const initialPage = {
+    component: 'home',
+    props: {},
+    shared: { user: 'ada' },
+    url: '/',
+    errors: null,
+    head: { title: 'Home | Site', titleTemplate: '%s | Site' },
+    defaultHead: { title: 'Site', titleTemplate: '%s | Site' },
+  };
+
+  async function createRouter(
+    module: PageModule | (() => Promise<PageModule>),
+    config: TestRouterConfig = {},
+  ) {
+    const documentStub = stubClientGlobals();
+    documentStub.getElementById.mockImplementation((id: string) =>
+      id === '__VOID_PAGE_DATA__'
+        ? { textContent: serializePageData(initialPage) }
+        : id === 'app'
+          ? { getAttribute: vi.fn((): string | null => null) }
+          : null,
+    );
+    const fetch = vi.fn(async (url: string) =>
+      pageJson({
+        component: 'people/[username]',
+        props: { from: 'loader' },
+        shared: { user: 'grace' },
+        url,
+        errors: null,
+        head: { title: 'Loader' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const applyUpdate = vi.fn();
+    const onDeferredUpdate = vi.fn();
+    const { router } = await createTestRouter({
+      components: {
+        home: loadComponent,
+        'people/[username]': typeof module === 'function' ? module : async () => module,
+      },
+      ...manifest,
+      routingRules: clientRoutingRules({ rewrites: { '/~:username': '/people/:username' } }),
+      ...config,
+      adapter: { applyUpdate, onDeferredUpdate, ...config.adapter },
+    });
+    return { router, fetch, applyUpdate, onDeferredUpdate };
+  }
+
+  it('records the export in the client route metadata', () => {
+    expect(manifest.routeMeta).toEqual({ 'people/[username]': { clientProps: true } });
+  });
+
+  it('renders a client navigation from clientProps without requesting page data', async () => {
+    const clientProps = vi.fn(({ params }: { params: { username: string } }) => ({
+      username: params.username,
+    }));
+    const { router, fetch, applyUpdate } = await createRouter({ default: {}, clientProps });
+
+    await router.visit('/~ada?tab=posts#bio');
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(clientProps).toHaveBeenCalledWith({
+      params: { username: 'ada' },
+      query: { tab: 'posts' },
+      url: new URL('http://localhost/~ada?tab=posts'),
+    });
+    expect(applyUpdate.mock.calls[0][0]).toEqual({
+      component: 'people/[username]',
+      props: { username: 'ada' },
+      params: { username: 'ada' },
+      query: { tab: 'posts' },
+      // The last server answer's shared data and its head without the page's own.
+      shared: { user: 'ada' },
+      url: '/~ada?tab=posts',
+      errors: null,
+      head: { title: 'Site', titleTemplate: '%s | Site' },
+    });
+    expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/~ada?tab=posts#bio');
+  });
+
+  it('keeps the shared data and default head of the latest server answer', async () => {
+    let fromServer = true;
+    const { router, applyUpdate } = await createRouter({
+      default: {},
+      clientProps: () => (fromServer ? undefined : { username: 'x' }),
+    });
+
+    await router.visit('/~grace');
+    fromServer = false;
+    await router.visit('/~ada');
+
+    expect(applyUpdate.mock.calls[1][0]).toMatchObject({
+      shared: { user: 'grace' },
+      head: { title: 'Loader' },
+    });
+  });
+
+  it('asks the server after a sign-in or sign-out until a page from the new session commits', async () => {
+    const clientProps = vi.fn(() => ({ username: 'x' }));
+    const { router, fetch, applyUpdate } = await createRouter({ default: {}, clientProps });
+    const sessionChanged = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([type]) => (type as string) === 'void:session-change')?.[1] as () => void;
+
+    sessionChanged();
+    await router.visit('/~grace');
+    // Middleware ran for the new session, and its shared data reached the page.
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(applyUpdate.mock.calls[0][0].shared).toEqual({ user: 'grace' });
+
+    await router.visit('/~ada');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(applyUpdate.mock.calls[1][0]).toMatchObject({
+      props: { username: 'x' },
+      shared: { user: 'grace' },
+    });
+  });
+
+  it('runs the loader when clientProps returns undefined', async () => {
+    const { router, fetch, applyUpdate } = await createRouter({
+      default: {},
+      clientProps: () => undefined,
+    });
+
+    await router.visit('/~ada');
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(applyUpdate.mock.calls[0][0].props).toEqual({ from: 'loader' });
+  });
+
+  it('runs the loader on router.refresh()', async () => {
+    const clientProps = vi.fn(() => ({ username: 'ada' }));
+    const { router, fetch } = await createRouter({ default: {}, clientProps });
+
+    await router.visit('/~ada');
+    vi.mocked(window.location).pathname = '/~ada';
+    await router.refresh();
+
+    expect(clientProps).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('recovers from a newer deployment whose chunks this tab cannot load', async () => {
+    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-1');
+    const { router, fetch, applyUpdate } = await createRouter(async () => {
+      throw new TypeError('Failed to fetch dynamically imported module');
+    });
+    fetch.mockImplementation(async () =>
+      Response.json(
+        { component: 'people/[username]', props: {}, url: '/~ada', errors: null },
+        { headers: { 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-2' } },
+      ),
+    );
+
+    await router.visit('/~ada');
+
+    // The page-data request finds the new build and spends the one reload on it.
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(window.location.href).toBe('/~ada');
+    expect(applyUpdate).not.toHaveBeenCalled();
+  });
+
+  it('requests page data when the module has no clientProps', async () => {
+    const { router, fetch } = await createRouter({ default: {} });
+
+    await router.visit('/~ada');
+
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('fails the visit when clientProps throws and no error page can render it', async () => {
+    const { router, fetch } = await createRouter({
+      default: {},
+      clientProps: () => {
+        throw new Error('broken');
+      },
+    });
+
+    await expect(router.visit('/~ada')).rejects.toThrow('broken');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('turns a returned promise into a deferred prop', async () => {
+    const posts = controlledPromise<Array<string>>();
+    const failing = controlledPromise<never>();
+    const deferred = { pending: true };
+    const { router, applyUpdate, onDeferredUpdate } = await createRouter(
+      {
+        default: {},
+        clientProps: () => ({ username: 'ada', posts: posts.promise, extra: failing.promise }),
+      },
+      {
+        adapter: {
+          createDeferred: () => deferred,
+          isLoading: (ref) => ref === deferred,
+          resolveDeferred: (_ref, value) => ({ value }),
+          rejectDeferred: (_ref, error) => ({ error }),
+        },
+      },
+    );
+
+    await router.visit('/~ada');
+    expect(applyUpdate.mock.calls[0][0]).toMatchObject({
+      props: { username: 'ada', posts: deferred, extra: deferred },
+      deferredKeys: { posts: 'posts', extra: 'extra' },
+    });
+
+    posts.resolve(['hello']);
+    failing.reject(new Error('offline'));
+    await expect
+      .poll(() => onDeferredUpdate.mock.lastCall?.[0] as unknown)
+      .toMatchObject({ posts: { value: ['hello'] }, extra: { error: 'offline' } });
+  });
+
+  it('delivers a deferred prop that settles before the commit only after it', async () => {
+    const events: Array<string> = [];
+    const { router } = await createRouter(
+      { default: {}, clientProps: () => ({ username: 'ada', visits: Promise.resolve(2) }) },
+      {
+        adapter: {
+          applyUpdate: async () => {
+            // The promise settles while the page is being applied.
+            await new Promise((resolve) => {
+              setTimeout(resolve, 5);
+            });
+            events.push('applied');
+          },
+          onDeferredUpdate: (props) => events.push(`update ${JSON.stringify(props.visits)}`),
+          createDeferred: () => ({ pending: true }),
+          isLoading: (ref) => (ref as { pending?: boolean }).pending === true,
+          resolveDeferred: (_ref, value) => ({ value }),
+        },
+      },
+    );
+
+    await router.visit('/~ada');
+
+    expect(events).toEqual(['applied', 'update {"value":2}']);
+  });
+
+  it('prefetches the page code and its client prefetch, but no page data', async () => {
+    const prefetch = vi.fn(async () => {});
+    const { router, fetch } = await createRouter({
+      default: {},
+      prefetch,
+      clientProps: () => ({ username: 'ada' }),
+    });
+
+    await router.prefetch('/~ada');
+    await expect.poll(() => prefetch.mock.calls.length).toBe(1);
+    await router.visit('/~ada');
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(prefetch).toHaveBeenCalledOnce();
+  });
+
+  describe('with a prefetch that warms the cache clientProps reads', () => {
+    async function setup() {
+      const calls: Array<string> = [];
+      const cache = new Set<string>();
+      const router = await createRouter(
+        {
+          default: {},
+          prefetch: ({ params }: { params: { username: string } }) => {
+            calls.push(`prefetch ${params.username}`);
+            cache.add(params.username);
+            return new Promise(() => {});
+          },
+          clientProps: ({ params }: { params: { username: string } }) => {
+            const warm = cache.has(params.username);
+            calls.push(`clientProps ${params.username} ${warm ? 'warm' : 'cold'}`);
+            return warm ? { username: params.username } : undefined;
+          },
+        },
+        {
+          // A context module that takes a moment to import, as a code-split one does.
+          prefetchContext: () =>
+            new Promise((resolve) => {
+              setTimeout(() => resolve([{ default: () => ({}) }]), 5);
+            }),
+        },
+      );
+      // Until the context has loaded once, nothing waits for `prefetch`: it may never load.
+      await router.router.prefetch('/~warmup');
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+      calls.length = 0;
+      router.fetch.mockClear();
+      return { ...router, calls };
+    }
+
+    it('calls prefetch first on a cold hover, so no page data is needed', async () => {
+      const { router, fetch, calls } = await setup();
+
+      await router.prefetch('/~grace');
+
+      expect(calls).toEqual(['prefetch grace', 'clientProps grace warm']);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('calls prefetch first on a cold click, so the page renders from clientProps', async () => {
+      const { router, fetch, calls, applyUpdate } = await setup();
+
+      await router.visit('/~grace');
+
+      expect(calls).toEqual(['prefetch grace', 'clientProps grace warm']);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(applyUpdate.mock.calls[0][0].props).toEqual({ username: 'grace' });
+    });
+
+    it('does not wait for a recent prefetch to settle before a click', async () => {
+      const { router, fetch, calls } = await setup();
+
+      await router.prefetch('/~grace');
+      await router.visit('/~grace');
+
+      expect(calls).toEqual(['prefetch grace', 'clientProps grace warm', 'clientProps grace warm']);
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('with a prefetch context that never loads', () => {
+    const hung = { prefetchContext: () => new Promise<never>(() => {}) };
+
+    it('renders from clientProps', async () => {
+      const { router, fetch, applyUpdate } = await createRouter(
+        { default: {}, prefetch: vi.fn(), clientProps: () => ({ username: 'x' }) },
+        hung,
+      );
+
+      await router.visit('/~ada');
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(applyUpdate).toHaveBeenCalledOnce();
+    });
+
+    it('requests page data for a URL clientProps leaves to the loader', async () => {
+      const { router, fetch, applyUpdate } = await createRouter(
+        { default: {}, prefetch: vi.fn(), clientProps: () => undefined },
+        hung,
+      );
+
+      await router.visit('/~ada');
+
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(applyUpdate).toHaveBeenCalledOnce();
+    });
+
+    it('prefetches page data on a hover', async () => {
+      const { router, fetch } = await createRouter(
+        { default: {}, prefetch: vi.fn(), clientProps: () => undefined },
+        hung,
+      );
+
+      await router.prefetch('/~ada');
+
+      expect(fetch).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('counts the page prefetch again once clientProps renders the page', async () => {
+    let fromServer = true;
+    const { router } = await createRouter({
+      default: {},
+      prefetch: () => Promise.resolve(),
+      clientProps: () => (fromServer ? undefined : { username: 'x' }),
+    });
+    // Middleware renders the home page for /~ada this time.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => pageJson({ component: 'home', props: {}, url, errors: null })),
+    );
+
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(false);
+
+    fromServer = false;
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(true);
+  });
+
+  it('prefetches page data for a URL that clientProps leaves to the loader', async () => {
+    const { router, fetch } = await createRouter({
+      default: {},
+      clientProps: ({ params }: { params: { username: string } }) =>
+        params.username === 'loader' ? undefined : { username: params.username },
+    });
+
+    await router.prefetch('/~ada');
+    await router.prefetch('/~loader');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(fetch.mock.calls[0][0]).toBe('/~loader');
+
+    // The visit uses the prefetched response.
+    await router.visit('/~loader');
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('loads fresh shared data if the session changes while a clientProps page imports', async () => {
+    const chunk = controlledPromise<void>();
+    const importing = controlledPromise<void>();
+    const clientProps = vi.fn(() => ({ username: 'client' }));
+    const { router, fetch, applyUpdate } = await createRouter(async () => {
+      importing.resolve();
+      await chunk.promise;
+      return { default: {}, clientProps };
+    });
+    const sessionChanged = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([type]) => (type as string) === 'void:session-change')?.[1] as () => void;
+
+    const visit = router.visit('/~ada');
+    await importing.promise;
+    sessionChanged();
+    chunk.resolve();
+    await visit;
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(clientProps).not.toHaveBeenCalled();
+    expect(applyUpdate.mock.calls[0][0].shared).toEqual({ user: 'grace' });
+
+    await router.visit('/~grace');
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(clientProps).toHaveBeenCalledOnce();
+  });
+
+  it('prefetches page data after a sign-in or sign-out', async () => {
+    const { router, fetch } = await createRouter({
+      default: {},
+      clientProps: () => ({ username: 'x' }),
+    });
+    const sessionChanged = vi
+      .mocked(window.addEventListener)
+      .mock.calls.find(([type]) => (type as string) === 'void:session-change')?.[1] as () => void;
+
+    sessionChanged();
+    await router.prefetch('/~ada');
+
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('requests page data for a URL only middleware could route to the page', async () => {
+    const clientProps = vi.fn(() => ({ username: 'ada' }));
+    const { router, fetch } = await createRouter({ default: {}, clientProps });
+
+    // No static rule maps /u/ada, so the client router cannot match it.
+    await router.visit('/u/ada');
+
+    expect(clientProps).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
 });

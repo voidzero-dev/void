@@ -8,25 +8,32 @@ export type FailureKind =
   | 'platform-static-asset-error'
   | 'platform-static-asset-missing';
 
-// A page-view row must stay far below the 16 KB blob budget (see
-// `truncateUtf8` below): a row over it is dropped, and with it the billing
-// count. The path is the only long value; hosts are capped too because the
-// referrer host comes straight from a request header.
+// A row must stay far below the 16 KB blob budget (see `truncateUtf8`
+// below): a row over it is dropped, and with it the billing count. Paths and
+// the user agent are the long values; hosts are capped too because the
+// referrer host comes straight from a request header. Worst case is under 3 KB.
 export const MAX_VIEW_PATH_BYTES = 512;
 const MAX_VIEW_HOST_BYTES = 256;
+export const MAX_USER_AGENT_BYTES = 512;
+const VIEW_BLOB_COUNT = 9;
 
 /**
  * Write the one `void_requests` row for a request.
  *
- * Every request gets exactly one row; billing sums double1 per row. A page
- * view adds blobs 7-15 and doubles 4-5 to that same row:
+ * Every request gets exactly one row; billing sums double1 per row. Every row
+ * has 18 blobs and 6 doubles:
  *
- *   blob7 kind · blob8 path · blob9 host · blob10 referrer host · blob11 country
- *   blob12 device · blob13 browser · blob14 bot label · blob15 bot group
- *   double4 always 0 (the proxy's browser time lives there) · double5 = 1
+ *   blob1-6  project ID · type · method · status · slug or host · failure kind
+ *   blob7-15 page view only, `''` otherwise: kind · path · host · referrer
+ *            host · country · device · browser · bot label · bot group
+ *   blob16 raw User-Agent · blob17 path before any rewrite · blob18 host
+ *   double1 1 · double2 bytes · double3 ms · double4 always 0 (the proxy's
+ *   browser time lives there) · double5 1 for a page view · double6 1 (the
+ *   row has blob16-18; older rows read 0)
  *
- * Other rows keep the 6-blob, 3-double shape. With
- * `PLATFORM_RUNTIME_LOGS=minimal` the path and referrer blobs are empty.
+ * Blobs 16-18 are request-log data: they follow runtime-logs mode, not the
+ * project's analytics switch. With `PLATFORM_RUNTIME_LOGS=minimal` the view
+ * path, referrer, user agent and request path are empty.
  */
 export function recordRequest(
   env: Env,
@@ -39,9 +46,16 @@ export function recordRequest(
     durationMs: number;
     slug: string;
     failureKind?: FailureKind;
+    /** Visitor's User-Agent header, `null` when missing. */
+    userAgent: string | null;
+    /** Path the visitor asked for, before any rewrite. No query string. */
+    path: string;
+    /** Request host, lowercase and without a port. */
+    host: string;
   },
   view?: PageView,
 ): void {
+  const minimal = env.PLATFORM_RUNTIME_LOGS === 'minimal';
   const blobs = [
     data.projectId,
     data.type,
@@ -50,9 +64,7 @@ export function recordRequest(
     data.slug,
     data.failureKind ?? '',
   ];
-  const doubles = [1, data.responseBytes, data.durationMs];
   if (view) {
-    const minimal = env.PLATFORM_RUNTIME_LOGS === 'minimal';
     blobs.push(
       view.kind,
       minimal ? '' : truncateUtf8(view.path, MAX_VIEW_PATH_BYTES),
@@ -64,8 +76,16 @@ export function recordRequest(
       view.botLabel,
       view.botGroup,
     );
-    doubles.push(0, 1);
+  } else {
+    // Keep the slots fixed so blob16+ means the same thing on every row.
+    blobs.push(...new Array<string>(VIEW_BLOB_COUNT).fill(''));
   }
+  blobs.push(
+    minimal ? '' : truncateUtf8(data.userAgent ?? '', MAX_USER_AGENT_BYTES),
+    minimal ? '' : truncateUtf8(data.path, MAX_VIEW_PATH_BYTES),
+    truncateUtf8(data.host, MAX_VIEW_HOST_BYTES),
+  );
+  const doubles = [1, data.responseBytes, data.durationMs, 0, view ? 1 : 0, 1];
   env.ANALYTICS.writeDataPoint({ indexes: [data.projectId], blobs, doubles });
 }
 

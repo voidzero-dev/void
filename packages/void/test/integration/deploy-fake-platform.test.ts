@@ -81,6 +81,13 @@ it('deploys a static site to the fake platform', async () => {
   const shown = stripVTControlCharacters(output.output());
   expect(shown).toContain('Successfully deployed');
   expect(shown).toContain('https://react-pages.void.test');
+  // The target comes first, with the numbered steps right below it.
+  const [target, next] = shown.split('\n');
+  expect(target).toBe(`${fake.projectSlug} → Fake platform`);
+  expect(next).toMatch(/^\S+ 1\/4 Checking for changes/);
+  // The summary shows these counts.
+  expect(shown).not.toContain('Checked for changes');
+  expect(shown).not.toMatch(/Skipping \d+ unchanged/);
   const paths = new Set(fake.requests);
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/preflight`);
   expect(paths).toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
@@ -122,7 +129,7 @@ it('warns when the executor goes quiet and names the step that failed', async ()
   // Without a terminal, long lines wrap at 80 columns.
   const shown = stripVTControlCharacters(output.output()).replaceAll(/\s+/g, ' ');
   expect(shown).toMatch(
-    /has not heard from the platform's executor for \d+s \(last step: uploading the Worker\)/,
+    /has not heard from the platform's executor for \d+s \(last step: uploading the Worker to Cloudflare\)/,
   );
   expect(shown).toContain('Deploy failed while running migrations');
   // A failed deploy says nothing about how long the next one takes.
@@ -135,7 +142,7 @@ it('says when the platform saves a release snapshot before the Worker upload', a
   await runDeploy(root, { dir: site, skipBuild: true });
 
   const shown = stripVTControlCharacters(output.output());
-  expect(shown).toContain('Saving release snapshot (120 modules)...');
+  expect(shown).toContain('Saving a release snapshot of 120 modules');
   expect(shown).toContain('Successfully deployed');
 });
 

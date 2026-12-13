@@ -15,6 +15,19 @@ import type { CloudContext } from 'void';
 
 After [validator middleware](../../integrations/hono.md#third-party-middleware), the handler's `c` is a `CloudContext<{ out: { json: ... } }>`. The type argument is Hono's input type, which types `c.req.valid()`.
 
+### `c.isClientNavigation()` / `c.isPrefetch()` {#c-isclientnavigation-c-isprefetch}
+
+Tell how a page was requested. `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch. Both answer only in a page's loader and the middleware passed to its `defineHandler()`. Elsewhere, such as in global middleware or a [server route](../../guide/server-routing.md), they return `false`.
+
+Calling `c.isPrefetch()` adds `Vary: Purpose` to client navigation responses, and the navigation that follows a prefetch runs the loader again instead of reusing it. Call either method before the loader returns, not in a deferred prop. See [client navigations and prefetches](../../guide/pages-routing/loaders.md#client-navigations-and-prefetches).
+
+```ts
+interface CloudContext {
+  isClientNavigation(): boolean;
+  isPrefetch(): boolean;
+}
+```
+
 ## `CloudEnv` {#cloudenv}
 
 Hono environment type for Void workers. Extends Hono's `Env` with Cloudflare bindings and context variables.
@@ -30,6 +43,7 @@ interface CloudEnv extends Env {
     ASSETS: { fetch(request: Request): Promise<Response> };
     [key: string]: unknown;
   };
+  // Plus the keys of Hono's ContextVariableMap that CloudContextVariables does not declare.
   Variables: CloudContextVariables;
 }
 ```
@@ -57,6 +71,8 @@ declare module 'void' {
 
 // c.get("requestId") → string
 ```
+
+Variables declared in Hono's `ContextVariableMap`, such as `secureHeadersNonce` from `hono/secure-headers`, are typed as well. If both declare a key, the `CloudContextVariables` type applies to `c.get()` and `c.set()`.
 
 See [Type Safety](../../guide/type-safety.md#context-variables) for details.
 

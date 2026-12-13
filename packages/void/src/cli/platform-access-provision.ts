@@ -3,6 +3,8 @@ import {
   isPlatformAccessCompanyIdentityProvider,
   isPlatformAccessIdentityRule,
   parsePlatformAccessProtection,
+  platformAccessHasEveryonePolicy,
+  platformAccessHasHealthOverride,
   parsePlatformLoginConfiguration,
 } from '@void/platform';
 import type { PlatformAccessProtection, PlatformLoginConfiguration } from '@void/platform';
@@ -43,10 +45,20 @@ export type PlatformAccessProvisionInput = {
   };
   protection?: { applicationId?: string };
   serviceToken?: { id: string; clientId: string; clientSecret: string };
+  /**
+   * The public Bypass applications Void created for platform hostnames under
+   * Access Default-Deny. A new protection application replaces them.
+   */
+  publicAccess?: {
+    applications: ReadonlyArray<{ key: string; id: string; name: string; fingerprint: string }>;
+    /** Record a removed application, or the new ID of a restored one. */
+    record: (key: string, id?: string) => void;
+  };
 };
 export type PlatformAccessProvisionResult = {
   login?: { configuration: PlatformLoginConfiguration; clientSecret: string };
   protection?: PlatformAccessProtection;
+  replacedPublicAccessHostnames?: ReadonlyArray<string>;
   credentials?: Record<string, { CF_ACCESS_CLIENT_ID: string; CF_ACCESS_CLIENT_SECRET: string }>;
   resources: ReadonlyArray<{ key: string; id: string; name: string; adopted: boolean }>;
 };
@@ -97,7 +109,7 @@ function sameSet(left: ReadonlyArray<string>, right: ReadonlyArray<string>): boo
     [...left].sort().every((id, index) => id === [...right].sort()[index])
   );
 }
-function fingerprint(value: unknown): string {
+export function platformAccessFingerprint(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 export function platformAccessNonce(ownershipNonce: string): string {
@@ -119,6 +131,15 @@ export class PlatformAccessClient {
   // oxlint-disable-next-line quality/no-unknown-returns -- The provisioner validates the resource-specific response.
   create(suffix: string, body: ObjectValue): Promise<unknown> {
     return this.client.request(this.path(suffix), { method: 'POST', body: JSON.stringify(body) });
+  }
+  async delete(suffix: string): Promise<void> {
+    try {
+      await this.client.request(this.path(suffix), { method: 'DELETE' });
+    } catch (error) {
+      if (!(error instanceof PlatformCloudflareApiError && error.status === 404)) {
+        throw error;
+      }
+    }
   }
   async list(suffix: string): Promise<Array<ObjectValue>> {
     const result: Array<ObjectValue> = [];
@@ -265,6 +286,51 @@ async function verifyCompanyAccessPolicies(
   }
 }
 
+type PlatformAccessPublicApplication = {
+  type: 'self_hosted';
+  domain: string;
+  destinations: Array<{
+    type: 'public';
+    uri: string;
+    overrides?: Array<{ behavior: 'public'; path_pattern: string }>;
+  }>;
+  policies: Array<{
+    name: string;
+    decision: 'deny' | 'bypass';
+    precedence: number;
+    include: Array<{ everyone: Record<string, never> }>;
+  }>;
+};
+/** Make a destination public, or expose only its dispatch health check. */
+export function platformAccessPublicApplication(
+  destination: string,
+  policyName: string,
+  healthOverride = false,
+): PlatformAccessPublicApplication {
+  return {
+    type: 'self_hosted',
+    domain: destination,
+    destinations: [
+      healthOverride
+        ? {
+            type: 'public',
+            uri: destination,
+            overrides: [{ behavior: 'public', path_pattern: '/health' }],
+          }
+        : { type: 'public', uri: destination },
+    ],
+    policies: [
+      {
+        name: policyName,
+        decision: healthOverride ? 'deny' : 'bypass',
+        precedence: 1,
+        include: [{ everyone: {} }],
+      },
+    ],
+  };
+}
+export const PLATFORM_PUBLIC_ACCESS_POLICY = 'Void platform public access';
+
 export function platformAccessPublicDestinations(application: ObjectValue): Array<string> {
   const destinations = Array.isArray(application.destinations) ? application.destinations : [];
   return [
@@ -275,6 +341,47 @@ export function platformAccessPublicDestinations(application: ObjectValue): Arra
     }),
   ];
 }
+export async function verifyPublicApplication(
+  access: PlatformAccessClient,
+  app: Record<string, unknown>,
+  destination: string,
+  label: string,
+  policyLabel: string,
+  healthOverride = false,
+): Promise<void> {
+  const destinations = platformAccessPublicDestinations(app);
+  if (
+    typeof app.id !== 'string' ||
+    !app.id ||
+    app.type !== 'self_hosted' ||
+    app.domain !== destination ||
+    (healthOverride &&
+      (!platformAccessHasHealthOverride(app, destination) ||
+        !Array.isArray(app.destinations) ||
+        app.destinations.length !== 1 ||
+        (app.destinations[0] as { overrides?: ReadonlyArray<unknown> }).overrides?.length !== 1)) ||
+    !destinations.length ||
+    destinations.some((value) => value !== destination) ||
+    (app.destinations !== undefined &&
+      (!Array.isArray(app.destinations) ||
+        app.destinations.some(
+          (value: { type?: unknown; uri?: unknown }) =>
+            !value || value.type !== 'public' || value.uri !== destination,
+        ))) ||
+    (app.target_criteria !== null &&
+      app.target_criteria !== undefined &&
+      (!Array.isArray(app.target_criteria) || app.target_criteria.length > 0))
+  ) {
+    throw new Error(`platform: The Access ${label} must cover only ${destination}.`);
+  }
+  const policies = await access.list(`apps/${encodeURIComponent(app.id)}/policies`);
+  if (!platformAccessHasEveryonePolicy(policies, healthOverride ? 'deny' : 'bypass')) {
+    throw new Error(
+      `platform: The Access policy for ${destination} does not match the ${policyLabel}.`,
+    );
+  }
+}
+
 function platformAccessOverlapsOrigin(destination: string, origin: string): boolean {
   const host = destination.split('/')[0];
   const pattern =
@@ -298,6 +405,9 @@ export function platformAccessOverlapsOrigins(
         origins.some((origin) => destination === new URL(origin).hostname)),
   );
 }
+const UNCERTAIN_APPLICATION_CREATE =
+  'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.';
+
 /** A definitive 4xx means the create did not happen, so a retry may not find a hidden duplicate. */
 export function platformAccessCreateRejected(error: unknown): boolean {
   return (
@@ -437,13 +547,22 @@ export async function provisionPlatformAccess(
     state.resources['service-token'] = {
       id: serviceToken.id,
       name: text(token.name, 'service token name'),
-      fingerprint: fingerprint({ origins }),
+      fingerprint: platformAccessFingerprint({ origins }),
       pending: false,
       adopted: prior?.id === serviceToken.id ? prior.adopted : true,
     };
     save(state);
   }
+  // Cloudflare allows one application per hostname, so a protection application
+  // that Void creates replaces Void's own public applications on its origins.
+  const replacedPublicAccess: Array<{
+    key: string;
+    id: string;
+    name: string;
+    destination: string;
+  }> = [];
   if (input.protection) {
+    const hostnames = new Set(origins.map((origin) => new URL(origin).hostname));
     const overlaps: Array<string> = [];
     for (const app of inventory) {
       if (
@@ -451,6 +570,37 @@ export async function provisionPlatformAccess(
         app.id === state.resources.protection?.id ||
         app.name === state.resources.protection?.name
       ) {
+        continue;
+      }
+      const recorded = input.publicAccess?.applications.find(
+        (entry) => entry.id === app.id && entry.name === app.name,
+      );
+      const [destination, ...others] = new Set(platformAccessPublicDestinations(app));
+      if (
+        recorded &&
+        !input.protection.applicationId &&
+        !others.length &&
+        hostnames.has(destination) &&
+        recorded.fingerprint ===
+          platformAccessFingerprint(
+            platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          )
+      ) {
+        const live = object(
+          await client.get(`apps/${encodeURIComponent(recorded.id)}`),
+          'Access application',
+        );
+        if (live.id !== recorded.id || live.name !== recorded.name) {
+          throw new Error('platform: The recorded public Access application changed identity.');
+        }
+        await verifyPublicApplication(
+          client,
+          live,
+          destination,
+          'public application',
+          'single Bypass policy for Everyone that Void created',
+        );
+        replacedPublicAccess.push({ ...recorded, destination });
         continue;
       }
       if (platformAccessOverlapsOrigins(app, origins)) {
@@ -481,14 +631,14 @@ export async function provisionPlatformAccess(
       state.resources[key] = {
         id: existingId,
         name: text(found.name, 'application name'),
-        fingerprint: fingerprint(expected),
+        fingerprint: platformAccessFingerprint(expected),
         pending: true,
         adopted: true,
       };
       save(state);
       return found;
     }
-    const desiredHash = fingerprint(expected);
+    const desiredHash = platformAccessFingerprint(expected);
     let checkpoint = state.resources[key];
     if (checkpoint && checkpoint.fingerprint !== desiredHash) {
       throw new Error(
@@ -508,9 +658,7 @@ export async function provisionPlatformAccess(
     if (checkpoint?.pending) {
       const matching = inventory.filter((app) => app.name === checkpoint.name);
       if (matching.length !== 1) {
-        throw new Error(
-          'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.',
-        );
+        throw new Error(UNCERTAIN_APPLICATION_CREATE);
       }
       checkpoint.id = text(matching[0].id, 'application ID');
       save(state);
@@ -622,7 +770,7 @@ export async function provisionPlatformAccess(
       if (!saved) {
         saved = {
           name: `void-${input.installationId}-access-probes-${state.nonce.slice(0, 16)}`,
-          fingerprint: fingerprint({ origins }),
+          fingerprint: platformAccessFingerprint({ origins }),
           pending: true,
         };
         state.resources[tokenKey] = saved;
@@ -653,7 +801,7 @@ export async function provisionPlatformAccess(
           'platform: Access service-token creation has an uncertain outcome or its secret was lost. Supply an existing admitted service token; no creation was retried.',
         );
       }
-      if (saved.fingerprint !== fingerprint({ origins })) {
+      if (saved.fingerprint !== platformAccessFingerprint({ origins })) {
         throw new Error(
           'platform: The saved Access service token belongs to different platform origins. Connect the intended service token explicitly.',
         );
@@ -677,7 +825,30 @@ export async function provisionPlatformAccess(
         },
       ],
     };
-    const app = await application('protection', expected, input.protection.applicationId);
+    // Recovery cannot tell whether an earlier uncertain create exists, so stop
+    // before removing anything rather than after.
+    const earlier = state.resources.protection;
+    if (
+      replacedPublicAccess.length &&
+      earlier?.pending &&
+      !earlier.id &&
+      inventory.filter((entry) => entry.name === earlier.name).length !== 1
+    ) {
+      throw new Error(UNCERTAIN_APPLICATION_CREATE);
+    }
+    let app: ObjectValue;
+    try {
+      for (const { key, id } of replacedPublicAccess) {
+        await client.delete(`apps/${encodeURIComponent(id)}`);
+        input.publicAccess?.record(key);
+      }
+      app = await application('protection', expected, input.protection.applicationId);
+    } catch (error) {
+      if (replacedPublicAccess.length) {
+        await recoverPublicAccess(client, input, state, save, replacedPublicAccess, error);
+      }
+      throw error;
+    }
     await verifyPlatformAccessApplication(client, input, app, 'self_hosted', service.id);
     const covered = platformAccessPublicDestinations(app);
     if (origins.some((origin) => !covered.includes(new URL(origin).hostname))) {
@@ -694,6 +865,11 @@ export async function provisionPlatformAccess(
       throw new Error('platform: The Access protection configuration is missing.');
     }
     output.protection = protection;
+    if (replacedPublicAccess.length) {
+      output.replacedPublicAccessHostnames = replacedPublicAccess.map(
+        ({ destination }) => destination,
+      );
+    }
     output.credentials = Object.fromEntries(
       origins.map((origin) => [
         origin,
@@ -711,6 +887,72 @@ export async function provisionPlatformAccess(
     value.id ? [{ key, id: value.id, name: value.name, adopted: value.adopted === true }] : [],
   );
   return output;
+}
+
+/**
+ * Without the protection application or the public applications, Default-Deny
+ * blocks the platform, including the API this command must reach to retry. Put
+ * back each removed application whose hostname no live application covers.
+ */
+async function recoverPublicAccess(
+  client: PlatformAccessClient,
+  input: PlatformAccessProvisionInput,
+  state: PlatformAccessCheckpoint,
+  save: (state: PlatformAccessCheckpoint) => void,
+  applications: ReadonlyArray<{ key: string; destination: string; name: string }>,
+  cause: unknown,
+): Promise<void> {
+  const checkpoint = state.resources.protection;
+  if (checkpoint?.id) {
+    return;
+  }
+  let live: Array<ObjectValue>;
+  try {
+    live = await client.list('apps');
+  } catch (error) {
+    throw new AggregateError(
+      [cause, error],
+      `platform: Enabling protection failed after Void removed some of its public Access applications, and Void could not read Access to restore them. Default-Deny may now block ${applications.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname that has none.`,
+      { cause: error },
+    );
+  }
+  if (checkpoint?.pending) {
+    // A 409 is the hostname conflict: the create did not happen, unless an
+    // earlier attempt's application already holds this installation's name.
+    if (
+      !(cause instanceof PlatformCloudflareApiError && cause.status === 409) ||
+      live.some((app) => app.name === checkpoint.name)
+    ) {
+      return;
+    }
+    checkpoint.pending = false;
+    save(state);
+  }
+  const missing = applications.filter(
+    ({ destination }) =>
+      !live.some((app) => platformAccessPublicDestinations(app).includes(destination)),
+  );
+  const failures: Array<unknown> = [];
+  for (const { key, destination, name } of missing) {
+    try {
+      const created = object(
+        await client.create('apps', {
+          ...platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          name,
+        }),
+        'Access application',
+      );
+      input.publicAccess?.record(key, text(created.id, 'application ID'));
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) {
+    throw new AggregateError(
+      [cause, ...failures],
+      `platform: Enabling protection failed after Void removed its public Access applications, and Void could not restore them. Default-Deny may now block ${missing.map((entry) => entry.destination).join(', ')}. To restore access, create a self-hosted Access application with a Bypass policy for Everyone for each hostname.`,
+    );
+  }
 }
 
 export async function verifyPlatformAccessApplication(

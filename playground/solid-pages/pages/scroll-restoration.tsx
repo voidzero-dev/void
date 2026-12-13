@@ -19,6 +19,7 @@ export default function ScrollRestorationPage(props: Props) {
       <Form form={anchorForm}>
         <button type="submit">Submit to anchor</button>
       </Form>
+      <Link href="/scroll-restoration?page=late#late-details">Late anchor</Link>
       <For each={rows}>
         {(row) => (
           <section

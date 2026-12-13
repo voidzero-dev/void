@@ -81,11 +81,12 @@ describe('deploy failure styling with a log summary', () => {
 });
 
 describe('deploy summary styling', () => {
-  it('shows counts in bold and the unchanged breakdown dim', async () => {
+  it('shows labels dim, counts in bold and the unchanged breakdown dim', async () => {
     const { formatDeploySummary } = await load(true);
 
     expect(formatDeploySummary({ workers: 1, assets: 5, unchangedAssets: 4 })).toBe(
-      `${pc.bold('1')} worker module, ${pc.bold('5')} static assets${pc.dim(' (4 unchanged, 1 uploaded)')}`,
+      `${pc.dim('Worker')}  ${pc.bold('1')} module\n` +
+        `${pc.dim('Assets')}  ${pc.bold('5')} files${pc.dim(' (4 unchanged, 1 uploaded)')}`,
     );
   });
 });

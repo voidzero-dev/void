@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
@@ -581,7 +582,7 @@ export async function storeDurableObjectSnapshot(
       );
       checkDeadline();
       const stored = await untilAborted(
-        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId),
+        listStoredWorkerModules(env.STATIC_ASSETS_R2, projectId, 'durable_snapshot'),
         signal,
       );
       // A stored object of another size, or another MD5 when the bytes were
@@ -851,6 +852,8 @@ async function restoreObject(
   deploymentId: string | null,
   deadline?: number,
 ): Promise<void> {
+  const startedAt = Date.now();
+  const timing = { modules: 0, moduleBytes: 0, uploadMs: 0, assetHashes: 0, assetMs: 0 };
   const current = await readBindings(env, resource.cf_id);
   if (!current) {
     throw new Error('Custom Durable Object Worker is missing.');
@@ -917,6 +920,7 @@ async function restoreObject(
     // attachment for this Worker, including when replaying an old release.
     let assets: ReturnType<typeof buildAssetMetadata> | undefined;
     if (bindings.some((binding) => binding.type === 'assets')) {
+      const assetStartedAt = Date.now();
       const assetManifest = originalAssetManifest as Record<string, AssetManifestEntry>;
       const session = await createAssetUploadSession(
         env.CF_ACCOUNT_ID,
@@ -926,11 +930,9 @@ async function restoreObject(
         normalizeForCfAssetSession(assetManifest),
       );
       const hashes = [...new Set(session.buckets.flat())];
-      const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
-      const bytesByHash = new Map<string, { bytes: Uint8Array; contentType: string }>();
-      // The bucket upload needs every requested asset in memory at once, so
-      // parallel reads hold no more bytes than a serial loop would. Reads end
-      // at the release deadline rather than spending the upload's time.
+      const typeOf = resolveAssetTypes(assetManifest, hashes);
+      // The upload reads each bucket as it reaches it. Reads end at the
+      // release deadline rather than spending the Worker upload's time.
       const controller = new AbortController();
       const timer =
         deadline === undefined
@@ -966,39 +968,39 @@ async function restoreObject(
         }
         return readSnapshotAsset(object, signal);
       };
+      const readTimer = assetReadTimer();
+      let jwt: string;
       try {
-        await uploadPool(
-          hashes,
-          R2_CONCURRENCY,
+        jwt = await uploadAssetBuckets(
+          env.CF_ACCOUNT_ID,
+          session.jwt,
+          session.buckets,
           async (hash) => {
             try {
-              const bytes =
-                (await read(`assets/${projectId}/${hash}`)) ??
-                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
+              const bytes = await readTimer.time(
+                (async () =>
+                  (await read(`assets/${projectId}/${hash}`)) ??
+                  (await read(
+                    `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
+                  )))(),
+              );
               if (!bytes) {
                 throw new Error('Custom Durable Object release asset is missing.');
               }
-              bytesByHash.set(hash, {
-                bytes,
-                contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-              });
+              return { bytes, ...typeOf(hash) };
             } catch (error) {
               // The first failure is the one reported; stop the other reads.
               controller.abort(error);
               throw error;
             }
           },
-          signal,
+          { readTimer },
         );
       } finally {
         clearTimeout(timer);
       }
-      const jwt = await uploadAssetBuckets(
-        env.CF_ACCOUNT_ID,
-        session.jwt,
-        session.buckets,
-        bytesByHash,
-      );
+      timing.assetHashes = hashes.length;
+      timing.assetMs = Date.now() - assetStartedAt;
       assets = buildAssetMetadata(
         jwt,
         (originalAssets as ReturnType<typeof buildAssetMetadata>)?.config,
@@ -1032,6 +1034,9 @@ async function restoreObject(
     const progress = { reading: false };
     const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
     const replayDeadline = workerUploadDeadline(deadline);
+    const uploadStartedAt = Date.now();
+    timing.modules = modules.length + 1;
+    timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
     try {
       await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
         deadline: replayDeadline,
@@ -1050,11 +1055,13 @@ async function restoreObject(
         deadline: replayDeadline,
       });
     }
+    timing.uploadMs = Date.now() - uploadStartedAt;
   }
   const published = (after: Array<Binding> | undefined): after is Array<Binding> =>
     after !== undefined &&
     verify(env, projectId, resource, after) === namespaceId &&
     release(after) === deploymentId;
+  const pollStartedAt = Date.now();
   const after = await readBindingsUntil(
     env,
     resource.cf_id,
@@ -1070,6 +1077,13 @@ async function restoreObject(
   if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
   }
+  console.info('[durable-objects] host released', {
+    worker: resource.cf_id,
+    deploymentId,
+    ...timing,
+    pollMs: Date.now() - pollStartedAt,
+    durationMs: Date.now() - startedAt,
+  });
 }
 
 /**
@@ -1079,6 +1093,8 @@ async function restoreObject(
  * deadline: compensation runs it in the time this pass leaves.
  * `beforeHost` runs before each host move; a caller moving hosts outside the
  * lock throws from it to stop once it no longer owns the operation.
+ * `onlyFrom` limits the pass to hosts that still run that release. A host on
+ * any other release belongs to whoever moved it there.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1090,6 +1106,7 @@ export async function reconcileManagedDurableObjects(
   deadline?: number,
   projectResources?: ReadonlyArray<Resource>,
   beforeHost?: () => Promise<void>,
+  onlyFrom?: string,
 ): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
@@ -1111,6 +1128,11 @@ export async function reconcileManagedDurableObjects(
     const current = await readBindings(env, resource.cf_id);
     if (!current) {
       throw new Error('Custom Durable Object Worker is missing.');
+    }
+    // Skip a host this pass leaves alone before checking it against
+    // `manifest`, so that host cannot stop the pass for the others.
+    if (onlyFrom !== undefined && release(current) !== onlyFrom) {
+      continue;
     }
     const namespaceId = verify(env, projectId, resource, current);
     const expected = manifest?.durableObjects?.runtime?.namespaces[resource.binding_name];

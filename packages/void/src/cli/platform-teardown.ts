@@ -171,8 +171,13 @@ function purgeResourcesResumeCommand(manifest: PlatformInstallationManifest): st
   return `void platform uninstall ${manifest.id} --purge-resources`;
 }
 
-function accessStepKey(access: AccessResource): string {
-  return `${PURGE_RESOURCES_STEP_PREFIX}access:${access.key}`;
+/**
+ * The step key --purge-resources records for one Access resource. Enabling
+ * protection can restore a public application under its key with a new ID, so
+ * the ID is part of it. Runs before that recorded only `access:<key>`.
+ */
+function accessPurgeKeys(access: AccessResource): [string, string] {
+  return [`access:${access.key}:${access.id}`, `access:${access.key}`];
 }
 
 /** Access resources that --purge-resources already deleted. */
@@ -180,7 +185,16 @@ export function isPurgedAccessResource(
   manifest: PlatformInstallationManifest,
   access: AccessResource,
 ): boolean {
-  return manifest.steps.some((step) => step.key === accessStepKey(access));
+  return accessPurgeKeys(access).some((key) => hasStep(manifest, key));
+}
+
+/** Why --purge-resources kept an Access resource; null when it did not keep it. */
+export function purgeResourcesKeptAccessReason(
+  manifest: PlatformInstallationManifest,
+  access: AccessResource,
+): string | null {
+  const [key, legacy] = accessPurgeKeys(access);
+  return purgeResourcesKeptReason(manifest, key) ?? purgeResourcesKeptReason(manifest, legacy);
 }
 
 function hasStep(manifest: PlatformInstallationManifest, key: string): boolean {
@@ -193,8 +207,8 @@ function keptStepKey(key: string): string {
 
 /**
  * Why --purge-resources kept a resource it was going to delete, for example because
- * a route now serves another Worker; null when it did not keep it. Access
- * resources use the key `access:<key>`.
+ * a route now serves another Worker; null when it did not keep it. For Access
+ * resources, use purgeResourcesKeptAccessReason.
  */
 export function purgeResourcesKeptReason(
   manifest: PlatformInstallationManifest,
@@ -304,7 +318,7 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
     (entry) =>
       entry.ownership === 'created' &&
       !isPurgedAccessResource(manifest, entry) &&
-      purgeResourcesKeptReason(manifest, `access:${entry.key}`) === null,
+      purgeResourcesKeptAccessReason(manifest, entry) === null,
   );
   // An application can admit the service token, so delete applications first.
   for (const kind of ['application', 'service-token'] as const) {
@@ -943,7 +957,7 @@ export async function runPurgeResourcesTeardown(
       if (live) {
         if (live.name !== access.name || !access.name.startsWith(`void-${next.id}-`)) {
           await keep(
-            `access:${access.key}`,
+            accessPurgeKeys(access)[0],
             `its live name ${JSON.stringify(live.name)} is not the name this installation recorded`,
           );
           continue;
@@ -959,7 +973,7 @@ export async function runPurgeResourcesTeardown(
           );
         }
       }
-      await recordStep(`access:${access.key}`);
+      await recordStep(accessPurgeKeys(access)[0]);
       continue;
     }
     const current = next.resources.find((resource) => resource.key === target.resource.key);

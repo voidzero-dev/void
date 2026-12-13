@@ -61,7 +61,7 @@ import {
   log,
 } from './deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './deploy-managed-events.ts';
-import { DeployProgress } from './deploy-progress.ts';
+import { DeployProgress, withDeployStep } from './deploy-progress.ts';
 import { deriveWorkerName } from './deploy-resources.ts';
 import { printDeployContext, printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import {
@@ -464,12 +464,13 @@ export async function runCloudflareStaticDeploy(
           env,
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }));
     const command = preset.buildCommand;
     await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
   }
   progress.start('prepare');
-  log.step('Preparing deployment...');
+  log.step(withDeployStep(progress, 'Preparing deployment...'));
   if (!existsSync(preset.outputDir)) {
     log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
     return exit(1);
@@ -610,7 +611,9 @@ export async function runCloudflareStaticDeploy(
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   // A Preview uploads without activating, so it is neither estimated nor saved.
+  progress.start('publish');
   if (options.preview !== undefined) {
+    log.step(withDeployStep(progress, `Deploying Preview ${options.preview}...`));
     return runCloudflareStaticPreview({
       runWrangler: activationRunner,
       cfOutput,
@@ -627,7 +630,6 @@ export async function runCloudflareStaticDeploy(
       exit,
     });
   }
-  progress.start('publish');
   const execution = await activateCloudflareVersionWithProgress(
     deps.activateVersion ?? activateCloudflareVersion,
     {
@@ -697,6 +699,6 @@ export async function runCloudflareStaticDeploy(
     cliLog,
   });
   progress.save();
-  printDeploySummary({ workerName, typeLabel }, execution.previewUrl);
+  printDeploySummary({ workerName, typeLabel, timing: progress.timing() }, execution.previewUrl);
   printDeploySuccess();
 }

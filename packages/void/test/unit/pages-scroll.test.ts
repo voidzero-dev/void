@@ -117,7 +117,7 @@ afterEach(() => {
 
 describe('Pages scroll restoration', () => {
   it.each([undefined, false])(
-    'keeps ordinary hash navigation unchanged with scrollRestoration: %s',
+    'scrolls an encoded hash visit to the decoded ID with scrollRestoration: %s',
     async (scrollRestoration) => {
       const decoded = { scrollIntoView: vi.fn() };
       const page = await setup(null, undefined, { scrollRestoration, elements: { café: decoded } });
@@ -126,8 +126,27 @@ describe('Pages scroll restoration', () => {
 
       page.engine.prepareVisit('#caf%C3%A9');
 
+      expect(decoded.scrollIntoView).toHaveBeenCalledOnce();
+      expect(page.window.scrollTo).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([undefined, false])(
+    'prefers the literal ID on an encoded hash visit with scrollRestoration: %s',
+    async (scrollRestoration) => {
+      const literal = { scrollIntoView: vi.fn() };
+      const decoded = { scrollIntoView: vi.fn() };
+      const page = await setup(null, undefined, {
+        scrollRestoration,
+        elements: { 'caf%C3%A9': literal, café: decoded },
+      });
+      page.engine.start();
+      page.engine.commitInitialRender();
+
+      page.engine.prepareVisit('#caf%C3%A9');
+
+      expect(literal.scrollIntoView).toHaveBeenCalledOnce();
       expect(decoded.scrollIntoView).not.toHaveBeenCalled();
-      expect(page.window.scrollTo).toHaveBeenCalledExactlyOnceWith(0, 0);
     },
   );
 

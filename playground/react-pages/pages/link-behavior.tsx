@@ -22,6 +22,7 @@ export default function LinkBehaviorPage({ title, absoluteUrl, protocolRelativeU
   }, []);
 
   const router = useRouter();
+  const [initialPage] = useState(router.page);
   const postStatus = useLinkStatus('/link-behavior', { method: 'post' });
   const navigation = useNavigation();
   const previousNavigationState = useRef(navigation.state);
@@ -207,7 +208,7 @@ export default function LinkBehaviorPage({ title, absoluteUrl, protocolRelativeU
         </a>
       </p>
 
-      <p data-testid="navigation-location">
+      <p data-testid="navigation-location" data-same-page={initialPage === router.page}>
         {router.url.pathname}
         {router.url.hash}
       </p>

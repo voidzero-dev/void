@@ -72,19 +72,36 @@ Read `activeLabel()` during render so the label follows navigation. To match the
 type LinkPrefetchStrategy = 'hover' | 'click' | 'mount' | 'visible';
 ```
 
-| Value               | Loads the page                                                                                |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it gets keyboard focus, or on touch |
-| `'click'`           | When the mouse button or finger goes down, just before the click                              |
-| `'mount'`           | As soon as the link renders                                                                   |
-| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped          |
-| `false`             | Never                                                                                         |
+| Value               | Loads the page                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `'hover'` or `true` | When the pointer rests on the link for `hoverDelay`, when it's pressed, when it gets keyboard focus, or on touch |
+| `'click'`           | When the mouse button or finger goes down, just before the click                                                 |
+| `'mount'`           | As soon as the link renders                                                                                      |
+| `'visible'`         | Once the link has stayed in view for 300 ms. Links scrolled quickly past are skipped                             |
+| `false`             | Never                                                                                                            |
 
 Combine strategies with an array such as `['visible', 'hover']`. The first one triggered loads the page; later triggers reuse it.
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
-Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page.
+Prefetching loads the page's code and runs its loader, unless the page's [`clientProps`](#client-props) returns props for the URL. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, even if the last call hasn't settled, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. `router.refresh()` always calls it again while the loader reruns, whatever `cacheFor` says. An action doesn't call it, and clears every prefetch, as it clears prefetched page data. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does. That visit uses it up as it starts, so `isPrefetched` returns `false` while the page renders.
+
+The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
+
+For links that `Link` doesn't render, such as anchors in Markdown content, call `router.prefetch(href)` from your own event handlers. The same cache and `cacheFor` apply, and URLs on another origin are ignored:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+const router = useRouter();
+
+// On pointerenter, focusin or pointerdown of a same-origin anchor:
+function prefetchAnchor(anchor: HTMLAnchorElement) {
+  void router.prefetch(new URL(anchor.href));
+}
+```
+
+Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page. A loader that calls [`c.isPrefetch()`](./types.md#c-isclientnavigation-c-isprefetch) opts out: its navigation runs the loader again.
 
 Set `cacheFor` in milliseconds or as a duration such as `'5m'`. To show cached data while refreshing it in the background, use a pair such as `['30s', '5m']`: the page stays fresh for 30 seconds and can be reused for up to 5 minutes.
 
@@ -97,6 +114,154 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 | `defaultStrategy` | `false` | The `prefetch` value for every `Link` that doesn't set its own. A `Link`'s own `prefetch` replaces it, and `prefetch={false}` turns it off. Links with a non-GET `method` or `reloadDocument` don't use it. |
 | `hoverDelay`      | `75`    | Milliseconds the pointer rests on a link before `'hover'` prefetches.                                                                                                                                       |
 | `cacheFor`        | `'30s'` | The `cacheFor` value for every `Link` that doesn't set its own.                                                                                                                                             |
+| `context`         | none    | Path of a browser module whose default export returns the `context` of each page's client `prefetch`. See [Prefetch context](#prefetch-context).                                                            |
+
+### Checking a prefetch {#is-prefetched}
+
+`router.isPrefetched(href)` returns `true` from the moment Void calls the page `prefetch` for that destination until its `cacheFor` passes, even if the call is still running. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit or `router.refresh()` that started the call counts too, so the page stays prefetched through a refresh. After an action, it returns `false` until the page is prefetched again. It reports `true` only when the page that renders is the one whose `prefetch` ran, with the same params. When middleware renders another page or other params for a destination, on a visit or on the first page load, `isPrefetched` returns `false` for it until a later visit renders the page the browser matched. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
+
+A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+export function usePageCachePolicy() {
+  const router = useRouter();
+  return router.isPrefetched(router.url.href) ? 'cache-first' : 'stale-while-revalidate';
+}
+```
+
+### Prefetch context {#prefetch-context}
+
+A page's client `prefetch` receives `{ params, query, url, context }`. To pass app-wide values in `context`, such as your data client, set `prefetch.context` to a module path relative to the project root:
+
+```ts
+// vite.config.ts
+import { voidReact } from '@void/react/plugin'; // or voidVue, voidSvelte, voidSolid from their /plugin entries
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin(), voidReact({ prefetch: { context: './src/prefetch-context.ts' } })],
+});
+```
+
+The module's default export is a function that returns the context. Augment `PagePrefetchContext` to type it:
+
+```ts
+// src/prefetch-context.ts
+import { queryClient } from './queries';
+
+declare module 'void/routes' {
+  interface PagePrefetchContext {
+    queryClient: typeof queryClient;
+  }
+}
+
+export default function prefetchContext() {
+  return { queryClient };
+}
+```
+
+The browser loads the module and calls the function the first time a page's `prefetch` runs. Every later call receives the same value. The function may be async; Void awaits it once. If loading the module or calling the function fails, that `prefetch` call fails and the next one tries again. Without any context module, `context` is an empty object.
+
+A data integration can provide its client without any configuration in your app. Its Vite plugin sets `api.voidPrefetchContext` to the specifier of a context module in the same form:
+
+```ts
+// In the integration's package
+import type { Plugin } from 'vite';
+
+export function myDataPlugin(): Plugin {
+  return { name: 'my-data', api: { voidPrefetchContext: 'my-data/prefetch-context' } };
+}
+```
+
+Void merges every context into one object: integrations in the order of your Vite plugins, then your `prefetch.context`, so your values win when a key repeats. Each module is loaded once, even if more than one plugin names it.
+
+## Client props {#client-props}
+
+A page component can export `clientProps` to render client navigations without running its loader. See [Rendering without the loader](../../guide/pages-routing/loaders.md#client-props) for the pattern and what the page must handle.
+
+```ts
+import type { PageClientProps } from 'void/routes';
+
+export const clientProps: PageClientProps<'/people/[username]'> = ({ params, query, url }) => ({
+  username: params.username,
+  tab: typeof query.tab === 'string' ? query.tab : 'posts',
+  profile: undefined,
+});
+```
+
+| Argument | Value                                                                                                                         |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `params` | The page's params from the browser's route match, after [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation). |
+| `query`  | The URL's raw query values. Repeated keys become arrays.                                                                      |
+| `url`    | The destination URL, before rewrites, without its hash.                                                                       |
+
+`PageClientProps<P>` types `params` for the pattern and requires the return value to match the props of the page's loader. A deferred prop must be a promise of its value, such as `Promise.resolve(cached)`. Without a pattern, `params` is `Record<string, string>` and any object is accepted.
+
+Return `undefined` to run the loader for that navigation. `clientProps` must return synchronously. It runs on every prefetch of the page and again on the visit, so don't start requests in it: return a deferred prop's promise from a client cache that the page's [`prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data) export warms. Void calls `clientProps` after it has called `prefetch`, without waiting for `prefetch` to settle, or for a prefetch context that is still loading. If it throws, the visit fails, or renders the nearest [error component](#error-components) when there is one.
+
+When a page exports `clientProps` and sets `exposeQuery`, its generated `PageQuery` type includes both the loader's validated output and the raw URL query. Navigations that skip the loader receive strings or arrays of strings, and omit the schema's defaults.
+
+The browser's route match is final. A URL that matches the page renders from `clientProps` even if the server would answer it with a server route, a public file or a middleware rewrite, so return `undefined` for URLs the page doesn't serve.
+
+Void reads the export when it scans `pages/`, so declare it in the page file: `export const`, `export function` and `export { clientProps }` work, `export *` doesn't. Island pages and Markdown pages can't use it.
+
+| Navigation                                                                                | With `clientProps`                                                                                                    |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Link, `router.visit()`, Back and Forward to a URL the browser matches                     | Renders from `clientProps`, no request                                                                                |
+| `Link` prefetch or `router.prefetch()`                                                    | Loads the code, calls `prefetch` and `clientProps`, and fetches page data only when `clientProps` returns `undefined` |
+| `router.refresh()`                                                                        | Runs the loader and calls `prefetch` again                                                                            |
+| Full page load, form actions                                                              | Runs the loader                                                                                                       |
+| URL that matches no page in the browser, such as one only middleware rewrites to the page | Runs the loader                                                                                                       |
+
+## Current page {#router-page}
+
+`useRouter().page` is the page the router matched for the current URL, after [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation). While a visit loads, `useNavigation().page` is the destination's page. It is set when the visit starts, before the page's data arrives, for links, `router.visit()`, and Back and Forward.
+
+```ts
+import { useNavigation, useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+// In a component:
+const router = useRouter();
+const navigation = useNavigation();
+
+// On /~jdoe with a rewrite to /people/:username:
+// router.page → { pattern: '/people/[username]', params: { username: 'jdoe' }, id: 'people/[username]' }
+const inTools = () => router.page?.id.startsWith('(tools)/') ?? false;
+const openingProfile = () => navigation.page?.pattern === '/people/[username]';
+```
+
+| Field     | Value                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------- |
+| `pattern` | The route pattern, such as `/people/[username]`. Route groups like `(tools)` aren't part of it.      |
+| `params`  | The decoded params from the URL. A catch-all param holds the rest of the path, like `'guide/intro'`. |
+| `id`      | The page file under `pages/` without its extension, such as `(tools)/convert/[tool]`.                |
+
+Both follow the URL's route match, not what renders. They're `null` only when no page matches the URL. When a matched page's loader returns a 404 or throws, they keep that page while [`_not-found` or `_error`](../../guide/pages-routing/errors.md) renders, so a layout still knows the section. `navigation.page` is `null` while idle. They're set during the server render too, so the first render matches the browser. They use the same rules as [`matchPage()`](#matchpage). A page reached only through a middleware rewrite or a fallback has `null`, since only the server sees those. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
+
+Read them during render so they follow navigation.
+
+## Matching a URL to a page {#matchpage}
+
+`matchPage(href, options?)` returns the page a URL would render, without loading it. It applies [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) and matches pages the same way the router does:
+
+```ts
+import { matchPage } from '@void/react'; // or @void/vue, @void/svelte, @void/solid. On the server, import it from 'void'.
+
+matchPage('/~jdoe?tab=posts');
+// { pattern: '/people/[username]', params: { username: 'jdoe' } }
+
+matchPage('https://example.com/~jdoe', { origins: ['https://example.com'] });
+// { pattern: '/people/[username]', params: { username: 'jdoe' } }
+```
+
+`href` can be an absolute URL, a path with a query and hash, or a bare pathname. The result has the page's `pattern` and its decoded `params`. A catch-all param such as `[...path]` holds the rest of the path, like `'guide/intro'`. With [generated route types](./types.md#route-types), checking `pattern` narrows `params`.
+
+`matchPage()` returns `null` when no page serves the URL: an API route, a [redirect](../../guide/edge/redirects.md), an unmatched path, or an absolute URL on another origin. A path is resolved against the current page in the browser. List the origins that serve your app in `origins` to match absolute URLs from them, such as production URLs pasted into a preview deployment. The server doesn't know its own origin, so it matches only paths and listed origins there. Host-scoped rewrites apply to an absolute URL's host.
+
+Call it in a component, loader or handler, not while modules load. [Island pages](../../guide/pages-routing/islands.md) don't load the client router, so in an island component `matchPage()` works during the server render but throws once it hydrates. Middleware rewrites and `routing.fallbacks` depend on the request, so `matchPage()` doesn't apply them.
 
 ## Shared runtime API
 
@@ -105,13 +270,15 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 | Export                             | Usage                                                                                                                                                                                                                                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Link`                             | Renders an anchor for GET and a button for mutations. Accepts `href`, `method`, `data`, `prefetch`, `cacheFor`, `preserveScroll`, `preserveState`, `replace`, `reloadDocument`, `viewTransition`, `activeMatch`, and `onNavigate`. Children can read the [link status](#link-status). |
-| `useRouter()`                      | Read `url`, `path`, `query`, and `params`. Navigate with `visit` or `refresh`, and manage prefetched pages with `prefetch`, `flush`, and `flushAll`.                                                                                                                                  |
+| `useRouter()`                      | Read `url`, `path`, `query`, `params`, and the matched [`page`](#router-page). Navigate with `visit` or `refresh`, and manage [prefetched pages](#prefetching) with `prefetch`, `flush`, `flushAll`, and `isPrefetched`.                                                              |
 | `useParams()`                      | Read the current page's route parameters. Pass its pattern to type them, e.g. `useParams<'/users/[id]'>()`.                                                                                                                                                                           |
 | `usePageQuery()`                   | Read the current page's query. Pass its pattern to type the result, e.g. `usePageQuery<'/users'>()`. See [typed page queries](../../guide/type-safety.md#page-query).                                                                                                                 |
 | `useLinkStatus(href, options?)`    | Read a destination's [link status](#link-status): `current`, `active`, and `pending`. Takes `method`, `data`, and `activeMatch`.                                                                                                                                                      |
 | `isLinkActive`, `isLinkPending`    | Plain functions that match a [list of destinations](#link-status) with the same rules.                                                                                                                                                                                                |
-| `useNavigation()`                  | Read `{ state, location, method }`. The state is `idle`, `loading`, or `submitting`. The location is the pending destination.                                                                                                                                                         |
+| `matchPage(href, options?)`        | Find the [page a URL would render](#matchpage), with its pattern and params, without loading it.                                                                                                                                                                                      |
+| `useNavigation()`                  | Read `{ state, location, method, page }`. The state is `idle`, `loading`, or `submitting`. The location and [`page`](#router-page) are the pending destination's.                                                                                                                     |
 | `useShared()`                      | Read [shared data](../../guide/pages-routing/layouts.md#shared-data) set by middleware, loaders, or actions.                                                                                                                                                                          |
+| `useHead(head)`                    | Add a title, meta tags, or links to the page's head in the browser while the component is mounted. See [setting the head from a component](../../guide/pages-routing/head.md#use-head).                                                                                               |
 | `useForm(url, defaults, options?)` | Manage a [form](#form) bound to a page action. Submit with `post`, `put`, `patch`, or `delete`.                                                                                                                                                                                       |
 | `useIslandForm(defaults)`          | Manage a form in an [island](../../guide/pages-routing/islands.md#forms). Pass the action URL to each submit method. With [typed routes](../config.md#routing-typedroutes), the URL must be a [`RouteUrl`](./types.md#route-types).                                                   |
 | `action(url, options?)`            | Run a page action and await its [`ActionResult`](../../guide/pages-routing/actions-and-forms.md#action-helper). Accepts `data`, `params`, `preserveScroll`, and `method` (`POST` by default, or `PUT`, `PATCH`, or `DELETE`).                                                         |
@@ -207,7 +374,13 @@ export default defineConfig({
 });
 ```
 
-`VoidReactOptions` accepts the [shared plugin options](#shared-plugin-options) and `react` for the included `@vitejs/plugin-react` plugin.
+`VoidReactOptions` accepts the [shared plugin options](#shared-plugin-options), `react` for the included `@vitejs/plugin-react` plugin, and `progressiveChunkSize`.
+
+By default, a `<Suspense>` boundary that finished during server rendering is sent in place, so its content appears with the rest of the page. Only boundaries still waiting on data stream in later. Set `progressiveChunkSize` to a number of bytes to use React's progressive streaming instead. Once the page passes that size, React sends each finished boundary over 500 bytes after the rest of the page. It shows them about 300ms after the first paint, together with any others that have arrived. This helps when a large boundary comes before content that matters more, at the cost of showing the boundary later.
+
+```ts
+voidReact({ progressiveChunkSize: 50_000 });
+```
 
 ### React Runtime {#react-runtime}
 

@@ -1,21 +1,33 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { normalizePath } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages.ts';
 import { pagesPlugin as solidPagesPlugin } from '../../../solid/src/plugin-pages.ts';
 import { pagesPlugin as sveltePagesPlugin } from '../../../svelte/src/plugin-pages.ts';
 import { pagesPlugin as vuePagesPlugin } from '../../../vue/src/plugin-pages.ts';
+import { PAGE_HOT_EXPORTS } from '../../src/pages/page-hot.ts';
 
 type Hook<T> = T | { handler: T; filter?: { id: RegExp } };
 type PagesPluginHooks = {
   config: Hook<(config: UserConfig, env: { command: 'serve' | 'build' }) => unknown>;
-  configResolved: (config: { publicDir: string | false }) => void;
+  configResolved: (config: {
+    publicDir: string | false;
+    plugins?: Array<{ name: string; api?: unknown }>;
+  }) => void;
   buildStart: Hook<() => Promise<void>>;
   resolveId: Hook<(id: string) => string | undefined>;
   load: Hook<(id: string) => Promise<string | undefined>>;
   configureServer: (server: unknown) => void;
+  transform: Hook<
+    (
+      this: { environment: { config: { consumer: string } } },
+      code: string,
+      id: string,
+    ) => { code: string } | undefined
+  >;
 };
 
 function handler<T>(hook: Hook<T>): T {
@@ -186,6 +198,73 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     expect(await handler(plugin.load)('\0virtual:void-pages-client')).toContain(expected);
   });
 
+  async function loadClient(
+    options: Record<string, unknown>,
+    plugins: Array<{ name: string; api?: unknown }> = [],
+  ) {
+    const { plugin, write } = setup(options);
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false, plugins });
+    await handler(plugin.buildStart)();
+    return handler(plugin.load)('\0virtual:void-pages-client');
+  }
+
+  it.each([
+    [undefined, 'prefetchContext: undefined'],
+    [
+      './src/prefetch-context.ts',
+      'prefetchContext: () => Promise.all([import("$root/src/prefetch-context.ts")])',
+    ],
+    [
+      'my-data/prefetch-context',
+      'prefetchContext: () => Promise.all([import("my-data/prefetch-context")])',
+    ],
+  ])('loads prefetch.context %s lazily from the client entry', async (context, expected) => {
+    const client = await loadClient({ prefetch: { context } });
+
+    expect(client).toContain(expected.replace('$root', root!.replaceAll('\\', '/')));
+  });
+
+  it('loads integration contexts in plugin order, each once, with the app context last', async () => {
+    const client = await loadClient({ prefetch: { context: './src/prefetch-context.ts' } }, [
+      { name: 'first-data', api: { voidPrefetchContext: 'first-data/prefetch-context' } },
+      { name: 'unrelated', api: { other: true } },
+      { name: 'second-data', api: { voidPrefetchContext: './src/second-context.ts' } },
+      { name: 'first-data-again', api: { voidPrefetchContext: 'first-data/prefetch-context' } },
+    ]);
+    const base = root!.replaceAll('\\', '/');
+
+    expect(client).toContain(
+      'prefetchContext: () => Promise.all([' +
+        'import("first-data/prefetch-context"), ' +
+        `import("${base}/src/second-context.ts"), ` +
+        `import("${base}/src/prefetch-context.ts")])`,
+    );
+  });
+
+  it('loads an integration context without an app option', async () => {
+    const client = await loadClient({}, [
+      { name: 'my-data', api: { voidPrefetchContext: 'my-data/prefetch-context' } },
+    ]);
+
+    expect(client).toContain(
+      'prefetchContext: () => Promise.all([import("my-data/prefetch-context")])',
+    );
+  });
+
+  it('rejects a prefetch.context that is not a module path', async () => {
+    const { plugin, write } = setup({ prefetch: { context: '' } });
+    write(`index.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'build' });
+    plugin.configResolved({ publicDir: false });
+    await handler(plugin.buildStart)();
+
+    await expect(handler(plugin.load)('\0virtual:void-pages-client')).rejects.toThrow(
+      'prefetch.context: Expected the path of a module',
+    );
+  });
+
   it('rescans structural and Markdown changes, invalidating both modules in every environment', async () => {
     const { plugin, pagesDir, write } = setup();
     write(`index.${adapter.extension}`);
@@ -245,5 +324,38 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await events.get('unlink')!(added);
     expect(await handler(plugin.load)(moduleIds[0])).not.toContain(`added.${adapter.extension}`);
     expect(await handler(plugin.load)(moduleIds[1])).not.toContain(`added.${adapter.extension}`);
+  });
+
+  it('makes only browser page modules record hot updates in the dev client', async () => {
+    const { plugin, pagesDir, write } = setup();
+    const page = write(`users/[id].${adapter.extension}`);
+    const helper = write(`_private/helper.${adapter.extension}`);
+    const island = write(`index.island.${adapter.extension}`);
+    const layout = write(`layout.${adapter.extension}`);
+    await handler(plugin.config)({}, { command: 'serve' });
+    await handler(plugin.buildStart)();
+    const transform = (id: string, consumer = 'client') =>
+      handler(plugin.transform).call(
+        { environment: { config: { consumer } } },
+        'code',
+        normalizePath(id),
+      );
+
+    const { filter } = plugin.transform as { filter: { id: RegExp } };
+    expect(filter.id.test(normalizePath(page))).toBe(true);
+    expect(
+      filter.id.test(normalizePath(join(pagesDir + '-other', `about.${adapter.extension}`))),
+    ).toBe(false);
+
+    const result = transform(page);
+    expect(PAGE_HOT_EXPORTS).toContain('prefetch');
+    expect(result?.code).toContain(
+      `import.meta.hot.acceptExports(${JSON.stringify(PAGE_HOT_EXPORTS)},`,
+    );
+    expect(result?.code).toContain(`.set("users/[id]", module)`);
+    for (const id of [helper, island, layout, `${page}?vue&type=style&index=0&lang.css`]) {
+      expect(transform(id)).toBeUndefined();
+    }
+    expect(transform(page, 'server')).toBeUndefined();
   });
 });

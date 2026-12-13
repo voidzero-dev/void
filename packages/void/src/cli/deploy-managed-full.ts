@@ -22,6 +22,7 @@ import { hasEmailHandlers } from '../router/email.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
+import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
@@ -55,11 +56,12 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
-import { createSpinner, formatCountBold, printDone } from './output.ts';
+import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
   detectNonSpaFallbackWarning,
 } from './package.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -100,6 +102,9 @@ export async function runFullDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
+  if (resolveImagesBinding(voidConfig) !== undefined) {
+    await client.requireImagesSupport();
+  }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
   }
@@ -128,6 +133,7 @@ export async function runFullDeploy(
           ),
           cliLog,
           usualMs: progress.usual('build'),
+          step: progress.step(),
         }),
       (code) => process.exit(code),
     );
@@ -405,16 +411,11 @@ export async function runFullDeploy(
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir, onProgress);
   const { needed, skipped } = await client.preflight(config.projectId, assetManifest, true);
   s.clear();
-  printDone('Checked for changes');
   cliLog?.info('preflight_end', {
     total: Object.keys(assetManifest).length,
     needed: needed.length,
     skipped,
   });
-
-  if (skipped > 0) {
-    log.info(`Skipping ${formatCountBold(skipped, 'unchanged asset')}`);
-  }
 
   progress.start('package');
   s.start('Packaging...');
@@ -454,6 +455,7 @@ export async function runFullDeploy(
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
       browser: browserBinding,
+      images: resolveImagesBinding(voidConfig),
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),
@@ -495,12 +497,11 @@ export async function runFullDeploy(
     };
     if (needsWrapper(wrapperFeatures)) {
       log.step('Generating wrapper...');
-      await generateDeployWrapperIfNeeded(
-        root,
-        workerDir,
-        fwPreset?.workerMain ?? 'index.js',
-        wrapperFeatures,
-      );
+      const wrapperMain = fwPreset?.workerMain ?? 'index.js';
+      await generateDeployWrapperIfNeeded(root, workerDir, wrapperMain, wrapperFeatures);
+      if (wrapperMain === (workerMain ?? 'index.js')) {
+        manifest.workerReadiness = true;
+      }
       log.info('Wrapper generated');
     }
   }
@@ -508,6 +509,9 @@ export async function runFullDeploy(
     excludePrecompressed: isNodeTarget(voidConfig.target),
   });
   assertWorkerMainUploaded(workerFiles, workerMain);
+  if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
+    manifest.workerReadiness = true;
+  }
   cliLog?.info('package_end', {
     mode: 'full',
     durationMs: Date.now() - packageStartedAt,
@@ -542,6 +546,7 @@ export async function runFullDeploy(
       ssr: isSsr,
       revalidate,
       framework: isFrameworkMode || undefined,
+      timing: progress.timing(),
     },
     result.url,
   );

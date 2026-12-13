@@ -1,7 +1,7 @@
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { deleteDispatchScript } from '../cf-api.ts';
+import { deleteDispatchScript, retryWithBackoff } from '../cf-api.ts';
 import {
   getProject,
   getDeployment,
@@ -366,6 +366,26 @@ export async function recoverFailedDeployment(input: {
       await restoreTrackedRouting().catch((error: unknown) => compensationErrors.push(error));
       await restoreTrackedCronState().catch((error: unknown) => compensationErrors.push(error));
     }
+    const deleteCutoverMarkers = () =>
+      Promise.all(
+        [
+          cutoverIntentKey(deployment.id),
+          cutoverReadyKey(deployment.id),
+          cutoverCompensatedKey(deployment.id),
+        ].map((key) =>
+          retryWithBackoff(
+            () =>
+              context.env.ROUTING.delete(key).then(
+                () => true,
+                () => undefined,
+              ),
+            { maxRetries: 1, delayMs: 1000, errorMessage: `Failed to remove ${key}` },
+          ).catch((error: unknown) =>
+            logger.error('catch', 'cutover_marker_cleanup_failed', error),
+          ),
+        ),
+      );
+    let failedInRestore = false;
     if (needsProtectedClaim) {
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
@@ -406,6 +426,22 @@ export async function recoverFailedDeployment(input: {
         }
         await db.transaction(async (tx) => {
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+          // Fail the deployment in the transaction that finishes its restore.
+          // What follows touches only this deployment's own Worker and Sandbox
+          // controller, so an isolate evicted after this commits leaves no
+          // `compensating` row to hold deploys or Workflow admission until it
+          // is stale. A recovery that already settled the row keeps its status.
+          const claimed = await getDeployment(tx, deployment.id);
+          if (claimed?.status === 'compensating') {
+            await updateDeploymentStatus(tx, deployment.id, 'failed', msg);
+            if (context.get('deploymentExecution')) {
+              // Keep the lease and retry private cleanup after eviction. A new
+              // deploy may enter once this transaction restores the project.
+              await tx.execute(drizzleSql`UPDATE deployment_operations SET status = 'cleaning'
+                WHERE id = ${deployment.id} AND owner_id = ${cutoverOwnerId} AND status = 'running'`);
+            }
+            failedInRestore = true;
+          }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
             return;
@@ -470,6 +506,18 @@ export async function recoverFailedDeployment(input: {
         await releaseDeploymentCompensation(db, deployment.id).catch(() => {});
         throw error;
       }
+      if (failedInRestore) {
+        // The restore has committed. A stale marker is private to this terminal
+        // deployment, so a KV failure must not block the next deployment.
+        await deleteCutoverMarkers();
+        logger.info('status_transition', 'status_change', {
+          deploymentId: deployment.id,
+          from: input.currentStatus,
+          to: 'failed',
+          reason: failureEvent,
+        });
+        input.currentStatus = 'failed';
+      }
     }
     if (workerUploaded && workerUploadUrl) {
       await fetch(workerUploadUrl, {
@@ -484,37 +532,18 @@ export async function recoverFailedDeployment(input: {
     }
     await cleanupSandboxController();
 
-    let latestAfterFailure: Awaited<ReturnType<typeof getDeployment>>;
-    try {
-      if (needsProtectedClaim) {
-        const compensatedKey = cutoverCompensatedKey(deployment.id);
-        try {
-          await context.env.ROUTING.put(compensatedKey, projectId);
-        } catch (markerError) {
-          const confirmed = await context.env.ROUTING.get(compensatedKey).catch(() => null);
-          if (confirmed !== projectId) {
-            throw markerError;
-          }
-        }
-      }
-      latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
-    } catch (error) {
-      // The restore is done; let the next deploy recover this one now rather
-      // than once the claim is stale.
-      if (needsProtectedClaim) {
-        await releaseDeploymentCompensation(context.get('db'), deployment.id).catch(() => {});
-      }
-      throw error;
-    }
+    const latestAfterFailure = await getDeployment(context.get('db'), deployment.id);
     const wasCanceled =
       latestAfterFailure !== null &&
       CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES.includes(latestAfterFailure.status);
-    logger.info('status_transition', 'status_change', {
-      deploymentId: deployment.id,
-      from: input.currentStatus,
-      to: wasCanceled ? 'canceled' : 'failed',
-      reason: failureEvent,
-    });
+    if (input.currentStatus !== (wasCanceled ? 'canceled' : 'failed')) {
+      logger.info('status_transition', 'status_change', {
+        deploymentId: deployment.id,
+        from: input.currentStatus,
+        to: wasCanceled ? 'canceled' : 'failed',
+        reason: failureEvent,
+      });
+    }
     await updateDeploymentStatus(
       context.get('db'),
       deployment.id,
@@ -523,15 +552,11 @@ export async function recoverFailedDeployment(input: {
       wasCanceled ? { force: true } : undefined,
     ).catch(() => {});
     input.currentStatus = wasCanceled ? 'canceled' : 'failed';
-    const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
-    if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
-      await Promise.all([
-        context.env.ROUTING.delete(cutoverIntentKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverReadyKey(deployment.id)),
-        context.env.ROUTING.delete(cutoverCompensatedKey(deployment.id)),
-      ]).catch(() => {
-        // Terminal PostgreSQL state makes stale markers harmless.
-      });
+    if (!failedInRestore) {
+      const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
+      if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
+        await deleteCutoverMarkers();
+      }
     }
     emitError();
   } else if (preserveAmbiguousCutover) {

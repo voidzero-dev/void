@@ -22,7 +22,7 @@ choose to protect apps. To renew their token in Admin, leave the policy fields b
 - A Cloudflare Zero Trust organization in the account that hosts the platform, with the identity providers and reusable Access policies you want to use. Select at least one Allow policy that matches people by identity. Void rejects Bypass and Service Auth policies, and rules that allow Everyone or any service token.
 - A Cloudflare API token for that account with **Access: Apps and Policies Write** and **Access: Organizations, Identity Providers, and Groups Read**. Void keeps it separate from the platform runtime token, stores it encrypted, and never shows it again.
 - Free Access applications in the account. Cloudflare's default limit is 500 per account. Count the applications you already manage outside Void, then add the ones Void needs, as described in [Access Applications Void Creates](#access-applications-void-creates).
-- Platform API, proxy, and email gateway hostnames outside the project application domain. Configuration is rejected when project protection would cover one of them. Any other hostname under the project application domain also asks for sign-in, except `/health` and the paths under it on `void-platform-health.<your domain>`. Void keeps these open for its health checks and answers them itself, never from a project. New projects cannot use that name. A project that already uses it keeps its other paths, protected or public like any other project, but cannot serve paths that start with `/health`.
+- Platform API, proxy, and email gateway hostnames outside the project application domain. Configuration is rejected when project protection would cover one of them. Any other hostname under the project application domain also asks for sign-in, except `/health` on `void-platform-health.<your domain>`. Void keeps these open for its health checks and answers them itself, never from a project. New projects cannot use that name. A project that already uses it keeps its other paths, protected or public like any other project, but cannot serve paths that start with `/health`.
 
 ## Enable Zero Trust
 
@@ -131,38 +131,60 @@ If a project must accept such requests:
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
 
-| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                             |
-| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                              |
-| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode           |
-| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                                        |
-| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains                   |
-| Health check exception      | `void-platform-health.<your domain>/health`                               | A Bypass policy for Everyone, named `Void platform health check`         | Once, while Zero Trust is enabled on an installation with a domain |
+| Application                 | Covers                                                                    | Policy                                                                   | Exists                                                   |
+| --------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------- |
+| Shared project application  | `*.<your domain>` and this installation's `workers.dev` testing URLs      | Your selected policies and identity providers                            | Once for protected-app configurations                    |
+| Public app management check | A reserved, unused dispatch check path                                    | Deny Everyone; verifies management permissions without opening hostnames | Once, instead of the shared wildcard in public-only mode |
+| Public exception            | One public project's `<slug>.<your domain>` and `workers.dev` testing URL | A Bypass policy for Everyone, named `Void project is public`             | One for each public project                              |
+| Custom domain application   | All managed custom domains of one project                                 | Company policies for protected projects; Bypass for public ones          | One for each project with managed custom domains         |
 
 Installations configured through the installer also manage public custom-domain
 rules. Their custom-domain application changes policy when a project switches
 between public and protected access.
 
-If the installer already configured the same health-check exception, Zero Trust
-reuses it. Disabling project Zero Trust leaves that existing exception in place
-so platform health checks continue to work.
+By default, the shared application or public app management check also lists the
+health hostname `void-platform-health.<your domain>`. A Cloudflare Access
+[public path override](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#make-specific-paths-public)
+opens only `/health` on it.
+On an installation without a domain, the health hostname is the dispatch
+Worker's `workers.dev` hostname.
 
 On an account with Default-Deny, the installer also creates one public
 application for each API, proxy, and email gateway hostname of a platform without
-Access protection. Count them as well. See
+Access protection. When Default-Deny covers dispatch, the installer creates a
+dedicated application for its reserved hostname. Its public override opens
+`/health` and its Deny policy covers the other paths. This keeps health checks
+working after you disable project Zero Trust. Count these applications as well. See
 [Default-Deny accounts](../installation/maintenance#default-deny).
 
 The number of applications Void needs is:
 
 ```text
-1 + health-check applications + public projects + projects with managed custom domains
+1 + public projects + projects with managed custom domains
 ```
 
-The first application is the shared company policy or the public-app management check. Count a health exception once, including when it is shared with the installer. For example, 40 projects with one health exception, 10 public projects, and 5 projects with managed custom domains need 1 + 1 + 10 + 5 = 17 applications. Void stops with an error when the account has more than 500 Access applications.
+The first application is the shared company policy or the public-app management check. For example, 40 projects with 10 public projects and 5 projects with managed custom domains need 1 + 10 + 5 = 16 applications. Void can inspect up to 20,000 Access applications in the account.
+
+#### Upgrading From a Health-Check Exception
+
+Earlier versions opened `/health` with a separate Access application whose name
+ends in `-platform-health`. After you upgrade such a platform,
+`void platform zero-trust status --check` reports `drifted: true` until you run:
+
+```sh
+void platform zero-trust reconcile
+```
+
+Void adds the override first, and deletes the old application only after
+Cloudflare has saved the override. A health-check exception that the installer
+created, named `void-<installation>-health-dispatch-…`, must remain in place
+while Default-Deny covers dispatch. If you changed the covering Access policy after installing
+Void, `void platform zero-trust disable` checks for an independent exception
+and gives you the exact path to configure before retrying.
 
 #### Recognizing Void's Applications
 
-Run `void platform zero-trust status` for the shared and health-check applications, or `void platform zero-trust project-status <project-id>` for a project's applications. These commands show their exact names and IDs.
+Run `void platform zero-trust status` for the shared application, or `void platform zero-trust project-status <project-id>` for a project's applications. These commands show their exact names and IDs.
 
 ### Editing Applications in the Dashboard
 
@@ -177,7 +199,7 @@ void platform zero-trust status --check
 - `drifted: true`: run `void platform zero-trust reconcile`.
 - `present: false`: check the token, application, identity providers, and policies, then reconcile.
 
-This checks the shared and health-check applications. For a public exception or custom-domain application, use the project's reconcile command.
+This checks the shared application, including its `/health` override. For a public exception or custom-domain application, use the project's reconcile command.
 
 #### Repair Commands
 
@@ -189,7 +211,7 @@ This checks the shared and health-check applications. For a public exception or 
 
 Project reconciliation requires platform status `ready`. Otherwise, reconcile the platform first.
 
-If an application was renamed, restore its recorded name before reconciling. Remove duplicate copies yourself. Deleting the shared application temporarily blocks protected projects; deleting the health-check exception can block upgrades and repair until it is restored.
+If an application was renamed, restore its recorded name before reconciling. Remove duplicate copies yourself. Deleting the shared application temporarily blocks protected projects; removing its `/health` override can block upgrades and repair until you reconcile.
 
 ### What Happens During Changes
 

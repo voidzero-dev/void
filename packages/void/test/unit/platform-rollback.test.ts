@@ -109,6 +109,36 @@ describe('platform post-success rollback', () => {
       ),
     ).not.toThrow();
   });
+  it('rejects a runtime without metered Images when the installation enables it', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.1.0',
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+      schemaDigest: 'c'.repeat(64),
+    });
+    const installation = installed(source);
+    const deployment = createPlatformDeploymentManifest({
+      ...installation.deployment,
+      capabilities: { ...installation.deployment.capabilities, images: true },
+    });
+    expect(() =>
+      assertPlatformRollbackCompatibility({ ...installation, deployment }, target, source),
+    ).toThrow('Cloudflare Images is enabled');
+    expect(() =>
+      assertPlatformRollbackCompatibility(
+        { ...installation, deployment },
+        { ...target, manifest: { ...target.manifest, images: 1 } },
+        source,
+      ),
+    ).not.toThrow();
+  });
   it('requires a storage-aware runtime while a default location hint is configured', () => {
     const target = runtime({
       digest: 'a'.repeat(64),

@@ -17,6 +17,8 @@ import {
   isVoidActionError,
 } from './action-result.ts';
 import type { ActionResult } from './action-result.ts';
+import { createRouterPageReader, matchRouterPage } from './match.ts';
+import type { RouterPage } from './match.ts';
 import { createPageNavigationEngine } from './navigation-engine.ts';
 import type {
   PageData,
@@ -89,7 +91,15 @@ export type {
   PrefetchOptions,
   VisitOptions,
 } from './navigation-engine.ts';
+export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
+export {
+  createRouterPageReader,
+  matchPage,
+  matchRouterPage,
+  registerPageMatcher,
+} from './match.ts';
+export type { MatchPageOptions, PageMatch, RouterPage } from './match.ts';
 
 // --- Types ---
 
@@ -100,6 +110,12 @@ export type NavigationState = {
   state: NavigationStateType;
   location: URL | null;
   method: NavigationMethod | null;
+  /**
+   * The page the destination matched, known before its data loads. Null while
+   * idle and for a destination no page matches. Absent from navigation states
+   * an app builds itself.
+   */
+  page?: RouterPage | null;
 };
 
 export type VoidRouter = {
@@ -113,11 +129,23 @@ export type VoidRouter = {
   /** Parsed query of the rendered page, read by `usePageQuery()`. */
   readonly _pageQuery?: Record<string, unknown>;
   readonly params: Record<string, string>;
+  /**
+   * The page the router matched for `url`, after `routing.rewrites`. It follows
+   * the URL, not what rendered: it is null only when no page matches the URL, and
+   * stays set on `_not-found` or `_error` when that page's loader returns a 404
+   * or throws.
+   */
+  readonly page: RouterPage | null;
   visit(url: RouteUrlInput, options?: VisitOptions): Promise<unknown>;
   refresh(options?: VisitOptions): Promise<unknown>;
   prefetch(url: RouteUrlInput, options?: PrefetchOptions): Promise<unknown>;
   flush(url: RouteUrlInput, method?: string): void;
   flushAll(): void;
+  /**
+   * Whether the page `prefetch` for `href`'s destination is running or ran within its
+   * `cacheFor`. Always false during SSR.
+   */
+  isPrefetched(href: string): boolean;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -176,10 +204,12 @@ function navigationMethod(method: string): NavigationMethod {
 
 function navigationStateFor(url: string, method: string): NavigationState {
   const normalized = navigationMethod(method);
+  const location = toUrl(url);
   return {
     state: normalized === 'GET' ? 'loading' : 'submitting',
-    location: toUrl(url),
+    location,
     method: normalized,
+    page: matchRouterPage(location, getUrlOrigin()),
   };
 }
 
@@ -188,6 +218,7 @@ export function idleNavigationState(): NavigationState {
     state: 'idle',
     location: null,
     method: null,
+    page: null,
   };
 }
 
@@ -227,6 +258,7 @@ export function createRouterFacade(
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
 ): VoidRouter {
+  const readPage = createRouterPageReader();
   return {
     get _hoverDelay() {
       return router._hoverDelay;
@@ -256,6 +288,18 @@ export function createRouterFacade(
       return getCurrentParams();
     },
 
+    get page() {
+      const url = this.url;
+      const current = router.url;
+      // A facade can show a separate page during a transition. For the same
+      // page, retain the underlying router's match across query and hash updates.
+      return url.protocol === current.protocol &&
+        url.host === current.host &&
+        url.pathname === current.pathname
+        ? router.page
+        : readPage(url);
+    },
+
     visit(url, options = {}) {
       return router.visit(url, options);
     },
@@ -275,6 +319,10 @@ export function createRouterFacade(
     flushAll() {
       router.flushAll();
     },
+
+    isPrefetched(href) {
+      return router.isPrefetched(href);
+    },
   };
 }
 
@@ -284,6 +332,7 @@ export function createSsrRouter(
   requestUrl?: string,
   pageQuery: Record<string, unknown> = pageUrlQuery(url),
 ): VoidRouter {
+  const readPage = createRouterPageReader();
   const router = {
     _hoverDelay: 75,
     get url() {
@@ -301,6 +350,9 @@ export function createSsrRouter(
     get params() {
       return params;
     },
+    get page() {
+      return readPage(this.url);
+    },
     visit() {
       throw new Error('Void Router: visit() is not available during SSR.');
     },
@@ -315,6 +367,9 @@ export function createSsrRouter(
     },
     flushAll() {
       throw new Error('Void Router: flushAll() is not available during SSR.');
+    },
+    isPrefetched() {
+      return false;
     },
   };
 
@@ -596,6 +651,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     }
   }
 
+  const readPage = createRouterPageReader();
   const router: VoidRouter = {
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
@@ -614,6 +670,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
     get params() {
       return routeParams;
+    },
+
+    get page() {
+      return readPage(this.url);
     },
 
     get _pageQuery() {
@@ -639,6 +699,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
     flushAll() {
       engine.flushAll();
+    },
+
+    isPrefetched(href) {
+      return engine.isPrefetched(href);
     },
   };
 
@@ -753,3 +817,9 @@ export {
   type ClientPageBoundary,
 } from './boundary-client.ts';
 export type { BoundaryManifest } from './boundary-plans.ts';
+export {
+  addClientHead,
+  clientHeadOrder,
+  type ClientHead,
+  type ClientHeadEntry,
+} from './head-client.ts';

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { findR2Assets, persistedR2AssetSizes } from '../../src/asset-inventory.ts';
+import {
+  findR2Assets,
+  liveR2AssetSizes,
+  persistedR2AssetSizes,
+} from '../../src/asset-inventory.ts';
 
 describe('asset inventory', () => {
   it('trusts only unambiguous project-scoped R2 placement recorded in an active manifest', () => {
@@ -19,6 +23,34 @@ describe('asset inventory', () => {
       ),
     ).toEqual(new Map([[hash, 12]]));
     expect(persistedR2AssetSizes('{')).toEqual(new Map());
+  });
+
+  it('leaves out assets marked as removed on every page of markers', async () => {
+    const [kept, early, late] = ['a', 'b', 'c'].map((char) => char.repeat(32));
+    const prefix = 'revoked-assets/project/';
+    const list = vi.fn(async ({ cursor }: R2ListOptions) =>
+      cursor
+        ? { objects: [{ key: `${prefix}${late}` }], truncated: false }
+        : { objects: [{ key: `${prefix}${early}` }], truncated: true, cursor: 'page-2' },
+    );
+    const manifest = Object.fromEntries(
+      [kept, early, late].map((hash) => [
+        `/${hash}.js`,
+        { hash, size: 1, store: 'r2', scope: 'project' },
+      ]),
+    );
+
+    const sizes = await liveR2AssetSizes(
+      { list } as unknown as R2Bucket,
+      'project',
+      JSON.stringify(manifest),
+    );
+
+    expect(sizes).toEqual(new Map([[kept, 1]]));
+    expect(list.mock.calls).toEqual([
+      [{ prefix, cursor: undefined }],
+      [{ prefix, cursor: 'page-2' }],
+    ]);
   });
 
   it('does no I/O for an empty manifest', async () => {

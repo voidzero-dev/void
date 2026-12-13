@@ -233,29 +233,41 @@ On a direct Cloudflare target, `--filter` becomes Cloudflare's live search, `--d
 ## `void project requests` {#void-project-requests}
 
 ```
-void project requests [--status <filter>] [--range <duration>]
+void project requests [--status <filter>] [--range <duration>] [--limit <n>] [--json]
 ```
 
-Show request traffic for the linked project, including static assets and edge errors that do not appear in Worker logs.
+Show recent requests for the linked project, including static assets and edge errors that do not appear in Worker logs.
 
 | Flag                 | Purpose                                                                                       | Default |
 | -------------------- | --------------------------------------------------------------------------------------------- | ------- |
 | `--status <filter>`  | Filter by status: a class (`2xx`, `3xx`, `4xx`, `5xx`) or an exact 3-digit code (e.g. `500`). | none    |
 | `--range <duration>` | How far back to look. Format: `<number><unit>` (m/h/d). Max 7d.                               | `1h`    |
+| `--limit <n>`        | Show up to this many of the newest requests in the range, from 1 to 500.                      | `200`   |
+| `--json`             | Print the request rows as JSON, for scripts.                                                  | off     |
 
-Each line shows `HH:MM:SS METHOD STATUS TYPE DURATION`. Use `void project logs` for URL-level detail on requests that reach your Worker.
+Each line shows the time, method, status, type, duration, host and path, and user agent. The path has no query string, and a long user agent is cut to fit the terminal. `--json` prints each row in full, with `host`, `path` and `userAgent` fields. An empty string means the value was not recorded.
+
+```text
+17:01:14 GET  200 static   11ms  oxc.rs/docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) …
+```
+
+On a platform with [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), lines show the host but no path or user agent.
 
 Examples:
 
 ```
 void project requests --status 5xx
-void project requests --range 24h
+void project requests --range 24h --limit 500
+void project requests --range 1d --json
 ```
+
+To count views per page or user agent over days instead of listing single requests, use [`void project analytics --by`](#void-project-analytics).
 
 ## `void project analytics` {#void-project-analytics}
 
 ```
 void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics --by <path|ua|path,ua> [--limit <n>] [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics <on|off> [--project <name>] [--json]
 ```
 
@@ -273,10 +285,20 @@ On a Void platform, the report shows views over time, referrers, countries, devi
 | `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
 | `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
 | `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
+| `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report         |
+| `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`          |
 | `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
 | `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
 
 Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
+
+`--by` lists the most viewed paths, user agents, or pairs, with the same filters as the report. To see which clients read your guide this week, including bots:
+
+```sh
+void project analytics --by path,ua --path /docs/guide --traffic all
+```
+
+The user agent is the raw `User-Agent` header, up to 512 bytes. Views with no stored user agent, such as views from before your platform kept them, show `(not recorded)`. On a platform with minimal runtime logs, `--by` shows no rows. A response holds about 96 KB of rows, so with many long paths or user agents the list can stop before `--limit`; the CLI says so, and `--json` sets `truncated: true`. Narrow it with `--path` or `--host`.
 
 On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
@@ -290,11 +312,12 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | Referrers    | Shown                            | Not shown                                                               |
 | `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
 | `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
+| `--by`       | Views per path and user agent    | Page loads per path and user agent                                      |
 | `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
 
-The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. With domains in several zones, `--by` adds up each zone's top 1,000 rows, so a row outside one zone's top 1,000 can be missing or undercounted; the CLI says so, and `--json` sets `partial: true`. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 

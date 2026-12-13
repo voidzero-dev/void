@@ -98,7 +98,7 @@ explicit app-management token; it never silently retains an installer-only token
 
 ## Choose what runtime logs record {#runtime-logs}
 
-By default, runtime logs include request URLs, console output, and exception messages. Project owners read them with `void project logs`; administrators use `void platform deployment logs`. Logs stay in your Cloudflare account, in Workers Logs and the platform's log history.
+By default, runtime logs include request URLs, console output, and exception messages, and the request history keeps each request's path and user agent. Project members read them with `void project logs` and `void project requests`; administrators use `void platform deployment logs`. Logs stay in your Cloudflare account, in Workers Logs and the platform's log history.
 
 If your apps can put personal data in URLs, logs, or error messages, install with minimal runtime logs:
 
@@ -111,7 +111,8 @@ With minimal runtime logs:
 - Workers Logs is disabled for platform and project Workers.
 - The platform's log history keeps request times, methods, statuses, outcomes, deployments, log levels, and exception names. URLs and message text are omitted.
 - You can still filter by `--level` or search exception names with `--filter`. Log views show that URLs and messages aren't recorded.
-- [Visit analytics](/guide/analytics), which is on for every project by default, still counts page views but records no page paths or referrers.
+- [Visit analytics](/guide/analytics), which is on for every project by default, still counts page views but records no page paths, referrers, or user agents.
+- The request history in `void project requests` keeps times, methods, statuses, and hosts. Paths and user agents are omitted.
 
 The setting covers the whole platform. To change it later, see [Change runtime logs](/guide/platform/installation/maintenance#runtime-logs).
 

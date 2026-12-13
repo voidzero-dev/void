@@ -7,6 +7,8 @@ import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { getPackageDir } from './agents.ts';
 import type {
   ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
+  ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
   ProjectAnalyticsSettingsBody,
 } from './analytics-api-types.ts';
@@ -565,6 +567,19 @@ export type RequestEntry = {
   status: string;
   bytes: number;
   durationMs: number;
+  /**
+   * Host, path (no query string) and raw user agent of the visitor request. '' when not
+   * recorded: an older row, minimal runtime logs, or no header. Older platforms leave them out.
+   */
+  host?: string;
+  path?: string;
+  userAgent?: string;
+};
+
+export type RequestsResult = {
+  entries: Array<RequestEntry>;
+  /** Set when the platform keeps paths and user agents out of request rows. */
+  runtimeLogs?: 'minimal';
 };
 
 export type BuildSummary = {
@@ -999,6 +1014,21 @@ export class PlatformClient {
     if (capabilities?.flagship !== true) {
       throw new Error(
         'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+      );
+    }
+  }
+
+  async requireImagesSupport(): Promise<void> {
+    const response = await this.request(`${this.baseUrl}/capabilities`, {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
+    }
+    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
+    if (capabilities?.images !== true) {
+      throw new Error(
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
       );
     }
   }
@@ -2369,7 +2399,7 @@ export class PlatformClient {
     since: string,
     limit = 200,
     status?: string,
-  ): Promise<Array<RequestEntry>> {
+  ): Promise<RequestsResult> {
     const params = new URLSearchParams({
       since,
       limit: String(limit),
@@ -2377,16 +2407,20 @@ export class PlatformClient {
     if (status && status !== 'all') {
       params.set('status', status);
     }
+    let json: { data: Array<RequestEntry>; runtimeLogs?: unknown };
     try {
-      const json = await this.json<{ data: Array<RequestEntry> }>(
+      json = await this.json(
         `${this.baseUrl}/projects/${projectId}/requests?${params}`,
         'Failed to fetch requests',
         { permission: 'read' },
       );
-      return json.data;
     } catch (error) {
       throwReadError(error, 'requests');
     }
+    return {
+      entries: json.data,
+      ...(json.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
+    };
   }
 
   /** Page views of a project; any member with read access may call it. */
@@ -2404,6 +2438,45 @@ export class PlatformClient {
     return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
       permission: 'read',
     });
+  }
+
+  /** Page views grouped by path, user agent, or both; any member with read access may call it. */
+  async getProjectAnalyticsBreakdown(
+    projectId: string,
+    query: ProjectAnalyticsBreakdownQuery,
+  ): Promise<ProjectAnalyticsBreakdownBody> {
+    const params = new URLSearchParams({
+      by: query.by.join(','),
+      range: query.range,
+      traffic: query.traffic,
+      limit: String(query.limit),
+    });
+    if (query.host) {
+      params.set('host', query.host);
+    }
+    if (query.path) {
+      params.set('path', query.path);
+    }
+    try {
+      return await this.json<ProjectAnalyticsBreakdownBody>(
+        `${this.baseUrl}/projects/${projectId}/analytics/breakdown?${params}`,
+        'Failed to read analytics',
+        { permission: 'read' },
+      );
+    } catch (error) {
+      // A platform from before the breakdown answers a plain 404, even when it has analytics.
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform does not support --by yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      throw error instanceof PlatformApiError ? analyticsApiError(error) : error;
+    }
   }
 
   /** Turn page-view collection on or off; owners and project administrators may call it. */

@@ -111,6 +111,7 @@ import {
   PlatformResourceChangedError,
   purgeResourcesAlwaysKept,
   purgeResourcesHandlesEmailRouting,
+  purgeResourcesKeptAccessReason,
   purgeResourcesKeptReason,
   purgeResourcesKeptResources,
   purgeResourcesPermissions,
@@ -282,6 +283,9 @@ export function platformLifecycleResumeCommand(
   }
   if ('securityAudits' in args && args.securityAudits) {
     command.push('--security-audits');
+  }
+  if ('images' in args && args.images) {
+    command.push('--images');
   }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
@@ -497,6 +501,7 @@ export async function runInstalledPlatformCommand(
         : {}),
       ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
@@ -1861,7 +1866,7 @@ function purgeResourcesPlanText(manifest: PlatformInstallationManifest): string 
     authenticationResources: (manifest.authenticationResources ?? []).filter(
       (resource) =>
         resource.ownership !== 'created' ||
-        purgeResourcesKeptReason(manifest, `access:${resource.key}`) !== null,
+        purgeResourcesKeptAccessReason(manifest, resource) !== null,
     ),
   };
   return [
@@ -1887,6 +1892,10 @@ function purgeResourcesPlanText(manifest: PlatformInstallationManifest): string 
 const isTraffic = (resource: InstallationResource) =>
   KEPT_RESOURCE_ORDER.indexOf(resource.kind) < KEPT_RESOURCE_ORDER.indexOf('queue');
 
+function keptBecause(reason: string | null): string {
+  return reason === null ? '' : `, kept because ${reason}`;
+}
+
 function describeKeptResources(
   manifest: PlatformInstallationManifest,
   resources: ReadonlyArray<InstallationResource>,
@@ -1898,10 +1907,7 @@ function describeKeptResources(
   const sorted = [...resources].sort(
     (left, right) => keptResourceRank(manifest, left) - keptResourceRank(manifest, right),
   );
-  const why = (key: string) => {
-    const reason = purgeResourcesKeptReason(manifest, key);
-    return reason === null ? '' : `, kept because ${reason}`;
-  };
+  const why = (key: string) => keptBecause(purgeResourcesKeptReason(manifest, key));
   const line = (resource: InstallationResource) =>
     `  ${resource.kind}: ${resource.name}${resource.name === resource.id ? '' : ` (${resource.id})`}${why(resource.key)}`;
   const {
@@ -1926,11 +1932,11 @@ function describeKeptResources(
     (resource) => !isPurgedAccessResource(manifest, resource),
   );
   const accessLine = (resource: (typeof remainingAccess)[number]) =>
-    `  ${resource.ownership} ${resource.kind}: ${resource.name} (${resource.id}, account ${resource.accountId})${why(`access:${resource.key}`)}`;
+    `  ${resource.ownership} ${resource.kind}: ${resource.name} (${resource.id}, account ${resource.accountId})${keptBecause(purgeResourcesKeptAccessReason(manifest, resource))}`;
   // Access resources --purge-resources kept because they changed are listed with the
   // other kept resources, not as ones the operator connected.
   const keptAccess = (resource: (typeof remainingAccess)[number]) =>
-    purgeResourcesKeptReason(manifest, `access:${resource.key}`) !== null;
+    purgeResourcesKeptAccessReason(manifest, resource) !== null;
   const kept = [
     ...sorted.filter(isTraffic).map(line),
     ...remainingAccess.filter(keptAccess).map(accessLine),

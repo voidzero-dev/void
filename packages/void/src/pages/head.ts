@@ -18,6 +18,23 @@ export type HeadConfig = HeadDescriptor & {
   titleTemplate?: string;
 };
 
+/** Replace the first `%s` in a title template; an empty or missing template keeps the title. */
+export function applyTitleTemplate(template: string | undefined, title: string): string {
+  return template ? template.replace('%s', () => title) : title;
+}
+
+/** The title template from the page, else middleware, else config; `""` drops the ones below. */
+export function resolveTitleTemplate(
+  configHead: HeadConfig | undefined,
+  middlewareHead: HeadConfig | undefined,
+  pageHead: HeadConfig | undefined,
+): string | undefined {
+  return (
+    (pageHead?.titleTemplate ?? middlewareHead?.titleTemplate ?? configHead?.titleTemplate) ||
+    undefined
+  );
+}
+
 /**
  * Merge head descriptors with precedence: page > middleware > config.
  *
@@ -41,9 +58,10 @@ export function resolveHead(
 
   const title = pageHead?.title ?? middlewareHead?.title ?? configHead?.title;
   if (title !== undefined) {
-    const template =
-      pageHead?.titleTemplate ?? middlewareHead?.titleTemplate ?? configHead?.titleTemplate;
-    result.title = template ? template.replace('%s', () => title) : title;
+    result.title = applyTitleTemplate(
+      resolveTitleTemplate(configHead, middlewareHead, pageHead),
+      title,
+    );
   }
 
   // Meta entries dedupe by charset/property/name; later layers win but keep
@@ -123,6 +141,11 @@ function escapeHtml(s: string): string {
     .replaceAll('"', '&quot;');
 }
 
+/** A ` nonce="…"` attribute for an inline tag Void renders, or nothing without a nonce. */
+export function nonceAttr(nonce: string | undefined): string {
+  return nonce ? ` nonce="${escapeHtml(nonce)}"` : '';
+}
+
 function serializeAttrs(attrs: Record<string, string | undefined>): string {
   return Object.entries(attrs)
     .filter((entry): entry is [string, string] => entry[1] !== null && entry[1] !== undefined)
@@ -195,8 +218,11 @@ export function absolutizeHead(
   return meta ? { ...head, meta } : head;
 }
 
-/** Serialize a HeadDescriptor to HTML tags for injection into `<head>`. */
-export function renderHeadToString(head: HeadDescriptor): string {
+/**
+ * Serialize a HeadDescriptor to HTML tags for injection into `<head>`. Scripts
+ * get the request's CSP nonce, which the page data leaves out.
+ */
+export function renderHeadToString(head: HeadDescriptor, nonce?: string): string {
   const parts: Array<string> = [];
 
   if (head.title !== undefined) {
@@ -231,7 +257,7 @@ export function renderHeadToString(head: HeadDescriptor): string {
   if (head.script) {
     for (const entry of head.script) {
       const { innerHTML, ...rest } = entry;
-      const attrs = serializeAttrs(rest);
+      const attrs = serializeAttrs(nonce ? { ...rest, nonce } : rest);
       if (innerHTML) {
         parts.push(`<script${attrs ? ' ' + attrs : ''}>${innerHTML}</script>`);
       } else if (attrs) {

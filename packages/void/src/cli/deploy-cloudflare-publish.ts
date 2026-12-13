@@ -188,6 +188,7 @@ export async function publishCloudflareWorker(input: {
       cronJobs: existingWorker ? undefined : analysis.jobs.length,
       queues: existingWorker ? undefined : desired.queues.length,
       framework: detectedFramework?.name,
+      timing: input.progress?.timing(),
     },
     execution.previewUrl,
   );

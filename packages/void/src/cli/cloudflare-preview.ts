@@ -81,7 +81,6 @@ export async function runCloudflareStaticPreview(options: {
   exit: (code: number) => never;
 }): Promise<void> {
   const { previewName, workerName, cliLog } = options;
-  deployLog.step(`Deploying Preview ${previewName}...`);
   let result: CloudflarePreviewDeployResult;
   try {
     result = await deployCloudflarePreview({

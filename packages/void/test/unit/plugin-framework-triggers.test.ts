@@ -11,8 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { build } from 'vite';
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { build, createLogger, createServer } from 'vite';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   analogDevTriggerInjectPlugin,
@@ -88,11 +88,21 @@ function callConfigureServer(
     throw new Error('configureServer not callable');
   }
   const server = {
-    httpServer: { once() {} },
+    environments: { client: {} },
+    httpServer: { once() {}, off() {} },
     middlewares: { use() {} },
     ...serverOverrides,
   };
   void fn.call({} as ThisParameterType<typeof fn>, server as unknown as Parameters<typeof fn>[0]);
+  const close =
+    typeof plugin.closeBundle === 'function' ? plugin.closeBundle : plugin.closeBundle?.handler;
+  if (close) {
+    onTestFinished(async () => {
+      await close.call({ environment: server.environments.client } as ThisParameterType<
+        typeof close
+      >);
+    });
+  }
 }
 
 afterEach(() => {
@@ -475,6 +485,39 @@ export default (controller, env) => env.run();`,
     });
     expect(env.consume).toHaveBeenCalledOnce();
   });
+
+  it('logs a cron file that fails to scan during dev and picks it up once fixed', async () => {
+    const root = createTempRoot();
+    mkdirSync(join(root, 'crons'));
+    const logger = createLogger('silent');
+    const error = vi.spyOn(logger, 'error');
+    const server = await createServer({
+      root,
+      configFile: false,
+      customLogger: logger,
+      optimizeDeps: { noDiscovery: true },
+      server: { middlewareMode: true, ws: false, watch: null },
+      plugins: [frameworkTriggersPlugin(root, { devTriggerToken: 'tk' })],
+    });
+    try {
+      const dispatchPath = frameworkTriggersDispatchPath(root);
+      const before = readFileSync(dispatchPath, 'utf8');
+      const job = join(root, 'crons', 'nightly.ts');
+      writeFileSync(job, '');
+      expect(() => server.watcher.emit('add', job)).not.toThrow();
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining("cron: Invalid job file 'nightly.ts'"),
+        expect.anything(),
+      );
+      expect(readFileSync(dispatchPath, 'utf8')).toBe(before);
+
+      writeFileSync(job, 'export const cron = "0 0 * * *";\nexport default async () => {};\n');
+      server.watcher.emit('change', job);
+      expect(readFileSync(dispatchPath, 'utf8')).toContain('"0 0 * * *"');
+    } finally {
+      await server.close();
+    }
+  });
 });
 
 describe('nitroDevTriggerInjectPlugin', () => {
@@ -801,4 +844,61 @@ describe('analogDevTriggerInjectPlugin', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(next).toHaveBeenCalledWith();
   });
+});
+
+// A restart sets up the new dev server before it closes the old one.
+describe('Nitro and Analog dev trigger files', () => {
+  it.each(['middleware shutdown', 'restart', 'failed restart'] as const)(
+    'releases the files and exit listeners after %s',
+    async (scenario) => {
+      const root = createTempRoot();
+      const exitListeners = process.listenerCount('exit');
+      const middlewareMode = scenario === 'middleware shutdown';
+      const logger = createLogger('silent');
+      const error = vi.spyOn(logger, 'error');
+      let configurations = 0;
+      const server = await createServer({
+        root,
+        configFile: false,
+        customLogger: logger,
+        optimizeDeps: { noDiscovery: true },
+        server: { middlewareMode, ws: false, watch: null, host: '127.0.0.1', port: 0 },
+        plugins: [
+          nitroDevTriggerInjectPlugin(root, { serverDir: 'server' }),
+          analogDevTriggerInjectPlugin(root),
+          {
+            name: 'test-server-configuration',
+            configureServer() {
+              if (++configurations === 2 && scenario === 'failed restart') {
+                throw new Error('replacement configuration failed');
+              }
+            },
+          },
+        ],
+      });
+      const files = [
+        'server/middleware/__void-dev-trigger.ts',
+        'src/server/routes/api/__void/cron-trigger.ts',
+        'src/server/routes/api/__void/queue-trigger.ts',
+      ].map((file) => join(root, file));
+      try {
+        if (!middlewareMode) {
+          await server.listen();
+          await server.restart();
+          expect(configurations).toBe(2);
+          if (scenario === 'failed restart') {
+            expect(error).toHaveBeenCalledWith(
+              'replacement configuration failed',
+              expect.anything(),
+            );
+          }
+        }
+        expect(files.every((file) => existsSync(file))).toBe(true);
+      } finally {
+        await server.close();
+      }
+      expect(files.filter((file) => existsSync(file))).toEqual([]);
+      expect(process.listenerCount('exit')).toBe(exitListeners);
+    },
+  );
 });

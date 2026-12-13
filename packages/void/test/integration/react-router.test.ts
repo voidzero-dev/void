@@ -69,12 +69,43 @@ it('renders the home document without an app server entry', { retry: 2 }, async 
   pkg.dependencies['@react-router/node'] = '*';
   pkg.dependencies.isbot = '*';
   writeFileSync(packagePath, JSON.stringify(pkg));
+  // A shell past React's 12.8KB default chunk size, then a finished boundary over 500 bytes.
+  writeFileSync(
+    join(fixture.root, 'app/routes/inline.tsx'),
+    `import { Suspense } from 'react';
+export default function Inline() {
+  return (
+    <main>
+      <p>{'s'.repeat(14_000)}</p>
+      <Suspense fallback={<p>Loading</p>}>
+        <p id="inline">{'b'.repeat(1000)}</p>
+      </Suspense>
+    </main>
+  );
+}
+`,
+  );
+  const routesPath = join(fixture.root, 'app/routes.ts');
+  writeFileSync(
+    routesPath,
+    readFileSync(routesPath, 'utf8').replace(
+      "index('routes/home.tsx'),",
+      "index('routes/home.tsx'),\n  route('inline', 'routes/inline.tsx'),",
+    ),
+  );
   const server = await startServer((port) => spawnFixtureServer(fixture.root, 'dev', port), 30_000);
   onTestFinished(() => killChild(server.child));
   const response = await fetch(`${server.base}/`);
   expect(response.status).toBe(200);
   expect(response.headers.get('content-type')).toMatch(/^text\/html/);
   expect(await response.text()).toContain('React Router + Void');
+
+  // React would otherwise outline the finished boundary and reveal it with $RC after a paint.
+  const inline = await (await fetch(`${server.base}/inline`)).text();
+  expect(inline).toContain(`<!--$--><p id="inline">${'b'.repeat(1000)}</p><!--/$-->`);
+  expect(inline).not.toContain('<template id="B:');
+  expect(inline).not.toContain('$RC(');
+  expect(inline).not.toContain('Loading');
 });
 
 it('ships a minified Worker when only SSR selects esbuild', () => {
