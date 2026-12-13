@@ -5,7 +5,7 @@ outline: deep
 
 # Image Transformations
 
-Use the [Cloudflare Images binding](https://developers.cloudflare.com/images/transform-images/bindings/) to resize, crop, and convert images in a route. Images can come from an upload, `void/storage`, or `fetch()`. They don't need a public URL.
+Suppose someone uploads a photo to use as a custom emoji. A Void route can take the upload, crop it to a square and return a small WebP. The same [Cloudflare Images binding](https://developers.cloudflare.com/images/transform-images/bindings/) accepts streams from `void/storage` or `fetch()`, so the original image can stay private.
 
 ## Add the binding {#setup}
 
@@ -21,7 +21,7 @@ export default defineConfig({
 });
 ```
 
-Run `void prepare`, or start the dev server, to type `c.env.IMAGES`. The result's `response()`, `image()` and `contentType()` return values on Cloudflare and promises on a [Void platform](#void-platform), so they are typed as either. Await them, which works on both. Code that uses them without `await` needs it added, and a helper that takes the binding can type it as `VoidImagesBinding`.
+Run `void prepare` or start the dev server to generate the type for `c.env.IMAGES`. If you deploy to a [Void platform](#void-platform), ask an administrator to enable Images before deploying the route.
 
 ## Resize an upload {#usage}
 
@@ -46,7 +46,7 @@ export const POST = defineHandler(async (c) => {
 
 `output()` requires a `format`. Chain `transform()` to set the order of operations, and use `draw()` for overlays. `c.env.IMAGES.info(stream)` reads the format, size, and dimensions without transforming. See the [binding reference](https://developers.cloudflare.com/images/transform-images/bindings/) for every option.
 
-Binding results are not cached. Each call decodes and re-encodes the image. Transform an upload once and store the result, or send a `Cache-Control` header with `result.response({ headers })`.
+If you’ll serve the emoji more than once, transform it on upload and store the result. To let the browser cache a response, pass a `Cache-Control` header to `result.response({ headers })`. Each uncached transformation decodes and re-encodes the image.
 
 ## Development {#development}
 
@@ -60,7 +60,7 @@ The dev server uses Cloudflare's local Images simulator, so local calls cost not
 
 A Void platform binds the same `cloudflare.images` key once its administrator [turns Images on](/reference/cli/platform-installation#lifecycle-commands). Deploys to a platform without Images fail before building.
 
-The binding goes through the platform, so these calls return promises: `info()`, `output()`, and the result's `response()`, `image()` and `contentType()`. `input()` and `transform()` chain without `await`. The generated type usually flags a missing `await`, but not where a promise is also accepted, such as in a template string. Await each one:
+To use the same route on both targets, chain `input()` and `transform()` directly, then await `output()` and whichever result method you use. On a Void platform, `info()`, `output()`, `response()`, `image()` and `contentType()` return promises. For example, await the content type before assigning it to a header. Use `VoidImagesBinding` for a helper that accepts the generated binding.
 
 ```ts
 const result = await c.env.IMAGES.input(file.stream())
@@ -71,6 +71,6 @@ return new Response(await result.image(), {
 });
 ```
 
-`draw()`, `text()` and `hosted` are not available.
+Platform bindings support resizing and format conversion. Overlays with `draw()`, text rendering with `text()`, and `hosted` require a direct Cloudflare binding.
 
 Each `output()` call counts as one transformation, even for an image transformed before. Your plan sets a monthly limit for each account. Past it, `output()` and `info()` throw an error whose message starts with `Cloudflare Images usage limit exceeded`, until the next billing month. Other errors keep Cloudflare's error code in the message, such as `Cloudflare Images error 9412: …`.
