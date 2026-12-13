@@ -550,6 +550,7 @@ const app = new Hono<ApiEnv>()
       skipMigrations: true,
       d1ReadReplication: true,
       browserRun: true,
+      originalSources: true,
       flagship: getPlatformCapabilities(context.env).flagship === true,
       images: getPlatformCapabilities(context.env).images === true,
       migrationProtocolVersion: 2,

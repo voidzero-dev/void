@@ -114,6 +114,24 @@ Compatibility:
 | old | new      | The request has no `store`, so the platform answers with today's response. The snapshot promotes only missing hashes. |
 | new | new      | The CLI uploads only missing hashes. The snapshot copies nothing.                                                     |
 
+### Original sources
+
+Worker source maps leave out `sourcesContent`, which Cloudflare does not need to remap
+stacks and which was most of a large app's upload. The build keeps that text as the
+deployment's original sources instead: one file beside the Worker directory listing, for
+each map, its `sources` and their text. It is a deliberate artifact of the deployment, not a
+copy for one reader. Security scans read it today, and later checks such as build
+verification can compare it with the repository or the bundle. A store CLI sends it as
+`originalSources: { size, sha256, md5 }` in the URL request and
+`workerInput.originalSources: { size, sha256 }` at finalize. It goes to the store like a
+module but is not one. It does not count toward Cloudflare's Worker size, the input digest
+leaves it out, and the executor never uploads it. Admission checks it with the modules, and
+its hash is in the deployment's `modules.json`, so an unchanged rebuild does not upload it
+again. The admitted input names it as `originalSources: { key, digest, size }`, which the
+collector also counts as a reference. The security scan copies it into its snapshot as
+`original-sources.json` and reads each map's text from it, so findings name the original
+files. Old deployments and inline inputs keep their text in the maps.
+
 ## Snapshot version 2
 
 `storeDurableObjectSnapshot` writes the encrypted `snapshot.json` with `version: 2`. Each

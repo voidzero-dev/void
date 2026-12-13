@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   cpSync,
@@ -24,9 +25,11 @@ import { createIsolatedPlayground } from '../../../../test/integration-helpers.t
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
 import type { ProjectRole } from '../../src/cli/client.ts';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 import type { DetectedFramework } from '../../src/plugin-inference.ts';
+import { workerOriginalSourcesPath } from '../../src/shared/original-sources.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const noopSpinner = {
@@ -100,7 +103,10 @@ let savedToken: string | undefined;
 let savedProject: string | undefined;
 
 type Captured = {
+  /** Bodies PUT to R2, keyed by upload URL. */
+  workerPuts: Map<string, Buffer>;
   finalizeBody: {
+    workerInput?: Record<string, unknown>;
     manifest?: {
       pages?: unknown;
       alwaysUseHttps?: boolean;
@@ -110,9 +116,13 @@ type Captured = {
   } | null;
 };
 
-// Every static asset is reported as present, so only Worker modules are uploaded.
-function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
-  const captured: Captured = { finalizeBody: null };
+// Every static asset is reported as present, so only Worker modules are uploaded. The platform
+// keeps original sources unless `originalSources` is false (a platform from before them).
+function installPlatformMocks(
+  role: ProjectRole = 'owner',
+  { originalSources = true }: { originalSources?: boolean } = {},
+): Captured {
+  const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
   fetchMock.mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.url;
@@ -138,6 +148,10 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
       });
     }
 
+    if (url.endsWith('/capabilities') && method === 'GET') {
+      return json({ ...(originalSources && { originalSources: true }) });
+    }
+
     if (url.endsWith('/deploy/preflight') && method === 'POST') {
       const body = JSON.parse(reqInit.body as string) as {
         assetManifest?: Record<string, unknown>;
@@ -151,7 +165,26 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
     }
 
     if (url.endsWith('/deploy/worker-upload-urls') && method === 'POST') {
-      const { modules } = JSON.parse(reqInit.body as string) as { modules: Array<unknown> };
+      const { modules, store, originalSources } = JSON.parse(reqInit.body as string) as {
+        modules: Array<{ sha256: string }>;
+        store?: boolean;
+        originalSources?: { sha256: string };
+      };
+      if (store) {
+        // An empty store: one PUT per distinct hash.
+        const hashes = [...modules, ...(originalSources ? [originalSources] : [])].map(
+          (module) => module.sha256,
+        );
+        return json({
+          id: 'wup_test',
+          uploads: Object.fromEntries(
+            hashes.map((sha256) => [
+              sha256,
+              { url: `${R2_WORKER_UPLOAD_PREFIX}${sha256}`, headers: {} },
+            ]),
+          ),
+        });
+      }
       return json({
         id: 'wup_test',
         urls: modules.map((_, index) => ({
@@ -162,6 +195,7 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
     }
 
     if (url.startsWith(R2_WORKER_UPLOAD_PREFIX) && method === 'PUT') {
+      captured.workerPuts.set(url, Buffer.from(reqInit.body as Uint8Array));
       return new Response(null, { status: 200 });
     }
 
@@ -184,6 +218,13 @@ function installPlatformMocks(role: ProjectRole = 'owner'): Captured {
   });
 
   return captured;
+}
+
+/** The URLs the deploy fetched that end with `path`. */
+function requestsTo(path: string): Array<string> {
+  return fetchMock.mock.calls
+    .map(([input]) => (typeof input === 'string' ? input : (input as Request).url))
+    .filter((url) => url.endsWith(path));
 }
 
 function json(payload: unknown): Response {
@@ -309,6 +350,8 @@ describe('managed deployment manifests (built Worker)', () => {
 
     await runDeploy(fixture, { skipBuild: true });
 
+    // The deploy's capability checks share one request.
+    expect(requestsTo('/capabilities')).toHaveLength(1);
     expect(mockCollectPrerenderPaths).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 'proj_named_layouts_test',
@@ -317,6 +360,18 @@ describe('managed deployment manifests (built Worker)', () => {
     );
 
     expect(captured.finalizeBody?.manifest).toMatchObject({ workerReadiness: true });
+    // Discovery doesn't advertise the module store here, as when it fails, but the platform said
+    // it keeps original sources, which only the store takes. Per-module URLs would drop them.
+    const dist = resolveDistDir(fixture);
+    const originalSources = readFileSync(
+      workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))),
+    );
+    const sha256 = createHash('sha256').update(originalSources).digest('hex');
+    expect(captured.finalizeBody?.workerInput).toMatchObject({
+      store: true,
+      originalSources: { size: originalSources.length, sha256 },
+    });
+    expect(captured.workerPuts.get(`${R2_WORKER_UPLOAD_PREFIX}${sha256}`)).toEqual(originalSources);
     const pages = captured.finalizeBody!.manifest?.pages as
       | Array<{ pattern: string; revalidate?: number }>
       | undefined;
@@ -502,6 +557,47 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     } finally {
       writeFileSync(projectJson, original);
     }
+  });
+
+  it('asks for a platform upgrade before uploading when the platform cannot keep original sources', async () => {
+    const captured = installPlatformMocks('owner', { originalSources: false });
+
+    await expect(runDeploy(fixture, { skipBuild: true })).rejects.toThrow(
+      "This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+    );
+
+    expect(requestsTo('/deploy/worker-upload-urls')).toEqual([]);
+    expect(captured.finalizeBody).toBeNull();
+  });
+
+  it('deploys a build with no original sources to a platform that cannot keep them', async () => {
+    const root = join(fixture, 'no-sources-app');
+    mkdirSync(join(root, 'routes'), { recursive: true });
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'no-sources', type: 'module' }),
+    );
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      `import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin()], build: { sourcemap: false } };`,
+    );
+    writeFileSync(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
+    mkdirSync(join(root, '.void'));
+    writeFileSync(join(root, '.void', 'project.json'), readFileSync(projectJson));
+    const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+    expect(build.status, build.stderr + build.stdout).toBe(0);
+    const dist = resolveDistDir(root);
+    expect(existsSync(workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))))).toBe(
+      false,
+    );
+    const captured = installPlatformMocks('owner', { originalSources: false });
+
+    await runDeploy(root, { skipBuild: true });
+
+    expect(captured.finalizeBody?.workerInput).not.toHaveProperty('originalSources');
+    expect(captured.finalizeBody?.workerInput).not.toHaveProperty('store');
   });
 
   it('rejects a saved reader project before building or uploading', async () => {

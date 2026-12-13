@@ -80,6 +80,30 @@ For React Router, TanStack Start, or vinext, apply the same setting to `ssr` ins
 
 If only a server environment selects `minify: 'esbuild'`, Void warns and uses Oxc for that environment. To select Oxc explicitly, set `minify: 'oxc'` there.
 
+### Worker source maps
+
+Void deploys source maps with the Worker, so Cloudflare [shows stack traces](https://developers.cloudflare.com/workers/observability/source-maps/) in Workers Logs with your original files and lines. The maps leave out the source text (`sourcesContent`), which keeps them small. Stack traces don't need it.
+
+If you send the maps to your own error tracker and want it to show source code, keep the text in the maps:
+
+```ts
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin()],
+  environments: {
+    void_worker: {
+      build: { rolldownOptions: { output: { sourcemapExcludeSources: false } } },
+    },
+  },
+});
+```
+
+To deploy without source maps, set `build: { sourcemap: false }` there instead. As with minification, use `ssr` for React Router, TanStack Start, or vinext, and both `ssr` and `rsc` for vinext App Router.
+
+The build keeps the deployment's original sources in a `.original-sources.json` file beside the Worker output directory, such as `dist/ssr.original-sources.json`. It isn't deployed to Cloudflare. A Void platform stores the file with the deployment, and [security scans](./platform/administration/security-audits.md) review the original files from it. With `sourcemapExcludeSources: false`, the file still holds every source, so a Void deploy uploads the text twice and it counts twice toward the scan size limit. With `sourcemapExcludeSources: true`, the build keeps no original sources, and security scans review the bundled code instead.
+
 ## Deploy from GitHub {#github}
 
 Generate a workflow for your saved target and package manager:

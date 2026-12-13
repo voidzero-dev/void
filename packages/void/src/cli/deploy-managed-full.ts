@@ -21,6 +21,7 @@ import {
 import { hasEmailHandlers } from '../router/email.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
+import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import { hasWorkerReadiness } from '../shared/worker-readiness.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
@@ -508,6 +509,10 @@ export async function runFullDeploy(
   const workerFiles = collectWorkerFiles(workerDir, {
     excludePrecompressed: isNodeTarget(voidConfig.target),
   });
+  const originalSourcesPath = workerOriginalSourcesPath(workerDir);
+  const originalSources = existsSync(originalSourcesPath)
+    ? readFileSync(originalSourcesPath)
+    : undefined;
   assertWorkerMainUploaded(workerFiles, workerMain);
   if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
     manifest.workerReadiness = true;
@@ -527,6 +532,7 @@ export async function runFullDeploy(
     gitMetadata,
     preflightUsed: skipped > 0,
     workerFiles,
+    originalSources,
     root,
     spinner: s,
     cliLog,
