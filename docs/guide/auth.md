@@ -278,8 +278,14 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
 
-::: warning Shared audience on a Void platform
-On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md), all protected projects currently share one Access application and one audience. The platform operator owns that application, so ask them for its team domain and AUD tag. A token that verifies for your project also verifies for every other protected project on that platform. The owner of another project could replay a visitor's token against your app and be signed in as that visitor. Only rely on this plugin there if you trust every project owner on the platform.
+::: warning Choosing an audience on a Void platform
+With [Project Zero Trust](./platform/administration/zero-trust.md#access-applications-void-creates), ask your platform operator for the team domain and the AUD tag for the hostnames where visitors sign in.
+
+- For the platform-provided project URL or its `workers.dev` testing URL, use the shared project application's AUD.
+- For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
+- If visitors sign in on both, pass both AUD tags in the `audience` array.
+
+Only accept the shared AUD if you trust the owners of the other protected projects on the platform. An owner who receives a visitor's token for that AUD could use it to sign in to your app as that visitor.
 :::
 
 ## Database and Migrations
