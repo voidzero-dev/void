@@ -19,9 +19,21 @@ For a release tag, build in a separate worktree. If the tag predates the measure
 
 ## Update the graph and starters
 
-- Use Vite+ to update direct and transitive dependencies within the requested scope. Preserve compatible published ranges, `workspace:*`, and intentional TypeScript or Svelte constraints. Check package-extension selectors and overrides against the new versions. Run `vp dedupe` and inspect what remains outdated.
+- Use Vite+ to update direct and transitive dependencies within the requested scope. Preserve compatible published ranges, `workspace:*`, and intentional TypeScript or Svelte constraints. Check package-extension selectors and overrides against the new versions.
 - Coordinate the exact pins in `pnpm-workspace.yaml` for `cf`, `@cloudflare/vite-plugin`, `miniflare`, `@cloudflare/config`, `@cloudflare/build-output-utils`, and `@cloudflare/runtime-types`. Inspect the candidate releases’ dependencies with `npm view <package>@<version> dependencies`, including Wrangler and workerd. Check dist-tags when following a beta. If the newest releases require incompatible runtimes, hold back the package that would introduce a second copy. Keep prerender redesigns separate from dependency updates.
 - Carry Vite+ updates through both `void init` and `create-void`. Check bootstrap versions and the generated commands. When upgrading the React plugin, check its compiler peer range. For Sandbox upgrades, keep the SDK, Docker helper and verified helper layer aligned.
+
+## Update pnpm and deduplicate dependencies
+
+After updating the dependencies and starters, run these commands from the repository root in order.
+
+```sh
+pnpm self-update
+pnpm install
+pnpm dedupe
+```
+
+Review the `packageManager` version in `package.json` and the changes to `pnpm-lock.yaml`. Check which dependencies are still outdated.
 
 ## Verify and report
 
