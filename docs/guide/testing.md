@@ -55,9 +55,11 @@ it('adds a user', async () => {
 });
 ```
 
-`createTestEnv()` creates the D1, KV and R2 bindings that your app uses under your configured binding names, plus any that a Wrangler config declares. It applies `db/migrations/*.sql` to D1 and, when auth is enabled, creates the Better Auth tables as `vp dev` does. Bindings live in memory, so each test file starts empty. `t.reset()` empties them in place: it deletes every row, keeps the migrated schema, and sets AUTOINCREMENT IDs back to where your migrations left them. If a test changed the schema, or your migrations add triggers, the reset rebuilds the database from your migrations. The binding objects in `t.env` stay the same. Await any binding work a test starts, such as a multipart upload, before the reset: work still running can write to a binding after it was emptied.
+`createTestEnv()` provides the app’s D1, KV and R2 bindings under their configured names, including bindings declared in Wrangler config. It applies `db/migrations/*.sql` and creates Better Auth tables when auth is enabled. Each test file gets its own in-memory resources.
 
-Each `t.run()` call runs like one request. Inside it, `void/db`, `void/kv` and `void/storage` reach the test bindings, and `setSession()` and `getBookmark()` work. Use `t.env` to reach the bindings directly, for example `t.env.DB` to prepare rows.
+Call `t.reset()` between tests to clear KV and R2 and restore D1 to its state just after migrations, including seed rows and AUTOINCREMENT counters. The bindings in `t.env` keep their identity. Await pending writes and multipart uploads before resetting so they finish in the test that started them.
+
+Wrap calls to `void/db`, `void/kv` and `void/storage` in `t.run()`. Each call gets its own request context, including support for `setSession()` and `getBookmark()`. To prepare a fixture directly, use the underlying binding in `t.env`, such as `t.env.DB`.
 
 Pass `user` to make `getUser()` return a signed-in user for one call, or `session` for `getSession()`. This doesn't run Better Auth.
 
@@ -131,7 +133,7 @@ it('counts visits', async () => {
 
 ## Rooms {#rooms}
 
-`t.room()` connects to a room from `routes/` the way a browser would. Pass `rooms: true` to `createTestEnv()`: it builds the app's rooms and runs them as they run in `vp dev`, sharing the env's database. The build is cached in `node_modules/.cache/void`, so only the first test file after you change a room, a file it imports, an env file or your Vite config waits for it. Adding a file that an `import.meta.glob()` pattern matches or editing `tsconfig.json` doesn't rebuild it; delete `node_modules/.cache/void` after those changes.
+To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.
 
 For example, with the chat room from the [WebSockets guide](./websockets.md#defineroom) and the `ada` user from above:
 
@@ -172,9 +174,11 @@ it('turns away signed-out users', async () => {
 - `room.actions` calls the room's actions the way `getRoom()` does: without a signed-in user, with arguments and results copied.
 - `t.reset()` empties every room's storage and closes open connections with code `1012`, without running `onClose`.
 
-Room code runs in the Workers runtime, not in the test's process. `vi.mock()`, spies and fake timers don't reach it, and the debugger and coverage don't see it. To mock a module that a room imports, test the module on its own.
+The room runs in a separate Worker. Use `received`, `response` and `closed` to observe it from the test. For assertions that need `vi.mock()`, spies, fake timers, debugger access or test-process coverage, test the imported module on its own.
 
-Rooms see your `env.ts` values, your D1, KV and R2 bindings, and `vars` that are strings, numbers or booleans. Pass the values a room reads in `vars`; reading an `env.ts` value with no default and no var throws. Other bindings, such as queues, aren't available to them. The build uses the `resolve` and `define` settings from your Vite config but not its plugins, so a room that depends on a Vite plugin to compile won't build. Middleware doesn't run, so the test sets the user.
+Rooms can read D1, KV, R2 and `env.ts` values. Supply required values without defaults through `vars`, using strings, numbers or booleans. Other bindings, including queues, are unavailable. The build uses the Vite config’s `resolve` and `define` settings. Rooms that need a Vite plugin to compile require a different test setup. Set the user in `connect()` because middleware does not run.
+
+Test files reuse the room build until a room, an imported file, an env file or the Vite config changes. If you edit `tsconfig.json` or add a file matched by `import.meta.glob()`, delete `node_modules/.cache/void/testing` to rebuild.
 
 ## Email {#email}
 
