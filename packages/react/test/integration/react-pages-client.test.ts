@@ -37,6 +37,8 @@ declare global {
     __visitAwaitObserved?: string | null;
     __visitAwaitRenders?: number;
     __hashNavigationReady?: boolean;
+    __shallowRequests?: Array<string>;
+    __scrollCalls?: Array<Array<number>>;
     __headRefs?: {
       font: Element | null;
       stylesheet: Element | null;
@@ -251,6 +253,45 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }`,
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
+  writeFileSync(
+    join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
+    `
+import { defineHandler } from 'void';
+
+export type Props = Readonly<{ renderedAt: string }>;
+
+export const loader = defineHandler<Props>(() => ({ renderedAt: new Date().toISOString() }));
+`,
+  );
+  writeFileSync(
+    join(REACT_PAGES_ROOT, 'pages/shallow.tsx'),
+    `
+import { useRouter } from '@void/react';
+import { useEffect } from 'react';
+import type { Props } from './shallow.server.ts';
+
+type ShallowWindow = Window & { __shallowRouter?: unknown };
+
+export default function ShallowPage({ renderedAt }: Props) {
+  const router = useRouter();
+  useEffect(() => {
+    (window as ShallowWindow).__shallowRouter = router;
+  });
+  return (
+    <section>
+      <p id="shallow-url" style={{ whiteSpace: 'nowrap' }}>{router.url.pathname + router.url.search}</p>
+      <p id="shallow-panel">{router.query.get('panel') ?? ''}</p>
+      <p id="shallow-rendered-at">{renderedAt}</p>
+      <button id="shallow-a" type="button" onClick={() => void router.visit('?panel=a', { shallow: true })}>a</button>
+      <button id="shallow-files" type="button" onClick={() => void router.visit('?panel=files', { shallow: true, replace: true })}>files</button>
+      <button id="shallow-b" type="button" onClick={() => void router.visit('?panel=b', { shallow: true })}>b</button>
+      <button id="shallow-reset" type="button" onClick={() => void router.visit('?panel=reset', { shallow: true, preserveScroll: false })}>reset</button>
+      <div style={{ height: '2000px' }} />
+    </section>
+  );
+}
+`,
+  );
   browser = await launchPagesBrowser();
 });
 
@@ -265,6 +306,90 @@ function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = '
   const clientSuite = coverage === 'smoke' ? describe : describe.concurrent;
   clientSuite('shared client behavior', () => registerClientTests(getBase, coverage));
   describe.concurrent('deferred hydration', () => defineDeferredHydrationTests(getBase));
+  describe.concurrent('shallow visits', () => defineShallowVisitTests(getBase));
+}
+
+/** A shallow visit moves the URL of the page on screen without fetching or rendering it again. */
+function defineShallowVisitTests(getBase: () => string) {
+  const clickShallowButton = (page: Page, id: string) =>
+    // A pointer click scrolls the target into view first; the scroll assertions need the
+    // document to stay where the test put it.
+    page.evaluate((buttonId) => document.getElementById(buttonId)?.click(), id);
+
+  it('moves only the URL, and Back and Forward across its entries stay on the page', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/shallow');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const renderedAt = await page.textContent('#shallow-rendered-at');
+      await page.evaluate(() => {
+        window.__shallowRequests = [];
+        window.__scrollCalls = [];
+        const fetchOriginal = window.fetch.bind(window);
+        window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+          window.__shallowRequests?.push(String(input instanceof Request ? input.url : input));
+          return fetchOriginal(input, init);
+        };
+        const scrollOriginal = window.scrollTo.bind(window);
+        window.scrollTo = ((x: number | ScrollToOptions, y?: number) => {
+          window.__scrollCalls?.push(typeof x === 'number' ? [x, y ?? 0] : [x.top ?? 0, 0]);
+          if (typeof x === 'number') {
+            scrollOriginal(x, y ?? 0);
+          } else {
+            scrollOriginal(x);
+          }
+        }) as typeof window.scrollTo;
+      });
+
+      await page.evaluate(() => window.scrollTo(0, 400));
+      await page.evaluate(() => {
+        window.__scrollCalls = [];
+      });
+      await clickShallowButton(page, 'shallow-a');
+      await page.waitForFunction(() => location.search === '?panel=a');
+
+      expect(await page.textContent('#shallow-url')).toBe('/shallow?panel=a');
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+      expect(await page.evaluate(() => window.__scrollCalls)).toEqual([]);
+
+      const entries = await page.evaluate(() => history.length);
+      await clickShallowButton(page, 'shallow-b');
+      await page.waitForFunction(() => location.search === '?panel=b');
+      await clickShallowButton(page, 'shallow-files');
+      await page.waitForFunction(() => location.search === '?panel=files');
+      // Replacing leaves the entries alone; the entry it replaces is the one for panel b.
+      expect(await page.evaluate(() => history.length)).toBe(entries + 1);
+
+      await page.evaluate(() => history.back());
+      await page.waitForFunction(() => location.search === '?panel=a');
+      await page.evaluate(() => history.forward());
+      await page.waitForFunction(() => location.search === '?panel=files');
+
+      expect(await page.textContent('#shallow-url')).toBe('/shallow?panel=files');
+      expect(await page.textContent('#shallow-panel')).toBe('files');
+      expect(await page.textContent('#shallow-rendered-at')).toBe(renderedAt);
+      expect(await page.evaluate(() => window.__shallowRequests)).toEqual([]);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('resets scroll on a shallow visit with preserveScroll false', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/shallow');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+
+      await page.evaluate(() => window.scrollTo(0, 400));
+      await clickShallowButton(page, 'shallow-reset');
+      await page.waitForFunction(() => location.search === '?panel=reset');
+
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await page.textContent('#shallow-url')).toBe('/shallow?panel=reset');
+    } finally {
+      await page.context().close();
+    }
+  });
 }
 
 function defineDeferredHydrationTests(getBase: () => string) {

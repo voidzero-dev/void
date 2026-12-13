@@ -365,6 +365,23 @@ You can also pass URL strings or `URL` instances to these router methods. See [T
 
 `router.visit()` updates the page in place for same-origin URLs. `http(s)` URLs on another origin get a full page load, and other schemes such as `javascript:` are rejected.
 
+#### Shallow URL updates
+
+Pass `shallow: true` to change only the query and hash of the page on screen. Nothing is fetched or re-rendered, deferred props keep their values, and scroll stays where it is unless you pass `preserveScroll: false`. Combine it with `replace` to reuse the current history entry:
+
+```ts
+import { useRouter } from '@void/vue'; // or "@void/react", "@void/svelte", "@void/solid"
+
+const router = useRouter();
+
+// /settings?panel=files becomes /settings?panel=billing in place.
+await router.visit('?panel=billing', { shallow: true, replace: true });
+
+router.url.searchParams.get('panel'); // 'billing'
+```
+
+Read the new values from `router.url` and `router.query`. `usePageQuery()` keeps the query of the rendered page, since a shallow visit renders nothing. A shallow visit cannot leave the current page or send `data`, and other visits still fetch and render. Back and Forward between shallow entries of the same page render nothing either.
+
 For dynamic route params, use `useParams()` from the same adapter package. Pass the page's URL pattern as the type argument to type the result:
 
 ::: code-group
