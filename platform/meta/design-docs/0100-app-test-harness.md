@@ -9,10 +9,10 @@ created: 2026-12-12
 The [testing guide](../../../docs/guide/testing.md) tells apps to `vi.mock()` every binding.
 That is enough for a KV counter. It doesn't work for code that relies on real SQL, on applied
 migrations, or on Void's request scope. Apps that want real bindings have found their own
-way: Bastion builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
+way: Test App B builds a Miniflare D1 in Vitest, applies `db/migrations/*.sql`, and calls
 handlers inside `withRuntimeEnv({ DB }, fn)` from `void/_env`. That is a private export, and
-Bastion's setup is the only way to run `void/db` code the way rooms and resolvers run it.
-Bastion asked for a supported `void/test`.
+Test App B's setup is the only way to run `void/db` code the way rooms and resolvers run it.
+Test App B asked for a supported `void/test`.
 
 Void now ships `void/testing`, a small Node-side harness built on Miniflare, and a
 regression test for `void/db` inside a room.
@@ -46,7 +46,7 @@ regression test for `void/db` inside a room.
   guides.
 - `miniflare` is already a runtime dependency of `void`. Version 5 replaced the v4 options
   shape: Void's own tests wrap every config in `convertV4MiniflareOptions`. An app that
-  copies Bastion's setup also inherits that churn.
+  copies Test App B's setup also inherits that churn.
 - Void's tests never use `@cloudflare/vitest-pool-workers`. Unit tests such as
   `db-session.test.ts` and `auth-d1-database.test.ts` get bindings from Node-side Miniflare
   (`getD1Database`) and call `withRuntimeEnv` directly. Integration tests such as
@@ -87,7 +87,8 @@ supported path today:
 Void owns the Miniflare setup, migration order, binding names and scopes, so it can keep
 them in step with the runtime. Tests run in Node with the app's `vite.config.ts`, the
 setup the testing guide already documents. The catch: the code under test runs in Node
-rather than workerd, and room storage is simulated (see below).
+rather than workerd. Rooms are the exception: they run as Durable Objects in the same
+Miniflare (see below).
 
 The core primitive takes any env, so the helper also works inside the pool once that
 supports Vitest 5. Option B doesn't rule out option A later.
@@ -101,6 +102,13 @@ supports Vitest 5. Option B doesn't rule out option A later.
 - No seed script in v1.
 - `void/_env` stays internal. Docs and the shipped skill point apps to `void/testing`.
 - It ships in two PRs: bindings with `run()` first, then `room()`.
+- Miniflare is the default way to test locally. `room()` runs the app's rooms as real
+  Durable Objects rather than an in-memory imitation, so workerd decides socket state,
+  attachment limits and storage. An earlier draft of the second PR copied those rules into
+  an in-memory driver; each rule it missed was a bug tests could not catch.
+- Void will support more platforms, so the public types name no Miniflare type or option.
+  Another platform could implement `createTestEnv`, `run` and `room`. There is no provider
+  abstraction yet.
 
 ## API
 
@@ -133,17 +141,17 @@ export type TestEnv = {
 export function createTestEnv(options?: TestEnvOptions): Promise<TestEnv>;
 ```
 
-The second PR adds `room(definition, { params })`. Through it a test can:
+The second PR adds `createTestEnv({ rooms: true })` and `room(path, { params })`. Through it
+a test can:
 
 - call actions, typed like `getRoom().actions`;
-- `connect({ user })` to run `onBeforeConnect` and `onConnect`;
-- `send(event)` to validate an event against `messages.client` and run `onMessage`;
-- read `received` for what `send` and `broadcast` delivered;
-- `close()` to run `onClose`;
-- use `storage` with in-memory get, put, delete and list.
+- `connect({ user, session })` to run `onBeforeConnect` and `onConnect`;
+- `send(event)` and wait until `onMessage` has finished and its replies have arrived;
+- read `received` for what `send` and `broadcast` delivered, and `closed` for either
+  side's close;
+- `close()` and wait for `onClose`.
 
-Every callback runs inside `run()`. The [testing guide](../../../docs/guide/testing.md)
-shows usage.
+The [testing guide](../../../docs/guide/testing.md) shows usage.
 
 ### Behavior
 
@@ -162,25 +170,83 @@ shows usage.
   `run()` calls never share a D1 session or a cached client, just as two requests don't.
   That holds for a nested `run()`, even on another env: `withRuntimeEnv` would reuse the
   outer request's scope, so `run()` uses `withRuntimeRequest`, which always starts one.
-- **Reset.** `reset()` empties the bindings in place, then applies the migrations again. It
-  drops every D1 view and table with foreign keys deferred, and deletes every KV key and R2
-  object. A captured binding keeps working, and a reset takes about 70 ms. Restarting
-  workerd took about 430 ms.
+- **Reset.** `reset()` empties the bindings in place and deletes every KV key and R2
+  object. A captured binding keeps working. Restarting workerd took about 430 ms.
+  - Void's D1 keeps its migrated schema. After migrating, the env records `sqlite_master`
+    and `sqlite_sequence`. A reset deletes the rows of every app and auth table in one
+    batch with foreign keys deferred, and restores `sqlite_sequence`, so AUTOINCREMENT IDs
+    continue as after a fresh migrate. It keeps Void's migration tables and `d1_migrations`
+    by name, and tables with the `sqlite_` and `_cf_` prefixes, which SQLite and D1
+    reserve. An app table such as `_void_events` is emptied.
+  - A reset rebuilds instead (drop everything, migrate again) when the schema differs from
+    the recorded one, when migrations inserted rows, when the schema has triggers, whose
+    `DELETE` side effects can write rows, or when the database has virtual tables, whose
+    data lives in shadow tables a `DELETE` doesn't keep consistent.
+  - Other D1 bindings have no migrations and are dropped.
   - A reset expects no binding work in flight. A multipart R2 upload started before it can
     still complete after it and bring the object back. The R2 binding can't list open
     uploads, so invalidating them would mean wrapping the bucket. The guide tells tests to
     await uploads before resetting instead.
 - **PostgreSQL and MySQL.** These apps get no D1. They pass `DATABASE_URL` in `vars`.
-- **Rooms.** `createHookContext` and `createRoomController` in `ws/server.ts` take a small
-  socket and state interface, so the Durable Object and the harness build the same
-  contexts. Storage is an in-memory `Map` behind the key-value subset of
-  `DurableObjectStorage`. SQL storage, alarms and hibernation aren't covered. Test those
-  through the built Worker.
+- **Rooms.** With `rooms: true`, the env builds the app's WebSocket routes into a Worker
+  and runs it in the same Miniflare as D1, KV and R2, so room callbacks and `run()`
+  share one database.
+  - The build uses Vite with the app's `resolve` and `define` settings and Void's server
+    plugins (the virtual `void/db`, `void/kv` and `void/storage`). Other plugins,
+    including framework plugins, are left out: rooms are server modules, and a framework
+    plugin would set up a client build. A room that needs a user plugin to compile won't
+    build.
+  - The build is cached in `node_modules/.cache/void/testing`. The key covers the generated
+    entry, Void's version, the lockfile, the plugin options, the env values Vite's `loadEnv()`
+    returns in test mode, the `NODE_ENV` Vite builds with, and the resolved Vite
+    settings (`mode`, `resolve`, `define`, `envDir`, `envPrefix`). Keying on the loaded values
+    rather than the env files covers prefixed shell variables and `${VAR}` references that
+    expand from the shell. The config loads on every lookup, so a `define` that reads
+    `process.env` counts. Each key keeps a manifest of the files the build read: the Vite config
+    and its imports, every module in the output, `?raw` and `?url` imports included, and the
+    nearest `package.json` of each app file, whose `imports` and `exports` decide what it
+    resolves to. App files count by content, installed packages by size and mtime. A build
+    writes to a temporary directory and renames it into place, so parallel test files never see
+    half a build. Older builds are pruned after a minute. On the kitchen-sink playground under
+    heavy load, a cache hit took 22–170 ms, most of it loading the config, and the first env
+    with rooms in a fresh process took 0.9–1.9 s against 3.7–5.3 s with a cold build.
+  - The manifest can't see a new file that an `import.meta.glob()` pattern would match, or a
+    `tsconfig.json` change. The guide says to delete the cache after those.
+  - Lazy start was considered and left out. `env` holds binding objects that Miniflare
+    returns asynchronously, so a lazy env would need async access.
+  - The generated entry imports the app's `env.ts` and prepares the env before connects and
+    actions with `_prepareEnv`, as a framework Worker does, so defaults and conversions
+    apply. Unlike the app Worker's boot validation, a value the test left out fails only the
+    read of that key, so a test needn't supply every production secret. Rooms get D1, KV,
+    R2 and plain `vars`; other bindings, such as queues, aren't created.
+  - The generated Worker exports each room class wrapped in a test-only subclass. With
+    auth, its `resolveAuthState` reads the user and session the test passes, in place of
+    Better Auth; without auth, rooms get no auth runtime, as in production, and
+    `connect()` rejects a user. The subclass removes the harness's `x-void-test-*`
+    headers before the room sees the request. Actions go through `getRoom()` from the
+    Worker's default entrypoint, called over RPC from Node.
+  - `room()` takes the route pattern, as `getRoom()` does, and throws for a pattern with no
+    room. The test's copy of a room definition is not the one running in workerd, so it
+    can't identify the room. When a hook throws during `connect()`, the Worker returns the
+    error in a test-only header and `connect()` rejects with it, so a crash isn't mistaken
+    for `onBeforeConnect` turning the connection away.
+  - Node groups connections by the binding and instance key the Worker resolves, so two
+    paths that a route's `key` sends to one instance settle together.
+  - The subclass counts the messages and closes each test connection caused. The message
+    count is kept on the socket's attachment as well, which survives hibernation. After
+    `send()`, `close()`, `connect()` and actions, Node polls the room until those
+    callbacks finish, then waits for a marker message on each open socket, so every
+    earlier message has arrived. Node polls because workerd holds back WebSocket events
+    while a call to the object is running. Close codes come from the room, since
+    Miniflare's Node socket can be slow to report a close.
+  - `reset()` wipes storage and alarms and closes the sockets of every instance the Worker
+    created, including ones only another room reached, without running `onClose`.
+  - Room code runs in workerd, so `vi.mock()`, spies, fake timers, the debugger and
+    coverage don't reach it. Only string, number and boolean `vars` reach it.
 - **Not covered.** These need the built Worker:
   - middleware;
   - route handlers over HTTP;
-  - real Better Auth sessions;
-  - `getRoom()` across Durable Objects.
+  - real Better Auth sessions.
 
   A later `createTestApp()` could build the Worker once per file and expose `fetch`, as
   Void's integration tests do.
@@ -195,10 +261,17 @@ shows usage.
   - scope isolation between `run()` calls;
   - the user and session stubs;
   - binding detection and configured names;
-  - `vars`, `reset()`, migration failures and `dispose()`.
+  - `vars`, `reset()`, migration failures and `dispose()`;
+  - a reset restarting AUTOINCREMENT IDs, keeping foreign keys and the migration records,
+    emptying auth tables, and rebuilding a schema a test changed.
+- `test/integration/testing-rooms.test.ts` builds a fixture app's room from the built
+  package and covers connect, broadcast, `void/db` shared with `run()`, actions without the
+  caller's user, closes from either side running `onClose`, rejected connections, hook
+  errors, one instance per id and `reset()`. It also checks that a cached build is reused
+  and that editing the room or a file it imports builds again.
 - `test/integration/vitest-app.test.ts` runs `vp test` in a copy of a playground app
   against the built package. That covers the export, the schema-aware `void/db` and
-  `reset()`.
+  `reset()`. Another case drives the websockets playground's chat room.
 - `test/integration/websocket-room-db.test.ts` is the regression test for `void/db` inside a
   room. Through the generated Worker, `onMessage` writes and a `getRoom()` action reads,
   each with `setSession()` and `getBookmark()`. It runs with both the package's `void/db`

@@ -1,6 +1,7 @@
 import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
+import { NONCE, secureHeaders } from 'hono/secure-headers';
 import { assert, expect } from 'vite-plus/test';
 import { defer } from '../../src/pages/defer.ts';
 import { defineMiddleware } from '../../src/runtime/handler/index.ts';
@@ -9,18 +10,6 @@ import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingRuntime } from '../../src/runtime/routing/index.ts';
 import { createPageGetHandler } from '../../src/runtime/routing/pages.ts';
 import type { PageRouteOptions } from '../../src/runtime/routing/pages.ts';
-
-// Importing the types of hono/secure-headers adds `secureHeadersNonce` to Hono's
-// ContextVariableMap across the whole type program, which changes what defineHandler
-// infers in other type tests. Load the module without them.
-type SecureHeaders = {
-  NONCE: unknown;
-  secureHeaders: (options: {
-    contentSecurityPolicy: Record<string, Array<unknown>>;
-  }) => MiddlewareHandler;
-};
-const SECURE_HEADERS = 'hono/secure-headers';
-const { NONCE, secureHeaders } = (await import(SECURE_HEADERS)) as SecureHeaders;
 
 const STRICT_CSP = {
   defaultSrc: ["'self'"],
@@ -127,7 +116,7 @@ export async function requestCspPage(
       load: async () => ({
         loader: () => ({ title: 'Hello', later: defer(async () => 'done') }),
         head: (c) => ({
-          script: [{ innerHTML: 'window.__head = 1', nonce: c.var.secureHeadersNonce as string }],
+          script: [{ innerHTML: 'window.__head = 1', nonce: c.var.secureHeadersNonce }],
         }),
       }),
       render,
