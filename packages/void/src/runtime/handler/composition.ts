@@ -14,13 +14,11 @@ export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions
 export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
 
 const compositionKey = '__voidHandlerComposition';
-const leafHookKey = '__voidLeafResponseHook';
+const ranMiddlewareKey = '__voidRanHandlerMiddleware';
 
-/** Runs around the innermost endpoint, so a caller sees its response before middleware unwinds. */
-export type LeafResponseHook = (endpoint: () => Promise<Response>) => Promise<Response>;
-
-export function setLeafResponseHook(c: CloudContext, hook: LeafResponseHook): void {
-  c.set(leafHookKey as never, hook as never);
+/** True once `defineHandler(middleware, handler)` middleware ran for this request. */
+export function ranHandlerMiddleware(c: CloudContext): boolean {
+  return c.get(ranMiddlewareKey as never) === true;
 }
 
 export function getHandlerComposition(handler: unknown): HandlerComposition | undefined {
@@ -53,6 +51,9 @@ export async function executeComposedHandler(
   middlewares: Array<Middleware>,
   endpoint: () => Promise<Response>,
 ): Promise<Response> {
+  if (middlewares.length > 0) {
+    c.set(ranMiddlewareKey as never, true as never);
+  }
   let index = 0;
   const dispatch = async (): Promise<void> => {
     if (index < middlewares.length) {
@@ -61,8 +62,7 @@ export async function executeComposedHandler(
         c.res = response;
       }
     } else {
-      const hook = c.get(leafHookKey as never) as LeafResponseHook | undefined;
-      c.res = await (hook ? hook(endpoint) : endpoint());
+      c.res = await endpoint();
     }
   };
   await dispatch();

@@ -13,6 +13,8 @@ import {
 import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/providers.ts';
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
+import { ranHandlerMiddleware } from '../handler/composition.ts';
+import type { CloudContext } from '../handler/index.ts';
 import {
   hasRuleCachePolicy,
   isPageResponse,
@@ -322,13 +324,16 @@ function appendAuthHeaders(
   // holds once middleware replaces the body (Hono keeps the old headers), for a
   // header rule, which covers every matching response, or with a cookie. A
   // Pages response never counts, whatever path reached it: it also carries
-  // shared data and layouts.
+  // shared data and layouts. Neither does a route that ran
+  // `defineHandler(middleware, handler)` middleware, which can change or
+  // replace the handler's response, or answer without it.
   const body = c.res.body;
   const decided = body ? sharedPolicyBodies.get(body) : undefined;
   const sharedRoutePolicy =
     includeCachePolicy &&
     !keepRoutePolicy &&
     !isPageResponse(c) &&
+    !ranHandlerMiddleware(c as CloudContext) &&
     !hasRuleCachePolicy(c) &&
     !source.has('set-cookie') &&
     !c.res.headers.has('set-cookie') &&

@@ -306,6 +306,7 @@ describe('real authenticated Better Auth session cache policy', () => {
       afterReport,
       beforeReport,
       routeMiddleware,
+      wrap,
     }: {
       withEtag?: boolean;
       fallback?: (app: Hono) => NotFoundHandler;
@@ -315,7 +316,8 @@ describe('real authenticated Better Auth session cache policy', () => {
       afterFeed?: (c: Context) => void;
       afterReport?: (c: Context) => void;
       beforeReport?: (c: Context) => void;
-      routeMiddleware?: Parameters<typeof defineMiddleware>[0];
+      routeMiddleware?: Array<Parameters<typeof defineMiddleware>[0]>;
+      wrap?: (handler: (c: CloudContext) => unknown) => (c: CloudContext) => unknown;
     } = {},
   ) {
     const database = memoryAdapter({ user: [], session: [], account: [], verification: [] });
@@ -373,7 +375,15 @@ describe('real authenticated Better Auth session cache policy', () => {
     const report = (c: CloudContext) => c.text('report', 200, routeHeaders);
     app.get(
       '/api/report',
-      route(routeMiddleware ? defineHandler(routeMiddleware, report) : report),
+      route(
+        (wrap ?? ((handler) => handler))(
+          routeMiddleware?.length === 2
+            ? defineHandler(routeMiddleware[0], routeMiddleware[1], report)
+            : routeMiddleware
+              ? defineHandler(routeMiddleware[0], report)
+              : report,
+        ),
+      ),
     );
     app.get(
       '/api/feed',
@@ -580,13 +590,15 @@ describe('real authenticated Better Auth session cache policy', () => {
     );
 
     describe('with route-local middleware from defineHandler()', () => {
-      it("keeps the leaf's own policy", async () => {
+      const passThrough = async (_c: CloudContext, next: () => Promise<void>) => next();
+
+      it("applies no-store even to the handler's own policy", async () => {
         const { app, cookie } = await signedInApp(
           { 'cache-control': 'public, max-age=60' },
-          { routeMiddleware: async (_c, next) => next() },
+          { routeMiddleware: [passThrough] },
         );
         const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
-        expect(response.headers.get('cache-control')).toBe('private, max-age=60');
+        expect(response.headers.get('cache-control')).toBe('no-store');
         await expect(response.text()).resolves.toBe('report');
       });
 
@@ -594,10 +606,12 @@ describe('real authenticated Better Auth session cache policy', () => {
         const { app, cookie } = await signedInApp(
           {},
           {
-            routeMiddleware: async (c, next) => {
-              await next();
-              c.header('Cache-Control', 'public, max-age=60');
-            },
+            routeMiddleware: [
+              async (c, next) => {
+                await next();
+                c.header('Cache-Control', 'public, max-age=60');
+              },
+            ],
           },
         );
         const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
@@ -608,14 +622,62 @@ describe('real authenticated Better Auth session cache policy', () => {
         const { app, cookie } = await signedInApp(
           { 'cache-control': 'public, max-age=60' },
           {
-            routeMiddleware: async (c, next) => {
-              await next();
-              c.res = new Response(`Signed in as ${getUser()?.email}`);
-            },
+            routeMiddleware: [
+              async (c, next) => {
+                await next();
+                c.res = new Response(`Signed in as ${getUser()?.email}`);
+              },
+            ],
           },
         );
         const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
         await expect(response.text()).resolves.toBe('Signed in as cache-user@example.test');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      });
+
+      it('applies no-store when inner middleware returns early and outer middleware adds a policy', async () => {
+        const { app, cookie } = await signedInApp(
+          { 'cache-control': 'public, max-age=60' },
+          {
+            routeMiddleware: [
+              async (c, next) => {
+                await next();
+                c.header('Cache-Control', 'public, max-age=60');
+              },
+              async (c) => c.text(`Signed in as ${getUser()?.email}`),
+            ],
+          },
+        );
+        const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+        await expect(response.text()).resolves.toBe('Signed in as cache-user@example.test');
+        expect(response.headers.get('cache-control')).toBe('no-store');
+      });
+
+      it.each<[string, (handler: (c: CloudContext) => unknown) => (c: CloudContext) => unknown]>([
+        [
+          'a Proxy',
+          (handler) =>
+            new Proxy(handler, {
+              apply(target, _thisArg, [c]: [CloudContext]) {
+                c.header('Server-Timing', 'app;dur=1');
+                return target(c);
+              },
+            }),
+        ],
+        [
+          'a wrapper function',
+          (handler) => (c) => {
+            c.header('Server-Timing', 'app;dur=1');
+            return handler(c);
+          },
+        ],
+      ])('applies no-store behind %s, which still runs', async (_label, wrap) => {
+        const { app, cookie } = await signedInApp(
+          { 'cache-control': 'public, max-age=60' },
+          { routeMiddleware: [passThrough], wrap },
+        );
+        const response = await app.request('https://app.test' + path, { headers: { cookie } }, env);
+        expect(response.headers.get('server-timing')).toBe('app;dur=1');
         expect(response.headers.get('cache-control')).toBe('no-store');
       });
     });
