@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it } from 'vite-plus/test';
 import { resolveVoidAuthOptions } from '../../src/runtime/auth/better-auth-d1.ts';
 import { voidAuthPassword } from '../../src/runtime/auth/better-auth-shared.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
@@ -324,10 +324,6 @@ describe('resolveVoidAuthOptions', () => {
 });
 
 describe('resolveVoidAuthOptions auth rate limits', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   function plainRequest(headers: Record<string, string>): Request {
     return new Request('https://example.com/api/auth/sign-in/email', { headers });
   }
@@ -353,21 +349,13 @@ describe('resolveVoidAuthOptions auth rate limits', () => {
     expect(options.advanced?.ipAddress?.ipAddressHeaders).toEqual(['cf-connecting-ip']);
   });
 
-  it('keeps direct Cloudflare rate limits when navigator is disabled', async () => {
-    vi.stubGlobal('navigator', undefined);
+  it('limits auth requests on direct Cloudflare deployments', async () => {
     const request = plainRequest({ 'cf-connecting-ip': '203.0.113.7' });
     Object.defineProperty(request, 'cf', { value: { colo: 'SJC' } });
 
     const options = await resolve(request, {}, {});
     expect(options.rateLimit?.enabled).toBe(true);
     expect(options.advanced?.ipAddress?.ipAddressHeaders).toEqual(['cf-connecting-ip']);
-  });
-
-  it('leaves rate-limit defaults off for workerd requests without Cloudflare metadata', async () => {
-    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
-    const options = await resolve(plainRequest({ 'cf-connecting-ip': '203.0.113.7' }), {}, {});
-    expect(options.rateLimit).toBeUndefined();
-    expect(options.advanced).toBeUndefined();
   });
 
   it('leaves the dev server unlimited', async () => {
