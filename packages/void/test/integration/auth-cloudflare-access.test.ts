@@ -146,6 +146,9 @@ export default defineMiddleware(async (c, next) => {
   if (c.req.path === '/rewritten-socket') {
     return c.rewrite('/socket');
   }
+  if (c.req.path === '/rewritten-session') {
+    return c.rewrite('/api/auth/get-session');
+  }
   await next();
 });
 `,
@@ -427,6 +430,18 @@ function describeApp(mode: 'dev' | 'production') {
         expect(await sessionCount()).toBe(before + 1);
       },
     );
+
+    it('creates one session row for a request rewritten to the session endpoint', async () => {
+      const before = await sessionCount();
+      const response = await fetch(`${server.base}/rewritten-session`, {
+        headers: { 'cf-access-jwt-assertion': await sign({ email: 'endpoint@example.test' }) },
+      });
+      const jar = new CookieJar().apply(response);
+      expect(await response.json()).toMatchObject({
+        session: { token: jar.sessionToken()?.split('.')[0] },
+      });
+      expect(await sessionCount()).toBe(before + 1);
+    });
 
     it('gives a WebSocket route the session its HTTP request started', async () => {
       const before = await sessionCount();

@@ -9,8 +9,8 @@ export const SHARED_CACHE_HEADERS: ReadonlyArray<string> = [
 ];
 
 // The session cookie (`name=value`) a request's session lookup set, such as a session a plugin
-// just started. A rewrite passes it to the inner request, and a WebSocket route hands it to its
-// Durable Object in FORWARDED_SESSION_HEADER, so their lookups find the same session instead of
-// starting another.
+// just started. Every later session lookup for the request uses it: the auth endpoint, a
+// rewritten request (routing passes it on), and a WebSocket route's Durable Object (which gets
+// it in FORWARDED_SESSION_HEADER). So they all find that session instead of starting another.
 export const requestSessionCookies: WeakMap<Request, string> = new WeakMap();
 export const FORWARDED_SESSION_HEADER = 'x-void-auth-session';

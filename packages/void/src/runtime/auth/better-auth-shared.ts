@@ -17,12 +17,7 @@ import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
-import {
-  FORWARDED_SESSION_HEADER,
-  SHARED_CACHE_HEADERS,
-  authDependentRequests,
-  requestSessionCookies,
-} from './response.ts';
+import { SHARED_CACHE_HEADERS, authDependentRequests, requestSessionCookies } from './response.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -511,8 +506,16 @@ function createCookieForwarder(): CookieForwarder {
   };
 }
 
-/** `request` with the session cookie `pair` in place of any it sent. */
-function withSessionCookie(request: Request, pair: string): Request {
+/**
+ * The headers every session lookup for `request` uses: the browser's own, with the session
+ * cookie this request already resolved or started (see requestSessionCookies) in place of the
+ * one it sent. Returns headers rather than a new Request, so the request body stays unread.
+ */
+function lookupHeaders(request: Request): Headers {
+  const pair = requestSessionCookies.get(request);
+  if (!pair) {
+    return request.headers;
+  }
   const name = cookieName(pair);
   const cookies = (request.headers.get('cookie') ?? '')
     .split(';')
@@ -520,7 +523,7 @@ function withSessionCookie(request: Request, pair: string): Request {
     .filter((cookie) => cookie !== '' && cookieName(cookie) !== name);
   const headers = new Headers(request.headers);
   headers.set('cookie', [...cookies, pair].join('; '));
-  return new Request(request, { headers });
+  return headers;
 }
 
 function cookieName(cookie: string): string {
@@ -600,7 +603,7 @@ async function sessionHeaders(
   request: Request,
   auth: ReturnType<typeof betterAuth>,
 ): Promise<Headers> {
-  const headers = request.headers;
+  const headers = lookupHeaders(request);
   if (
     !headers.has('cookie') ||
     (await isTrustedRequestOrigin(request, auth.options, auth.$context))
@@ -721,11 +724,8 @@ export function createVoidAuthRuntime(
     database: AuthDatabase,
   ): Promise<AuthState | null> {
     const auth = await createVoidAuth(request, env, runtime, database);
-    // Only the Worker's WebSocket forwarding sets this header; it strips any copy a client sent.
-    const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
-    const lookup = forwarded ? withSessionCookie(request, forwarded) : request;
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(lookup, auth),
+      headers: await sessionHeaders(request, auth),
       asResponse: false,
       returnHeaders: true,
     });
@@ -755,13 +755,8 @@ export function createVoidAuthRuntime(
     ]);
     c.set('__voidAuth', auth);
 
-    // A rewritten request carries the session its outer request resolved or started.
-    const inherited = requestSessionCookies.get(c.req.raw);
     const result = await auth.api.getSession({
-      headers: await sessionHeaders(
-        inherited ? withSessionCookie(c.req.raw, inherited) : c.req.raw,
-        auth,
-      ),
+      headers: await sessionHeaders(c.req.raw, auth),
       asResponse: false,
       returnHeaders: true,
     });
@@ -832,13 +827,15 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<Response> {
-    const existingAuth = c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined;
-    if (existingAuth) {
-      return existingAuth.handler(c.req.raw);
-    }
-
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
-    return auth.handler(c.req.raw);
+    const auth =
+      (c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined) ??
+      (await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database));
+    // The handler reads the body, so it gets the request with this request's session cookie.
+    return auth.handler(
+      requestSessionCookies.has(c.req.raw)
+        ? new Request(c.req.raw, { headers: lookupHeaders(c.req.raw) })
+        : c.req.raw,
+    );
   }
 
   async function runVoidAuthMigrations(

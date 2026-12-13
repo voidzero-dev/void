@@ -48,6 +48,15 @@ export default defineAuth(({ defaults }) => ({ ...defaults, session: { updateAge
 `,
   );
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  write(
+    'routes/form.ts',
+    `import { defineHandler } from 'void';
+import { getUser } from 'void/auth';
+export const POST = defineHandler(async (c) =>
+  Response.json({ body: await c.req.text(), user: getUser()?.email ?? null }),
+);
+`,
+  );
   // Reports the rewrite as user middleware sees it, after Void's auth middleware.
   write(
     'middleware/01.rewrite.ts',
@@ -55,6 +64,9 @@ export default defineAuth(({ defaults }) => ({ ...defaults, session: { updateAge
 export default defineMiddleware(async (c, next) => {
   if (c.req.header('x-report-rewrite')) {
     return c.json({ original: c.originalUrl()?.pathname ?? null, rewritten: c.isRewritten() });
+  }
+  if (c.req.path === '/old-form') {
+    return c.rewrite('/form');
   }
   await next();
 });
@@ -64,9 +76,12 @@ export default defineMiddleware(async (c, next) => {
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
   write(
     'routes/rooms/[room].ws.ts',
-    `import { defineWebSocket } from 'void/ws';
+    `import { getUser } from 'void/auth';
+import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({
   messages: { client: ${anything}, server: ${anything} },
+  onRequest: async (ctx) =>
+    Response.json({ body: await ctx.request.text(), user: getUser()?.email ?? null }),
   onBeforeConnect(ctx) {
     return Response.json(
       {
@@ -207,6 +222,32 @@ function describeApp(mode: 'dev' | 'production') {
         'x-report-rewrite': '1',
       });
       expect(JSON.parse(response.body)).toEqual({ original: '/team-chat', rewritten: true });
+    });
+
+    /** POSTs a form with the session cookie, so the session lookup refreshes it. */
+    async function postForm(path: string): Promise<{ status: number; body: string }> {
+      const response = await fetch(server.base + path, {
+        method: 'POST',
+        headers: {
+          cookie: session,
+          origin: server.base,
+          'content-type': 'application/x-www-form-urlencoded',
+        },
+        body: 'name=Ada',
+      });
+      return { status: response.status, body: await response.text() };
+    }
+
+    it('keeps the body of a rewritten POST', async () => {
+      const response = await postForm('/old-form');
+      expect(response.status, response.body).toBe(200);
+      expect(JSON.parse(response.body)).toEqual({ body: 'name=Ada', user: `${mode}@example.test` });
+    });
+
+    it('keeps the body of a POST to a WebSocket route', async () => {
+      const response = await postForm('/rooms/chat');
+      expect(response.status, response.body).toBe(200);
+      expect(JSON.parse(response.body)).toEqual({ body: 'name=Ada', user: `${mode}@example.test` });
     });
 
     it('ignores a forwarded session header sent by the client', async () => {

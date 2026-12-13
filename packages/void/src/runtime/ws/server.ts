@@ -394,12 +394,17 @@ export function createWebSocketDurableObject(
     async #handleFetch(request: Request): Promise<Response> {
       const params = getRouteMatch(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
+      // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
+      // Hooks see the request as the client sent it.
+      const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+      request = withSessionHeader(request, undefined);
+      if (forwarded) {
+        requestSessionCookies.set(request, forwarded);
+      }
       const authState =
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
-      // Hooks see the upgrade as the client sent it.
-      request = withSessionHeader(request, undefined);
       const user = authState?.user ?? null;
       const upgrade = request.headers.get('upgrade');
 
