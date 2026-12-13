@@ -6464,6 +6464,15 @@ describe('Deploy with prerendering', () => {
           headers: { 'content-type': 'text/html', 'set-cookie': 'sid=secret; Path=/' },
         });
       }
+      if (pathname === '/optout-nonce') {
+        return new Response('<script nonce="abc">1</script>', {
+          status: 200,
+          headers: {
+            'content-type': 'text/html',
+            'content-security-policy': "script-src 'self' 'nonce-abc'",
+          },
+        });
+      }
       return new Response('<html>warm</html>', {
         status: 200,
         headers: { 'content-type': 'text/html' },
@@ -6480,7 +6489,7 @@ describe('Deploy with prerendering', () => {
           version: 3,
           bindings: {},
           revalidate: 3600, // positive TTL for every path — the render decides opt-out
-          prerender: ['/warm', '/optout-header', '/optout-cc', '/optout-cookie'],
+          prerender: ['/warm', '/optout-header', '/optout-cc', '/optout-cookie', '/optout-nonce'],
         },
       }),
       env,
@@ -6488,8 +6497,8 @@ describe('Deploy with prerendering', () => {
     expect(res.status).toBe(200);
     await res.text();
 
-    // All three cleared the manifest-TTL gate, so all three were fetched.
-    expect(dispatchFetch).toHaveBeenCalledTimes(4);
+    // Every path cleared the manifest-TTL gate, so every path was fetched.
+    expect(dispatchFetch).toHaveBeenCalledTimes(5);
 
     const [deployment] = await env.db
       .select({ id: deployments.id })
@@ -6523,6 +6532,12 @@ describe('Deploy with prerendering', () => {
       'arrayBuffer',
     );
     expect(cookieOptOut).toBeNull();
+    // A nonce must be new on every response, so the page renders live instead.
+    const { value: nonceOptOut } = await createIsrStore(env.STATIC_ASSETS_R2).getWithMetadata(
+      `${base}/optout-nonce`,
+      'arrayBuffer',
+    );
+    expect(nonceOptOut).toBeNull();
   });
 
   it('resolves an inherit-eligible page against pathRevalidate per-path (object config)', async () => {

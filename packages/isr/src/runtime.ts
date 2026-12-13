@@ -9,6 +9,7 @@ import {
   buildVariantOriginalUrl,
   decodeIsrCacheEntry,
   extractPageDataFromHtml,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   hasUnlistedQueryParams,
@@ -18,6 +19,7 @@ import {
   isStale,
   normalizePageDataForJsonCache,
   packIsrValue,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   resolvePageTtl,
   resolveRevalidateTtl,
@@ -25,12 +27,14 @@ import {
   SHARED_CACHE_POLICY_HEADER,
   serializeHeaders,
   shouldBypassIsr,
+  usesCspNonce,
 } from './core.ts';
 import type { IsrCacheEntry, IsrCacheMetadata, QueryAllowlist } from './core.ts';
 import { isrCacheKey, isrCachePrefix, isrCacheVariantPrefix, isrEdgeCacheUrl } from './index.ts';
 
 export {
   extractPageDataFromHtml,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
   isSharedCacheableResponse,
@@ -38,6 +42,7 @@ export {
   isStale,
   normalizePageDataForJsonCache,
   packIsrValue,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   resolvePathTtl,
   resolveRevalidateTtl,
@@ -46,6 +51,7 @@ export {
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
   unpackIsrValue,
+  usesCspNonce,
   type IsrCacheEntry,
   type IsrCacheMetadata,
 } from './core.ts';
@@ -351,7 +357,7 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
-  markSharedCachePolicy(response.headers);
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -382,6 +388,32 @@ export async function populateJsonEdgeCache(
     await cache.put(cacheKey, jsonCacheResponse(pageData, ttl, state, build));
   } catch {
     // Fail open.
+  }
+}
+
+/**
+ * Answer a navigation from the page data in the cached HTML when the Pages
+ * JSON entry is missing, so navigations stay off the origin while the HTML is
+ * a hit. Only HTML that the current policy admits counts, so a page with a CSP
+ * nonce never answers. Nothing is stored: a purge that lands while this runs
+ * must not be undone. Returns null without such HTML or page data; cache
+ * errors are ignored.
+ */
+export async function pagesJsonFromCachedHtml(
+  cache: Cache | undefined,
+  htmlKey: RequestInfo,
+): Promise<Response | null> {
+  try {
+    const html = await cache?.match(htmlKey);
+    if (!html || !hasCurrentSharedCachePolicy(html)) {
+      return null;
+    }
+    const pageData = extractPageDataFromHtml(await html.text());
+    return pageData
+      ? jsonCacheResponse(pageData, 0, 'HIT', html.headers.get(PAGES_BUILD_HEADER))
+      : null;
+  } catch {
+    return null;
   }
 }
 
@@ -488,6 +520,9 @@ async function revalidateInBackground(
       }
     } else if (
       isUncacheableRender(response, ttl, htmlOnly) ||
+      // The page now sends a nonce, so it renders live. Drop the copy it replaces,
+      // which would otherwise keep serving. A cold miss has nothing to drop.
+      (response.status === 200 && usesCspNonce(response.headers)) ||
       ((response.status === 404 || response.status === 410) &&
         Date.now() - staleSinceMs > ISR_STALE_EVICT_GRACE_MS)
     ) {
@@ -594,20 +629,24 @@ async function handleIsrInternal(
     } catch {
       return null; // fail open → caller renders live
     }
-    if (jsonCached && hasCurrentSharedCachePolicy(jsonCached)) {
-      // A cached payload from another build would hand this client page props it
-      // has no components for. Let the app answer below, which reloads a stale
-      // tab, and keep the entry: it is still right for clients of its own build.
-      if (
-        pagesPayloadFitsBuild(
-          jsonCached.headers.get(PAGES_BUILD_HEADER),
-          request.headers.get(PAGES_BUILD_HEADER),
-        )
-      ) {
-        return clientRevalidateResponse(jsonCached);
+    let jsonEntry = jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
+    if (!jsonEntry) {
+      if (jsonCached) {
+        await safeCacheDelete(cache, jsonKey);
       }
-    } else if (jsonCached) {
-      await safeCacheDelete(cache, jsonKey);
+      jsonEntry = await pagesJsonFromCachedHtml(cache, htmlKey);
+    }
+    // A cached payload from another build would hand this client page props it
+    // has no components for. Let the app answer below, which reloads a stale
+    // tab, and keep the entry: it is still right for clients of its own build.
+    if (
+      jsonEntry &&
+      pagesPayloadFitsBuild(
+        jsonEntry.headers.get(PAGES_BUILD_HEADER),
+        request.headers.get(PAGES_BUILD_HEADER),
+      )
+    ) {
+      return clientRevalidateResponse(jsonEntry);
     }
     const response = await render(request);
     // The app answered a stale client with its reload response. That says nothing
