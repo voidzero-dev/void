@@ -79,7 +79,7 @@ const getUsers = createServerFn().handler(async () => {
 
 See [supported resources and background jobs](./overview.md#feature-support) for KV, storage, AI, cron jobs, and queues.
 
-To run a queue consumer locally, start the dev server and use the [manual queue trigger](../../guide/queues.md#local-development). Use the dev server’s port and the token in `.void/dev-trigger-token`. Calling `send()` in dev or preview accepts the message without running the consumer. Preview reads `queues/` and `env.ts` from your project, so keep both as they were when you built the app.
+To test a consumer, [send a batch to the dev server](../../guide/queues.md#local-development).
 
 ### Environment Variables
 
