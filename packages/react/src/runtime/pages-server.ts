@@ -20,7 +20,7 @@ type ComponentModule = { default: ComponentType<any> };
 
 export type ReactPagesServerConfig = Readonly<{
   pageObj: PageObject;
-  assetTags: { css: string; preloads: string; body: string };
+  assetTags: { css: string; preloads: string; body: string; nonce?: string };
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
   requestUrl?: string;
@@ -110,6 +110,7 @@ export async function renderReactPage({
     // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
     // that are still pending when the shell flushes stream later.
     progressiveChunkSize,
+    nonce: assetTags.nonce,
     signal: deferredAbort?.signal,
     onError(error) {
       if (error === DEFERRED_SHELL_CANCEL_REASON) {
@@ -131,7 +132,7 @@ export async function renderReactPage({
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : '';
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : '';
 
