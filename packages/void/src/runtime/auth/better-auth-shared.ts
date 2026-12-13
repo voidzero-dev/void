@@ -17,7 +17,12 @@ import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests, requestSessionCookies } from './response.ts';
+import {
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  requestSessionCookies,
+  withSessionCookie,
+} from './response.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
 export type VoidAuthDialect = 'sqlite' | 'postgresql' | 'mysql';
@@ -516,13 +521,8 @@ function lookupHeaders(request: Request): Headers {
   if (!pair) {
     return request.headers;
   }
-  const name = cookieName(pair);
-  const cookies = (request.headers.get('cookie') ?? '')
-    .split(';')
-    .map((cookie) => cookie.trim())
-    .filter((cookie) => cookie !== '' && cookieName(cookie) !== name);
   const headers = new Headers(request.headers);
-  headers.set('cookie', [...cookies, pair].join('; '));
+  headers.set('cookie', withSessionCookie(headers.get('cookie'), pair));
   return headers;
 }
 
@@ -830,12 +830,7 @@ export function createVoidAuthRuntime(
     const auth =
       (c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined) ??
       (await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database));
-    // The handler reads the body, so it gets the request with this request's session cookie.
-    return auth.handler(
-      requestSessionCookies.has(c.req.raw)
-        ? new Request(c.req.raw, { headers: lookupHeaders(c.req.raw) })
-        : c.req.raw,
-    );
+    return auth.handler(c.req.raw);
   }
 
   async function runVoidAuthMigrations(

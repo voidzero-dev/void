@@ -27,6 +27,7 @@ import {
   SHARED_CACHE_HEADERS,
   authDependentRequests,
   requestSessionCookies,
+  withSessionCookie,
 } from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
@@ -282,9 +283,11 @@ export function createRoutingRuntime(
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    // The rewritten request sends a session this request resolved or started, as the browser
+    // will next, so every lookup there finds it, including direct Better Auth API calls.
     const session = requestSessionCookies.get(c.req.raw);
     if (session) {
-      requestSessionCookies.set(request, session);
+      request.headers.set('cookie', withSessionCookie(request.headers.get('cookie'), session));
     }
     const response = annotate(
       await (options.nodeTarget

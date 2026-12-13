@@ -119,6 +119,17 @@ export const POST = GET;
 `;
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   write('routes/me.ts', route);
+  // Calls Better Auth directly with the request's own headers, as an app handler may.
+  write(
+    'routes/handler-session.ts',
+    `import { defineHandler } from 'void';
+import { getAuth } from 'void/auth';
+export const GET = defineHandler(async (c) => {
+  const result = await getAuth(c).api.getSession({ headers: c.req.raw.headers });
+  return Response.json({ id: result?.session.id ?? null });
+});
+`,
+  );
   write('routes/outage/me.ts', route);
   write('routes/no-audience/me.ts', route);
   // Accepts any message, so the fixture needs no schema library.
@@ -148,6 +159,9 @@ export default defineMiddleware(async (c, next) => {
   }
   if (c.req.path === '/rewritten-session') {
     return c.rewrite('/api/auth/get-session');
+  }
+  if (c.req.path === '/rewritten-handler-session') {
+    return c.rewrite('/handler-session');
   }
   await next();
 });
@@ -440,6 +454,23 @@ function describeApp(mode: 'dev' | 'production') {
       expect(await response.json()).toMatchObject({
         session: { token: jar.sessionToken()?.split('.')[0] },
       });
+      expect(await sessionCount()).toBe(before + 1);
+    });
+
+    it('gives a rewritten handler that calls Better Auth the session the browser keeps', async () => {
+      const before = await sessionCount();
+      const token = await sign({ email: 'handler@example.test' });
+      const jar = new CookieJar();
+      const first = await fetch(`${server.base}/rewritten-handler-session`, {
+        headers: { 'cf-access-jwt-assertion': token },
+      });
+      jar.apply(first);
+      const { id } = await first.json<{ id: string | null }>();
+      expect(id).not.toBeNull();
+      const next = await fetch(`${server.base}/handler-session`, {
+        headers: { 'cf-access-jwt-assertion': token, cookie: jar.header() },
+      });
+      expect(await next.json()).toEqual({ id });
       expect(await sessionCount()).toBe(before + 1);
     });
 
