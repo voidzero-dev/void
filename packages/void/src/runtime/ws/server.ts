@@ -54,12 +54,21 @@ export type WebSocketDurableObjectClass = {
   new (state: DurableObjectState, env: Record<string, unknown>): WebSocketDurableObjectInstance;
 };
 
+// `void/testing` resolves a user apart from the session, as `t.run()` accepts them. A symbol
+// marks the pair, so it takes no property name from an app's custom session.
+const SEPARATE_USER: unique symbol = Symbol('void.ws.separateUser');
+type SeparateUser = { [SEPARATE_USER]: AuthUser | null; state: AuthState | null };
+
+/** @internal */
+export function __separateUser(user: AuthUser | null, state: AuthState | null): SeparateUser {
+  return { [SEPARATE_USER]: user, state };
+}
+
 type ResolveVoidAuthState = (
   request: Request,
   env: VoidAuthEnv,
   runtime: VoidAuthRuntimeOptions,
-  // `void/testing` resolves a user apart from the session, as `t.run()` accepts them.
-) => Promise<AuthState | { user: AuthUser | null; state: AuthState | null } | null>;
+) => Promise<AuthState | SeparateUser | null>;
 
 type StoredConnection = {
   id: string;
@@ -401,8 +410,8 @@ export function createWebSocketDurableObject(
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
       const { user, state: authState } =
-        resolved && 'state' in resolved
-          ? resolved
+        resolved && SEPARATE_USER in resolved
+          ? { user: resolved[SEPARATE_USER], state: resolved.state }
           : { user: resolved?.user ?? null, state: resolved };
       const upgrade = request.headers.get('upgrade');
 

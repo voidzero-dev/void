@@ -45,7 +45,7 @@ function compileRoomWorker(app: ApplicationAnalysis): string {
         ]
       : ['const prepareEnv = async () => {};']),
     "import { WorkerEntrypoint } from 'cloudflare:workers';",
-    `import { __getWebSocketRoute, __registerWebSocketRoutes, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
+    `import { __getWebSocketRoute, __registerWebSocketRoutes, __separateUser, buildWebSocketInstanceId, createWebSocketDurableObject, forwardWebSocketRequest } from ${resolve('#self/runtime/ws-server')};`,
     `import { getRoom } from ${resolve('void/ws/server')};`,
     ...routes.map(
       (route, index) =>
@@ -60,7 +60,10 @@ const reviveDates = (_key, value) =>
 // Stands in for Better Auth: the test names the user and session. The room never sees the
 // test's headers, so the user travels beside the request.
 const authOf = new WeakMap();
-const resolveAuthState = async (request) => authOf.get(request) ?? null;
+const resolveAuthState = async (request) => {
+  const auth = authOf.get(request);
+  return auth ? __separateUser(auth.user, auth.state) : null;
+};
 
 function instrument(Base, binding) {
   return class extends Base {
