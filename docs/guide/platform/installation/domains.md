@@ -7,16 +7,18 @@ outline: deep
 
 ## Adding a Domain
 
-When your domain is ready, run:
+To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](/guide/platform/installation/setup) ready.
+
+Preview the DNS and routing changes, then apply them. Select the installation when prompted.
 
 ```sh
 void platform domain set example.app --plan
 void platform domain set example.app
 ```
 
-The command selects your installed platform (or offers a picker), finds or creates its zone, sets up DNS and routing, and verifies HTTPS before publishing the new application URLs. Set the management token as described in [installation setup](/guide/platform/installation/setup) when creating DNS or a zone. Grant the existing runtime token **Cache Purge: Purge** on the new zone; Void checks that permission through the running platform without asking you to paste its token again.
+Once the zone exists, the installed platform’s runtime token needs **Cache Purge: Purge** on it. Void checks that permission through the running platform.
 
-If nameservers, certificates, or project Zero Trust protection are pending, follow the printed guidance and rerun the same command. Void preserves each project's public or protected setting before making the new URLs available. Your workers.dev app URLs continue working during and after setup. Projects, deployments, secrets, and the platform API URL stay the same, so developers do not reconnect and configured login callbacks do not change. DNS and configuration changes may take time to propagate.
+Void verifies HTTPS and project protection before publishing the new app URLs. If nameservers, certificates or Zero Trust are still pending, follow the printed instructions and rerun the command. The existing `workers.dev` URLs keep working. Developers can keep their saved connections and login callbacks because the platform API URL stays the same.
 
 Use `--installation <id>` to select an installation explicitly, `--zone example.com` for an app domain such as `apps.example.com`, or `--dedicated-zone` for catch-all routing on a dedicated zone. Nested domains still need the wildcard certificate described below. This command adds the first domain; replacing an existing application domain is not currently supported. It uses the installed runtime and does not require `--runtime` or an app redeploy.
 
