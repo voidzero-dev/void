@@ -339,8 +339,6 @@ import { Link } from '@void/solid';
 
 `prefetch` and `reloadDocument` work only with GET links. GET `data` becomes query parameters; use scalar values or arrays.
 
-After an update that changes the page-data format, open tabs reload on their next navigation.
-
 For programmatic navigation, use `useRouter()`. Pass a typed destination object to `visit()`, `prefetch()`, or `flush()`:
 
 ```ts

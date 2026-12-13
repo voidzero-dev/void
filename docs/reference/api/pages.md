@@ -84,7 +84,14 @@ Combine strategies with an array such as `['visible', 'hover']`. The first one t
 
 Only same-origin GET links to a page prefetch, including URLs that [`routing.rewrites`](../../guide/edge/rewrites.md#client-navigation) send to a page. `Link` skips prefetching when Chromium reports data saver or a 2G connection. Calling `router.prefetch()` explicitly still loads the page.
 
-Prefetching loads the page's code and runs its loader, unless the page's [`clientProps`](#client-props) returns props for the URL. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it too. It calls that function again for the same page, params and query only after `cacheFor` has passed, even if the last call hasn't settled, or right away if the last call rejected. A rewritten URL and the page path it rewrites to count as the same destination. A visit to the page calls it as the visit starts, unless the destination was prefetched within `cacheFor`. When a `Link` starts the visit, its own `cacheFor` applies. `router.refresh()` always calls it again while the loader reruns, whatever `cacheFor` says. An action doesn't call it, and clears every prefetch, as it clears prefetched page data. With a `cacheFor` of `'0s'`, a prefetch counts for the next visit only, as prefetched page data does. That visit uses it up as it starts, so `isPrefetched` returns `false` while the page renders.
+Prefetching loads the page code and runs the loader unless [`clientProps`](#client-props) supplies the props. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it using the matched page, params and query. A rewrite to the same destination shares that entry.
+
+| Trigger            | When the client `prefetch` runs                                                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Another prefetch   | After `cacheFor` expires, even if the previous call is pending. A rejected call can retry immediately.                                                       |
+| Visit              | At the start of the visit unless a recent prefetch covers it. A `Link` uses its own `cacheFor`. With `'0s'`, the next visit consumes the entry as it starts. |
+| `router.refresh()` | Every refresh, alongside the loader.                                                                                                                         |
+| Form action        | The action clears prefetched data and client prefetch entries. The next prefetch or visit can start fresh.                                                   |
 
 The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
 
@@ -118,7 +125,9 @@ Each adapter plugin's `prefetch` option sets app-wide values:
 
 ### Checking a prefetch {#is-prefetched}
 
-`router.isPrefetched(href)` returns `true` from the moment Void calls the page `prefetch` for that destination until its `cacheFor` passes, even if the call is still running. It follows the same rules as the repeat calls above. It returns `false` after a rejection, for a page without a `prefetch` export, for another origin, and during server rendering. A visit or `router.refresh()` that started the call counts too, so the page stays prefetched through a refresh. After an action, it returns `false` until the page is prefetched again. It reports `true` only when the page that renders is the one whose `prefetch` ran, with the same params. When middleware renders another page or other params for a destination, on a visit or on the first page load, `isPrefetched` returns `false` for it until a later visit renders the page the browser matched. Void calls `prefetch` once the page's code has loaded, so until then `isPrefetched` returns `false`, even during a visit to that page.
+`router.isPrefetched(href)` tells you whether the destination’s client `prefetch` has started and its entry is still within `cacheFor`. A pending call counts. A visit or refresh can start the call too. Rejection, expiry, an action, or a visit consuming a `'0s'` entry clears it.
+
+The result is `false` during server rendering, for other origins, and until the browser has loaded the page code and called its `prefetch`. If middleware serves a different page or params on the initial load or a visit, the result stays `false` for that destination until a later visit renders the browser’s match.
 
 A data integration can use it to choose a cache policy. When the page `prefetch` already started the requests, read from the cache. Otherwise, show cached data and refetch it:
 

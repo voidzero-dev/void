@@ -330,7 +330,7 @@ export default function Profile() {
 
 :::
 
-The changes last while the component that calls `useHead()` is mounted, on top of each page's `head()`. When a page component unmounts on navigation, its changes go away and the next page's head applies. A call in a layout stays while the layout does, so it applies to every page under that layout.
+A `useHead()` override lasts until its component unmounts. Put it in a shared layout to keep the override as you navigate between the layout’s pages.
 
 `useHead()` changes the page's head as follows:
 
@@ -340,4 +340,4 @@ The changes last while the component that calls `useHead()` is mounted, on top o
 
 If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
 
-`useHead()` runs in the browser only, after hydration, on pages with client-side navigation. It does nothing during SSR, so the server-rendered HTML, and crawlers, see the head from `head()`. It is not available in island pages.
+Set titles and metadata that crawlers should see in `head()`. `useHead()` applies after hydration on pages with client-side navigation. Island pages use the server-rendered head.
