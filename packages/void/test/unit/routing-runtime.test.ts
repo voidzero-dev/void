@@ -76,6 +76,29 @@ describe('typed HTTP execution', () => {
     await expect(response.text()).resolves.toBe('ok');
   });
 
+  it('calls a wrapper around an exported composed handler', async () => {
+    const app = new Hono();
+    const composed = defineHandler(
+      async (_c, next) => {
+        await next();
+      },
+      (c) => c.text('traced'),
+    );
+    const traced = new Proxy(composed, {
+      apply(target, _thisArg, [c]: [CloudContext]) {
+        c.header('Server-Timing', 'app;dur=1');
+        return target(c);
+      },
+    });
+    app.get(
+      '/traced',
+      createHttpRouteHandler(async () => ({ GET: traced }), 'GET'),
+    );
+    const response = await app.request('/traced');
+    expect(response.headers.get('server-timing')).toBe('app;dur=1');
+    await expect(response.text()).resolves.toBe('traced');
+  });
+
   it('keeps directory denials out of the native asset fallback', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);

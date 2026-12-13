@@ -24,8 +24,7 @@ import {
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
 import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
-import { executeComposedHandler, getHandlerComposition } from '../handler/composition.ts';
-import type { HandlerLeaf } from '../handler/composition.ts';
+import { setLeafResponseHook } from '../handler/composition.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
@@ -801,16 +800,21 @@ export function createHttpRouteHandler(
     // change it. Hono merges a Cache-Control that middleware set before
     // `next()` into it, so that one isn't the leaf's. Reading `c.res` here
     // would create Hono's response early and let middleware headers win.
-    const leaf = async (run: HandlerLeaf) => {
-      const inherited = c.newResponse(null).headers.has('cache-control');
-      return markRouteResponse(c, convertReturnValue(await run(c as CloudContext)), inherited);
-    };
-    const composition = getHandlerComposition(handler);
-    return composition
-      ? executeComposedHandler(c as CloudContext, composition.middlewares, () =>
-          leaf(composition.leaf),
-        )
-      : leaf(handler);
+    const inherited = () => c.newResponse(null).headers.has('cache-control');
+    let marked = false;
+    // The innermost composed endpoint finishes first, so it claims the mark.
+    setLeafResponseHook(c as CloudContext, async (endpoint) => {
+      const preset = inherited();
+      const response = await endpoint();
+      if (!marked) {
+        marked = true;
+        markRouteResponse(c, response, preset);
+      }
+      return response;
+    });
+    const preset = inherited();
+    const response = convertReturnValue(await handler(c as CloudContext));
+    return marked ? response : markRouteResponse(c, response, preset);
   });
 }
 

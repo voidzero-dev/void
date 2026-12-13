@@ -14,6 +14,14 @@ export type HandlerLeaf = (c: CloudContext, validation?: LoaderValidationOptions
 export type HandlerComposition = { middlewares: Array<Middleware>; leaf: HandlerLeaf };
 
 const compositionKey = '__voidHandlerComposition';
+const leafHookKey = '__voidLeafResponseHook';
+
+/** Runs around the innermost endpoint, so a caller sees its response before middleware unwinds. */
+export type LeafResponseHook = (endpoint: () => Promise<Response>) => Promise<Response>;
+
+export function setLeafResponseHook(c: CloudContext, hook: LeafResponseHook): void {
+  c.set(leafHookKey as never, hook as never);
+}
 
 export function getHandlerComposition(handler: unknown): HandlerComposition | undefined {
   return (handler as { [compositionKey]?: HandlerComposition } | undefined)?.[compositionKey];
@@ -53,7 +61,8 @@ export async function executeComposedHandler(
         c.res = response;
       }
     } else {
-      c.res = await endpoint();
+      const hook = c.get(leafHookKey as never) as LeafResponseHook | undefined;
+      c.res = await (hook ? hook(endpoint) : endpoint());
     }
   };
   await dispatch();
