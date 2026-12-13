@@ -41,14 +41,10 @@ automation, including ad hoc commands. Do not use Python.
 
 ## Public docs
 
-Edit `docs/`. The build copies it into the npm package. Explain how to use Void with a
-small, type-correct example. Update guides and shipped skills when public behavior changes.
-Keep internal workarounds and bug history out of app docs. Capture one-off failures in
-regression tests. Add agent guidance only when it changes how a contributor approaches a task.
-
-For shared Pages APIs, use a single example when the syntax is shared. If only the import
-differs, name the other adapter packages in a comment. When the syntax differs, show all
-four adapters in a VitePress code group. Framework-specific guides can use their own syntax.
+Follow [Writing Void docs](./WRITING-DOCS.md) when writing or reviewing public documentation.
+Edit `docs/`. The build copies it into the npm package. Update guides and shipped skills when
+public behavior changes. Capture one-off failures in regression tests. Add agent guidance
+only when it changes how a contributor approaches a task.
 
 When asked to link the theme, set `@voidzero-dev/vitepress-theme` in `docs/package.json`
 to `link:../../../theme` and run `vp install`. Revert the link when asked to unlink it.
