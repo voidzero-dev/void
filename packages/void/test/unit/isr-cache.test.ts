@@ -955,6 +955,42 @@ describe('handleIsr', () => {
       expect(spy).toHaveBeenCalledOnce();
     });
 
+    it('refills navigations from cached HTML when its JSON entry is missing', async () => {
+      const { kv } = createKvMock();
+      const page = '{"component":"Post","props":{"v":1},"url":"/blog/post"}';
+      edge.store.set(
+        htmlEdgeKey(HOST, '/blog/post', DPL),
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${page}</script></html>`,
+            {
+              headers: {
+                'content-type': 'text/html',
+                'Cache-Control': 'public, s-maxage=60, max-age=0, must-revalidate',
+              },
+            },
+          ),
+        ),
+      );
+      const { render, spy } = createRender(() => new Response('SHOULD-NOT-RENDER'));
+      for (let i = 0; i < 2; i++) {
+        const response = await handleIsr(
+          htmlRequest('/blog/post', {
+            'X-VoidPages': 'true',
+            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          }),
+          makeEnv(kv),
+          createCtx().ctx,
+          OPTS,
+          render,
+        );
+        expect(response!.headers.get('X-VoidPages')).toBe('true');
+        expect(await response!.json()).toEqual(JSON.parse(page));
+      }
+      expect(spy).not.toHaveBeenCalled();
+      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+    });
+
     it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {
       const { kv, store } = createKvMock();
       const env = makeEnv(kv);

@@ -391,6 +391,37 @@ export async function populateJsonEdgeCache(
   }
 }
 
+/**
+ * Refill a missing Pages JSON entry from the page data in the cached HTML, so
+ * navigations stay cached while the HTML is a hit. Only HTML that the current
+ * policy admits counts, so a page with a CSP nonce never fills it. Returns
+ * null without such HTML or page data; cache errors are ignored.
+ */
+export async function refillJsonEdgeCache(
+  cache: Cache | undefined,
+  jsonKey: RequestInfo,
+  htmlKey: RequestInfo,
+): Promise<Response | null> {
+  try {
+    const html = await cache?.match(htmlKey);
+    if (!cache || !html || !hasCurrentSharedCachePolicy(html)) {
+      return null;
+    }
+    // Expire with the HTML: what is left of its shared lifetime.
+    const maxAge = /s-maxage=(\d+)/.exec(html.headers.get('Cache-Control') ?? '')?.[1];
+    const ttl = Number(maxAge) - Number(html.headers.get('Age') ?? 0);
+    const pageData = ttl > 0 ? extractPageDataFromHtml(await html.text()) : null;
+    if (!pageData) {
+      return null;
+    }
+    const response = jsonCacheResponse(pageData, ttl, 'HIT', html.headers.get(PAGES_BUILD_HEADER));
+    await cache.put(jsonKey, response.clone());
+    return response;
+  } catch {
+    return null;
+  }
+}
+
 /** `caches.default`, or `undefined` when reading it throws (for example, with no Cache API). */
 function edgeCache(): Cache | undefined {
   try {
@@ -603,20 +634,24 @@ async function handleIsrInternal(
     } catch {
       return null; // fail open → caller renders live
     }
-    if (jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached)) {
-      // A cached payload from another build would hand this client page props it
-      // has no components for. Let the app answer below, which reloads a stale
-      // tab, and keep the entry: it is still right for clients of its own build.
-      if (
-        pagesPayloadFitsBuild(
-          jsonCached.headers.get(PAGES_BUILD_HEADER),
-          request.headers.get(PAGES_BUILD_HEADER),
-        )
-      ) {
-        return clientRevalidateResponse(jsonCached);
+    let jsonEntry = jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
+    if (!jsonEntry) {
+      if (jsonCached) {
+        await safeCacheDelete(cache, jsonKey);
       }
-    } else if (jsonCached) {
-      await safeCacheDelete(cache, jsonKey);
+      jsonEntry = await refillJsonEdgeCache(cache, jsonKey, htmlKey);
+    }
+    // A cached payload from another build would hand this client page props it
+    // has no components for. Let the app answer below, which reloads a stale
+    // tab, and keep the entry: it is still right for clients of its own build.
+    if (
+      jsonEntry &&
+      pagesPayloadFitsBuild(
+        jsonEntry.headers.get(PAGES_BUILD_HEADER),
+        request.headers.get(PAGES_BUILD_HEADER),
+      )
+    ) {
+      return clientRevalidateResponse(jsonEntry);
     }
     const response = await render(request);
     // The app answered a stale client with its reload response. That says nothing

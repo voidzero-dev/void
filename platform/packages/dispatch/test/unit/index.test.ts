@@ -1030,6 +1030,50 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(workerFetch).toHaveBeenCalledOnce();
     });
 
+    it('refills navigations from a cached prerender after an upgrade drops its JSON entry', async () => {
+      const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
+      const page = '{"component":"Dashboard","props":{"v":1},"url":"/dashboard"}';
+      // The HTML from a prerender without a nonce stays a current hit.
+      edgeCacheStore.set(
+        'https://my-app.void.app/dashboard?__void_isr=legacy',
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${page}</script></html>`,
+            {
+              headers: {
+                'Content-Type': 'text/html',
+                'Cache-Control': 'public, s-maxage=31536000, max-age=0, must-revalidate',
+              },
+            },
+          ),
+        ),
+      );
+      // Its JSON entry from the older dispatch is rejected.
+      edgeCacheStore.set(
+        jsonKey,
+        currentSharedCacheResponse(
+          new Response(page, { headers: { 'content-type': 'application/json' } }),
+        ),
+      );
+      const { env, workerFetch } = createEnv({ routing });
+      for (let i = 0; i < 2; i++) {
+        const response = await app.fetch(
+          new Request('https://my-app.void.app/dashboard', {
+            headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          }),
+          env,
+          createCtx(),
+        );
+        expect(response.headers.get('X-VoidPages')).toBe('true');
+        expect(await response.json()).toEqual(JSON.parse(page));
+      }
+      expect(workerFetch).not.toHaveBeenCalled();
+      const refilled = edgeCacheStore.get(jsonKey)!;
+      expect(refilled.headers.get(SHARED_CACHE_POLICY_HEADER)).not.toBe(
+        String(SHARED_CACHE_POLICY_VERSION),
+      );
+    });
+
     it('renders live instead of serving a KV entry stored with a nonce', async () => {
       const { env, workerFetch } = createEnv({
         routing,

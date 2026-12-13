@@ -7,7 +7,11 @@ import {
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
 } from '@void/edge';
-import { clientRevalidateResponse, isEventStreamResponse } from '@void/isr/runtime';
+import {
+  clientRevalidateResponse,
+  isEventStreamResponse,
+  refillJsonEdgeCache,
+} from '@void/isr/runtime';
 import {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   platformHealthHostname,
@@ -1408,21 +1412,26 @@ const dispatcher = {
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
           const jsonCached = await cache.match(jsonCacheKey);
-          if (jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached)) {
-            // A payload rendered by another build carries props this client cannot
-            // render. Fall through so the app answers and reloads the tab, and keep
-            // the entry: it is still right for clients of its own build.
-            if (
-              pagesPayloadFitsBuild(
-                jsonCached.headers.get(PAGES_BUILD_HEADER),
-                request.headers.get(PAGES_BUILD_HEADER),
-              )
-            ) {
-              requestType = 'isr';
-              return meter(clientRevalidateResponse(jsonCached));
+          let jsonEntry =
+            jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
+          if (!jsonEntry) {
+            if (jsonCached) {
+              await cache.delete(jsonCacheKey);
             }
-          } else if (jsonCached) {
-            await cache.delete(jsonCacheKey);
+            jsonEntry = await refillJsonEdgeCache(cache, jsonCacheKey, cacheKey);
+          }
+          // A payload rendered by another build carries props this client cannot
+          // render. Fall through so the app answers and reloads the tab, and keep
+          // the entry: it is still right for clients of its own build.
+          if (
+            jsonEntry &&
+            pagesPayloadFitsBuild(
+              jsonEntry.headers.get(PAGES_BUILD_HEADER),
+              request.headers.get(PAGES_BUILD_HEADER),
+            )
+          ) {
+            requestType = 'isr';
+            return meter(clientRevalidateResponse(jsonEntry));
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
         } else {
