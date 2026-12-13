@@ -22,6 +22,20 @@ describe('live Durable Object runtime', () => {
     );
   });
 
+  it('lets the dev server define a stream id again when it re-evaluates a module', () => {
+    const id = `redefined-${crypto.randomUUID()}`;
+    defineLiveStream({ id, allowAnonymousControl: true });
+    try {
+      __setLiveDev(true);
+      expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
+    } finally {
+      __setLiveDev(false);
+    }
+    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).toThrow(
+      `live: duplicate stream id "${id}".`,
+    );
+  });
+
   it('rejects invalid live limits before registering the stream id', () => {
     const id = `limits-${crypto.randomUUID()}`;
 

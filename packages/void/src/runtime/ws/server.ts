@@ -3,6 +3,7 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
 import { authContext } from '../auth/index.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
+import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import type {
@@ -405,6 +406,13 @@ export function createWebSocketDurableObject(
     async #handleFetch(request: Request): Promise<Response> {
       const params = getRouteMatch(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
+      // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
+      // Hooks see the request as the client sent it.
+      const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+      request = withSessionHeader(request, undefined);
+      if (forwarded) {
+        requestSessionCookies.set(request, forwarded);
+      }
       const resolved =
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
@@ -572,5 +580,18 @@ export async function forwardWebSocketRequest(
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
   }
-  return stub.fetch(request);
+  return stub.fetch(withSessionHeader(request, requestSessionCookies.get(request)));
+}
+
+/** `request` carrying only the session cookie the Worker's own lookup set, if any. */
+function withSessionHeader(request: Request, cookie: string | undefined): Request {
+  if (cookie === undefined && !request.headers.has(FORWARDED_SESSION_HEADER)) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete(FORWARDED_SESSION_HEADER);
+  if (cookie !== undefined) {
+    headers.set(FORWARDED_SESSION_HEADER, cookie);
+  }
+  return new Request(request, { headers });
 }

@@ -208,7 +208,9 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
-The nonce changes on every request, so it doesn't suit [prerendered](../edge/prerendering.md) or [ISR](../edge/revalidation.md) pages, which replay stored HTML. Use hashes in the policy for those pages.
+[ISR](../edge/revalidation.md) and [edge prerendering](../edge/prerendering.md) don't store a page whose policy uses a nonce, since every visitor would get the same one. Those pages, including Markdown pages, render on every request. To keep a page cached, send it a policy with hashes instead of a nonce.
+
+A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
 
 ## HeadDescriptor
 

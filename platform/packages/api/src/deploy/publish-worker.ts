@@ -1,6 +1,6 @@
 import { isrCacheKey } from '@void/isr';
 import {
-  hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -338,7 +338,7 @@ export async function publishWorkerDeployment(input: {
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
-        // private/no-store/no-cache` — must NOT be warmed: dispatch serves
+        // private/no-store/no-cache`, or a CSP nonce — must NOT be warmed: dispatch serves
         // a HIT without re-checking opt-out, and `serializePrerenderHeaders`
         // strips `Cache-Control`, so the opt-out is only visible HERE,
         // before the write. `x-revalidate` overrides the TTL exactly as
@@ -346,9 +346,8 @@ export async function publishWorkerDeployment(input: {
         // (parity with the dispatch write sites — no partial/redirect body).
         const effectiveTtl = resolveRevalidateTtl(response, ttl);
         if (
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           effectiveTtl > 0 &&
-          !hasSharedCacheOptOut(response) &&
           (manifest.type !== 'framework' ||
             response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() ===
               'text/html')
