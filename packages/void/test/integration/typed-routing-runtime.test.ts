@@ -185,7 +185,7 @@ export { mutate as "action" };
             load(id) {
               if (id === '\0virtual:void-pages-renderer') {
                 return `export async function renderPage(page) { return '<html><body>' + page.props.title + '</body></html>'; }
-renderPage.preambleScript = ${JSON.stringify(preambleScript)};`;
+renderPage.preamble = () => ${JSON.stringify(preambleScript)};`;
               }
               if (id === '\0virtual:void-pages-dev-assets') {
                 return 'export async function getVoidPagesDevCss() { return []; }';

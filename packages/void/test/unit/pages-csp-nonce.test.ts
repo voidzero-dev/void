@@ -1,0 +1,91 @@
+import { describe, expect, it } from 'vite-plus/test';
+import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';
+import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
+import {
+  createPageGetHandler,
+  createSsrFallback,
+  renderDirectoryNotFound,
+} from '../../src/runtime/routing/pages.ts';
+import { createCspApp, cspNonce, expectNonced } from '../fixtures/csp-page-app.ts';
+
+const HTML = { headers: { Accept: 'text/html' } };
+
+describe('secureHeaders nonce', () => {
+  it.each([
+    ['the dev error overlay', true],
+    ['the built-in 500 page', false],
+  ])('reaches %s', async (_name, dev) => {
+    const { app } = createCspApp();
+    app.onError(createErrorRenderer({ dev, projectRoot: '/app', homeDir: '/home' }).onError);
+    app.get('/boom', () => {
+      throw new Error('boom');
+    });
+    const response = await app.request('/boom', HTML);
+    expect(response.status).toBe(500);
+    const html = await response.text();
+    expect(html.includes('data-void-error-overlay')).toBe(dev);
+    expectNonced(html, cspNonce(response));
+  });
+
+  it('reaches the built-in 404 page', async () => {
+    const { app } = createCspApp();
+    const errors = createErrorRenderer({ projectRoot: '/app', homeDir: '/home' });
+    app.notFound((c) => renderDirectoryNotFound(c, errors));
+    const response = await app.request('/missing', HTML);
+    expect(response.status).toBe(404);
+    expectNonced(await response.text(), cspNonce(response));
+  });
+
+  it('reaches the asset tags of a custom SSR entry in dev', async () => {
+    const { app, routing } = createCspApp();
+    app.notFound(
+      createSsrFallback({
+        routing,
+        load: async () => ({
+          render: (c, assets) =>
+            c.html(`<html><head>${assets.preloads}</head><body>${assets.body}</body></html>`),
+        }),
+        assets: createClientAssetTags(
+          {
+            entryId: 'src/client.tsx',
+            entryUrl: '/src/client.tsx',
+            kind: 'ssr',
+            dev: true,
+            reactRefresh: true,
+          },
+          async () => null,
+        ),
+      }),
+    );
+    const response = await app.request('/', HTML);
+    const html = await response.text();
+    expect(html).toContain('/@react-refresh');
+    expectNonced(html, cspNonce(response));
+  });
+
+  it('reaches the preamble and head scripts of a client-only page', async () => {
+    const { app } = createCspApp();
+    app.get(
+      '/',
+      createPageGetHandler({
+        componentId: 'index',
+        load: async () => ({
+          loader: () => ({}),
+          head: () => ({ script: [{ innerHTML: 'window.__head = 1' }] }),
+        }),
+        render: Object.assign(async () => '', {
+          preamble: (nonce: string | undefined) =>
+            `<script type="module"${nonce ? ` nonce="${nonce}"` : ''}>window.__preamble = 1</script>`,
+        }),
+        assets: async () => ({ css: '', preloads: '', body: '' }),
+        headConfig: null,
+        renderOptions: { renderMode: 'client' },
+      }),
+    );
+    const response = await app.request('/', HTML);
+    const html = await response.text();
+    expect(html).toContain('window.__preamble = 1');
+    expect(html).toContain('window.__head = 1');
+    expectNonced(html, cspNonce(response));
+  });
+});
