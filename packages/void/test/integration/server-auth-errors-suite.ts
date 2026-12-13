@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { Browser, BrowserContext, Page, Response } from 'playwright';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, describe, expect, it as test } from 'vite-plus/test';
+import type { TestContext } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
   createIsolatedPlayground,
@@ -35,10 +36,8 @@ const pages = [
 let playground: IsolatedPlayground;
 let server: StartedServer;
 let browser: Browser;
-let context: BrowserContext;
+const available: Array<BrowserContext> = [];
 let signedInState: Awaited<ReturnType<BrowserContext['storageState']>>;
-let page: Page;
-let diagnostics: () => string;
 
 beforeAll(async () => {
   playground = createIsolatedPlayground(ROOT, PLAYGROUND);
@@ -59,20 +58,14 @@ beforeAll(async () => {
 
   // A fresh copy has its own D1 database. Create a real session once and
   // restore its cookies before each signed-in scenario.
-  context = await browser.newContext();
+  const context = await browser.newContext();
   const response = await context.request.post(`${server.base}/api/demo-login`);
   expect(response.status(), await response.text()).toBe(200);
   const profile = await context.request.get(`${server.base}/api/profile`);
   expect(profile.status()).toBe(200);
   expect(await profile.json()).toEqual({ name: 'Demo user', email: EMAIL });
   signedInState = await context.storageState();
-});
-
-afterEach(async ({ task }) => {
-  if (task.result?.state === 'fail') {
-    console.error(`${diagnostics?.() ?? ''}\n${server?.output() ?? ''}`);
-  }
-  await page?.close();
+  available.push(context);
 });
 
 afterAll(async () => {
@@ -83,83 +76,105 @@ afterAll(async () => {
   playground?.cleanup();
 });
 
-async function newPage(signedIn = false) {
-  // Keep the dev server's connections and module cache across this large
-  // matrix. Recreating the network context exhausts Chromium socket buffers
-  // on Windows. Each test still gets a fresh page and reset browser storage.
-  await context.setStorageState(signedIn ? signedInState : { cookies: [], origins: [] });
-  page = await context.newPage();
-  page.setDefaultTimeout(10_000);
-  diagnostics = collectBrowserDiagnostics(page);
+function browserTest(signedIn: boolean) {
+  return test.extend('page', async ({ onTestFailed }, { onCleanup }) => {
+    // Only one test uses each context at a time. Keep connections and module caches
+    // warm on Windows, resetting cookies and origin storage before every visit.
+    const context = available.pop() ?? (await browser.newContext());
+    await context.setStorageState(signedIn ? signedInState : { cookies: [], origins: [] });
+    const page = await context.newPage();
+    onCleanup(async () => {
+      await page.close();
+      available.push(context);
+    });
+    page.setDefaultTimeout(10_000);
+    const diagnostics = collectBrowserDiagnostics(page);
+    onTestFailed(() => {
+      console.error(`${diagnostics()}\n${server.output()}`);
+    });
+    return page;
+  });
 }
 
-async function open(path = '/', signedIn = false) {
-  const response = await page.goto(`${server.base}${path}`);
-  expect(response?.status()).toBe(200);
-  await page
-    .getByRole('navigation')
-    .getByRole('link', {
-      name: signedIn ? 'Sign out' : 'Sign in',
-      exact: true,
-    })
-    .waitFor();
-}
+function pageActions(page: Page, expect: TestContext['expect']) {
+  async function open(path = '/', signedIn = false) {
+    const response = await page.goto(`${server.base}${path}`);
+    expect(response?.status()).toBe(200);
+    await page
+      .getByRole('navigation')
+      .getByRole('link', {
+        name: signedIn ? 'Sign out' : 'Sign in',
+        exact: true,
+      })
+      .waitFor();
+  }
 
-async function markLayout() {
-  await page
-    .locator('header')
-    .evaluate((header) => header.setAttribute('data-test-layout', 'retained'));
-  return page.evaluate(() => performance.timeOrigin);
-}
+  async function markLayout() {
+    await page
+      .locator('header')
+      .evaluate((header) => header.setAttribute('data-test-layout', 'retained'));
+    return page.evaluate(() => performance.timeOrigin);
+  }
 
-async function expectLayout(timeOrigin: number, retained: boolean) {
-  expect((await page.evaluate(() => performance.timeOrigin)) === timeOrigin).toBe(retained);
-  expect(await page.locator('header[data-test-layout="retained"]').count()).toBe(retained ? 1 : 0);
-}
+  async function expectLayout(timeOrigin: number, retained: boolean) {
+    expect((await page.evaluate(() => performance.timeOrigin)) === timeOrigin).toBe(retained);
+    expect(await page.locator('header[data-test-layout="retained"]').count()).toBe(
+      retained ? 1 : 0,
+    );
+  }
 
-function responseFor(path: string, method = 'GET') {
-  return page.waitForResponse(
-    (response) =>
-      response.url() === `${server.base}${path}` && response.request().method() === method,
-  );
-}
+  function responseFor(path: string, method = 'GET') {
+    return page.waitForResponse(
+      (response) =>
+        response.url() === `${server.base}${path}` && response.request().method() === method,
+    );
+  }
 
-async function expectRedirect(
-  response: Response,
-  destination: string,
-  status: number,
-  enhanced = false,
-) {
-  // Pages negotiates redirects as HTTP 200 so fetch can read Location (including
-  // fragments). Document requests keep the original HTTP redirect status.
-  expect(response.status()).toBe(enhanced ? 200 : status);
-  expect(await response.request().headerValue('X-VoidPages-Redirect')).toBe(
-    enhanced ? 'manual' : null,
-  );
-  expect(await response.headerValue('X-VoidPages-Redirect')).toBe(enhanced ? String(status) : null);
-  expect(await response.headerValue('location')).toBe(destination);
-  await page.waitForURL(`${server.base}${destination}`);
+  async function expectRedirect(
+    response: Response,
+    destination: string,
+    status: number,
+    enhanced = false,
+  ) {
+    // Pages negotiates redirects as HTTP 200 so fetch can read Location (including
+    // fragments). Document requests keep the original HTTP redirect status.
+    expect(response.status()).toBe(enhanced ? 200 : status);
+    expect(await response.request().headerValue('X-VoidPages-Redirect')).toBe(
+      enhanced ? 'manual' : null,
+    );
+    expect(await response.headerValue('X-VoidPages-Redirect')).toBe(
+      enhanced ? String(status) : null,
+    );
+    expect(await response.headerValue('location')).toBe(destination);
+    await page.waitForURL(`${server.base}${destination}`);
+  }
+
+  return { open, markLayout, expectLayout, responseFor, expectRedirect };
 }
 
 export type ServerAuthErrorsPart = 'signed out' | 'signed in' | 'session';
 
 /**
  * Each part runs from its own test file with its own dev server and database, so the three
- * serial browser matrices run in parallel workers.
+ * matrices can run on separate workers. Keep session changes serial within their file.
  */
 export function describeServerAuthErrors(part: ServerAuthErrorsPart): void {
   if (part === 'session') {
     describe('demo session and navigation', sessionSuite);
   } else {
-    describe(`server auth: ${part}`, () => authStateSuite(part === 'signed in'));
+    describe.concurrent(`server auth: ${part}`, () => authStateSuite(part === 'signed in'));
   }
 }
 
 function authStateSuite(signedIn: boolean): void {
-  beforeEach(() => newPage(signedIn));
+  const it = browserTest(signedIn);
 
   describe.each(visits)('%s', (visit) => {
-    it.each(pages)('handles $path', async ({ path, status, heading }) => {
+    it.for(pages)('handles $path', async ({ path, status, heading }, { page, expect }) => {
+      const { open, markLayout, expectLayout, responseFor, expectRedirect } = pageActions(
+        page,
+        expect,
+      );
       await open('/', signedIn);
       const timeOrigin = await markLayout();
       const pending = responseFor(path);
@@ -212,7 +227,11 @@ function authStateSuite(signedIn: boolean): void {
   });
 
   describe.each(forms)('%s', (form) => {
-    it.each(guards)('checks authentication for the %s action', async (guard) => {
+    it.for(guards)('checks authentication for the %s action', async (guard, { page, expect }) => {
+      const { open, markLayout, expectLayout, responseFor, expectRedirect } = pageActions(
+        page,
+        expect,
+      );
       const path = `/actions/${guard}`;
       await open(path, signedIn);
       const timeOrigin = await markLayout();
@@ -253,7 +272,8 @@ function authStateSuite(signedIn: boolean): void {
     });
   });
 
-  it('returns the API profile as a document', async () => {
+  it('returns the API profile as a document', async ({ page, expect }) => {
+    const { open, markLayout, responseFor } = pageActions(page, expect);
     await open('/', signedIn);
     const timeOrigin = await markLayout();
     const pending = responseFor('/api/profile');
@@ -270,7 +290,8 @@ function authStateSuite(signedIn: boolean): void {
     expect(await page.locator('header').count()).toBe(0);
   });
 
-  it('displays the API profile fetch result without navigating', async () => {
+  it('displays the API profile fetch result without navigating', async ({ page, expect }) => {
+    const { open, markLayout, expectLayout } = pageActions(page, expect);
     await open('/', signedIn);
     const timeOrigin = await markLayout();
     await page.getByRole('button', { name: 'Fetch API response' }).click();
@@ -284,11 +305,12 @@ function authStateSuite(signedIn: boolean): void {
 }
 
 function sessionSuite(): void {
-  beforeEach(() => newPage());
+  const it = browserTest(false);
 
-  it.each(['throw-redirect', 'auth-redirect'])(
+  it.for(['throw-redirect', 'auth-redirect'])(
     'signs in after the %s guard and updates the auth links',
-    async (guard) => {
+    async (guard, { page, expect }) => {
+      const { open, markLayout, expectLayout } = pageActions(page, expect);
       const destination = `/loaders/${guard}`;
       await open();
       const timeOrigin = await markLayout();
@@ -325,7 +347,7 @@ function sessionSuite(): void {
     },
   );
 
-  it('uses the demo credentials regardless of the submitted fields', async () => {
+  it('uses the demo credentials regardless of the submitted fields', async ({ page, expect }) => {
     const response = await page.request.post(`${server.base}/api/demo-login`, {
       data: { email: 'other@example.com', password: 'different-password' },
     });
@@ -335,7 +357,8 @@ function sessionSuite(): void {
   });
 
   describe.each(forms)('%s after the session ends', (form) => {
-    it.each(guards)('rechecks authentication for the %s action', async (guard) => {
+    it.for(guards)('rechecks authentication for the %s action', async (guard, { page, expect }) => {
+      const { open, responseFor, expectRedirect } = pageActions(page, expect);
       expect((await page.request.post(`${server.base}/api/demo-login`)).status()).toBe(200);
       const path = `/actions/${guard}`;
       await open(path, true);
@@ -368,9 +391,10 @@ function sessionSuite(): void {
     });
   });
 
-  it.each(['return-redirect', 'throw-redirect', 'auth-redirect'])(
+  it.for(['return-redirect', 'throw-redirect', 'auth-redirect'])(
     'does not replay the %s action after login',
-    async (guard) => {
+    async (guard, { page, expect }) => {
+      const { open } = pageActions(page, expect);
       const path = `/actions/${guard}`;
       await open(path);
       const submissions: Array<string> = [];
@@ -395,7 +419,11 @@ function sessionSuite(): void {
     },
   );
 
-  it('renders the client error boundary when an enhanced form throws its 401', async () => {
+  it('renders the client error boundary when an enhanced form throws its 401', async ({
+    page,
+    expect,
+  }) => {
+    const { open, markLayout, expectLayout } = pageActions(page, expect);
     await open('/actions/require-auth');
     const timeOrigin = await markLayout();
     await page.getByRole('checkbox', { name: /Throw enhanced-form errors/ }).check();
@@ -408,7 +436,8 @@ function sessionSuite(): void {
     expect(await page.getByRole('heading', { name: 'Root error boundary' }).count()).toBe(0);
   });
 
-  it('shows a temporary page-loaded popover only on document loads', async () => {
+  it('shows a temporary page-loaded popover only on document loads', async ({ page, expect }) => {
+    const { open, markLayout, expectLayout } = pageActions(page, expect);
     await open();
     const toast = page.locator('.page-loaded-toast');
     await expect
