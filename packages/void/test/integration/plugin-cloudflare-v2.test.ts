@@ -376,6 +376,7 @@ INSERT INTO users VALUES ('${name}');`,
     name: string;
     exclude?: boolean;
     viaPlugin?: boolean;
+    mapsOff?: boolean;
     mapsKeepText: boolean;
     captured: boolean;
   }>([
@@ -394,9 +395,10 @@ INSERT INTO users VALUES ('${name}');`,
       captured: true,
     },
     { name: 'when the app excludes sources', exclude: true, mapsKeepText: false, captured: false },
+    { name: 'when the app turns maps off', mapsOff: true, mapsKeepText: false, captured: false },
   ])(
     'moves Worker map text to the original sources file $name',
-    async ({ exclude, viaPlugin, mapsKeepText, captured }) => {
+    async ({ exclude, viaPlugin, mapsOff, mapsKeepText, captured }) => {
       const root = project();
       writeFileSync(
         join(root, 'worker.js'),
@@ -414,6 +416,7 @@ INSERT INTO users VALUES ('${name}');`,
         root,
         configFile: false,
         logLevel: 'silent',
+        ...(mapsOff && { build: { sourcemap: false } }),
         ...(exclude === undefined || viaPlugin
           ? {}
           : { environments: { ssr: { build: excludeSources(exclude) } } }),
@@ -444,7 +447,18 @@ INSERT INTO users VALUES ('${name}');`,
       const maps = readdirSync(ssr, { recursive: true })
         .map((file) => normalizePath(String(file)))
         .filter((file) => file.endsWith('.map'));
-      expect(maps.length).toBeGreaterThan(1);
+      expect(maps.length > 1).toBe(!mapsOff);
+      // A build with no original sources writes no file, so it deploys to a platform that
+      // cannot keep one, and removes a file an earlier build left.
+      expect(existsSync(join(root, 'dist/ssr.original-sources.json'))).toBe(captured);
+      if (!captured) {
+        for (const name of maps) {
+          const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as object;
+          expect('sourcesContent' in map).toBe(mapsKeepText);
+        }
+        expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
+        return;
+      }
       const scan = JSON.parse(
         readFileSync(join(root, 'dist/ssr.original-sources.json'), 'utf8'),
       ) as {
@@ -452,30 +466,23 @@ INSERT INTO users VALUES ('${name}');`,
         maps: Record<string, { sources: Array<string>; sourcesContent: Array<string | null> }>;
       };
       expect(scan.version).toBe(1);
-      expect(Object.keys(scan.maps).sort()).toEqual(captured ? [...maps].sort() : []);
+      expect(Object.keys(scan.maps).sort()).toEqual([...maps].sort());
       for (const name of maps) {
         const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as {
           sources: Array<string>;
           sourcesContent?: Array<string>;
         };
         expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
-        if (captured) {
-          expect(scan.maps[name]?.sources).toEqual(map.sources);
-        }
+        expect(scan.maps[name]?.sources).toEqual(map.sources);
       }
       const text = Object.values(scan.maps).flatMap((map) =>
         map.sources.map((source, index) => [source, map.sourcesContent[index]]),
       );
-      if (captured) {
-        expect(text).toContainEqual([
-          expect.stringContaining('virtual:greeting'),
-          "export default 'hello ';",
-        ]);
-        expect(text).toContainEqual([
-          expect.stringContaining('chunk.js'),
-          "export default 'chunk';",
-        ]);
-      }
+      expect(text).toContainEqual([
+        expect.stringContaining('virtual:greeting'),
+        "export default 'hello ';",
+      ]);
+      expect(text).toContainEqual([expect.stringContaining('chunk.js'), "export default 'chunk';"]);
       expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
     },
   );

@@ -379,10 +379,16 @@ export function cloudflare(options: {
         }
         mkdirSync(destination, { recursive: true });
         cpSync(worker.bundleDir, destination, { recursive: true });
-        writeFileAtomic(
-          workerOriginalSourcesPath(destination),
-          JSON.stringify(collectOriginalSources(root, worker.bundleDir)),
-        );
+        // A build with no original sources (maps off, or sourcemapExcludeSources: true) writes no
+        // file, so its deploy doesn't need a platform that keeps one. Remove one an earlier build
+        // left beside the Worker directory, which the cleanup above doesn't reach.
+        const originalSources = collectOriginalSources(root, worker.bundleDir);
+        const originalSourcesPath = workerOriginalSourcesPath(destination);
+        if (Object.keys(originalSources.maps).length > 0) {
+          writeFileAtomic(originalSourcesPath, JSON.stringify(originalSources));
+        } else {
+          rmSync(originalSourcesPath, { force: true });
+        }
         if (worker.assetsDir) {
           mkdirSync(client, { recursive: true });
           cpSync(worker.assetsDir, client, { recursive: true });
