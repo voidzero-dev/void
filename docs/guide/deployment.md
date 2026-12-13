@@ -7,7 +7,7 @@ outline: deep
 
 `void deploy` builds your app, provisions resources, applies migrations, and deploys it. Choose your own Cloudflare account or a Void platform run by your team.
 
-After a successful deployment, Void prints your deployment URL in a summary box with the details reported by your deployment target.
+Open the URL that `void deploy` prints to try your app in production.
 
 ## Deploy to Cloudflare
 
@@ -34,7 +34,7 @@ Void waits up to 30 minutes for uploads, migrations and SQL imports, and 10 minu
 
 ### Migrations
 
-Deploy applies pending SQL migrations from `db/migrations/`. If your schema has changes without a migration, deploy stops:
+`void deploy` applies pending SQL files from `db/migrations/`. If it stops because your schema changed, generate the missing migration:
 
 ```sh
 void db generate
@@ -82,7 +82,7 @@ If only a server environment selects `minify: 'esbuild'`, Void warns and uses Ox
 
 ### Worker source maps
 
-Void deploys source maps with the Worker, so Cloudflare [shows stack traces](https://developers.cloudflare.com/workers/observability/source-maps/) in Workers Logs with your original files and lines. The maps leave out the source text (`sourcesContent`), which keeps them small. Stack traces don't need it.
+If your Worker throws, [Workers Logs](https://developers.cloudflare.com/workers/observability/source-maps/) can point you to the original file and line. Void uploads source maps with the Worker and leaves out the source text (`sourcesContent`) by default.
 
 If you send the maps to your own error tracker and want it to show source code, keep the text in the maps:
 
@@ -102,7 +102,9 @@ export default defineConfig({
 
 To deploy without source maps, set `build: { sourcemap: false }` there instead. As with minification, use `ssr` for React Router, TanStack Start, or vinext, and both `ssr` and `rsc` for vinext App Router.
 
-The build keeps the deployment's original sources in a `.original-sources.json` file beside the Worker output directory, such as `dist/ssr.original-sources.json`. It isn't deployed to Cloudflare. A Void platform stores the file with the deployment, and [security scans](./platform/administration/security-audits.md) review the original files from it. With `sourcemapExcludeSources: false`, the file still holds every source, so a Void deploy uploads the text twice and it counts twice toward the scan size limit. With `sourcemapExcludeSources: true`, the build keeps no original sources, and security scans review the bundled code instead.
+A Void platform uses the original files for [security scans](./platform/administration/security-audits.md). The build saves them beside the Worker output, for example in `dist/ssr.original-sources.json`. Direct Cloudflare deploys leave that file out of the upload.
+
+On a Void platform, explicitly setting `sourcemapExcludeSources: false` includes the text in both the map and the separate file. Both copies count toward the scan size limit. Set it to `true` to omit original sources entirely and scan the bundled code.
 
 ## Deploy from GitHub {#github}
 
