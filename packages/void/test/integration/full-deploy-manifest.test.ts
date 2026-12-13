@@ -570,6 +570,36 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     expect(captured.finalizeBody).toBeNull();
   });
 
+  it('deploys a build with no original sources to a platform that cannot keep them', async () => {
+    const root = join(fixture, 'no-sources-app');
+    mkdirSync(join(root, 'routes'), { recursive: true });
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'no-sources', type: 'module' }),
+    );
+    writeFileSync(
+      join(root, 'vite.config.ts'),
+      `import { voidPlugin } from 'void';
+export default { plugins: [voidPlugin()], build: { sourcemap: false } };`,
+    );
+    writeFileSync(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
+    mkdirSync(join(root, '.void'));
+    writeFileSync(join(root, '.void', 'project.json'), readFileSync(projectJson));
+    const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
+    expect(build.status, build.stderr + build.stdout).toBe(0);
+    const dist = resolveDistDir(root);
+    expect(existsSync(workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))))).toBe(
+      false,
+    );
+    const captured = installPlatformMocks('owner', { originalSources: false });
+
+    await runDeploy(root, { skipBuild: true });
+
+    expect(captured.finalizeBody?.workerInput).not.toHaveProperty('originalSources');
+    expect(captured.finalizeBody?.workerInput).not.toHaveProperty('store');
+  });
+
   it('rejects a saved reader project before building or uploading', async () => {
     const captured = installPlatformMocks('reader');
 
