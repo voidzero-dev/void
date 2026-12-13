@@ -461,7 +461,10 @@ async function uploadWorkerModules(
     size: body.length,
     sha256: createHash('sha256').update(body).digest('hex'),
   }));
-  const store = await client.supportsWorkerModuleStore();
+  // The deploy already checked that the platform keeps original sources, which only a module
+  // store platform does. So they go to the store even when discovery failed or left the store
+  // out: the per-module upload has nowhere to put them.
+  const store = originalSources !== undefined || (await client.supportsWorkerModuleStore());
 
   s.message(`Requesting upload URLs for ${formatCount(modules.length, 'worker module')}...`);
   cliLog?.info('worker_presign_request_start', {

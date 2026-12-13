@@ -233,6 +233,30 @@ it('uploads the original sources again when admission finds them missing', async
   expect(fake.deployRequests[1]).toEqual(fake.deployRequests[0]);
 });
 
+it('keeps the original sources in the module store when discovery fails', async () => {
+  const { fake } = await deploy({ discoveryUnavailable: true }, workerFiles(), originalSources);
+
+  expect(fake.requests).toContain('GET /.well-known/void-platform');
+  expect(fake.workerUploadRequests).toEqual([
+    {
+      modules: expect.any(Array),
+      store: true,
+      originalSources: {
+        size: originalSources.length,
+        sha256: sha256(originalSources),
+        md5: md5(originalSources),
+      },
+    },
+  ]);
+  expect(putStatuses(fake)).toHaveProperty(sha256(originalSources), 200);
+  expect(fake.deployRequests[0]).toHaveProperty('workerInput', {
+    id: 'wup_fake',
+    modules: modules(),
+    store: true,
+    originalSources: { size: originalSources.length, sha256: sha256(originalSources) },
+  });
+});
+
 it.each([
   ['without a module store', undefined],
   ['from before original sources', { withoutOriginalSources: true }],

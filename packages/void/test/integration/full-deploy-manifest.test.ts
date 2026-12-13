@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   cpSync,
@@ -24,9 +25,11 @@ import { createIsolatedPlayground } from '../../../../test/integration-helpers.t
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
 import type { ProjectRole } from '../../src/cli/client.ts';
+import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 import type { DetectedFramework } from '../../src/plugin-inference.ts';
+import { workerOriginalSourcesPath } from '../../src/shared/original-sources.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const noopSpinner = {
@@ -100,7 +103,10 @@ let savedToken: string | undefined;
 let savedProject: string | undefined;
 
 type Captured = {
+  /** Bodies PUT to R2, keyed by upload URL. */
+  workerPuts: Map<string, Buffer>;
   finalizeBody: {
+    workerInput?: Record<string, unknown>;
     manifest?: {
       pages?: unknown;
       alwaysUseHttps?: boolean;
@@ -116,7 +122,7 @@ function installPlatformMocks(
   role: ProjectRole = 'owner',
   { originalSources = true }: { originalSources?: boolean } = {},
 ): Captured {
-  const captured: Captured = { finalizeBody: null };
+  const captured: Captured = { workerPuts: new Map(), finalizeBody: null };
 
   fetchMock.mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.url;
@@ -159,7 +165,26 @@ function installPlatformMocks(
     }
 
     if (url.endsWith('/deploy/worker-upload-urls') && method === 'POST') {
-      const { modules } = JSON.parse(reqInit.body as string) as { modules: Array<unknown> };
+      const { modules, store, originalSources } = JSON.parse(reqInit.body as string) as {
+        modules: Array<{ sha256: string }>;
+        store?: boolean;
+        originalSources?: { sha256: string };
+      };
+      if (store) {
+        // An empty store: one PUT per distinct hash.
+        const hashes = [...modules, ...(originalSources ? [originalSources] : [])].map(
+          (module) => module.sha256,
+        );
+        return json({
+          id: 'wup_test',
+          uploads: Object.fromEntries(
+            hashes.map((sha256) => [
+              sha256,
+              { url: `${R2_WORKER_UPLOAD_PREFIX}${sha256}`, headers: {} },
+            ]),
+          ),
+        });
+      }
       return json({
         id: 'wup_test',
         urls: modules.map((_, index) => ({
@@ -170,6 +195,7 @@ function installPlatformMocks(
     }
 
     if (url.startsWith(R2_WORKER_UPLOAD_PREFIX) && method === 'PUT') {
+      captured.workerPuts.set(url, Buffer.from(reqInit.body as Uint8Array));
       return new Response(null, { status: 200 });
     }
 
@@ -334,6 +360,18 @@ describe('managed deployment manifests (built Worker)', () => {
     );
 
     expect(captured.finalizeBody?.manifest).toMatchObject({ workerReadiness: true });
+    // Discovery doesn't advertise the module store here, as when it fails, but the platform said
+    // it keeps original sources, which only the store takes. Per-module URLs would drop them.
+    const dist = resolveDistDir(fixture);
+    const originalSources = readFileSync(
+      workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))),
+    );
+    const sha256 = createHash('sha256').update(originalSources).digest('hex');
+    expect(captured.finalizeBody?.workerInput).toMatchObject({
+      store: true,
+      originalSources: { size: originalSources.length, sha256 },
+    });
+    expect(captured.workerPuts.get(`${R2_WORKER_UPLOAD_PREFIX}${sha256}`)).toEqual(originalSources);
     const pages = captured.finalizeBody!.manifest?.pages as
       | Array<{ pattern: string; revalidate?: number }>
       | undefined;

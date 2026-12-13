@@ -65,6 +65,8 @@ export type FakeWorkerModuleStore = {
   lostTimes?: number;
   /** A platform from before original sources: `/capabilities` leaves them out. */
   withoutOriginalSources?: boolean;
+  /** Discovery answers 503, so the CLI can't tell from it that the platform has the store. */
+  discoveryUnavailable?: boolean;
 };
 
 /** The deployment in the way of a `conflict` scenario, as the deployment list shows it. */
@@ -459,6 +461,9 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     const projectPath = `/projects/${projectId}`;
 
     if (path === '/.well-known/void-platform') {
+      if (moduleStore?.discoveryUnavailable) {
+        return sendJson(res, 503, { error: 'unavailable' });
+      }
       return sendJson(res, 200, {
         apiUrl: origin,
         applicationDomain: 'void.test',
