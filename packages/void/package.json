@@ -473,7 +473,7 @@
   "peerDependencies": {
     "arktype": ">=2.0.0",
     "valibot": ">=1.0.0-beta.7",
-    "vite": "^8.0.0",
+    "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {
