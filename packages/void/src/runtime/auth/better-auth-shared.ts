@@ -14,6 +14,13 @@ import type { VoidAuthProvider, VoidSocialAuthProvider } from '../../auth/provid
 import { Buffer } from '../../cli/node-buffer.ts';
 import type { MySqlAuthDateType } from '../../config.ts';
 import { envContext } from '../env/raw.ts';
+import { ranHandlerMiddleware } from '../handler/composition.ts';
+import type { CloudContext } from '../handler/index.ts';
+import {
+  hasRuleCachePolicy,
+  isPageResponse,
+  isUnchangedRouteResponse,
+} from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
@@ -276,6 +283,10 @@ function resolveSocialProviders(
   return Object.keys(providers).length > 0 ? providers : undefined;
 }
 
+// Bodies an inner auth pass already gave a browser-only policy, so the outer
+// pass keeps it when `c.rewrite()` returns the same response.
+const sharedPolicyBodies = new WeakMap<ReadableStream, { policy: string; status: number }>();
+
 function appendAuthHeaders(
   c: Context,
   source: Headers | undefined,
@@ -311,15 +322,46 @@ function appendAuthHeaders(
   // caches and makes the browser ask before reusing it, which allows ETag + 304
   // (the ETag must differ per user). `private` alone lets the browser show the
   // response to the next account that signs in.
-  const routeDirectives = bareCacheDirectives(c.res.headers.get('cache-control'));
+  const routePolicy = c.res.headers.get('cache-control');
+  const routeDirectives = bareCacheDirectives(routePolicy);
   const keepRoutePolicy =
     routeDirectives.has('no-store') ||
     (routeDirectives.has('private') && routeDirectives.has('no-cache'));
+  // A route handler that sends `public` with a max-age says the response is the
+  // same for every user, so the browser may keep reusing it. That no longer
+  // holds once middleware replaces the body (Hono keeps the old headers), for a
+  // header rule, which covers every matching response, or with a cookie. A
+  // Pages response never counts, whatever path reached it: it also carries
+  // shared data and layouts. Neither does a route that ran
+  // `defineHandler(middleware, handler)` middleware, which can change or
+  // replace the handler's response, or answer without it.
+  const body = c.res.body;
+  const decided = body ? sharedPolicyBodies.get(body) : undefined;
+  const sharedRoutePolicy =
+    includeCachePolicy &&
+    !keepRoutePolicy &&
+    !isPageResponse(c) &&
+    !ranHandlerMiddleware(c as CloudContext) &&
+    !hasRuleCachePolicy(c) &&
+    !source.has('set-cookie') &&
+    !c.res.headers.has('set-cookie') &&
+    ((decided?.policy === routePolicy && decided.status === c.res.status) ||
+      (isUnchangedRouteResponse(c) &&
+        routeDirectives.has('public') &&
+        !routeDirectives.has('private') &&
+        splitCacheDirectives(routePolicy ?? '').some((directive) =>
+          /^max-age\s*=\s*(?:\d+|"\d+")$/i.test(directive),
+        )));
+  if (sharedRoutePolicy && body) {
+    const policy = privateCachePolicy(routePolicy);
+    c.header('Cache-Control', policy);
+    sharedPolicyBodies.set(body, { policy, status: c.res.status });
+  }
   source.forEach((value, key) => {
     // getSession's response policy belongs to the session endpoint. An anonymous
     // lookup must not make the application's public page or asset uncacheable.
     if (
-      (!includeCachePolicy || keepRoutePolicy) &&
+      (!includeCachePolicy || keepRoutePolicy || sharedRoutePolicy) &&
       ['cache-control', 'pragma'].includes(key.toLowerCase())
     ) {
       return;
@@ -363,11 +405,6 @@ function bareCacheDirectives(policy: string | null): Set<string> {
 }
 
 /**
- * The same policy for one browser only: `public`, `proxy-revalidate`,
- * `s-maxage` and a field-scoped `private` give way to a leading `private`.
- * A policy that is already private or no-store stays as it is.
- */
-/**
  * True when the response sets a Better Auth cookie, such as the session from a
  * sign-in reached through a rewrite or fallback. A cookie the app sets itself
  * keeps the route's own cache policy.
@@ -396,6 +433,11 @@ function setsAuthCookie(
   });
 }
 
+/**
+ * The same policy for one browser only: `public`, `proxy-revalidate`,
+ * `s-maxage` and a field-scoped `private` give way to a leading `private`.
+ * A policy that is already private or no-store stays as it is.
+ */
 export function privateCachePolicy(policy: string | null): string {
   if (policy === null) {
     return 'private, no-store';
