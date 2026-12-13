@@ -133,6 +133,41 @@ describe('scan input of maps built without their text', () => {
   });
 
   it.each([
+    { edit: '// edited', focus: ['src/routes/users.ts'] },
+    { edit: '', focus: [] },
+  ])('diffs identical Worker modules with a "$edit" source edit', async ({ edit, focus }) => {
+    const source = 'export default function Users() {}';
+    const { modules, originalSources } = withoutSourcesContent(appModules(source));
+    const { projectId } = await stagedScan(modules, originalSources);
+    const scanEnv = securityBindings(env);
+    await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_many', 1);
+    await env.db
+      .update(securityScans)
+      .set({ status: 'succeeded' })
+      .where(eq(securityScans.id, 'ss_many'));
+
+    const deployment = await createTestDeployment(env.db, projectId);
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ type: 'void', workerMain: 'index.js' }) })
+      .where(eq(deployments.id, deployment.id));
+    const updated = withoutSourcesContent(appModules(source + edit));
+    expect(updated.modules).toEqual(modules);
+    const prefix = await stageDeploymentInput(
+      env,
+      projectId,
+      deployment.id,
+      modules,
+      updated.originalSources,
+    );
+    await insertRunningScan(env, 'ss_diff', projectId, deployment.id, { input_prefix: prefix });
+    const scan = await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_diff', 1);
+    expect(scan?.built.tier).toBe('built_diff');
+    expect(scan?.built.focus).toEqual(focus);
+    expect(scan?.built.noChanges).toBe(focus.length === 0);
+  });
+
+  it.each([
     ['gone', null],
     ['changed', '{"version":1,"maps":{}}'],
   ])(

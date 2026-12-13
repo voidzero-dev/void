@@ -148,8 +148,8 @@ function entriesOf(value: unknown): Array<[string, unknown]> | null {
   return typeof value === 'object' && value !== null ? Object.entries(value) : null;
 }
 
-function parseHashMap(text: string | null): Map<string, string> | null {
-  const entries = entriesOf(parseVersionOne(text)?.hashes);
+function parseHashMap(index: Record<string, unknown> | null): Map<string, string> | null {
+  const entries = entriesOf(index?.hashes);
   return entries === null
     ? null
     : new Map(entries.filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
@@ -298,6 +298,7 @@ type HeadModule = SnapshotModule & { sha256: string };
 
 type HeadInput = Readonly<{
   modules: Array<HeadModule>;
+  originalSourcesSha256: string | null;
   /** The text the builder reads, one entry per module (maps already parsed). */
   files: Array<SecurityModuleFile>;
 }>;
@@ -396,17 +397,21 @@ async function readModules(
     },
     signal,
   );
-  const text = original && (await readOriginalSources(r2, original, charge));
-  if (text && copyTo !== null) {
+  const sidecar = original && (await readOriginalSources(r2, original, charge));
+  if (sidecar && copyTo !== null) {
     signal?.throwIfAborted();
-    await r2.put(securityScanOriginalSourcesKey(copyTo), text);
+    await r2.put(securityScanOriginalSourcesKey(copyTo), sidecar.text);
   }
   if (copyTo !== null) {
     // `modules.json` last: a snapshot without it is incomplete.
     signal?.throwIfAborted();
     await r2.put(modulesKey(copyTo), versionOneJson('modules', modules));
   }
-  return { modules, files: text ? withOriginalSources(files, text) : files };
+  return {
+    modules,
+    files: sidecar ? withOriginalSources(files, sidecar.text) : files,
+    originalSourcesSha256: sidecar?.sha256 ?? null,
+  };
 }
 
 /** The deployment's original sources, charged with the modules against the scan input limit. */
@@ -414,7 +419,7 @@ async function readOriginalSources(
   r2: R2Bucket,
   source: OriginalSourcesSource,
   charge: (bytes: number) => void,
-): Promise<string | null> {
+): Promise<{ text: string; sha256: string } | null> {
   const object = await r2.get(source.key);
   if (!object) {
     if (source.sha256 !== null) {
@@ -430,10 +435,11 @@ async function readOriginalSources(
   }
   const bytes = await readBytes(object.body as ReadableStream<Uint8Array>);
   charge(bytes.length - object.size);
-  if (source.sha256 !== null && sha256Hex(bytes) !== source.sha256) {
+  const sha256 = sha256Hex(bytes);
+  if (source.sha256 !== null && sha256 !== source.sha256) {
     throw new SecurityInputMissing('the original sources file does not match its digest');
   }
-  return decoder.decode(bytes);
+  return { text: decoder.decode(bytes), sha256 };
 }
 
 /**
@@ -644,7 +650,12 @@ async function countSecurityBatchMisses(db: Db, projectId: string, scanId: strin
 }
 
 /** The base snapshot's hashes, or `null` when it is gone. */
-async function loadBaseSnapshot(r2: R2Bucket, prefix: string, signal: AbortSignal | undefined) {
+async function loadBaseSnapshot(
+  r2: R2Bucket,
+  prefix: string,
+  originalSourcesSha256: string | null,
+  signal: AbortSignal | undefined,
+) {
   const entries = parseSnapshotModules(await readText(r2, modulesKey(prefix)));
   if (entries === null) {
     return null;
@@ -669,11 +680,20 @@ async function loadBaseSnapshot(r2: R2Bucket, prefix: string, signal: AbortSigna
   if (missing) {
     return null;
   }
-  const modules = new Map(entries.map((entry, index) => [entry.name, hashes[index]]));
+  const sourceIndex = parseVersionOne(await readText(r2, `${prefix}sources.json`));
+  const sameSources = (sourceIndex?.originalSourcesSha256 ?? null) === originalSourcesSha256;
+  const modules = new Map<string, string>();
+  for (const [index, entry] of entries.entries()) {
+    // Equal map bytes can describe different text when the original sources changed.
+    // Omit their base hashes so the diff checks the individual source files.
+    if (sameSources || !entry.name.endsWith('.map')) {
+      modules.set(entry.name, hashes[index]);
+    }
+  }
   return {
     modules,
-    sources: parseHashMap(await readText(r2, `${prefix}sources.json`)),
-    assets: parseHashMap(await readText(r2, `${prefix}assets.json`)),
+    sources: parseHashMap(sourceIndex),
+    assets: parseHashMap(parseVersionOne(await readText(r2, `${prefix}assets.json`))),
     neverSent: parseNeverSent(await readText(r2, `${prefix}never-sent.json`)),
   };
 }
@@ -955,6 +975,7 @@ export async function prepareSecurityScanInputFiles(
       : await loadBaseSnapshot(
           r2,
           securityScanInputPrefix(scan.projectId, base.deploymentId),
+          head.originalSourcesSha256,
           signal,
         );
   // The backlog the base scan left: its own copy first, as the project copy is written
@@ -1134,7 +1155,11 @@ export async function prepareSecurityScanInputFiles(
   await r2.put(modulesKey(headPrefix), versionOneJson('modules', head.modules));
   await r2.put(
     `${headPrefix}sources.json`,
-    versionOneJson('hashes', Object.fromEntries(built.sourceIndex)),
+    JSON.stringify({
+      version: 1,
+      hashes: Object.fromEntries(built.sourceIndex),
+      originalSourcesSha256: head.originalSourcesSha256,
+    }),
   );
   await r2.put(
     `${headPrefix}never-sent.json`,
