@@ -8,7 +8,7 @@
 import type { WebSocketRouteMap } from 'void/routes';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import type { RuntimeEnv } from '../env/raw.ts';
-import type { RoomActionContext } from './index.ts';
+import type { ActionHandle } from './action-handle.ts';
 import { buildWebSocketInstanceId, __getWebSocketRoute } from './server.ts';
 import type { WebSocketRouteMeta } from './server.ts';
 
@@ -35,11 +35,6 @@ type RoomActionsOf<P extends keyof WebSocketRouteMap> = WebSocketRouteMap[P] ext
 export type RoomPath = {
   [P in keyof WebSocketRouteMap]: WebSocketRouteMap[P] extends { actions: unknown } ? P : never;
 }[keyof WebSocketRouteMap];
-
-// Preserve unions of callable signatures so calls must work in every route environment.
-type ActionHandle<T> = T extends (context: RoomActionContext, ...args: infer A) => infer R
-  ? (...args: A) => Promise<Awaited<R>>
-  : never;
 
 /** Handle for one room instance. Each action is called like a local async function. */
 export type RoomHandle<P extends RoomPath> = {
@@ -145,5 +140,5 @@ export function getRoom(
   const id = buildWebSocketInstanceId(route, params);
   // oxlint-disable-next-line quality/no-chained-type-assertions -- The generated room durable object provides the RPC method on its stub.
   const stub = binding.get(binding.idFromName(id)) as unknown as RoomActionStub;
-  return { actions: createActionProxy(stub, id, params) } as RoomHandle<RoomPath & string>;
+  return { actions: createActionProxy(stub, id, params) };
 }
