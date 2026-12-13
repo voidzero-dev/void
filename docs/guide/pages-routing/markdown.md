@@ -322,7 +322,7 @@ Users who want full control can skip the import and write their own CSS.
 
 ## Markdown Features
 
-Markdown features render as static HTML. Code-copy buttons add a small client script.
+Markdown features render as static HTML. Code-copy buttons and code group tabs add a small client script.
 
 ### Containers
 
@@ -415,6 +415,26 @@ const b = 2;
 ````
 
 Start from a specific number with `:line-numbers=5`.
+
+### Code Groups
+
+Show code blocks as tabs with a `code-group` container. Put each tab title in brackets after the language:
+
+````md
+::: code-group
+
+```sh [npm]
+npm install @void/md
+```
+
+```sh [pnpm]
+pnpm add @void/md
+```
+
+:::
+````
+
+A block without a title uses its language as the tab title. The first tab starts selected. Switching tabs adds a small client script to the page.
 
 ### Emoji
 

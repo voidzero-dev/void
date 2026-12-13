@@ -5,6 +5,7 @@ import { full as emoji } from 'markdown-it-emoji';
 import footnote from 'markdown-it-footnote';
 import { createCodeHighlighter } from './highlight.ts';
 import { extractHeadings, parseFrontmatter } from './metadata.ts';
+import { CODE_GROUP_SCRIPT, codeGroupPlugin } from './plugins/code-group.ts';
 import { containerPlugin } from './plugins/containers.ts';
 import { gitHubAlertsPlugin } from './plugins/github-alerts.ts';
 import { headingAnchorPlugin } from './plugins/heading-anchor.ts';
@@ -17,6 +18,7 @@ import { tocPlugin } from './plugins/toc.ts';
 
 interface MarkdownRenderEnvironment {
   codeCopy?: boolean;
+  codeGroups?: number;
 }
 
 export type Heading = Readonly<{
@@ -89,6 +91,7 @@ async function createCompiler(options?: CompileOptions): Promise<MarkdownExit> {
   markdown.use(preWrapperPlugin, { copyLabel: options?.copyLabel });
 
   markdown.use(containerPlugin);
+  markdown.use(codeGroupPlugin);
   markdown.use(imagePlugin, { lazyLoading: true });
   markdown.use(linkPlugin);
   markdown.use(lineNumberPlugin);
@@ -123,6 +126,9 @@ export async function compile(source: string, options?: CompileOptions): Promise
   // paired island tags, which would also drop a script placed among them.
   if (env.codeCopy) {
     html += CODE_COPY_SCRIPT;
+  }
+  if (env.codeGroups) {
+    html += CODE_GROUP_SCRIPT;
   }
 
   const title =

@@ -1,6 +1,7 @@
 import MarkdownExit from 'markdown-exit';
 import { describe, expect, it } from 'vite-plus/test';
 import { compile } from '../../src/compile.ts';
+import { CODE_GROUP_SCRIPT } from '../../src/plugins/code-group.ts';
 import { CODE_COPY_SCRIPT, preWrapperPlugin } from '../../src/plugins/pre-wrapper.ts';
 
 interface ClipboardWrite {
@@ -112,6 +113,116 @@ describe('plugins', () => {
       expect(result.html).toContain('<details');
       expect(result.html).toContain('<summary>');
       expect(result.html).toContain('Click Me');
+    });
+  });
+
+  describe('code-group', () => {
+    const npmAndPnpm =
+      '::: code-group\n\n```sh [npm]\nnpm i\n```\n\n```sh [pnpm]\npnpm add\n```\n\n:::';
+
+    it('renders a tab per code block and shows the first block', async () => {
+      const { html } = await compile(npmAndPnpm);
+      expect(html).toContain(
+        '<div class="code-group"><div class="tabs">' +
+          '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-1" autocomplete="off" checked>' +
+          '<label for="vmd-code-group-1-1" data-title="npm">npm</label>' +
+          '<input type="radio" name="vmd-code-group-1" id="vmd-code-group-1-2" autocomplete="off">' +
+          '<label for="vmd-code-group-1-2" data-title="pnpm">pnpm</label>' +
+          '</div><div class="blocks">',
+      );
+      expect(html.match(/<div class="language-sh active">/g)).toHaveLength(1);
+      expect(html.match(/<div class="language-sh">/g)).toHaveLength(1);
+      expect(html.indexOf('<div class="language-sh active">')).toBeLessThan(
+        html.indexOf('<div class="language-sh">'),
+      );
+      expect(html).not.toContain('[npm]');
+    });
+
+    it('titles a tab with the language, or txt, when the block has no title', async () => {
+      const { html } = await compile(
+        '::: code-group\n```ts\nconst a = 1;\n```\n```\nplain\n```\n:::',
+      );
+      expect(html).toContain('data-title="ts">ts</label>');
+      expect(html).toContain('data-title="txt">txt</label>');
+    });
+
+    it('escapes tab titles', async () => {
+      const { html } = await compile('::: code-group\n```ts [<Counter /> & "x"]\nx\n```\n:::');
+      expect(html).toContain(
+        'data-title="&lt;Counter /&gt; &amp; &quot;x&quot;">&lt;Counter /&gt; &amp; &quot;x&quot;</label>',
+      );
+    });
+
+    it('numbers groups per page, so the output is stable', async () => {
+      const source = `${npmAndPnpm}\n\n:::code-group\n\`\`\`ts [a.ts]\na\n\`\`\`\n:::`;
+      const first = await compile(source);
+      expect(first.html).toContain('id="vmd-code-group-1-2"');
+      expect(first.html).toContain('name="vmd-code-group-2" id="vmd-code-group-2-1"');
+      expect((await compile(source)).html).toBe(first.html);
+    });
+
+    it('keeps line highlighting and line numbers in tabs', async () => {
+      const { html } = await compile(
+        '::: code-group\n```ts [a.ts] :line-numbers {1}\nconst a = 1;\nconst b = 2;\n```\n:::',
+      );
+      expect(html).toContain('class="language-ts active line-numbers-mode"');
+      expect(html).toContain('highlighted');
+      expect(html).toContain('line-numbers-wrapper');
+    });
+
+    it('leaves code blocks outside a group alone', async () => {
+      const { html } = await compile('```sh [npm]\nnpm i\n```');
+      expect(html).toContain('<div class="language-sh">');
+      expect(html).not.toContain('code-group');
+    });
+
+    it('adds one tab script per page with code groups', async () => {
+      const { html } = await compile(`${npmAndPnpm}\n\n${npmAndPnpm}`);
+      expect(html.match(/__voidMdCodeGroup/g)).toHaveLength(2);
+      expect(html.endsWith(CODE_GROUP_SCRIPT)).toBe(true);
+      expect(CODE_GROUP_SCRIPT.slice('<script>'.length, -'</script>'.length)).not.toContain('<');
+
+      const plain = await compile('```sh\nnpm i\n```');
+      expect(plain.html).not.toContain('__voidMdCodeGroup');
+    });
+
+    it('tab script shows the block of the selected tab', () => {
+      class FakeElement {
+        matches = (selector: string) => selector === '.code-group>.tabs>input';
+        parentElement: unknown;
+      }
+      const classes = (active: boolean) => {
+        const set = new Set(active ? ['active'] : []);
+        return {
+          has: (name: string) => set.has(name),
+          toggle: (name: string, force: boolean) => void (force ? set.add(name) : set.delete(name)),
+        };
+      };
+      const blocks = [{ classList: classes(true) }, { classList: classes(false) }];
+      const inputs = [new FakeElement(), new FakeElement()];
+      const group = {
+        querySelectorAll: (selector: string) => (selector.includes('.tabs') ? inputs : blocks),
+      };
+      for (const input of inputs) {
+        input.parentElement = { parentElement: group };
+      }
+      let onChange: ((event: { target: unknown }) => void) | undefined;
+      const body = CODE_GROUP_SCRIPT.slice('<script>'.length, -'</script>'.length);
+      // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
+      new Function('window', 'document', 'Element', body)(
+        {},
+        {
+          addEventListener: (_type: string, listener: typeof onChange) => {
+            onChange = listener;
+          },
+        },
+        FakeElement,
+      );
+
+      onChange!({ target: inputs[1] });
+      expect(blocks.map((block) => block.classList.has('active'))).toEqual([false, true]);
+      onChange!({ target: {} });
+      expect(blocks.map((block) => block.classList.has('active'))).toEqual([false, true]);
     });
   });
 
