@@ -198,7 +198,7 @@ The [testing guide](../../../docs/guide/testing.md) shows usage.
     build.
   - The build is cached in `node_modules/.cache/void/testing`. The key covers the generated
     entry, Void's version, the lockfile, the plugin options, the env values Vite's `loadEnv()`
-    returns in test mode, whether `NODE_ENV` makes it a production build, and the resolved Vite
+    returns in test mode, the `NODE_ENV` Vite builds with, and the resolved Vite
     settings (`mode`, `resolve`, `define`, `envDir`, `envPrefix`). Keying on the loaded values
     rather than the env files covers prefixed shell variables and `${VAR}` references that
     expand from the shell. The config loads on every lookup, so a `define` that reads

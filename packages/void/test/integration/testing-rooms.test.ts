@@ -613,7 +613,7 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
 
   // Each process reads NODE_ENV once, as a test run does.
   it('builds again when NODE_ENV switches between processes', () => {
-    writeAction('', 'String(import.meta.env.PROD)');
+    writeAction('', '`${import.meta.env.PROD} ${process.env.NODE_ENV}`');
     writeFileSync(
       join(root, 'prod.mjs'),
       `import { createTestEnv } from 'void/testing';
@@ -632,7 +632,12 @@ try {
         encoding: 'utf8',
       }).trim();
 
-    expect([prod('test'), prod('production'), prod('test')]).toEqual(['false', 'true', 'false']);
+    expect([prod('test'), prod('production'), prod('test'), prod('development')]).toEqual([
+      'false test',
+      'true production',
+      'false test',
+      'false development',
+    ]);
   }, 90_000);
 
   it('builds again when a package.json imports alias changes', async () => {

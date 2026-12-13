@@ -382,12 +382,11 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       config.envPrefix,
     ),
   ).sort(([a], [b]) => a.localeCompare(b));
-  // `import.meta.env.PROD`, as Vite decides it: a build is for production unless NODE_ENV says
-  // otherwise or an env file, read just above, asks for development.
-  const production =
-    (process.env.NODE_ENV ||
-      (process.env.VITE_USER_NODE_ENV === 'development' ? 'development' : 'production')) ===
-    'production';
+  // The NODE_ENV Vite builds with, which also decides `import.meta.env.PROD`: production unless
+  // NODE_ENV says otherwise or an env file, read just above, asks for development.
+  const nodeEnv =
+    process.env.NODE_ENV ||
+    (process.env.VITE_USER_NODE_ENV === 'development' ? 'development' : 'production');
   const lockfile = findLockfile(app.root);
   const version = (
     JSON.parse(
@@ -410,7 +409,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       plugins,
       settingsJson(settings),
       env,
-      production,
+      nodeEnv,
       lockfile && hash(readFileSync(lockfile)),
     ]),
   ).slice(0, 16);
