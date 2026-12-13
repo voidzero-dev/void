@@ -115,6 +115,39 @@ Choose a trusted destination in your app; validate any URL supplied by a user be
 function requireAuth(c: CloudContext, options?: { throwRedirect?: string }): AuthUser;
 ```
 
+## `cloudflareAccess(options)` {#cloudflareaccess-options}
+
+Imported from `"void/auth/cloudflare-access"`. A Better Auth plugin that signs visitors in from the [Cloudflare Access](../../guide/auth.md#cloudflare-access) token in front of your app. Add it to `plugins` in `auth.ts`:
+
+```ts
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      audience: 'your-application-aud-tag',
+    }),
+  ],
+}));
+```
+
+| Option       | Type                               | Description                                                                                                     |
+| ------------ | ---------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `teamDomain` | `string`                           | Your Zero Trust team domain, an `https` origin with no path. Anything else throws when auth starts.             |
+| `audience`   | `string \| ReadonlyArray<string>`  | The AUD tag of the Access application, or several. A token must carry one. When it's empty, nobody can sign in. |
+| `devUser`    | `{ email: string; name?: string }` | Optional. Signed in on `void dev` when a request has no Access token. Production builds ignore it.              |
+
+The app serves only the `get-session` and `sign-out` auth endpoints while the plugin is active.
+
+**Signature:**
+
+```ts
+function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin;
+```
+
 ## `AuthUser` {#authuser}
 
 Better Auth user shape re-exported by Void. It also includes the fields that Better Auth plugins and `user.additionalFields` in `auth.ts` add, for example `role` from `admin()` or a custom `plan` field. Your tsconfig needs the generated Void types for this; see [Type Safety setup](../../guide/type-safety.md#setup).
