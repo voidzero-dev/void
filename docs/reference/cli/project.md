@@ -298,7 +298,9 @@ Counts are estimates and are marked with `≈`. The numbers refresh at most once
 void project analytics --by path,ua --path /docs/guide --traffic all
 ```
 
-The user agent is the raw `User-Agent` header, up to 512 bytes. Views with no stored user agent, such as views from before your platform kept them, show `(not recorded)`. On a platform with minimal runtime logs, `--by` shows no rows. A response holds about 96 KB of rows, so with many long paths or user agents the list can stop before `--limit`; the CLI says so, and `--json` sets `truncated: true`. Narrow it with `--path` or `--host`.
+`--by ua` uses up to 512 bytes of the `User-Agent` header. A missing value appears as `(not recorded)`. Platforms with minimal runtime logs return no rows for `--by`.
+
+If the CLI reports a truncated list, narrow it with `--path` or `--host`. Results are limited to about 96 KB and can stop before `--limit`. In JSON output, check `truncated`.
 
 On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
@@ -317,7 +319,9 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |
 
-The counts cover every page on those hosts, also paths that another Worker serves. An app served only on `workers.dev` has no zone analytics. With domains in several zones, `--by` adds up each zone's top 1,000 rows, so a row outside one zone's top 1,000 can be missing or undercounted; the CLI says so, and `--json` sets `partial: true`. An API token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. See [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys).
+Zone counts cover the whole host, including paths served by other Workers. For an app served only on `workers.dev`, add a custom domain to use zone analytics. The token needs **Zone → Analytics → Read** and **Zone → Zone → Read**. [Direct Cloudflare deploys](/guide/analytics#direct-cloudflare-deploys)
+
+When an app spans several zones, `--by` combines the top 1,000 rows from each. Rows outside a zone’s top 1,000 can be missing or undercounted. The CLI flags a partial report. In JSON output, check `partial`.
 
 ## `void project rollback [deployId]` {#void-project-rollback-deployid}
 
