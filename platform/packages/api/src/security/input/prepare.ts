@@ -18,10 +18,10 @@ import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
 import { R2_CONCURRENCY, uploadPool } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
-import type { DeploymentInput } from '../../deployment-operation-types.ts';
 import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
+import { retainedOriginalSourcesHash, workerModuleKey } from '../../worker-modules.ts';
 import { WorkerModuleIntegrityError } from '../../worker-upload.ts';
 import { errorMessage } from '../../zero-trust/errors.ts';
 import {
@@ -465,7 +465,7 @@ async function loadHeadModules(
   }
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   let sources: Array<ModuleSource>;
-  let originalSources: DeploymentInput['originalSources'];
+  let originalSources: OriginalSourcesSource | null = null;
   if (scan.inputPrefix !== null) {
     const [operation] = await db
       .select({ payload: deploymentOperations.payload })
@@ -482,7 +482,10 @@ async function loadHeadModules(
     if (staged.length === 0) {
       throw new SecurityInputMissing('the staged deploy input is gone');
     }
-    originalSources = operation?.payload.originalSources;
+    const original = operation?.payload.originalSources;
+    if (original) {
+      originalSources = { key: original.key, size: original.size, sha256: original.digest };
+    }
     sources = staged.map((module) => ({
       name: module.name,
       type: module.type,
@@ -491,10 +494,14 @@ async function loadHeadModules(
       read: (charge) => readR2Module(r2, module.key, module.name, charge),
     }));
   } else if (scan.bundleStored) {
-    // A recovered inline deploy (M8): its modules left with the request that died.
+    // The release outlives the deploy input, including when audits were off at deploy time.
     let stored;
     try {
       stored = await loadStoredWorkerModules(env, scan.projectId, scan.deploymentId);
+      const hash = await retainedOriginalSourcesHash(r2, scan.projectId, scan.deploymentId, stored);
+      if (hash) {
+        originalSources = { key: workerModuleKey(scan.projectId, hash), size: null, sha256: hash };
+      }
     } catch (error) {
       throw new SecurityInputMissing(
         `the stored Worker bundle cannot be read: ${errorMessage(error)}`,
@@ -523,15 +530,7 @@ async function loadHeadModules(
   } else {
     throw new SecurityInputMissing('the deployment has no stored Worker input');
   }
-  const copied = await readModules(
-    r2,
-    sources,
-    prefix,
-    signal,
-    originalSources
-      ? { key: originalSources.key, size: originalSources.size, sha256: originalSources.digest }
-      : null,
-  );
+  const copied = await readModules(r2, sources, prefix, signal, originalSources);
   const released = await db
     .update(securityScans)
     .set({ input_r2_key: prefix, input_prefix: null })

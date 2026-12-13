@@ -1898,7 +1898,11 @@ describe('durable execution of modules in the content-addressed store', () => {
       await (
         await env.STATIC_ASSETS_R2.get(`worker-bundles/${project.id}/${id}/modules.json`)
       )?.json(),
-    ).toEqual({ version: 1, modules: [module.sha256, scan.sha256].sort() });
+    ).toEqual({
+      version: 1,
+      modules: [module.sha256, scan.sha256].sort(),
+      originalSources: scan.sha256,
+    });
 
     expect((await run(id)).ack).toHaveBeenCalledOnce();
     expect(uploadedNames).toEqual(['index.js']);

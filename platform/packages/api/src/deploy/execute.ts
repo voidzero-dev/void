@@ -1236,7 +1236,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           context.env.STATIC_ASSETS_R2,
           projectId,
           deployment.id,
-          storeObjects.map((object) => object.sha256),
+          workerInput.modules.map((module) => module.sha256),
+          originalSources?.sha256,
         );
       }
       return {

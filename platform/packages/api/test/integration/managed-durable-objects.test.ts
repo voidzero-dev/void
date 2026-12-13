@@ -47,6 +47,7 @@ import {
   requestProxyTokenRotation,
 } from '../../src/proxy-token-rotation.ts';
 import { deploymentOperations, deployments, projects, users } from '../../src/schema.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
   BUNDLE_SWEEP_SUBREQUEST_BUDGET,
@@ -83,6 +84,8 @@ import {
   trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv, MockCfApiHandle } from './helpers.ts';
+import { insertRunningScan, saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import { withoutSourcesContent } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let user: Awaited<ReturnType<typeof createTestUser>>;
@@ -1108,17 +1111,21 @@ describe('managed native Durable Objects', () => {
     });
 
     // Deploy from modules the CLI put in the store, as current CLIs do.
-    const deployFromStore = async (code: string, extraModules: Record<string, string>) => {
+    const deployFromStore = async (
+      code: string,
+      extraModules: Record<string, string>,
+      sources?: string,
+    ) => {
       const body = deployBody(code, [binding], {}, {}, extraModules);
+      const describe = (text: string) => ({
+        size: new TextEncoder().encode(text).byteLength,
+        sha256: createHash('sha256').update(text).digest('hex'),
+        md5: createHash('md5').update(text).digest('hex'),
+      });
+      const originalSources = sources === undefined ? undefined : describe(sources);
       const files = Object.entries(body.workerFiles).map(([name, base64]) => {
         const text = atob(base64);
-        return {
-          name,
-          text,
-          size: new TextEncoder().encode(text).byteLength,
-          sha256: createHash('sha256').update(text).digest('hex'),
-          md5: createHash('md5').update(text).digest('hex'),
-        };
+        return { name, text, ...describe(text) };
       });
       const urls = await app.fetch(
         new Request(`http://localhost/projects/${project.id}/deploy/worker-upload-urls`, {
@@ -1127,12 +1134,16 @@ describe('managed native Durable Objects', () => {
           body: JSON.stringify({
             modules: files.map(({ name, size, sha256, md5 }) => ({ name, size, sha256, md5 })),
             store: true,
+            originalSources,
           }),
         }),
         env,
       );
       expect(urls.status).toBe(200);
       const { id } = await urls.json<{ id: string }>();
+      if (sources !== undefined) {
+        await env.STATIC_ASSETS_R2.put(storeKey(sources), sources);
+      }
       for (const file of files) {
         await env.STATIC_ASSETS_R2.put(storeKey(file.text), file.text);
       }
@@ -1147,6 +1158,7 @@ describe('managed native Durable Objects', () => {
               id,
               modules: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
               store: true,
+              originalSources,
             },
           }),
         }),
@@ -1160,6 +1172,47 @@ describe('managed native Durable Objects', () => {
       }>;
       return { events, id: events.find((event) => event.event === 'done')?.deployment };
     };
+
+    it.each(['named', 'hash-only'] as const)(
+      'rescans a retained Worker with a %s index after audits are enabled',
+      async (indexFormat) => {
+        await saveSecurityPolicy(env, { mode: 'disabled' });
+        const { modules, originalSources } = withoutSourcesContent({
+          'index.js.map': JSON.stringify({
+            version: 3,
+            sources: ['src/counter.ts'],
+            sourcesContent: [atob(deployBody().workerFiles['index.js'])],
+            mappings: '',
+          }),
+        });
+        const { id, events } = await deployFromStore('one', modules, originalSources);
+        expect(id, JSON.stringify(events)).toBeDefined();
+        if (indexFormat === 'hash-only') {
+          const key = `worker-bundles/${project.id}/${id}/modules.json`;
+          const index = await (await env.STATIC_ASSETS_R2.get(key))!.json<{
+            modules: Array<string>;
+          }>();
+          await env.STATIC_ASSETS_R2.put(
+            key,
+            JSON.stringify({ version: 1, modules: index.modules }),
+          );
+        }
+        await saveSecurityPolicy(env, { mode: 'all' });
+        await insertRunningScan(env, 'ss_rescan', project.id, id!, { trigger: 'rescan' });
+        const scan = await prepareSecurityScanInputFiles(
+          securityBindings(env),
+          env.db,
+          'ss_rescan',
+          1,
+        );
+        expect(scan?.built.sourceIndex.has('src/counter.ts')).toBe(true);
+        expect(scan?.built.notes).not.toContain('no-source-maps');
+        const snapshot = await env.STATIC_ASSETS_R2.get(
+          `security-scans/${project.id}/${id}/original-sources.json`,
+        );
+        expect(await snapshot?.text()).toBe(originalSources);
+      },
+    );
     // Count R2 reads per key.
     const countKeyReads = () => {
       const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
