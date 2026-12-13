@@ -17,7 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve as resolvePath } from 'pathslash';
+import { dirname, join, resolve as resolvePath, toSlash } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { findEnvFileForPaths } from '../codegen/env-types.ts';
 import { getDatabaseCasing } from '../config.ts';
@@ -469,7 +469,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       },
     });
     // The build reports the entry by its real path when node_modules is a symlink.
-    const generated = new Set([entry, realpathSync(entry)]);
+    const generated = new Set([entry, toSlash(realpathSync(entry))]);
     const read = [
       ...new Set([
         ...(loaded ? [loaded.path, ...loaded.dependencies] : []),
@@ -481,7 +481,7 @@ export async function buildRoomWorker(app: ApplicationAnalysis): Promise<RoomWor
       ]),
     ].flatMap((id) => {
       // `?raw` and `?url` imports read the file without the query.
-      const file = id.replaceAll('\\', '/').replace(/\?.*$/, '');
+      const file = toSlash(id.replace(/\?.*$/, ''));
       // Virtual modules have ids that aren't paths.
       const absolute = file.startsWith('/') || /^[A-Za-z]:\//.test(file);
       return absolute && !generated.has(file) && existsSync(file) ? [file] : [];
