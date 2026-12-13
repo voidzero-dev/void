@@ -12,7 +12,7 @@ import { drizzlePlugin } from '../../src/plugin-drizzle.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as runtimeDb from '../../src/runtime/db/index.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
-import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { withRuntimeBindings, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const roots: Array<string> = [];
@@ -252,6 +252,22 @@ describe.each(clients)('$module / $bindingName session lifecycle', (testCase) =>
     });
     expect(withSession).not.toHaveBeenCalled();
     expect(withRuntimeEnv(env, getBookmark)).toBeNull();
+  });
+
+  it('opens a fresh primary session for each access in a bindings-only scope', async () => {
+    const { db } = await loadClient();
+    const { withSession, env } = mockBinding();
+    withRuntimeBindings(env, () => {
+      void db.select;
+      void db.select;
+      void db.select;
+    });
+    expect(withSession.mock.calls).toEqual([
+      ['first-primary'],
+      ['first-primary'],
+      ['first-primary'],
+    ]);
+    expect(new Set(withSession.mock.results.map((result): unknown => result.value)).size).toBe(3);
   });
 
   const probes = [
@@ -502,15 +518,4 @@ describe.each(clients)('$module / $bindingName session lifecycle', (testCase) =>
     const client = drizzle(env[testCase.bindingName] as unknown as D1Database);
     expect(() => getBookmark(client)).toThrow('requires a D1 session-backed client');
   });
-});
-
-it('starts each published db access on primary outside a Void request scope', () => {
-  const withSession = vi.fn(() => ({ getBookmark: () => null }));
-  envContext.run({ DB: { withSession } }, () => {
-    void runtimeDb.db.select;
-    void runtimeDb.db.select;
-    void runtimeDb.db.select;
-  });
-  expect(withSession.mock.calls).toEqual([['first-primary'], ['first-primary'], ['first-primary']]);
-  expect(new Set(withSession.mock.results.map((result): unknown => result.value)).size).toBe(3);
 });
