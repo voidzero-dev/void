@@ -10,7 +10,7 @@ import {
 import {
   clientRevalidateResponse,
   isEventStreamResponse,
-  refillJsonEdgeCache,
+  pagesJsonFromCachedHtml,
 } from '@void/isr/runtime';
 import {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
@@ -1418,7 +1418,7 @@ const dispatcher = {
             if (jsonCached) {
               await cache.delete(jsonCacheKey);
             }
-            jsonEntry = await refillJsonEdgeCache(cache, jsonCacheKey, cacheKey);
+            jsonEntry = await pagesJsonFromCachedHtml(cache, cacheKey);
           }
           // A payload rendered by another build carries props this client cannot
           // render. Fall through so the app answers and reloads the tab, and keep

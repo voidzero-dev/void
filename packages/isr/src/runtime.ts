@@ -392,31 +392,26 @@ export async function populateJsonEdgeCache(
 }
 
 /**
- * Refill a missing Pages JSON entry from the page data in the cached HTML, so
- * navigations stay cached while the HTML is a hit. Only HTML that the current
- * policy admits counts, so a page with a CSP nonce never fills it. Returns
- * null without such HTML or page data; cache errors are ignored.
+ * Answer a navigation from the page data in the cached HTML when the Pages
+ * JSON entry is missing, so navigations stay off the origin while the HTML is
+ * a hit. Only HTML that the current policy admits counts, so a page with a CSP
+ * nonce never answers. Nothing is stored: a purge that lands while this runs
+ * must not be undone. Returns null without such HTML or page data; cache
+ * errors are ignored.
  */
-export async function refillJsonEdgeCache(
+export async function pagesJsonFromCachedHtml(
   cache: Cache | undefined,
-  jsonKey: RequestInfo,
   htmlKey: RequestInfo,
 ): Promise<Response | null> {
   try {
     const html = await cache?.match(htmlKey);
-    if (!cache || !html || !hasCurrentSharedCachePolicy(html)) {
+    if (!html || !hasCurrentSharedCachePolicy(html)) {
       return null;
     }
-    // Expire with the HTML: what is left of its shared lifetime.
-    const maxAge = /s-maxage=(\d+)/.exec(html.headers.get('Cache-Control') ?? '')?.[1];
-    const ttl = Number(maxAge) - Number(html.headers.get('Age') ?? 0);
-    const pageData = ttl > 0 ? extractPageDataFromHtml(await html.text()) : null;
-    if (!pageData) {
-      return null;
-    }
-    const response = jsonCacheResponse(pageData, ttl, 'HIT', html.headers.get(PAGES_BUILD_HEADER));
-    await cache.put(jsonKey, response.clone());
-    return response;
+    const pageData = extractPageDataFromHtml(await html.text());
+    return pageData
+      ? jsonCacheResponse(pageData, 0, 'HIT', html.headers.get(PAGES_BUILD_HEADER))
+      : null;
   } catch {
     return null;
   }
@@ -639,7 +634,7 @@ async function handleIsrInternal(
       if (jsonCached) {
         await safeCacheDelete(cache, jsonKey);
       }
-      jsonEntry = await refillJsonEdgeCache(cache, jsonKey, htmlKey);
+      jsonEntry = await pagesJsonFromCachedHtml(cache, htmlKey);
     }
     // A cached payload from another build would hand this client page props it
     // has no components for. Let the app answer below, which reloads a stale

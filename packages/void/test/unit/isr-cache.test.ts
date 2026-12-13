@@ -955,7 +955,7 @@ describe('handleIsr', () => {
       expect(spy).toHaveBeenCalledOnce();
     });
 
-    it('refills navigations from cached HTML when its JSON entry is missing', async () => {
+    it('answers navigations from cached HTML when its JSON entry is missing', async () => {
       const { kv } = createKvMock();
       const page = '{"component":"Post","props":{"v":1},"url":"/blog/post"}';
       edge.store.set(
@@ -988,7 +988,50 @@ describe('handleIsr', () => {
         expect(await response!.json()).toEqual(JSON.parse(page));
       }
       expect(spy).not.toHaveBeenCalled();
-      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
+      // Answered from the HTML, not written back.
+      expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(false);
+    });
+
+    it('lets a purge during a navigation take effect for the next one', async () => {
+      const { kv } = createKvMock();
+      const htmlKey = htmlEdgeKey(HOST, '/blog/post', DPL);
+      const pageA = '{"component":"Post","props":{"v":"A"},"url":"/blog/post"}';
+      const pageB = { component: 'Post', props: { v: 'B' }, url: '/blog/post' };
+      edge.store.set(
+        htmlKey,
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${pageA}</script></html>`,
+            { headers: { 'content-type': 'text/html' } },
+          ),
+        ),
+      );
+      // A publish purges the page right after this navigation reads the HTML.
+      const match = edge.match.getMockImplementation()!;
+      edge.match.mockImplementation(async (key) => {
+        const response = await match(key);
+        if (key === htmlKey) {
+          edge.store.clear();
+        }
+        return response;
+      });
+      const { render, spy } = createRender(() =>
+        Response.json(pageB, { headers: { 'X-VoidPages': 'true' } }),
+      );
+      const navigate = async () =>
+        (await handleIsr(
+          htmlRequest('/blog/post', {
+            'X-VoidPages': 'true',
+            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          }),
+          makeEnv(kv),
+          createCtx().ctx,
+          OPTS,
+          render,
+        ))!;
+      expect(await (await navigate()).json()).toEqual(JSON.parse(pageA));
+      expect(await (await navigate()).json()).toEqual(pageB);
+      expect(spy).toHaveBeenCalledOnce();
     });
 
     it('renders live instead of serving a KV or edge entry stored with a nonce', async () => {

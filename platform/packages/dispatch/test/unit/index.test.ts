@@ -1030,7 +1030,7 @@ describe('ISR (stale-while-revalidate)', () => {
       expect(workerFetch).toHaveBeenCalledOnce();
     });
 
-    it('refills navigations from a cached prerender after an upgrade drops its JSON entry', async () => {
+    it('answers navigations from a cached prerender after an upgrade drops its JSON entry', async () => {
       const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
       const page = '{"component":"Dashboard","props":{"v":1},"url":"/dashboard"}';
       // The HTML from a prerender without a nonce stays a current hit.
@@ -1068,10 +1068,52 @@ describe('ISR (stale-while-revalidate)', () => {
         expect(await response.json()).toEqual(JSON.parse(page));
       }
       expect(workerFetch).not.toHaveBeenCalled();
-      const refilled = edgeCacheStore.get(jsonKey)!;
-      expect(refilled.headers.get(SHARED_CACHE_POLICY_HEADER)).not.toBe(
-        String(SHARED_CACHE_POLICY_VERSION),
+      // Answered from the HTML, not written back.
+      expect(edgeCacheStore.has(jsonKey)).toBe(false);
+    });
+
+    it('lets a purge during a navigation take effect for the next one', async () => {
+      const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+      const pageA = '{"component":"Dashboard","props":{"v":"A"},"url":"/dashboard"}';
+      const pageB = { component: 'Dashboard', props: { v: 'B' }, url: '/dashboard' };
+      edgeCacheStore.set(
+        htmlKey,
+        currentSharedCacheResponse(
+          new Response(
+            `<html><script id="__VOID_PAGE_DATA__" type="application/json">${pageA}</script></html>`,
+            { headers: { 'Content-Type': 'text/html' } },
+          ),
+        ),
       );
+      // A publish purges the page right after this navigation reads the HTML.
+      const edge = caches.default;
+      const match = edge.match.bind(edge);
+      const spy = vi.spyOn(edge, 'match').mockImplementation(async (request) => {
+        const response = await match(request);
+        if (new Request(request).url === htmlKey) {
+          edgeCacheStore.clear();
+        }
+        return response;
+      });
+      const { env, workerFetch } = createEnv({
+        routing,
+        workerFetchImpl: async () => Response.json(pageB, { headers: { 'X-VoidPages': 'true' } }),
+      });
+      const navigate = () =>
+        app.fetch(
+          new Request('https://my-app.void.app/dashboard', {
+            headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          }),
+          env,
+          createCtx(),
+        );
+      try {
+        expect(await (await navigate()).json()).toEqual(JSON.parse(pageA));
+        expect(await (await navigate()).json()).toEqual(pageB);
+        expect(workerFetch).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
     });
 
     it('renders live instead of serving a KV entry stored with a nonce', async () => {
@@ -3751,10 +3793,12 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
   it('evicts cached HTML when a Pages answer opts out of sharing', async () => {
     const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+    // Document-only props can't answer a navigation, so it reaches the app.
+    const documentOnly = JSON.stringify({ ...JSON.parse(pageData), documentProps: true });
     edgeCacheStore.set(
       htmlKey,
       currentSharedCacheResponse(
-        new Response(pageHtml(), { headers: { 'Content-Type': 'text/html' } }),
+        new Response(pageHtml(documentOnly), { headers: { 'Content-Type': 'text/html' } }),
       ),
     );
     const { env } = createEnv({
