@@ -5,7 +5,7 @@ outline: deep
 
 # Authentication {#auth}
 
-Imported from `"void/auth"`. Client-side helpers imported from `"void/client"`.
+Use `void/auth` in server code and `void/client` in the browser. The [authentication guide](../../guide/auth.md) walks through sign-in and session setup.
 
 ## `defineAuth(config)` {#defineauth-config}
 
@@ -117,7 +117,7 @@ function requireAuth(c: CloudContext, options?: { throwRedirect?: string }): Aut
 
 ## `cloudflareAccess(options)` {#cloudflareaccess-options}
 
-Imported from `"void/auth/cloudflare-access"`. A Better Auth plugin that signs visitors in from the [Cloudflare Access](../../guide/auth.md#cloudflare-access) token in front of your app. Add it to `plugins` in `auth.ts`:
+Add `cloudflareAccess()` to `plugins` in `auth.ts` to use an Access identity for the Void session. See [Cloudflare Access](../../guide/auth.md#cloudflare-access) for audience selection and sign-out behavior.
 
 ```ts
 import { defineAuth } from 'void/auth';

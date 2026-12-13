@@ -176,9 +176,13 @@ Auth sessions use the same database as your app. Void creates `BETTER_AUTH_SECRE
 
 Local development needs no secret setup. To preview a production build locally, provide `BETTER_AUTH_SECRET`.
 
-Responses to signed-in requests get `Cache-Control: no-store`, so neither the browser cache nor a shared cache keeps a user's data. A route keeps its own policy when it sets `no-store`, or `private` together with `no-cache`. To answer repeat requests with `304`, use `private, no-cache` with Hono's [`etag()`](https://hono.dev/docs/middleware/builtin/etag) middleware. If you set the `ETag` yourself, make it differ per user, so the `304` doesn't reuse another account's page. The browser cache keeps a copy of a `private, no-cache` page, so the Back button can show it again after the user signs out. Keep the default `no-store` for pages that must not stay in the browser cache.
+### Caching signed-in responses
 
-A plain [route handler](./server-routing.md) that sends `public` with `max-age` says the response is the same for every user, such as a versioned avatar. On a signed-in request, Void keeps that freshness in the browser only: `public, max-age=31536000, immutable` becomes `private, max-age=31536000, immutable`, and `s-maxage` and CDN cache headers are dropped. A response that sets a cookie, including a refreshed session cookie, still gets `no-store`:
+By default, signed-in responses use `Cache-Control: no-store`. Keep that default for a page with sensitive account data.
+
+To revalidate a personalized response, set `private, no-cache` and use Hono’s [`etag()`](https://hono.dev/docs/middleware/builtin/etag) middleware. A matching `ETag` lets the server return `304`. If you generate the tag yourself, make it specific to the user and the content. The browser keeps a copy under this policy, so Back can still show the page after sign-out. Void also honors a route’s own `no-store` directive.
+
+An OpenSearch description is identical for everyone. A plain [route handler](./server-routing.md) can send `public, max-age=86400` so a signed-in visitor’s browser can reuse it for a day. Void changes `public` to `private`, keeps the freshness and strips `s-maxage` and CDN cache headers. If the response sets a cookie, including a session refresh, Void sends `no-store`.
 
 ```ts
 // routes/opensearch.xml.ts
@@ -198,13 +202,19 @@ export const GET = defineHandler((c) =>
 );
 ```
 
-Only send `public` when every user gets the same response, headers included. Only the route handler's own `Cache-Control` counts: a policy that middleware adds or changes gets `no-store`. Middleware that adds a per-user header to a `public` response must set its own `Cache-Control`. `private, max-age` still gets `no-store`, because the browser could show the cached copy to the next account that signs in. For a response that differs per user, use `private, no-cache` with an `ETag` that differs per user. Pages responses and `Cache-Control` from [header rules](./edge/headers.md) get `no-store` even with `public`, because a page response also carries shared data and layouts, and a rule covers every matching response. A route built with `defineHandler(middleware, handler)` also gets `no-store` on a signed-in request, because its middleware can change or replace the handler's response. Export the handler without middleware to keep its freshness.
+Use `public` only when the body **and headers** are identical for every user. Set it in the handler itself. If middleware adds a per-user header, it must also set its own `Cache-Control`.
+
+For signed-in requests, Void falls back to `no-store` for a freshness policy supplied or changed by middleware or [header rules](./edge/headers.md), for Pages responses, and for handlers composed with `defineHandler(middleware, handler)`. An explicit `private, max-age` also gets `no-store` because another account could sign in to the same browser.
 
 Static files from your build and `public/` keep their own cache policy for signed-in requests, so the browser reuses cached JavaScript and CSS. When your app handles the request, the policy is marked `private`, and a request that refreshes the session cookie gets `no-store`.
 
-`POST`, `PUT`, `PATCH` and `DELETE` requests and WebSocket connections from another origin don't use the signed-in session unless that origin is in `trustedOrigins`. If a separate frontend calls your app, add its origin there (see [Customization](#customization)). If your routes use their own cookies, check the request `Origin` yourself, for example with Hono's [`csrf()`](https://hono.dev/docs/middleware/builtin/csrf) middleware.
+### Cross-origin requests
 
-Deployed apps on Cloudflare limit auth requests per client IP with Better Auth's defaults, for example 3 sign-in attempts per 10 seconds. Each Worker instance keeps its own count. Change or turn off the limits with `rateLimit` in `auth.ts`. To share one count across instances, set `rateLimit: { storage: 'database' }`, then run `void db generate` for a direct Cloudflare deploy.
+For a frontend on a separate origin, add it to `trustedOrigins` (see [Customization](#customization)). Cross-origin `POST`, `PUT`, `PATCH`, `DELETE` and WebSocket requests can then use the signed-in session. If a route reads its own cookies, check the request’s `Origin`, for example with Hono’s [`csrf()`](https://hono.dev/docs/middleware/builtin/csrf) middleware.
+
+### Sign-in rate limits
+
+Deployed Cloudflare apps apply Better Auth’s per-IP limits, including three sign-in attempts per ten seconds. Each Worker instance counts separately. Use `rateLimit` in `auth.ts` to change or disable the limits. To share one count across instances, set `rateLimit: { storage: 'database' }` and run `void db generate` for a direct Cloudflare deploy.
 
 ### Proxies and end-to-end tests
 
@@ -261,7 +271,7 @@ For the full set of available options, see the official [Better Auth options ref
 
 If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login.
 
-Access isn't one of the `auth.providers`. Those start a sign-in flow, but Access has already signed the visitor in before the request reaches your app. Void only verifies the token Access attached, so you add it as a plugin in `auth.ts`.
+Add `cloudflareAccess()` to `plugins` in `auth.ts`. Access signs the visitor in before their request reaches Void, and the plugin verifies the token on that request.
 
 ```ts
 // auth.ts
@@ -284,7 +294,7 @@ export default defineAuth(({ defaults, env }) => ({
 
 Find the team domain under **Settings** in Cloudflare One, and the audience on the Access application's page as **Application Audience (AUD) Tag**. The team domain must be an `https` origin with no path; anything else throws when auth starts. Pass an array when more than one Access application covers the app.
 
-If the audience is empty, nobody can sign in, and Void logs an error. When you read it from an override such as `ACCESS_AUD`, pass an override that holds no AUD tags through as an empty list, as above. Don't fall back to a default in that case: a broken override would then quietly accept the default application's visitors.
+An empty audience disables sign-in and logs an error. In the example, only an unset `ACCESS_AUD` selects the default. Keeping that distinction prevents a blank override from admitting visitors from another application.
 
 Put the whole app behind the Access application. A request that reaches it without a token signs the visitor out and deletes their session. That includes a path the application doesn't cover, a Bypass policy, and a service token without an email. A link from another site to such a path can sign your visitors out.
 
