@@ -25,6 +25,8 @@ export const live = defineLiveStream({
 
 This example accepts visitors who are not signed in. Without `onSubscribe`, any connection can subscribe to any topic, so read [Authorization](#authorization) before you publish private data.
 
+Give each stream its own `id`. A production Worker throws when a second stream uses an ID that's taken. The dev server lets an edited module define its stream again, so there the later definition replaces the earlier one instead of throwing.
+
 Void enables live streams when a [scanned file](../reference/resource-inference.md#scanned-directories) imports `void/live`, so keep this module in `src/` or another scanned directory. To keep it in an unscanned directory such as `lib/`, add that directory to [`inference.scanDirs`](../reference/resource-inference.md#custom-scan-directories) and list the default directories you still use, because `scanDirs` replaces them.
 
 Expose it from a normal route:

@@ -22,7 +22,7 @@ Use this reference to find public imports, signatures, and return types. For set
 | [Handlers and middleware](./api/handlers.md)       | HTTP routes, validation, scheduled jobs, queues, and rendering. |
 | [HTML templates](./api/html.md)                    | Escape dynamic text in HTML responses and generated images.     |
 | [Rewrites](./api/rewrites.md)                      | Serve another route while keeping the requested URL.            |
-| [Authentication](./api/auth.md)                    | Sessions, users, and the auth client.                           |
+| [Authentication](./api/auth.md)                    | Sessions, users, the auth client, and Cloudflare Access.        |
 | [Fetch client](./api/client.md)                    | Typed requests and errors.                                      |
 | [Durable State and WebSockets](./api/durable.md)   | Persistent objects and typed connections.                       |
 | [Workflows](./api/workflows.md)                    | Define jobs that can sleep and resume.                          |

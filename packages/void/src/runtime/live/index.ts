@@ -149,7 +149,8 @@ export type LiveStream = {
 
 let liveBindingName = 'VOID_LIVE';
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
-// never call the setter, so production clients get a fixed internal error.
+// never call the setter, so production clients get a fixed internal error and
+// a repeated stream ID always throws.
 let liveDev = false;
 const registeredStreamIds = new Set<string>();
 const DEFAULT_LIMITS: LiveLimits = {
@@ -177,7 +178,11 @@ export function __setLiveDev(dev: boolean): void {
 export function defineLiveStream(options: LiveStreamOptions): LiveStream {
   const streamId = assertStreamId(options.id);
   const limits = resolveLiveLimits(options.limits);
-  if (registeredStreamIds.has(streamId)) {
+  // The dev server evaluates an edited module again while this module keeps its
+  // state, so there a repeated ID replaces the earlier stream. Each stream keeps
+  // its hooks in its own closure, and the edited module's importers are evaluated
+  // again too, so nothing keeps calling the replaced stream's hooks.
+  if (registeredStreamIds.has(streamId) && !liveDev) {
     throw new Error(`live: duplicate stream id "${streamId}".`);
   }
   registeredStreamIds.add(streamId);

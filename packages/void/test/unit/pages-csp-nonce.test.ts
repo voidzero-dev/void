@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';
+import { renderDefaultErrorPage } from '../../src/runtime/routing/error-pages/index.ts';
 import { createErrorRenderer } from '../../src/runtime/routing/errors.ts';
 import {
   createPageGetHandler,
@@ -34,6 +35,29 @@ describe('secureHeaders nonce', () => {
     const response = await app.request('/missing', HTML);
     expect(response.status).toBe(404);
     expectNonced(await response.text(), cspNonce(response));
+  });
+
+  it.each([
+    ['the default 404.html the build writes', renderDefaultErrorPage(404), true],
+    ['an app-authored 404.html unchanged', '<h1>Custom missing page</h1>', false],
+  ])('serves %s', async (_name, page, nonced) => {
+    const { app } = createCspApp();
+    const errors = createErrorRenderer({ projectRoot: '/app', homeDir: '/home' });
+    app.notFound((c) => renderDirectoryNotFound(c, errors));
+    const ASSETS = {
+      fetch: async (request: Request) =>
+        new URL(request.url).pathname === '/404.html'
+          ? new Response(page, { headers: { 'content-type': 'text/html' } })
+          : new Response(null, { status: 404 }),
+    };
+    const response = await app.request('/missing.txt', HTML, { ASSETS });
+    expect(response.status).toBe(404);
+    const html = await response.text();
+    if (nonced) {
+      expectNonced(html, cspNonce(response));
+    } else {
+      expect(html).toBe(page);
+    }
   });
 
   it('reaches the asset tags of a custom SSR entry in dev', async () => {

@@ -178,6 +178,28 @@ Local development needs no secret setup. To preview a production build locally, 
 
 Responses to signed-in requests get `Cache-Control: no-store`, so neither the browser cache nor a shared cache keeps a user's data. A route keeps its own policy when it sets `no-store`, or `private` together with `no-cache`. To answer repeat requests with `304`, use `private, no-cache` with Hono's [`etag()`](https://hono.dev/docs/middleware/builtin/etag) middleware. If you set the `ETag` yourself, make it differ per user, so the `304` doesn't reuse another account's page. The browser cache keeps a copy of a `private, no-cache` page, so the Back button can show it again after the user signs out. Keep the default `no-store` for pages that must not stay in the browser cache.
 
+A plain [route handler](./server-routing.md) that sends `public` with `max-age` says the response is the same for every user, such as a versioned avatar. On a signed-in request, Void keeps that freshness in the browser only: `public, max-age=31536000, immutable` becomes `private, max-age=31536000, immutable`, and `s-maxage` and CDN cache headers are dropped. A response that sets a cookie, including a refreshed session cookie, still gets `no-store`:
+
+```ts
+// routes/opensearch.xml.ts
+import { defineHandler } from 'void';
+
+const description = `<?xml version="1.0"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Example</ShortName>
+  <Url type="text/html" template="https://example.com/search?q={searchTerms}"/>
+</OpenSearchDescription>`;
+
+export const GET = defineHandler((c) =>
+  c.body(description, 200, {
+    'Content-Type': 'application/opensearchdescription+xml',
+    'Cache-Control': 'public, max-age=86400',
+  }),
+);
+```
+
+Only send `public` when every user gets the same response, headers included. Only the route handler's own `Cache-Control` counts: a policy that middleware adds or changes gets `no-store`. Middleware that adds a per-user header to a `public` response must set its own `Cache-Control`. `private, max-age` still gets `no-store`, because the browser could show the cached copy to the next account that signs in. For a response that differs per user, use `private, no-cache` with an `ETag` that differs per user. Pages responses and `Cache-Control` from [header rules](./edge/headers.md) get `no-store` even with `public`, because a page response also carries shared data and layouts, and a rule covers every matching response. A route built with `defineHandler(middleware, handler)` also gets `no-store` on a signed-in request, because its middleware can change or replace the handler's response. Export the handler without middleware to keep its freshness.
+
 Static files from your build and `public/` keep their own cache policy for signed-in requests, so the browser reuses cached JavaScript and CSS. When your app handles the request, the policy is marked `private`, and a request that refreshes the session cookie gets `no-store`.
 
 `POST`, `PUT`, `PATCH` and `DELETE` requests and WebSocket connections from another origin don't use the signed-in session unless that origin is in `trustedOrigins`. If a separate frontend calls your app, add its origin there (see [Customization](#customization)). If your routes use their own cookies, check the request `Origin` yourself, for example with Hono's [`csrf()`](https://hono.dev/docs/middleware/builtin/csrf) middleware.
@@ -234,6 +256,59 @@ export default defineAuth(({ defaults }) => ({
 If an auth hook uses a helper that imports `@auth-schema`, load that helper inside the hook with `await import('./server/users')`. The generated schema does not exist yet on a fresh clone. This also applies to helpers that import your own tables when those tables reference the auth schema.
 
 For the full set of available options, see the official [Better Auth options reference](https://www.better-auth.com/docs/reference/options).
+
+## Cloudflare Access {#cloudflare-access}
+
+If [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/) protects your app's domain, `cloudflareAccess()` signs visitors in with their Access identity. They don't need a password or a separate social login.
+
+Access isn't one of the `auth.providers`. Those start a sign-in flow, but Access has already signed the visitor in before the request reaches your app. Void only verifies the token Access attached, so you add it as a plugin in `auth.ts`.
+
+```ts
+// auth.ts
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults, env }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      // A set but empty ACCESS_AUD signs nobody in instead of using the default.
+      audience:
+        typeof env.ACCESS_AUD === 'string' ? env.ACCESS_AUD.split(',') : 'your-application-aud-tag',
+      devUser: { email: 'dev@example.com', name: 'Local Dev' },
+    }),
+  ],
+}));
+```
+
+Find the team domain under **Settings** in Cloudflare One, and the audience on the Access application's page as **Application Audience (AUD) Tag**. The team domain must be an `https` origin with no path; anything else throws when auth starts. Pass an array when more than one Access application covers the app.
+
+If the audience is empty, nobody can sign in, and Void logs an error. When you read it from an override such as `ACCESS_AUD`, pass an override that holds no AUD tags through as an empty list, as above. Don't fall back to a default in that case: a broken override would then quietly accept the default application's visitors.
+
+Put the whole app behind the Access application. A request that reaches it without a token signs the visitor out and deletes their session. That includes a path the application doesn't cover, a Bypass policy, and a service token without an email. A link from another site to such a path can sign your visitors out.
+
+On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
+
+- A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
+- If Access's signing keys can't be fetched, the request is signed out but the session is kept.
+- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
+- The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
+- `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
+- A `POST` or WebSocket connection from another origin doesn't start a session unless that origin is in `trustedOrigins`.
+- `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
+
+This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
+
+::: warning Choosing an audience on a Void platform
+With [Project Zero Trust](./platform/administration/zero-trust.md#access-applications-void-creates), ask your platform operator for the team domain and the AUD tag for the hostnames where visitors sign in.
+
+- For the platform-provided project URL or its `workers.dev` testing URL, use the shared project application's AUD.
+- For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
+- If visitors sign in on both, pass both AUD tags in the `audience` array.
+
+Only accept the shared AUD if you trust the owners of the other protected projects on the platform. An owner who receives a visitor's token for that AUD could use it to sign in to your app as that visitor.
+:::
 
 ## Database and Migrations
 
