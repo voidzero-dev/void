@@ -27,6 +27,7 @@ import {
 import type { PlanAiLoggingPublishProgress } from '../ai-logging-plans.ts';
 import { parsePlanAiLoggingInput } from '../ai-logging-policy.ts';
 import type { PlanAiLoggingSettings } from '../ai-logging-policy.ts';
+import { getPlatformCapabilities } from '../capabilities.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import {
@@ -45,6 +46,8 @@ import {
   writeSecurityPlanCaps,
 } from '../security/plan-caps.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
+import { METERED_USAGE, METERED_USAGE_KINDS } from '../usage-metered.ts';
+import type { MeteredUsageKind } from '../usage-metered.ts';
 import { dryRun, OperatorError } from './common.ts';
 import { reconcileOperatorUserPlan } from './tenant-service.ts';
 
@@ -70,6 +73,44 @@ function assertPlanRolloutComplete(context: Context<ApiEnv>): void {
 
 export function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
   return initialPlanDefaultFor(context.env);
+}
+
+function catalogWriteOptions(context: Context<ApiEnv>) {
+  return { images: getPlatformCapabilities(context.env).images === true };
+}
+
+/**
+ * While Images is off the saved catalog leaves the Images limit out, so an edit
+ * would be dropped and the next `--images` would apply the built-in default
+ * instead. Resending the current value, as the admin form does, is not an edit;
+ * for a new plan that is the value of the plan it copies.
+ */
+function assertImagesLimitEditable(
+  context: Context<ApiEnv>,
+  previous: PlatformPlanCatalog,
+  id: string | undefined,
+  body: Record<string, unknown>,
+): void {
+  const limits = body.limits;
+  if (
+    catalogWriteOptions(context).images ||
+    !limits ||
+    typeof limits !== 'object' ||
+    !Object.hasOwn(limits, 'imageTransformationsPerMonth')
+  ) {
+    return;
+  }
+  const current = previous.plans.find((plan) => plan.id === (id ?? body.copyFrom))?.limits;
+  if (
+    (limits as Record<string, unknown>).imageTransformationsPerMonth !==
+    current?.imageTransformationsPerMonth
+  ) {
+    throw new OperatorError(
+      400,
+      'Turn on Cloudflare Images with `void platform upgrade --images` before changing its plan limit.',
+      'images_disabled',
+    );
+  }
 }
 
 function invalidInput(error: unknown): never {
@@ -396,6 +437,7 @@ export async function mutateOperatorPlanCatalog(
       initialPlanDefault(context),
     );
     revision(body, previous, preview);
+    assertImagesLimitEditable(context, previous, id, body);
     if (previous.reconciliation && !previous.reconciliation.complete) {
       throw new OperatorError(
         409,
@@ -521,7 +563,7 @@ export async function mutateOperatorPlanCatalog(
         .set({ plan: proposal.replacementPlanId })
         .where(eq(users.plan, proposal.removedPlanId));
     }
-    await writePlanCatalog(tx, proposal.catalog);
+    await writePlanCatalog(tx, proposal.catalog, catalogWriteOptions(context));
     const aiLoggingSettings: PlanAiLoggingSettings = {
       modes: aiLoggingModes,
       publish: aiLoggingPublish,
@@ -605,14 +647,15 @@ async function previewQuotaOverages(
         if (!response.ok) {
           return null;
         }
-        const state = await response.json<{
-          ownerUserId?: unknown;
-          billingPeriodStart?: unknown;
-          totalRequests?: unknown;
-          totalNeurons?: unknown;
-          totalSandboxSeconds?: unknown;
-          totalBrowserMs?: unknown;
-        }>();
+        const state = await response.json<
+          {
+            ownerUserId?: unknown;
+            billingPeriodStart?: unknown;
+            totalRequests?: unknown;
+            totalNeurons?: unknown;
+            totalSandboxSeconds?: unknown;
+          } & Partial<Record<(typeof METERED_USAGE)[MeteredUsageKind]['total'], unknown>>
+        >();
         if (
           state.ownerUserId !== account.id ||
           typeof state.billingPeriodStart !== 'string' ||
@@ -625,10 +668,11 @@ async function previewQuotaOverages(
           ['requestsPerMonth', state.totalRequests],
           ['aiNeuronsPerMonth', state.totalNeurons],
           ['sandboxRuntimeSecondsPerMonth', state.totalSandboxSeconds],
-          [
-            'browserRuntimeSecondsPerMonth',
-            typeof state.totalBrowserMs === 'number' ? state.totalBrowserMs / 1000 : undefined,
-          ],
+          ...METERED_USAGE_KINDS.map((kind) => {
+            const { limitKey, limitScale, total } = METERED_USAGE[kind];
+            const value = state[total];
+            return [limitKey, typeof value === 'number' ? value / limitScale : undefined] as const;
+          }),
         ] as const;
         const reasons = quotas.flatMap(([key, total]) => {
           const limit = plan.limits[key];
@@ -765,7 +809,7 @@ async function reconcilePlanAccountsPage(
           ...(failure ? { error: failure } : { cursor: account.id, error: undefined }),
         },
       };
-      await writePlanCatalog(tx, next);
+      await writePlanCatalog(tx, next, catalogWriteOptions(context));
       return next;
     });
     if (
@@ -806,7 +850,7 @@ async function reconcilePlanAccountsPage(
         ...current,
         reconciliation: { ...current.reconciliation, complete: true, error: undefined },
       };
-      await writePlanCatalog(tx, next);
+      await writePlanCatalog(tx, next, catalogWriteOptions(context));
       return next;
     });
   }

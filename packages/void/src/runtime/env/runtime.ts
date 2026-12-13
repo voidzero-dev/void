@@ -63,6 +63,15 @@ export function withRuntimeEnv<T>(env: unknown, fn: () => T): T {
   return envContext.run(resolved, () => runtimeRequestContext.run(scope, fn));
 }
 
+/**
+ * @internal Run `fn` as a new request with `env`, even inside another request. `void/testing`
+ * uses it so a nested `run()` never reuses the outer request's database client or session.
+ */
+export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T): T {
+  const scope: RuntimeRequestScope = { resources: new Map() };
+  return envContext.run(env, () => runtimeRequestContext.run(scope, fn));
+}
+
 /** Whether `name` is a framework binding hidden from user code; `rawEnv` is the unfiltered env. */
 export function isInternalBinding(name: string, rawEnv: RuntimeEnv): boolean {
   if (INTERNAL_BINDING_PREFIXES.some((p) => name.startsWith(p))) {

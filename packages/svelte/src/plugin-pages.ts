@@ -114,6 +114,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   );
 
   const { html, head } = render(App, {
+    csp: { nonce: assetTags.nonce },
     props: {
       page: PageComponent,
       pageId: pageObj.component, boundaryManifest, components, server: true,
@@ -129,7 +130,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   });
 
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : "";
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
 
@@ -162,7 +163,7 @@ import { hydrate, mount, tick } from "svelte";
 import { writable } from "svelte/store";
 import App from "@void/svelte/App.svelte";
 import { setActionRouter } from "@void/svelte";
-import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -204,7 +205,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         propsStore.set({ ...props });
       },
     },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
     prefetchContext: ${prefetchContext},
     routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},

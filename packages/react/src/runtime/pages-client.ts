@@ -60,9 +60,10 @@ type ReactComponent = ComponentModule['default'];
 export type ReactPagesConfig = Readonly<{
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  hotPageModule?: (id: string) => ComponentModule | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean }>;
+  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
@@ -899,6 +900,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     scrollRestoration: config.scrollRestoration,
     boundaryManifest: config.boundaryManifest,
     dev: config.dev,
+    hotPageModule: config.hotPageModule,
   }).catch((error: unknown) => {
     if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
       showTerminalPageError(undefined, { error, dev: config.dev });

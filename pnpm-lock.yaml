@@ -1357,6 +1357,9 @@ importers:
       '@cloudflare/workers-types':
         specifier: catalog:platform
         version: 5.20261207.1
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
       tsrs:
         specifier: 'catalog:'
         version: 7.1.0-rc.1
@@ -7970,6 +7973,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -14936,7 +14940,7 @@ snapshots:
 
   '@types/node-fetch@2.6.13':
     dependencies:
-      '@types/node': 18.19.130
+      '@types/node': 26.6.11
       form-data: 4.0.7
 
   '@types/node@18.19.130':

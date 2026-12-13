@@ -26,6 +26,7 @@ import {
   collectAndHashAssets,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
@@ -183,6 +184,7 @@ export async function prepareDeployArtifact(
     {
       bindings,
       browser: resolveBrowserBinding(config, bindings),
+      images: resolveImagesBinding(config),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,

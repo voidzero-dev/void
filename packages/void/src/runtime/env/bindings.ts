@@ -7,6 +7,32 @@ declare global {
   interface VoidGeneratedEnvBindings {
     readonly [key: string]: unknown;
   }
+
+  /**
+   * `cloudflare.images` on every deploy target. A result's methods return values on
+   * Cloudflare and promises on a Void platform, which reaches Images over RPC, so they
+   * are typed as either: `await` works on both, `.then()` is a type error, and so,
+   * usually, is a missing `await`.
+   */
+  interface VoidImagesBinding extends Omit<ImagesBinding, 'input' | 'text'> {
+    input(stream: ReadableStream<Uint8Array>, options?: ImageInputOptions): VoidImageTransformer;
+    text(content: string, options: TextOptions): VoidImageTransformer;
+  }
+  interface VoidImageTransformer {
+    transform(transform: ImageTransform): VoidImageTransformer;
+    draw(
+      image: ReadableStream<Uint8Array> | VoidImageTransformer,
+      options?: ImageDrawOptions,
+    ): VoidImageTransformer;
+    output(options: ImageOutputOptions): Promise<VoidImageTransformationResult>;
+  }
+  type VoidImageTransformationResult = {
+    [K in keyof ImageTransformationResult]: (
+      ...args: Parameters<ImageTransformationResult[K]>
+    ) =>
+      | ReturnType<ImageTransformationResult[K]>
+      | Promise<ReturnType<ImageTransformationResult[K]>>;
+  };
 }
 
 /**

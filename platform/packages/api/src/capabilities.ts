@@ -15,6 +15,7 @@ const HOSTED_CAPABILITIES: PlatformCapabilities = {
   // The admin Security page turns scanning on (Scan defaults to Off).
   securityAudits: true,
   flagship: false,
+  images: false,
 };
 
 const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;
@@ -57,6 +58,11 @@ export function securityAuditsEnabled(env: Pick<ApiEnv['Bindings'], 'PLATFORM_CA
 }
 
 /** The standard 501 body of a route whose capability is off. */
+const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
+  flagship: 'feature flags',
+  images: 'Cloudflare Images',
+};
+
 export function capabilityUnavailable(
   context: Context<ApiEnv>,
   capability: keyof PlatformCapabilities,
@@ -65,7 +71,7 @@ export function capabilityUnavailable(
     {
       error: 'platform capability unavailable',
       capability,
-      message: `This Void platform does not enable ${capability === 'flagship' ? 'feature flags' : capability}.`,
+      message: `This Void platform does not enable ${CAPABILITY_LABELS[capability] ?? capability}.`,
     },
     501,
   );

@@ -25,6 +25,7 @@ import { isPlainObject } from './form-value-equality.ts';
 import {
   absolutizeHead,
   applyTitleTemplate,
+  nonceAttr,
   resolveHead,
   resolveTitleTemplate,
   renderBodyAttrs,
@@ -32,6 +33,7 @@ import {
   renderHtmlAttrs,
 } from './head.ts';
 import type { HeadConfig } from './head.ts';
+import { requestNonce } from './nonce.ts';
 import { withLoaderNotFoundDecision } from './not-found-context.ts';
 import {
   hasDocumentProps,
@@ -73,6 +75,12 @@ export type PageObject = {
   errors: Record<string, string> | null;
   /** The resolved head, with the `titleTemplate` its title used for client-side titles. */
   head?: HeadConfig;
+  /**
+   * The head without the page's own `head()`: site and middleware defaults. Sent when
+   * it differs from `head` in apps with `clientProps` pages, which render without a
+   * request and reset the head to it.
+   */
+  defaultHead?: HeadConfig;
   deferred?: Array<string>;
   deferredKeys?: Record<string, string>;
   /** Error message per failed deferred group in a prefetch payload. */
@@ -115,6 +123,8 @@ type PageRenderOptions = {
    */
   exposeQuery?: boolean;
   querySchema?: StandardSchemaV1;
+  /** Send `defaultHead` with the page, for client navigations that render without a request. */
+  defaultHead?: boolean;
   boundaries?: {
     notFound?: string;
     notFoundErrors?: Array<string>;
@@ -129,6 +139,8 @@ type AssetTags = {
   body: string;
   devCss?: Array<DevCssAsset>;
   devCssNonce?: string;
+  /** The request's CSP nonce from Hono's `secureHeaders`, for inline tags a renderer adds. */
+  nonce?: string;
 };
 type RenderPage = (
   pageObj: PageObject,
@@ -137,9 +149,14 @@ type RenderPage = (
   request: CloudContext['req'],
 ) => Promise<PageRenderResult>;
 type RenderPageWithMetadata = RenderPage & {
-  preambleScript?: string;
+  preamble?: (nonce: string | undefined) => string;
 };
-type GetAssetTags = (req: Request, env: CloudBindings, componentId: string) => Promise<AssetTags>;
+type GetAssetTags = (
+  req: Request,
+  env: CloudBindings,
+  componentId: string,
+  nonce: string | undefined,
+) => Promise<AssetTags>;
 
 function isPagesRequest(c: CloudContext): boolean {
   return c.req.header('x-voidpages') === 'true';
@@ -228,11 +245,24 @@ function serializeDevCssAssets(assets: Array<DevCssAsset>, nonce: string): strin
     .join('\n');
 }
 
-function hasCompatibleStyleSource(value: string, nonceSource: string): boolean {
-  return value === "'unsafe-inline'" || value === nonceSource;
+// Browsers ignore 'unsafe-inline' once a directive lists a nonce or hash.
+function allowsDevStyles(sources: Array<string>, nonceSource: string): boolean {
+  return (
+    sources.includes(nonceSource) ||
+    (sources.some((source) => source.toLowerCase() === "'unsafe-inline'") &&
+      !sources.some((source) => /^'(nonce|sha256|sha384|sha512)-[\w+/-]+={0,2}'$/i.test(source)))
+  );
 }
 
+// A header can hold several comma-separated policies, each enforced on its own.
 function adjustCspValue(value: string, nonce: string): string {
+  return value
+    .split(',')
+    .map((policy) => adjustCspPolicy(policy.trim(), nonce))
+    .join(', ');
+}
+
+function adjustCspPolicy(value: string, nonce: string): string {
   const nonceSource = `'nonce-${nonce}'`;
   const directives = value
     .split(';')
@@ -243,50 +273,61 @@ function adjustCspValue(value: string, nonce: string): string {
     return { name: name.toLowerCase(), originalName: name, sources };
   });
 
+  // The directive that governs <style> elements. Without one, styles are
+  // unrestricted, and adding a nonce source would block every other stylesheet.
+  // A nonce also makes browsers ignore 'unsafe-inline', so leave that alone too.
   const style =
     parsed.find((directive) => directive.name === 'style-src-elem') ??
-    parsed.find((directive) => directive.name === 'style-src');
-  if (style) {
-    if (!style.sources.some((source) => hasCompatibleStyleSource(source, nonceSource))) {
-      style.sources.push(nonceSource);
-    }
-  } else {
-    const defaultSrc = parsed.find((directive) => directive.name === 'default-src');
+    parsed.find((directive) => directive.name === 'style-src') ??
+    parsed.find((directive) => directive.name === 'default-src');
+  if (!style || allowsDevStyles(style.sources, nonceSource)) {
+    return value;
+  }
+  if (style.name === 'default-src') {
     parsed.push({
       name: 'style-src',
       originalName: 'style-src',
-      sources: [...(defaultSrc?.sources ?? []), nonceSource],
+      sources: [...style.sources, nonceSource],
     });
+  } else {
+    style.sources.push(nonceSource);
   }
   return parsed
     .map((directive) => [directive.originalName, ...directive.sources].join(' '))
     .join('; ');
 }
 
-function adjustDevCssCsp(headers: Headers, nonce: string | undefined): Headers {
+function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | undefined): Headers {
   if (!nonce) {
     return headers;
   }
-  const csp = headers.get('content-security-policy');
-  if (csp) {
-    headers.set('content-security-policy', adjustCspValue(csp, nonce));
-  }
-  const cspReportOnly = headers.get('content-security-policy-report-only');
-  if (cspReportOnly) {
-    headers.set('content-security-policy-report-only', adjustCspValue(cspReportOnly, nonce));
+  for (const name of ['content-security-policy', 'content-security-policy-report-only']) {
+    const policy = headers.get(name);
+    if (policy) {
+      const adjusted = adjustCspValue(policy, nonce);
+      headers.set(name, adjusted);
+      // Hono copies the context's headers over the returned Response when it
+      // finalizes it, so the context needs the rewritten policy too.
+      c.header(name, adjusted);
+    }
   }
   return headers;
 }
 
-function prepareAssetTags(assetTags: AssetTags): AssetTags {
+function prepareAssetTags(assetTags: AssetTags, nonce: string | undefined): AssetTags {
   if (!assetTags.devCss || assetTags.devCss.length === 0) {
-    return assetTags;
+    return { ...assetTags, nonce };
   }
-  const nonce = crypto.randomUUID().replaceAll('-', '');
+  const styleNonce = nonce ?? crypto.randomUUID().replaceAll('-', '');
   return {
     ...assetTags,
-    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, nonce)].filter(Boolean).join('\n'),
-    devCssNonce: nonce,
+    css: [assetTags.css, serializeDevCssAssets(assetTags.devCss, styleNonce)]
+      .filter(Boolean)
+      .join('\n'),
+    // A policy can list the app's nonce for scripts only, so the style directive
+    // still gets checked. One that already allows the nonce stays unchanged.
+    devCssNonce: styleNonce,
+    nonce,
   };
 }
 
@@ -319,10 +360,10 @@ function renderClientOnlyPage(
   renderFn: RenderPageWithMetadata,
 ): string {
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : '';
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : '';
-  const preambleScript = typeof renderFn.preambleScript === 'string' ? renderFn.preambleScript : '';
+  const preambleScript = renderFn.preamble?.(assetTags.nonce) ?? '';
 
   return `<!doctype html>
 <html${htmlAttrs}>
@@ -343,7 +384,11 @@ async function renderPageHtml(
   renderFn: RenderPageWithMetadata,
   getAssetTags: GetAssetTags,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
-  const assetTags = prepareAssetTags(await getAssetTags(c.req.raw, c.env, componentId));
+  const nonce = requestNonce(c);
+  const assetTags = prepareAssetTags(
+    await getAssetTags(c.req.raw, c.env, componentId, nonce),
+    nonce,
+  );
   // Keep the request origin in render context, rather than serialized navigation URLs.
   const html =
     renderMode === 'client'
@@ -731,6 +776,7 @@ async function renderPageFailure(
             ? message
             : 'Internal Server Error',
       ),
+      ...(options?.defaultHead && { defaultHead: head ?? {} }),
     };
     try {
       let response: Response;
@@ -873,6 +919,7 @@ function renderedResponse(
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L652-L659
     status: c.newResponse(null).status,
     headers: adjustDevCssCsp(
+      c,
       pageResponseHeaders(c, {
         'content-type': contentType,
         // ISR copies the page data out of this document into its JSON cache, and
@@ -978,12 +1025,37 @@ function resolveRequestHead(
   middlewareHead: HeadConfig | undefined,
   pageHead: HeadConfig | undefined,
 ): HeadConfig | undefined {
-  const head = absolutizeHead(
+  let head = absolutizeHead(
     resolveHead(configHead, middlewareHead, pageHead),
     isPrerender() ? undefined : (c.originalUrl?.()?.href ?? c.req.url),
   );
+  // The renderer adds the request's nonce to head scripts. Keep it out of the page
+  // data, where injected markup could read it.
+  if (head?.script && requestNonce(c)) {
+    head = { ...head, script: head.script.map(({ nonce: _, ...script }) => script) };
+  }
   const titleTemplate = resolveTitleTemplate(configHead, middlewareHead, pageHead);
   return titleTemplate ? { ...head, titleTemplate } : head;
+}
+
+/**
+ * The page's head and, when `options.defaultHead` is set and the page adds its own,
+ * the head without it.
+ */
+function resolveRequestHeads(
+  c: CloudContext,
+  configHead: HeadConfig | undefined,
+  middlewareHead: HeadConfig | undefined,
+  pageHead: HeadConfig | undefined,
+  options: PageRenderOptions | undefined,
+): Pick<PageObject, 'head' | 'defaultHead'> {
+  const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+  // An empty head stands for "no defaults", so the client still drops the page's.
+  const defaultHead =
+    options?.defaultHead && pageHead
+      ? (resolveRequestHead(c, configHead, middlewareHead, undefined) ?? {})
+      : undefined;
+  return { ...(head && { head }), ...(defaultHead && { defaultHead }) };
 }
 
 async function runPageGet(
@@ -1023,7 +1095,7 @@ async function runPageGet(
         const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
         const pageHead = headFn ? headFn(c, props) : undefined;
         const middlewareHead = c.get('headDefaults');
-        const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+        const heads = resolveRequestHeads(c, configHead, middlewareHead, pageHead, options);
         if (renderMode !== 'island') {
           varyPagesResponse(c);
         }
@@ -1051,7 +1123,7 @@ async function runPageGet(
           shared,
           url,
           errors: null,
-          ...(head && { head }),
+          ...heads,
           ...(hasDocumentProps(c) && { documentProps: true as const }),
           ...(hasDeferred && {
             deferred: Object.keys(deferredMap),
@@ -1143,11 +1215,11 @@ async function runPageGet(
           options?.dev === true,
           (group, data) => {
             const g = safeJsonStringify(group);
-            return `\n<script>(function(d){window.__resolveDeferred?window.__resolveDeferred(${g},d,true):(window.__deferredQueue??=[]).push([${g},d,0,true])})(${serializePageData(data)})</script>`;
+            return `\n<script${nonceAttr(assetTags.nonce)}>(function(d){window.__resolveDeferred?window.__resolveDeferred(${g},d,true):(window.__deferredQueue??=[]).push([${g},d,0,true])})(${serializePageData(data)})</script>`;
           },
           (group, error) => {
             const g = safeJsonStringify(group);
-            return `\n<script>(function(e){window.__rejectDeferred?window.__rejectDeferred(${g},e):(window.__deferredQueue??=[]).push([${g},0,e])})(${safeJsonStringify(error)})</script>`;
+            return `\n<script${nonceAttr(assetTags.nonce)}>(function(e){window.__rejectDeferred?window.__rejectDeferred(${g},e):(window.__deferredQueue??=[]).push([${g},0,e])})(${safeJsonStringify(error)})</script>`;
           },
           assetTags,
         );
@@ -1253,7 +1325,7 @@ async function runPageMutation(
     const shared = (c.get('shared') as Record<string, unknown> | undefined) ?? {};
     const middlewareHead = c.get('headDefaults');
     const pageHead = headFn ? headFn(c, props) : undefined;
-    const head = resolveRequestHead(c, configHead, middlewareHead, pageHead);
+    const heads = resolveRequestHeads(c, configHead, middlewareHead, pageHead, options);
     const url = requestPathWithSearch(c, hasActionKey(c.req.raw));
     const query = exposedLoaderQuery(validatedQuery, options?.querySchema);
     const page: PageObject = {
@@ -1264,7 +1336,7 @@ async function runPageMutation(
       shared,
       url,
       errors,
-      ...(head && { head }),
+      ...heads,
     };
     if (options?.dev && query) {
       assertSerializableQuery(componentId, query);

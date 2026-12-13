@@ -21,6 +21,8 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedClientPropsDevTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 
@@ -250,6 +252,18 @@ describe('solid-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.tsx'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.tsx'),
     hmrKeepsState: false,
+  });
+
+  defineSharedClientPropsDevTests({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/client-props/[name].tsx'),
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/users/[id].tsx'),
   });
 });
 

@@ -1,5 +1,6 @@
 import type {
   Context,
+  ContextVariableMap,
   Env,
   HonoRequest,
   Input,
@@ -58,9 +59,24 @@ export interface CloudContextVariables {
 
 export type { CloudBindings } from '../env/bindings.ts';
 
+// Include the variables apps add to Hono's `ContextVariableMap`, such as
+// `secureHeadersNonce` from `hono/secure-headers`. Hono's `Context<any>` has
+// them, and TypeScript tries overloads with the subtype relation first, which
+// requires optional properties. Without them, a validator from `validator()`
+// would not be a subtype of a CloudContext middleware, and `defineHandler()`
+// would skip the overload that keeps a `withValidator` leaf's types.
+// A variable declared in both keeps its `CloudContextVariables` type: an
+// intersection would narrow an app's `string | null` to Hono's `string`.
 export type CloudEnv = Env & {
   Bindings: CloudBindings;
-  Variables: CloudContextVariables;
+  Variables: CloudContextVariables & Omit<ContextVariableMap, DeclaredVariableKeys>;
+};
+// The keys of `CloudContextVariables` without its index signature, which
+// would otherwise omit every key.
+type DeclaredVariableKeys = keyof {
+  [
+    K in keyof CloudContextVariables as string extends K ? never : number extends K ? never : K
+  ]: unknown;
 };
 
 declare module 'hono' {

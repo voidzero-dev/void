@@ -8,6 +8,7 @@ import {
   verifyUsageEnvelope,
 } from './usage-auth.ts';
 import type { UsageEvent } from './usage-counter.ts';
+import { hasNoMeteredFields, METERED_USAGE, meteredUsageKindForSource } from './usage-metered.ts';
 
 const PLATFORM_STATIC_ASSET_FAILURES: ReadonlySet<NonNullable<UsageEvent['failureKind']>> = new Set(
   ['platform-static-asset-timeout', 'platform-static-asset-error', 'platform-static-asset-missing'],
@@ -26,10 +27,6 @@ function hasNoSandboxFields(event: Record<string, unknown>): boolean {
   );
 }
 
-function hasNoBrowserFields(event: Record<string, unknown>): boolean {
-  return event.browserCallId === undefined && event.browserMs === undefined;
-}
-
 function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent | null {
   if (typeof value !== 'object' || value === null) {
     return null;
@@ -42,6 +39,7 @@ function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent 
   ) {
     return null;
   }
+  const meteredKind = meteredUsageKindForSource(source);
   if (source === 'dispatch') {
     if (event.requests !== 1 || !nonnegativeSafeInteger(event.responseBytes)) {
       return null;
@@ -53,27 +51,26 @@ function validSignedEvent(source: UsageEventSource, value: unknown): UsageEvent 
           event.failureKind as NonNullable<UsageEvent['failureKind']>,
         )) ||
       !hasNoSandboxFields(event) ||
-      !hasNoBrowserFields(event)
+      !hasNoMeteredFields(event)
     ) {
       return null;
     }
-  } else if (source === 'proxy-browser') {
+  } else if (meteredKind !== undefined) {
+    const metered = METERED_USAGE[meteredKind];
     if (
       event.requests !== 0 ||
       event.responseBytes !== 0 ||
       event.status !== undefined ||
       event.failureKind !== undefined ||
-      typeof event.browserCallId !== 'string' ||
-      event.browserCallId.length === 0 ||
-      event.browserCallId.length > 128 ||
-      !nonnegativeSafeInteger(event.browserMs) ||
-      event.browserMs === 0 ||
-      !hasNoSandboxFields(event)
+      metered.callId(event) === null ||
+      metered.amount(event) === null ||
+      !hasNoSandboxFields(event) ||
+      !hasNoMeteredFields(event, meteredKind)
     ) {
       return null;
     }
   } else if (
-    !hasNoBrowserFields(event) ||
+    !hasNoMeteredFields(event) ||
     event.requests !== 0 ||
     event.responseBytes !== 0 ||
     typeof event.sandboxInstanceId !== 'string' ||
