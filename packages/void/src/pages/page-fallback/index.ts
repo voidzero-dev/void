@@ -74,16 +74,22 @@ export function pageFallbackMarkup(fallback: PageFallback): string {
   return `
 <main class="vpf" ${PAGE_FALLBACK_ATTRIBUTE}>
   <div class="vpf-card">
-    <div class="vpf-marks">
+    <div class="vpf-head">
       <span class="vpf-alert">${warningIcon}</span>
-      <span class="vpf-pill vpf-status">${fallback.status}</span>
-      <span class="vpf-pill">${originIcon}${fallback.origin}</span>
-    </div>
-    <h1>This page couldn't load</h1>
-    <p class="vpf-body">Something went wrong on our side. Try again, or go back home. If it keeps happening, send us the reference.</p>
-    <div class="vpf-actions">
-      <a class="vpf-button vpf-primary" href="${escapeHtml(fallback.url)}">${refreshIcon}Try again</a>
-      <a class="vpf-button" href="/">${homeIcon}Go home</a>
+      <div>
+        <div class="vpf-title">
+          <h1>This page couldn't load</h1>
+          <span class="vpf-marks">
+            <span class="vpf-pill vpf-status">${fallback.status}</span>
+            <span class="vpf-pill">${originIcon}${fallback.origin}</span>
+          </span>
+        </div>
+        <p class="vpf-body">Something went wrong on our side. Try again, or go back home. If it keeps happening, send us the reference.</p>
+        <div class="vpf-actions">
+          <a class="vpf-button vpf-primary" href="${escapeHtml(fallback.url)}">${refreshIcon}Try again</a>
+          <a class="vpf-button" href="/">${homeIcon}Go home</a>
+        </div>
+      </div>
     </div>
     <div class="vpf-reference">
       <span class="vpf-reference-id">${fingerprintIcon}Reference <code>${id}</code></span>
