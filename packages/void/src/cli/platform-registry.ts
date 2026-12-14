@@ -227,6 +227,12 @@ function readLockFile(path: string): LockFile | null {
  * they check and remove it, so of several processes that judged it stale, only one removes it,
  * and none removes the file that replaced it. Whoever then creates the lock exclusively wins.
  * A guard left by a crashed taker is itself a stale file, removed the same way.
+ *
+ * One case remains: a process that is still alive but is judged stale. That is either a taker
+ * stalled for longer than the 10 second limit inside its guard, or a lock holder past its lock's
+ * staleness limit. Its file is taken over, and the stalled process may later remove the file that
+ * replaced it. The file system has no compare-and-delete, so this can't be closed with files alone,
+ * and the guard window is only a few system calls.
  */
 function takeOverLockFile(path: string, stale: LockFile, busy: () => Error): void {
   const guardPath = `${path}.takeover-${lockFileId(stale)}`;
