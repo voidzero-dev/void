@@ -161,6 +161,10 @@ export type PlatformAuthenticationSetup = Readonly<{
   resetPending?: boolean;
 }>;
 
+/**
+ * Reads a setup's shape. Saved and replayed setups were checked when they were created, so only code
+ * that creates a setup runs `validatePlatformAdmissionPolicy` on it.
+ */
 export function parsePlatformAuthenticationSetup(value: unknown): PlatformAuthenticationSetup {
   const input = record(value, 'Authentication setup');
   if (
@@ -194,11 +198,6 @@ export function parsePlatformAuthenticationSetup(value: unknown): PlatformAuthen
   }
   const admission = parsePlatformAdmissionPolicy(input.admission);
   const protection = parsePlatformAccessProtection(input.protection ?? null);
-  validatePlatformAdmissionPolicy(
-    admission,
-    connections.map((entry) => entry.configuration),
-    protection,
-  );
   if (input.resetPending !== undefined && typeof input.resetPending !== 'boolean') {
     throw new Error('resetPending must be a boolean.');
   }
@@ -437,11 +436,16 @@ export function companyLoginsWithoutMembership(
   );
 }
 
-/** Run inside the settings mutation transaction, using the resulting enabled connections. */
+/**
+ * Run inside the settings mutation transaction, using the resulting enabled connections. A login
+ * change passes the logins it changes, so the membership rule judges only those: a saved policy may
+ * predate the rule, and sign-in refuses new accounts through the logins it cannot admit through.
+ */
 export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
   enabledConnections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
+  changedConnectionIds?: ReadonlyArray<string>,
 ): void {
   if (policy.mode !== 'company') {
     return;
@@ -455,7 +459,10 @@ export function validatePlatformAdmissionPolicy(
   if (missing) {
     throw new Error(`Company admission requires enabled connection ${missing}.`);
   }
-  const [unrestricted] = companyLoginsWithoutMembership(policy, enabledConnections, protection);
+  const judged = changedConnectionIds
+    ? enabledConnections.filter((entry) => changedConnectionIds.includes(entry.id))
+    : enabledConnections;
+  const [unrestricted] = companyLoginsWithoutMembership(policy, judged, protection);
   if (unrestricted) {
     throw new Error(
       unrestricted.kind === 'oidc'

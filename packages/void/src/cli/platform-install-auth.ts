@@ -8,6 +8,7 @@ import {
   parsePlatformAuthenticationSetup,
   parsePlatformLoginConfiguration,
   platformDashboardUrl,
+  validatePlatformAdmissionPolicy,
 } from '@void/platform';
 import type {
   PlatformAppAccess,
@@ -417,6 +418,7 @@ export async function collectInstallationAuthentication(
     protection,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
+  validateNewAuthenticationSetup(setup);
   if (selection.file && checkpoint.authenticationSetupJson) {
     const previous = parsePlatformAuthenticationSetup(
       JSON.parse(checkpoint.authenticationSetupJson),
@@ -583,5 +585,15 @@ export async function replacePendingInstallationAuthentication(input: {
     resetPending: true,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
+  validateNewAuthenticationSetup(setup);
   return { authenticationSetupJson: JSON.stringify(setup), authBootstrapCode };
+}
+
+/** Saved setups are only read; the signup rules apply to a setup when the installer creates it. */
+function validateNewAuthenticationSetup(setup: PlatformAuthenticationSetup): void {
+  validatePlatformAdmissionPolicy(
+    setup.admission,
+    setup.connections.map((entry) => entry.configuration),
+    setup.protection,
+  );
 }

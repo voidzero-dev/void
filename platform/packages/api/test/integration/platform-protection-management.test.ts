@@ -141,7 +141,7 @@ describe('live platform protection', () => {
     ).toBe(false);
   });
 
-  it('reports why company signup blocks adding protection instead of blaming its removal', async () => {
+  it('adds protection while an older policy trusts a login without a group', async () => {
     await stageLoginConfiguration(
       env.db,
       env,
@@ -162,20 +162,13 @@ describe('live platform protection', () => {
     await env.db
       .update(platformAuthSettings)
       .set({ admission: { mode: 'company', connections: ['company'], access: false } });
-    await expect(
-      updatePlatformProtection(env.db, actor, {
-        revision: (await readAuthSettings(env.db))!.revision,
-        protection,
-        origins,
-        verifiedIdentity: identity,
-      }),
-    ).rejects.toMatchObject({
-      code: 'invalid_argument',
-      status: 400,
-      message:
-        'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.',
+    await updatePlatformProtection(env.db, actor, {
+      revision: (await readAuthSettings(env.db))!.revision,
+      protection,
+      origins,
+      verifiedIdentity: identity,
     });
-    expect((await readAuthSettings(env.db))?.protection).toBeNull();
+    expect((await readAuthSettings(env.db))?.protection).toEqual(protection);
   });
 
   it('cannot reuse authority for another actor, revision, origin, configuration, or expired verification', async () => {

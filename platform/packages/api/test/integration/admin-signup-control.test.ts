@@ -496,7 +496,7 @@ describe('company signup policy', () => {
     expect(unchanged).toMatchObject({ enabled: true, active_revision: 1, revision: 2 });
   });
 
-  it('names the login to fix when an unrestricted policy blocks disabling another login', async () => {
+  it('disables another login while an older policy trusts a login without a group', async () => {
     await saveUnrestrictedPolicy();
     await verifyGitHubAlternative();
     const [google] = await env.db
@@ -507,14 +507,11 @@ describe('company signup policy', () => {
     const response = await request('/admin/config/auth/connections/google/disable', {
       revision: String(google.revision),
     });
-    expect(response.status).toBe(400);
-    expect(await response.text()).toContain(
-      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.',
-    );
-    const [unchanged] = await env.db
+    expect(response.status).toBe(302);
+    const [disabled] = await env.db
       .select()
       .from(platformLoginConnections)
       .where(eq(platformLoginConnections.id, 'google'));
-    expect(unchanged.enabled).toBe(true);
+    expect(disabled.enabled).toBe(false);
   });
 });

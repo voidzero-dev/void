@@ -18,10 +18,8 @@ import {
   AuthenticationConfigurationError,
   guardAuthenticationLifecycleMutation,
   lockAuthSettings,
-  readEnabledLoginConnections,
 } from './configuration.ts';
 import { hmacVerifyState } from './hmac.ts';
-import { validateAdmission } from './management.ts';
 import type { AuthenticationActor } from './management.ts';
 import { validateHumanSession } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
@@ -182,11 +180,6 @@ export async function updatePlatformProtection(
         409,
       );
     }
-    validateAdmission(
-      admission,
-      (await readEnabledLoginConnections(transaction)).map((entry) => entry.configuration),
-      protection,
-    );
     if (dryRun) {
       return;
     }

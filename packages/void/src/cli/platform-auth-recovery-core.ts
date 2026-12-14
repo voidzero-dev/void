@@ -9,6 +9,8 @@ import type { PlatformAuthenticationRecovery, PlatformLoginConfiguration } from 
 import { Buffer } from './node-buffer.ts';
 import type { QueryConnection } from './platform-zero-trust-uninstall.ts';
 
+const RESTRICTED_ADMISSION = { mode: 'restricted' } as const;
+
 type Credential = { ciphertext: string; iv: string; keyVersion: string };
 export type Connection = {
   id: string;
@@ -22,6 +24,8 @@ type RecoveryInput = {
   administratorUserId: string;
   expectedIdentity?: { issuer: string; subject: string };
   configuration?: PlatformLoginConfiguration;
+  /** Set by `"admission": { "mode": "restricted" }`, the shape `config auth admission` reads. */
+  restrictSignup: boolean;
 };
 
 export function parseAuthenticationRecoveryInput(
@@ -34,7 +38,8 @@ export function parseAuthenticationRecoveryInput(
   const input = value as Record<string, unknown>;
   if (
     Object.keys(input).some(
-      (key) => !['administratorUserId', 'expectedIdentity', 'configuration'].includes(key),
+      (key) =>
+        !['administratorUserId', 'expectedIdentity', 'configuration', 'admission'].includes(key),
     ) ||
     typeof input.administratorUserId !== 'string' ||
     !input.administratorUserId.trim()
@@ -66,7 +71,21 @@ export function parseAuthenticationRecoveryInput(
   if (configuration && configuration.id !== connectionId) {
     throw new Error('platform: Recovery configuration must match the selected connection.');
   }
-  return { administratorUserId: input.administratorUserId, expectedIdentity, configuration };
+  // Recovery restores an administrator; it may close signup but never open it.
+  if (
+    input.admission !== undefined &&
+    parsePlatformAdmissionPolicy(input.admission).mode !== 'restricted'
+  ) {
+    throw new Error(
+      'platform: Recovery can only change signup to restricted: "admission": { "mode": "restricted" }.',
+    );
+  }
+  return {
+    administratorUserId: input.administratorUserId,
+    expectedIdentity,
+    configuration,
+    restrictSignup: input.admission !== undefined,
+  };
 }
 
 function credentialKey(keysJson: string, version: string): Buffer {
@@ -164,6 +183,7 @@ export async function readConnection(
   ).rows[0];
 }
 
+/** Judges only the recovered login: other saved logins are not part of this change. */
 async function validateRecoveryAdmission(
   db: QueryConnection,
   connectionId: string,
@@ -185,6 +205,7 @@ async function validateRecoveryAdmission(
     parsePlatformAdmissionPolicy(settings.admission),
     prospective.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
     parsePlatformAccessProtection(settings.protection),
+    [connectionId],
   );
 }
 
@@ -193,9 +214,10 @@ export async function commitAuthenticationRecovery(
   input: {
     recovery: PlatformAuthenticationRecovery;
     identity: { issuer: string; subject: string };
+    restrictSignup?: boolean;
   },
 ): Promise<void> {
-  const { recovery, identity } = input;
+  const { recovery, identity, restrictSignup = false } = input;
   await transaction(db, async () => {
     await db.query('LOCK TABLE platform_auth_settings IN SHARE ROW EXCLUSIVE MODE');
     await requireAdministrator(db, recovery.administratorUserId);
@@ -208,7 +230,13 @@ export async function commitAuthenticationRecovery(
     ) {
       throw new Error('platform: Recovery expired or configuration changed. Start again.');
     }
-    await validateRecoveryAdmission(db, recovery.connectionId, recovery.revision);
+    if (restrictSignup) {
+      await db.query('UPDATE platform_auth_settings SET admission = $1 WHERE singleton = true', [
+        JSON.stringify(RESTRICTED_ADMISSION),
+      ]);
+    } else {
+      await validateRecoveryAdmission(db, recovery.connectionId, recovery.revision);
+    }
     const proof = (
       await db.query(
         'DELETE FROM platform_login_tests WHERE id = $1 AND user_id = $2 AND connection_id = $3 AND revision = $4 AND issuer = $5 AND subject = $6 AND expires_at > now() RETURNING id',
@@ -300,6 +328,7 @@ export async function commitAuthenticationRecovery(
           connectionId: recovery.connectionId,
           revision: recovery.revision,
           identity,
+          ...(restrictSignup ? { admission: RESTRICTED_ADMISSION } : {}),
         }),
         'success',
         200,

@@ -74,17 +74,19 @@ export async function updateAuthenticationAdmission(
 }
 
 /**
- * Check a signup policy against the login methods and protection a change would leave. Failures
- * name what the administrator must fix, so they are invalid input rather than server errors.
+ * Check a signup policy against the login methods and protection a change would leave. A login
+ * change names the logins it changes; see `validatePlatformAdmissionPolicy`. Failures name what
+ * the administrator must fix, so they are invalid input rather than server errors.
  */
 export function validateAdmission(
   admission: unknown,
   connections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
+  changedConnectionIds?: ReadonlyArray<string>,
 ): PlatformAdmissionPolicy {
   try {
     const policy = parsePlatformAdmissionPolicy(admission);
-    validatePlatformAdmissionPolicy(policy, connections, protection);
+    validatePlatformAdmissionPolicy(policy, connections, protection, changedConnectionIds);
     return policy;
   } catch (error) {
     throw new AuthenticationConfigurationError(
@@ -374,6 +376,7 @@ export async function enableLoginConnection(
       settings.admission,
       [...alternative.map((row) => row.configuration), revision.configuration],
       parsePlatformAccessProtection(settings.protection),
+      [connection.id],
     );
     if (dryRun) {
       return;
@@ -432,6 +435,7 @@ export async function disableLoginConnection(
       settings.admission,
       remaining.map((row) => row.configuration),
       parsePlatformAccessProtection(settings.protection),
+      [],
     );
     if (dryRun) {
       return;

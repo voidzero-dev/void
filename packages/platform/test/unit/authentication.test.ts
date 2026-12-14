@@ -211,10 +211,29 @@ describe('platform authentication configuration', () => {
             null,
           ),
         ).toThrow(new Error(unrestricted));
-        expect(() => parsePlatformAuthenticationSetup(setup(configuration))).toThrow(
-          new Error(unrestricted),
-        );
       }
+    });
+
+    it('reads a saved setup that an earlier release accepted', () => {
+      expect(parsePlatformAuthenticationSetup(setup(company)).admission).toEqual(policy);
+    });
+
+    it('judges only the logins a login change touches', () => {
+      const saved = parsePlatformLoginConfiguration(company);
+      const grouped = parsePlatformLoginConfiguration({
+        ...publicIssuer,
+        id: 'replacement',
+        requiredGroups: ['employees'],
+      });
+      expect(() =>
+        validatePlatformAdmissionPolicy(policy, [saved, grouped], null, ['replacement']),
+      ).not.toThrow();
+      expect(() => validatePlatformAdmissionPolicy(policy, [saved], null, ['company'])).toThrow(
+        new Error(unrestricted),
+      );
+      expect(() =>
+        validatePlatformAdmissionPolicy(policy, [grouped], null, ['replacement']),
+      ).toThrow('Company admission requires enabled connection company.');
     });
 
     it('accepts an OIDC connection with required groups', () => {

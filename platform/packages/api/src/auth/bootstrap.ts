@@ -24,6 +24,7 @@ import {
   readLoginRevision,
 } from './configuration.ts';
 import { bindCompanyIdentity } from './identities.ts';
+import { validateAdmission } from './management.ts';
 import type { PlatformOidcIdentity } from './oidc.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
 import { createHumanSession } from './sessions.ts';
@@ -160,6 +161,12 @@ export async function initializeAuthentication(
         'already_initialized',
       );
     }
+    // A completed setup replays above under the rules it was accepted with; new setups meet today's.
+    validateAdmission(
+      setup.admission,
+      setup.connections.map((entry) => entry.configuration),
+      setup.protection,
+    );
     if (settings) {
       // Explicit owner-authorized reset is only possible before the first user exists.
       await transaction.delete(platformAuthAttempts);
