@@ -152,13 +152,16 @@ export async function allowOperatorSignup(
   const unique = normalized.filter(
     (entry, index) => normalized.findIndex((candidate) => sameEntry(candidate, entry)) === index,
   );
-  for (const connectionId of new Set(
-    unique.flatMap((entry) => (entry.type === 'identity' ? [entry.connectionId] : [])),
-  )) {
-    if (!(await readLoginConnection(context.get('db'), connectionId))) {
+  const checked = new Set<string>();
+  for (const entry of unique) {
+    if (entry.type !== 'identity' || checked.has(entry.connectionId)) {
+      continue;
+    }
+    checked.add(entry.connectionId);
+    if (!(await readLoginConnection(context.get('db'), entry.connectionId))) {
       throw new OperatorError(
         400,
-        `Login connection '${connectionId}' is not configured.`,
+        `Login connection '${entry.connectionId}' is not configured.`,
         'invalid_argument',
       );
     }

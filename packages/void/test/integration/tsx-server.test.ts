@@ -203,9 +203,10 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
       expect(prodTypes).toContain('pages/greeting.prod.server.tsx');
       expect(prodTypes).not.toContain('greeting.dev');
       expect(prodTypes).not.toContain('debug.dev');
-      for (const graph of readdirSync(join(playground.root, '.void')).filter(
-        (file) => file.startsWith('jsx-') && file.endsWith('.json'),
-      )) {
+      for (const graph of readdirSync(join(playground.root, '.void'))) {
+        if (!graph.startsWith('jsx-') || !graph.endsWith('.json')) {
+          continue;
+        }
         const modules = readFileSync(join(playground.root, '.void', graph), 'utf8');
         expect(modules, graph).not.toContain('debug.dev');
         expect(modules, graph).not.toContain('greeting.dev');
