@@ -669,9 +669,14 @@ describe('Cloudflare response envelopes', () => {
 
     const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CloudflareApiError);
-    expect(error).toMatchObject({ status: 502, codes: [] });
+    expect(error).toMatchObject({
+      status: 502,
+      codes: [],
+      request: `POST /client/v4/accounts/${ACCOUNT}/r2/buckets`,
+    });
+    // The path holds platform IDs and some routes show the message to tenants.
     expect((error as Error).message).toBe(
-      `Cloudflare API error: HTTP 502 from POST /client/v4/accounts/${ACCOUNT}/r2/buckets: <html> <head><title>502 Bad Gateway</title></head></html>`,
+      'Cloudflare API error: HTTP 502: <html> <head><title>502 Bad Gateway</title></head></html>',
     );
   });
 
@@ -684,9 +689,28 @@ describe('Cloudflare response envelopes', () => {
     const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(CloudflareApiError);
     expect(error).toMatchObject({ status: 500, codes: [] });
-    expect((error as Error).message).toBe(
-      `Cloudflare API error: HTTP 500 from POST /client/v4/accounts/${ACCOUNT}/r2/buckets: {"success":false}`,
+    expect((error as Error).message).toBe('Cloudflare API error: HTTP 500: {"success":false}');
+  });
+
+  it('keeps the codes of errors that carry no message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json(
+            { success: false, errors: [{ code: 10_000 }, { code: 7003, message: 'no route' }] },
+            { status: 403 },
+          ),
+        ),
     );
+
+    await expect(createR2Bucket(ACCOUNT, TOKEN, 'app-storage')).rejects.toMatchObject({
+      message: 'Cloudflare API error: no route',
+      status: 403,
+      codes: [10_000, 7003],
+      request: `POST /client/v4/accounts/${ACCOUNT}/r2/buckets`,
+    });
   });
 
   it('shortens a long body in the error message', async () => {

@@ -29,12 +29,31 @@ export class CloudflareApiError extends Error {
   readonly status: number;
   /** The envelope's numeric error codes (empty for hand-built errors). */
   readonly codes: ReadonlyArray<number>;
-  constructor(message: string, status: number, codes: ReadonlyArray<number> = []) {
+  /**
+   * The method and path, such as `POST /client/v4/zones/<id>/purge_cache`. Kept out of
+   * the message because some routes show it to tenants and the path holds platform IDs.
+   */
+  readonly request: string | undefined;
+  constructor(
+    message: string,
+    status: number,
+    codes: ReadonlyArray<number> = [],
+    request?: string,
+  ) {
     super(message);
     this.name = 'CloudflareApiError';
     this.status = status;
     this.codes = codes;
+    this.request = request;
   }
+}
+
+/**
+ * Whether a Cloudflare HTTP status refuses the request outright. A timeout (408) or rate
+ * limit (429) leaves a write's outcome open, and a 5xx may have applied it.
+ */
+export function isDefinitiveRefusalStatus(status: number): boolean {
+  return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
 
 const BODY_SNIPPET_LENGTH = 200;
@@ -42,8 +61,9 @@ const BODY_SNIPPET_LENGTH = 200;
 /**
  * Reads a Cloudflare v4 envelope, the one place every client parses one. A body that
  * is not an envelope (an HTML page from Cloudflare's edge, a plain-text 429) or a
- * failure without error messages becomes a `CloudflareApiError` naming the status,
- * the request and the start of the body, so the operator can see what failed.
+ * failure without error messages becomes a `CloudflareApiError` naming the status and
+ * the start of the body, so the operator can see what failed. Every error carries the
+ * request it answers.
  */
 export async function readCloudflareEnvelope<T>(
   response: Response,
@@ -58,26 +78,31 @@ export async function readCloudflareEnvelope<T>(
     // Not JSON; reported below with the start of the body.
   }
   const envelope = isRecord(body) && typeof body.success === 'boolean' ? body : null;
-  const errors = (Array.isArray(envelope?.errors) ? envelope.errors : []).filter(
-    (error): error is { code?: unknown; message: string } =>
-      isRecord(error) && typeof error.message === 'string',
-  );
   if (envelope?.success === true && response.ok) {
     return envelope as CfApiResult<T>;
   }
+  const errors = (Array.isArray(envelope?.errors) ? envelope.errors : []).filter(isRecord);
   const codes = errors.flatMap((error) => (typeof error.code === 'number' ? [error.code] : []));
-  if (errors.length > 0) {
-    const message = errors.map((error) => error.message).join(', ');
-    throw new CloudflareApiError(`Cloudflare API error: ${message}`, response.status, codes);
+  const messages = errors.flatMap((error) =>
+    typeof error.message === 'string' ? [error.message] : [],
+  );
+  const request = `${method} ${new URL(url).pathname}`;
+  if (messages.length > 0) {
+    throw new CloudflareApiError(
+      `Cloudflare API error: ${messages.join(', ')}`,
+      response.status,
+      codes,
+      request,
+    );
   }
   const snippet = text.replaceAll(/\s+/g, ' ').trim();
   const shortened =
     snippet.length > BODY_SNIPPET_LENGTH ? `${snippet.slice(0, BODY_SNIPPET_LENGTH)}…` : snippet;
   throw new CloudflareApiError(
-    `Cloudflare API error: HTTP ${response.status} from ${method} ${new URL(url).pathname}` +
-      (shortened ? `: ${shortened}` : ''),
+    `Cloudflare API error: HTTP ${response.status}` + (shortened ? `: ${shortened}` : ''),
     response.status,
     codes,
+    request,
   );
 }
 

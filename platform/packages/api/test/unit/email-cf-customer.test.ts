@@ -78,9 +78,12 @@ describe('cf-customer client', () => {
 
       const error = await client.onboardSending(ZONE, 'acme.com').catch((e: unknown) => e);
       expect(error).toBeInstanceOf(CloudflareApiError);
-      expect(error).toMatchObject({ status: 502 });
+      expect(error).toMatchObject({
+        status: 502,
+        request: `POST /client/v4/zones/${ZONE}/email/sending/subdomains`,
+      });
       expect((error as Error).message).toBe(
-        `Cloudflare API error: HTTP 502 from POST /client/v4/zones/${ZONE}/email/sending/subdomains: <html><title>502 Bad Gateway</title></html>`,
+        'Cloudflare API error: HTTP 502: <html><title>502 Bad Gateway</title></html>',
       );
     });
 
@@ -90,10 +93,8 @@ describe('cf-customer client', () => {
 
       const error = await client.findZone('acme.com').catch((e: unknown) => e);
       expect(error).toBeInstanceOf(CloudflareApiError);
-      expect(error).toMatchObject({ status: 403 });
-      expect((error as Error).message).toBe(
-        'Cloudflare API error: HTTP 403 from GET /client/v4/zones: {"success":false}',
-      );
+      expect(error).toMatchObject({ status: 403, request: 'GET /client/v4/zones' });
+      expect((error as Error).message).toBe('Cloudflare API error: HTTP 403: {"success":false}');
     });
   });
 
