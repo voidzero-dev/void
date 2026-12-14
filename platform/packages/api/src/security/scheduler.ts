@@ -546,7 +546,7 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/poke') {
-      await this.ctx.storage.setAlarm(Date.now() + POKE_DELAY_MS);
+      await armAlarmBy(this.ctx.storage, Date.now() + POKE_DELAY_MS);
       return Response.json({ ok: true });
     }
     return new Response('not found', { status: 404 });
