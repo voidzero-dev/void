@@ -9,14 +9,14 @@ type PlaygroundEvent = {
   sentAt: string;
 };
 
-/** The suggested copy from the live guide, one line per state. */
+/** The live guide's suggested copy. Connecting has no detail: the playground shows no last update. */
 function statusCopy(
   status: LiveSubscriptionStatus,
   now: number,
 ): { label: string; detail: string } {
   switch (status.state) {
     case 'connecting':
-      return { label: 'Connecting', detail: 'Opening the stream' };
+      return { label: 'Connecting', detail: '' };
     case 'live':
       return status.missed
         ? { label: 'Live · refreshed', detail: 'Changed while you were away' }
@@ -32,7 +32,7 @@ function statusCopy(
       };
     }
     case 'refused':
-      return { label: 'Access removed', detail: `No more updates (${status.error.code})` };
+      return { label: 'Access removed', detail: 'No more updates' };
   }
 }
 
@@ -108,8 +108,8 @@ export default function LivePage({ topic }: Props) {
         Topic: <code>{topic}</code>
       </p>
       <p>
-        Status: <strong data-state={status.state}>{copy.label}</strong> ·{' '}
-        <small>{copy.detail}</small>
+        Status: <strong data-state={status.state}>{copy.label}</strong>
+        {copy.detail && <small> · {copy.detail}</small>}
       </p>
       {error && <p style={{ color: 'crimson' }}>{error}</p>}
 

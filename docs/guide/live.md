@@ -80,13 +80,13 @@ With [`routing.typedRoutes`](../reference/config.md#routing-typedroutes), TypeSc
 
 A subscription is always in one of five states. Pass `onStatus` to show it, and `signal` to clean it up:
 
-| State        | When                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------- |
-| `connecting` | The subscribe request is on its way.                                                        |
-| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live. |
-| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                      |
-| `paused`     | The tab was hidden for a minute and released its connection.                                |
-| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                               |
+| State        | When                                                                                                                               |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `connecting` | The subscribe request is on its way.                                                                                               |
+| `live`       | The server accepted it. `missed` is `true` when events were published while it wasn't live.                                        |
+| `retrying`   | A temporary refusal or a lost connection. It tries again at `retryAt`.                                                             |
+| `paused`     | The tab is hidden. It released its connection after `releaseHiddenAfter` (a minute by default), or a retry is waiting for the tab. |
+| `refused`    | A permanent refusal. `error.code` says why. It doesn't retry.                                                                      |
 
 `subscribe()` resolves when the subscription is `live`, stays pending while it's `retrying`, and rejects with a `LiveSubscriptionError` when it's `refused`. Aborting the `signal` removes the subscription, even while it retries, and rejects with `signal.reason`.
 
@@ -146,8 +146,8 @@ export function PostTitle({ postId, initial }: { postId: string; initial: string
 ```
 
 ```ts [Vue]
-import type { LiveSubscriptionStatus } from 'void/live/client';
 // composables/usePostTitle.ts
+import type { LiveSubscriptionStatus } from 'void/live/client';
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { liveStream } from '../src/live-client';
 import { fetchTitle } from '../src/posts-client';
@@ -272,24 +272,25 @@ Count down to `retryAt` for the retry label, and reload your data before showing
 
 Each error code lands in one state:
 
-| Code                                                                                              | State      | Retries                 |
-| ------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
-| `TOPIC_FULL`                                                                                      | `retrying` | Yes                     |
-| `INTERNAL_ERROR`, a failed request                                                                | `retrying` | Yes                     |
-| `CONNECTION_CLOSED` (the stream dropped)                                                          | `retrying` | Yes, with the reconnect |
-| `FORBIDDEN` (from `onSubscribe`)                                                                  | `refused`  | No                      |
-| `REVOKED` (from [`live.revoke()`](#revoke-access))                                                | `refused`  | No                      |
-| `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH` | `refused`  | No                      |
+| Code                                                                                                                   | State      | Retries                 |
+| ---------------------------------------------------------------------------------------------------------------------- | ---------- | ----------------------- |
+| `TOPIC_FULL`                                                                                                           | `retrying` | Yes                     |
+| `INTERNAL_ERROR`, a failed request                                                                                     | `retrying` | Yes                     |
+| `CONNECTION_NOT_FOUND` (the server lost the connection)                                                                | `retrying` | Yes                     |
+| `CONNECTION_CLOSED` (the stream dropped)                                                                               | `retrying` | Yes, with the reconnect |
+| `FORBIDDEN` (from `onSubscribe`)                                                                                       | `refused`  | No                      |
+| `REVOKED` (from [`live.revoke()`](#revoke-access))                                                                     | `refused`  | No                      |
+| `SUBSCRIPTION_LIMIT`, `INVALID_TOPIC`, `INVALID_SUBSCRIPTION_ID`, `BAD_REQUEST`, `OWNER_MISMATCH`, `PAYLOAD_TOO_LARGE` | `refused`  | No                      |
 
-Retries start at `retryDelay` (default `1000` ms), double up to 30 seconds, and vary by up to 20% so tabs don't retry together. To try a refused subscription again, call `subscribe()` with the same `id`.
+Retries and reconnects start at `retryDelay` (default `1000` ms), double after each failure in a row up to 30 seconds, and vary by up to 20% so tabs don't retry together. With `retryDelay: 0` they start at 1 ms and still double. To try a refused subscription again, call `subscribe()` with the same `id`.
+
+Earlier versions rejected `subscribe()` with `TOPIC_FULL`. It now stays pending and retries, so if your code caught `TOPIC_FULL` to retry or show a message, use `onStatus` instead.
 
 ### Hidden Tabs
 
-Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries also wait while a tab is hidden.
+Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries and reconnects also wait while a tab is hidden. Earlier versions kept hidden tabs connected, so if your app relies on background tabs updating, set `releaseHiddenAfter` when you upgrade, as shown below.
 
 A topic's Durable Object can restart while no one publishes, and then Void can't tell what a returning tab missed. So after a long absence, expect `missed: true` even on a quiet topic, and keep the reload cheap.
-
-Earlier versions kept hidden tabs connected. If your app relies on background tabs updating, set `releaseHiddenAfter: false` when you upgrade.
 
 To keep background tabs updating, for example to show an unread count in the tab title, turn this off or wait longer:
 
@@ -391,7 +392,7 @@ By default, a stream allows:
 
 - `256` active subscriptions per browser connection
 - `16,384` active subscriptions per topic
-- `100` subscribe or unsubscribe operations per control request
+- `100` subscribe or unsubscribe operations per control request (the browser client sends at most 100 at a time, so don't lower this)
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
@@ -414,7 +415,7 @@ export const live = defineLiveStream({
 });
 ```
 
-`maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe fails with `TOPIC_FULL`. For larger broadcasts, use a dedicated realtime system.
+`maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe gets `TOPIC_FULL`, and the browser client [retries it](#subscription-status) until a place frees up. For larger broadcasts, use a dedicated realtime system.
 
 ## Delivery Semantics
 
