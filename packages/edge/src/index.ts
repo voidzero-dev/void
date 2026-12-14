@@ -27,6 +27,13 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
+  VOID_HEADER_SPECS,
+  VoidHeader,
+  type VoidHeaderDirection,
+  type VoidHeaderLevel,
+  type VoidHeaderSpec,
+} from './void-headers.ts';
+export {
   applyHeaderRules,
   parseClearSiteData,
   sanitizeClearSiteData,
