@@ -148,12 +148,26 @@ export function showTerminalPageError(
   });
   for (const button of template.content.querySelectorAll('[data-void-copy]')) {
     button.addEventListener('click', () => {
-      void navigator.clipboard.writeText(pageError.id).then(() => {
-        const label = button.querySelector('[data-void-copy-label]');
+      const label = button.querySelector('[data-void-copy-label]');
+      // Plain HTTP away from localhost has no clipboard API: select the reference instead.
+      const select = () => {
+        const reference = button.closest('.vpf-reference')?.querySelector('code');
+        if (reference) {
+          getSelection()?.selectAllChildren(reference);
+          if (label) {
+            label.textContent = 'Selected';
+          }
+        }
+      };
+      if (!(navigator.clipboard as Clipboard | undefined)) {
+        select();
+        return;
+      }
+      navigator.clipboard.writeText(pageError.id).then(() => {
         if (label) {
           label.textContent = 'Copied';
         }
-      });
+      }, select);
     });
   }
   document.body.replaceChildren(style, template.content);
