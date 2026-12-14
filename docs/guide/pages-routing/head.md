@@ -353,8 +353,8 @@ To show an unread count in the browser tab, call `useHead()` with only a `titleT
 ::: code-group
 
 ```tsx [React]
-import { useHead } from '@void/react';
 // pages/layout.tsx
+import { useHead } from '@void/react';
 import type { ReactNode } from 'react';
 
 export default function Layout({ children }: { children: ReactNode }) {
@@ -397,8 +397,8 @@ useHead(() => ({ titleTemplate: unread.value > 0 ? `(${unread.value}) %s` : unde
 ```
 
 ```tsx [Solid]
-import { useHead } from '@void/solid';
 // pages/layout.tsx
+import { useHead } from '@void/solid';
 import type { JSX } from 'solid-js';
 
 export default function Layout(props: { children: JSX.Element }) {
