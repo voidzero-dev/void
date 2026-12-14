@@ -139,12 +139,41 @@ function emailLocalPart(email: string): string {
 
 type AuthMiddlewareContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
-/** Finds or creates the identity's user. A user still named after their email takes the token's name. */
+/**
+ * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
+ * have signed up with that email while the project was public, so the password logins and sessions
+ * they made end here. The email is marked verified last: if a step fails, the account stays
+ * unverified and the next Access sign-in tries again.
+ */
+async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User> {
+  const adapter = ctx.context.internalAdapter;
+  for (const account of await adapter.findAccounts(user.id)) {
+    if (account.providerId === 'credential') {
+      await adapter.deleteAccount(account.id);
+    }
+  }
+  await adapter.deleteUserSessions(user.id);
+  return await adapter.updateUser(user.id, { emailVerified: true });
+}
+
+/**
+ * Finds or creates the identity's user. An existing user whose email isn't verified is taken over
+ * (see `adoptUnverifiedUser`). A user still named after their email takes the token's name.
+ */
 async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccessIdentity) {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
   const found = await adapter.findUserByEmail(identity.email);
   let user = found?.user ?? null;
+  if (user && !user.emailVerified) {
+    try {
+      user = await adoptUnverifiedUser(ctx, user);
+    } catch (error) {
+      // Signing in now would hand the person an account someone else may still get into.
+      ctx.context.logger.error('Failed to take over an unverified account', error);
+      return null;
+    }
+  }
   if (!user) {
     try {
       user = await adapter.createUser(

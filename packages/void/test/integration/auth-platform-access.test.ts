@@ -57,6 +57,17 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  // Stands in for a verification email the person followed.
+  write(
+    'routes/verify-email.ts',
+    `import { env } from 'cloudflare:workers';
+export const POST = async (c) => {
+  const { email } = await c.req.json();
+  await env.DB.prepare('update user set emailVerified = 1 where email = ?').bind(email).run();
+  return new Response(null, { status: 204 });
+};
+`,
+  );
   // A room that refuses a connection without a user. `?whoami` answers with the room's user instead.
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
@@ -329,6 +340,46 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
     expect(JSON.parse(whoami.body)).toEqual({ email: 'room@example.test' });
     expect((await upgrade(base, '/socket', dispatched('room@example.test'))).status).toBe(101);
     expect((await upgrade(base, '/socket', {})).status).toBe(401);
+  });
+
+  function signIn(email: string) {
+    return fetch(`${app.server.base}/api/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base },
+      body: JSON.stringify({ email, password: 'password-123456' }),
+    });
+  }
+
+  it('takes over an unverified account: its password and sessions no longer work', async () => {
+    // Someone signs up with alice's email while the project is public. Nothing verifies it.
+    const attacker = new CookieJar().apply(await signUp('alice@example.test'));
+    expect((await me(attacker))?.email).toBe('alice@example.test');
+
+    // Protected: Access signs the real alice in, into that account.
+    expect((await me(new CookieJar(), dispatched('alice@example.test')))?.email).toBe(
+      'alice@example.test',
+    );
+
+    // Public again: neither the password nor the earlier session gets in.
+    expect(await me(attacker)).toBeNull();
+    expect((await signIn('alice@example.test')).status).toBe(401);
+  });
+
+  it('leaves a verified account its password and sessions', async () => {
+    const owner = new CookieJar().apply(await signUp('verified@example.test'));
+    const verified = await fetch(`${app.server.base}/verify-email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base },
+      body: JSON.stringify({ email: 'verified@example.test' }),
+    });
+    expect(verified.status).toBe(204);
+
+    expect((await me(new CookieJar(), dispatched('verified@example.test')))?.email).toBe(
+      'verified@example.test',
+    );
+
+    expect((await me(owner))?.email).toBe('verified@example.test');
+    expect((await signIn('verified@example.test')).status).toBe(200);
   });
 
   it('keeps a session Access started after the project goes public', async () => {
