@@ -75,9 +75,14 @@ jobs:
         with:
           node-version-file: .node-version
           cache: true
-      # The npm bundled with Node can lag behind fixes that fresh installs need.
-      - run: npm i -g npm && npm --version
+      - name: Prepare npm for packed tests
         if: ${{ matrix.pm == 'npm' }}
+        run: |
+          # The npm bundled with Node can lag behind fixes that fresh installs need.
+          npm i -g npm
+          npm --version
+          cache=$(mktemp -d "$RUNNER_TEMP/void-packed-npm.XXXXXX")
+          echo "VOID_PACKED_NPM_CACHE=$cache" >> "$GITHUB_ENV"
       - run: vp exec playwright install --with-deps chromium
         if: ${{ needs.scope.outputs.suite == 'full' && runner.os == 'Linux' }}
       - run: vp exec playwright install chromium
