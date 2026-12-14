@@ -14,6 +14,7 @@ import {
 } from 'vite-plus/test';
 import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
+import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
 import { defaultInsightsCapacity } from '../../src/analytics/insights/capacity.ts';
 import type { InsightsCapacity } from '../../src/analytics/insights/capacity.ts';
 import {
@@ -759,6 +760,33 @@ describe('per-owner caps', () => {
     expect(signals).toHaveLength(1);
     expect(signals[0]?.aborted).toBe(true);
     expect((await reportRow(id)).state).toBe('active');
+  });
+
+  it('an owner resume or pause never clears an administrator pause made meanwhile', async () => {
+    const { project } = await owner('pro');
+    const { id } = await seedActive(project.id);
+    const active = await reportRow(id);
+    const ownerPaused = await pauseReport(env.db, active, 'owner');
+    expect(ownerPaused.paused_reason).toBe('owner');
+
+    // The administrator pauses while the owner's resume waits on admission.
+    await expect(
+      resumeReport(env.db, {
+        report: ownerPaused,
+        asAdmin: false,
+        now: NOW,
+        admission: async () => {
+          await pauseReport(env.db, await reportRow(id), 'admin');
+          return { ok: true };
+        },
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(await reportRow(id)).toMatchObject({ paused_reason: 'admin', state: 'paused' });
+
+    // An owner pause from a stale read (not paused) keeps the administrator's.
+    const stale = await pauseReport(env.db, active, 'owner');
+    expect(stale).toMatchObject({ paused_reason: 'admin', state: 'paused' });
+    expect(await reportRow(id)).toMatchObject({ paused_reason: 'admin', state: 'paused' });
   });
 
   it('pauses the newest reports after a plan downgrade', async () => {

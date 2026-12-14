@@ -722,16 +722,30 @@ export async function pauseReport(
   if (report.paused_reason === 'admin' || report.paused_reason === reason) {
     return report;
   }
+  // The predicate, not the snapshot, keeps an administrator's pause: one may
+  // land between the caller's read and this update.
   const [updated] = await db
     .update(customReports)
     .set({
       paused_reason: reason,
-      state: report.state === 'active' ? 'paused' : report.state,
+      state: sql`CASE WHEN ${customReports.state} = 'active' THEN 'paused' ELSE ${customReports.state} END`,
       updated_at: sql`now()`,
     })
-    .where(eq(customReports.id, report.id))
+    .where(
+      and(
+        eq(customReports.id, report.id),
+        sql`${customReports.paused_reason} IS DISTINCT FROM 'admin'`,
+      ),
+    )
     .returning();
-  return updated;
+  if (updated) {
+    return updated;
+  }
+  const [current] = await db.select().from(customReports).where(eq(customReports.id, report.id));
+  if (!current) {
+    throw new CustomReportError(404, 'report not found', 'This custom report no longer exists.');
+  }
+  return current;
 }
 
 export async function resumeReport(
@@ -764,11 +778,15 @@ export async function resumeReport(
     .set({
       paused_reason: null,
       consecutive_failures: 0,
-      state: report.state === 'paused' ? 'active' : report.state,
+      state: sql`CASE WHEN ${customReports.state} = 'paused' THEN 'active' ELSE ${customReports.state} END`,
       next_run_at: new Date(nextRunAt(report.id, tier, input.now)).toISOString(),
       updated_at: sql`now()`,
     })
-    .where(and(eq(customReports.id, report.id), sql`${customReports.paused_reason} IS NOT NULL`))
+    // Only the pause that was checked above is lifted: an administrator's pause
+    // made during admission stays.
+    .where(
+      and(eq(customReports.id, report.id), eq(customReports.paused_reason, report.paused_reason)),
+    )
     .returning();
   if (!updated) {
     throw new CustomReportError(409, 'changed', 'The report changed meanwhile. Try again.');
