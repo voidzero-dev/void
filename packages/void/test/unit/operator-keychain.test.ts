@@ -3,12 +3,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
 import { OPERATOR_KEYRING_SERVICE, removeOperatorToken } from '../../src/cli/operator-auth.ts';
+import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
 import { platformCredentialAccount } from '../../src/cli/platform-registry.ts';
 
 const keychain = vi.hoisted(() => ({
-  failure: null as 'read' | 'delete' | null,
+  failure: null as 'read' | 'delete' | 'unavailable' | null,
   passwords: new Map<string, string>(),
 }));
 
@@ -21,14 +23,14 @@ vi.mock('@napi-rs/keyring', () => ({
     }
 
     getPassword() {
-      if (keychain.failure === 'read') {
+      if (keychain.failure === 'read' || keychain.failure === 'unavailable') {
         throw new Error('User interaction is not allowed');
       }
       return keychain.passwords.get(this.account) ?? null;
     }
 
     deletePassword() {
-      if (keychain.failure === 'delete') {
+      if (keychain.failure === 'delete' || keychain.failure === 'unavailable') {
         throw new Error('User interaction is not allowed');
       }
       return keychain.passwords.delete(this.account);
@@ -105,24 +107,51 @@ register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(resolve)}`)
   expect(result.status).toBe(1);
 });
 
-it.each(['read', 'delete'] as const)(
-  'reports a revoked operator session kept by a keychain that fails to %s',
-  (failure) => {
-    const origin = 'https://platform.example.test';
-    const account = `${OPERATOR_KEYRING_SERVICE}:${platformCredentialAccount(origin)}`;
-    keychain.passwords.set(account, 'operator-token');
-    keychain.failure = failure;
+describe('void platform auth logout', () => {
+  const origin = 'https://platform.example.test';
+  const account = `${OPERATOR_KEYRING_SERVICE}:${platformCredentialAccount(origin)}`;
 
-    expect(() => removeOperatorToken(origin)).toThrow(
+  async function logout(): Promise<string> {
+    vi.stubEnv('VOID_API_URL', origin);
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runOperatorCommand(parseOperatorArgs(['auth', 'logout', '--json']));
+    return log.mock.calls.map((call) => call.join(' ')).join('\n');
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('succeeds for a VOID_OPERATOR_TOKEN session when the keychain is unavailable', async () => {
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator-token');
+    keychain.failure = 'unavailable';
+
+    expect(JSON.parse(await logout())).toEqual({
+      message: 'Operator session revoked. Unset VOID_OPERATOR_TOKEN in your shell.',
+      ok: true,
+      origin,
+    });
+  });
+
+  it('reports a revoked saved session that the keychain could not remove', async () => {
+    keychain.passwords.set(account, 'operator-token');
+    keychain.failure = 'delete';
+    await expect(logout()).rejects.toThrow(
       expect.objectContaining({
+        cause: expect.objectContaining({
+          message:
+            'keychain: The system keychain is locked or unavailable (User interaction is not allowed). Unlock it, or set one up, and try again.',
+        }),
         code: 'keychain_unavailable',
         message:
           'The operator session was revoked, but its local keychain entry could not be removed.',
       }),
     );
     expect(keychain.passwords.get(account)).toBe('operator-token');
-  },
-);
+  });
+});
 
 it('removes a saved operator session, and accepts one that is already gone', () => {
   const origin = 'https://platform.example.test';

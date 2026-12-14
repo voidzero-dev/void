@@ -54,10 +54,13 @@ export function readOperatorToken(origin: string): string {
 function readSavedOperatorToken(origin: string): string | null {
   try {
     return readKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
-  } catch {
-    throw new OperatorClientError(
-      "The system keychain is locked or unavailable, so the operator session can't be read. Unlock or set up a system keychain, or set VOID_OPERATOR_TOKEN with an explicit origin.",
-      'keychain_unavailable',
+  } catch (error) {
+    throw Object.assign(
+      new OperatorClientError(
+        "The system keychain is locked or unavailable, so the operator session can't be read. Unlock or set up a system keychain, or set VOID_OPERATOR_TOKEN with an explicit origin.",
+        'keychain_unavailable',
+      ),
+      { cause: error },
     );
   }
 }
@@ -72,19 +75,19 @@ export function saveOperatorToken(origin: string, token: string): void {
 }
 
 export function removeOperatorToken(origin: string): void {
-  const account = platformCredentialAccount(origin);
-  let removed: boolean;
   try {
-    removed =
-      !readKeyringPassword(OPERATOR_KEYRING_SERVICE, account) ||
-      deleteKeyringPassword(OPERATOR_KEYRING_SERVICE, account);
-  } catch {
-    removed = false;
-  }
-  if (!removed) {
-    throw new OperatorClientError(
-      'The operator session was revoked, but its local keychain entry could not be removed.',
-      'keychain_unavailable',
+    deleteKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
+  } catch (error) {
+    // A session from VOID_OPERATOR_TOKEN was never saved, so there is nothing local to remove.
+    if (process.env.VOID_OPERATOR_TOKEN) {
+      return;
+    }
+    throw Object.assign(
+      new OperatorClientError(
+        'The operator session was revoked, but its local keychain entry could not be removed.',
+        'keychain_unavailable',
+      ),
+      { cause: error },
     );
   }
 }
