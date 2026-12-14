@@ -22,7 +22,11 @@ import {
   zeroTrustHealthHostname,
   zeroTrustWildcardDestinations,
 } from './configuration.ts';
-import type { ZeroTrustConfiguration, ZeroTrustConfigureInput } from './configuration.ts';
+import type {
+  ZeroTrustConfiguration,
+  ZeroTrustConfigureInput,
+  ZeroTrustPublicApproval,
+} from './configuration.ts';
 import { ZeroTrustUnavailableError } from './errors.ts';
 import { lockZeroTrustConfiguration } from './lock.ts';
 import {
@@ -198,6 +202,16 @@ export function assertExistingProjectsChoice(
   }
 }
 
+/** Kept across configures; only a first protected configuration starts at `admin`. */
+export function configuredPublicApproval(
+  current: ZeroTrustConfiguration | null,
+  input: ZeroTrustConfigureInput,
+): ZeroTrustPublicApproval {
+  return input.publicAccess
+    ? 'project'
+    : (input.publicApproval ?? current?.publicApproval ?? 'admin');
+}
+
 const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   left.length === right.length && left.every((id) => right.includes(id));
 
@@ -301,10 +315,7 @@ export async function configurePlatformZeroTrust(
         revision: (current?.revision ?? 0) + 1,
         enabled: current?.enabled ?? false,
         protectNewProjects: input.protectNewProjects,
-        // Kept across configures; only a first protected configuration starts at `admin`.
-        publicApproval: input.publicAccess
-          ? 'project'
-          : (input.publicApproval ?? current?.publicApproval ?? 'admin'),
+        publicApproval: configuredPublicApproval(current, input),
         accountId,
         teamDomain: selection.teamDomain,
         identityProviderIds: [...input.identityProviderIds],

@@ -467,6 +467,8 @@ export type ProjectZeroTrustResponse = {
     | 'disabling'
     | 'error';
   protectNewProjects: boolean;
+  /** `admin`: going public waits for a platform administrator. Absent on older platforms. */
+  publicApproval?: 'project' | 'admin';
   /** Present on platforms with security audits (the gate and the open public request). */
   publicGate?: boolean;
   publicRequest?: SecurityPublicRequest | null;

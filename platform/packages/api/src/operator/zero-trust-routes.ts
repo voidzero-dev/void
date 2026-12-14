@@ -16,9 +16,11 @@ import {
   readZeroTrustConfigurationStrict,
   redactedZeroTrustConfiguration,
 } from '../zero-trust/configuration.ts';
+import type { ZeroTrustConfiguration } from '../zero-trust/configuration.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import {
   assertExistingProjectsChoice,
+  configuredPublicApproval,
   configurePlatformZeroTrust,
   disablePlatformZeroTrust,
   reconcilePlatformZeroTrust,
@@ -87,14 +89,13 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
   if (dryRun(body)) {
     // A preview must fail wherever, and with the same code as, the real configure.
     // The gate refusal comes first there (#64), so it does here too.
+    let saved: ZeroTrustConfiguration | null = null;
     try {
       if (input.publicAccess) {
         await assertPublicGateOff(context.get('db'), context.env);
       }
-      assertExistingProjectsChoice(
-        await readZeroTrustConfigurationStrict(context.get('db')),
-        input,
-      );
+      saved = await readZeroTrustConfigurationStrict(context.get('db'));
+      assertExistingProjectsChoice(saved, input);
     } catch (error) {
       operationError(error);
     }
@@ -105,6 +106,7 @@ zeroTrustOperatorRoutes.post('/zero-trust/configure', async (context) => {
         identityProviderIds: input.identityProviderIds,
         policyIds: input.policyIds,
         protectNewProjects: input.protectNewProjects,
+        publicApproval: configuredPublicApproval(saved, input),
         existingProjects: input.existingProjects ?? null,
         credential: 'replace-encrypted',
       }),

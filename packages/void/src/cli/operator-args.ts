@@ -184,6 +184,7 @@ export const operatorCommands: Array<OperatorCommand> = [
       'identity-providers': 'Comma-separated Access identity provider IDs',
       policies: 'Comma-separated reusable Access policy IDs',
       'existing-projects': 'Required when enabling: protected or public for existing projects',
+      'public-approval': 'Who turns a project public: admin (platform administrators) or project',
     },
     booleans: {
       'token-stdin': 'Read the Access management API token from stdin',
@@ -914,11 +915,24 @@ export function parseOperatorArgs(args: Array<string>): OperatorArgs {
     ) {
       throw new Error('platform: --existing-projects must be protected or public.');
     }
+    // Omitted: the platform keeps the saved choice.
+    const publicApproval = values['public-approval'];
+    if (
+      publicApproval !== undefined &&
+      publicApproval !== 'admin' &&
+      publicApproval !== 'project'
+    ) {
+      throw new Error('platform: --public-approval must be admin or project.');
+    }
+    if (publicAccess && publicApproval === 'admin') {
+      throw new Error('platform: --public-apps cannot require approval to go public.');
+    }
     parsed.body = {
       identityProviderIds: identityProviderIds ?? [],
       policyIds: policyIds ?? [],
       ...(publicAccess ? { publicAccess: true } : {}),
       ...(existingProjects ? { existingProjects } : {}),
+      ...(publicApproval ? { publicApproval } : {}),
       protectNewProjects: flags.has('protect-new-projects'),
     };
   } else if (group === 'zero-trust' && action === 'status') {

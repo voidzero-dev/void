@@ -78,7 +78,7 @@ export function publicRequestCopy(input: PublicRequestCopyInput): string {
         ? `Stays protected: the security scan could not read some project files (too large, not text, or a path the scanner cannot send). Fix them and deploy again, or bypass the scan with a reason.`
         : `Stays protected: the security scan did not finish (${noResultCause(input.reason)}). Ask again, deploy again, or bypass the scan with a reason.`;
     case 'waiting_approval':
-      return `Stays protected: a platform administrator must approve making ${slug} public. Ask one to approve it in Admin → Zero Trust.`;
+      return `Stays protected: a platform administrator must approve making ${slug} public.`;
     case 'passed':
       return `Security scan passed (nothing urgent found). Zero Trust is being turned off for ${slug}.`;
     case 'bypassed':

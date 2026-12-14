@@ -123,4 +123,15 @@ describe('Zero Trust configure input', () => {
       normalizeZeroTrustConfigureInput({ ...input, existingProjects: 'everything' }),
     ).toThrow('existingProjects must be protected or public');
   });
+
+  it('passes public approval through only when it is given', () => {
+    expect(normalizeZeroTrustConfigureInput(input)).not.toHaveProperty('publicApproval');
+    expect(normalizeZeroTrustConfigureInput({ ...input, publicApproval: 'admin' })).toEqual({
+      ...input,
+      publicApproval: 'admin',
+    });
+    expect(() => normalizeZeroTrustConfigureInput({ ...input, publicApproval: 'owners' })).toThrow(
+      'publicApproval must be project or admin',
+    );
+  });
 });

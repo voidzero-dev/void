@@ -347,6 +347,15 @@ describe('project Zero Trust with a public request', () => {
     expect(out.output()).not.toContain('is public');
   });
 
+  it('says a held public waits for a platform administrator', async () => {
+    const reply = { ok: true, project, publicRequest: request('waiting_approval') };
+    const root = setup(vi.fn(async () => Response.json(reply, { status: 202 })));
+    const out = captureOutput();
+    await runProjectCommand(root, { ...bypass, action: 'public' });
+    expect(out.output()).toContain('a platform administrator must approve');
+    expect(out.output()).not.toContain('is public');
+  });
+
   it('bypasses with the reason and the request it saw, and refuses while urgent findings are open', async () => {
     let post = () => Response.json({ ok: true, project, publicRequest: request('bypassed') });
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>

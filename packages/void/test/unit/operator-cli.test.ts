@@ -335,6 +335,25 @@ describe('operator argument and help coverage', () => {
       policyIds: ['policy-1'],
       protectNewProjects: false,
     });
+    // Without --public-approval the platform keeps its saved choice.
+    const approval = (value: string, ...extra: Array<string>) =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        '--public-approval',
+        value,
+        ...extra,
+        '--token-stdin',
+      ]);
+    expect(
+      approval('admin', '--identity-providers', 'idp-1', '--policies', 'policy-1').body,
+    ).toMatchObject({ publicApproval: 'admin' });
+    expect(() =>
+      approval('owners', '--identity-providers', 'idp-1', '--policies', 'policy-1'),
+    ).toThrow('--public-approval must be admin or project');
+    expect(() => approval('admin', '--public-apps')).toThrow(
+      '--public-apps cannot require approval to go public',
+    );
     expect(() =>
       parseOperatorArgs([
         'zero-trust',
