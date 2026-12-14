@@ -220,8 +220,24 @@ of the account's sessions, including CLI logins and connected-app access.
 
 The check runs when the person signs in, so sessions they already have keep
 working until they sign in again or the sessions expire. To end them right
-away, [suspend the account](./operations.md). Administrators are not checked
-again. Change an administrator's role in **People** first.
+away, sign the user out everywhere with
+[`void platform user sign-out <id>`](../../../reference/cli/platform-users.md) or
+**Sessions** on their page in the admin dashboard. Administrators are not
+checked again. Change an administrator's role in **People** first.
+
+### Session length
+
+Login sessions on new installations last 7 days. Installations created before
+this setting existed keep 30 days. Change it with:
+
+```sh
+void platform config auth session --lifetime 12h
+```
+
+The lifetime is from 5 minutes to 30 days and applies to sessions started after
+the change. Users can end all of their own sessions with
+`void account logout --everywhere`, or **Sign out everywhere** under
+**Account** in the optional dashboard.
 
 ## Connected apps
 
