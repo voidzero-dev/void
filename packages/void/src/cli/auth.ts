@@ -4,9 +4,15 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import { browserPageLead, browserPageStatus, renderBrowserPage } from '@void/platform/browser-page';
 import { join } from 'pathslash';
+import { voidWarn } from '../log.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
-import { deleteKeyringPassword, readKeyringPassword, writeKeyringPassword } from './keyring.ts';
+import {
+  deleteKeyringPassword,
+  KeychainUnavailableError,
+  readKeyringPassword,
+  writeKeyringPassword,
+} from './keyring.ts';
 import {
   getActivePlatformConnection,
   listPlatformConnections,
@@ -71,7 +77,7 @@ function readOriginScopedToken(apiUrl: string, config: Config): string | null {
     if (fileToken) {
       return fileToken;
     }
-    throw new Error(
+    throw new KeychainUnavailableError(
       "auth: The system keychain is locked or unavailable, so your saved login can't be read. Unlock or set up a system keychain, or set VOID_TOKEN and VOID_API_URL from a secret manager in headless environments.",
       { cause: error },
     );
@@ -136,6 +142,27 @@ export function getToken(root: string = process.cwd()): string | null {
   }
   const config = readConfig();
   return readTokenForOrigin(apiUrl, config);
+}
+
+let warnedPluginKeychain = false;
+
+/**
+ * The deploy token for the Vite plugin. A keychain that can't be read warns once and counts as no
+ * login, so dev and build still start, with platform-backed bindings unavailable.
+ */
+export function getPluginToken(root: string = process.cwd()): string | null {
+  try {
+    return getToken(root);
+  } catch (error) {
+    if (!(error instanceof KeychainUnavailableError)) {
+      throw error;
+    }
+    if (!warnedPluginKeychain) {
+      warnedPluginKeychain = true;
+      voidWarn(error.message);
+    }
+    return null;
+  }
 }
 
 type AccountCredential = { apiUrl: string; token: string | null };
