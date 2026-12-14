@@ -136,8 +136,8 @@ provide the issuer URL, client ID, and client secret. Select **Company-approved
 users** when the configured company policy should allow colleagues to create
 accounts automatically without individual invitations. The installer offers it
 for Google restricted to Workspace domains and for Cloudflare Access. It doesn't
-ask for OIDC groups, so an OIDC-only installation offers invited or public
-signup. To use company signup with OIDC, set `requiredGroups` in an
+ask for OIDC groups, so without Access protection an OIDC-only installation
+offers invited or public signup. To use company signup with OIDC, set `requiredGroups` in an
 `--auth-config` file, or [add a group after installation](../administration/access.md#giving-people-access).
 
 When using the configurable setup, installation prints a one-time setup code
