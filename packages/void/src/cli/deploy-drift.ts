@@ -12,7 +12,11 @@ import { dirname, join, relative } from 'pathslash';
 import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
+import { readSchemaSqliteTriggers } from '../drizzle/schema-triggers.ts';
+import { planSqliteTriggerChanges, readSqliteTriggers } from '../drizzle/sqlite-triggers.ts';
+import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
 import { collectMigrations } from '../migrations/collect.ts';
+import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -82,13 +86,35 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
       throw new Error(output || 'drizzle-kit generate finished without reporting schema status.');
     }
 
-    return !snapshotsEqual;
+    return !snapshotsEqual || (dialect === 'sqlite' && hasSqliteTriggerDrift(driftProjectRoot));
   } catch (error) {
     throw new Error(formatDeploySchemaDriftCheckError(error), { cause: error });
   } finally {
     rmSync(driftRoot, { recursive: true, force: true });
     cleanupDeployDriftCheckRoot(root);
   }
+}
+
+/**
+ * Whether the schema's triggers differ from the ones the migration history creates. The schema
+ * loads in a child without credentials, like drizzle-kit above.
+ */
+function hasSqliteTriggerDrift(root: string): boolean {
+  const db = openMigrationValidationDatabase(
+    collectMigrations(readProjectPaths(root).migrationsDir),
+  );
+  let stored: Array<SqliteTriggerDefinition>;
+  try {
+    stored = readSqliteTriggers(db);
+  } finally {
+    db.close();
+  }
+  const plan = planSqliteTriggerChanges({
+    stored,
+    declared: readSchemaSqliteTriggers(root, buildEnv()),
+    tableSql: '',
+  });
+  return plan.drops.length > 0 || plan.creates.length > 0;
 }
 
 function runDrizzleKitGenerate(root: string, configPath: string): string {
