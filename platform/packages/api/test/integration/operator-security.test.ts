@@ -13,6 +13,7 @@ import {
 import {
   operatorEvents,
   projects,
+  projectSecuritySettings,
   projectZeroTrust,
   securityFindingEvents,
   securityFindings,
@@ -101,6 +102,20 @@ async function call(
 }
 
 describe('operator security routes', () => {
+  it('counts a pick saved under a renamed model when previewing its block', async () => {
+    await saveSecurityPolicy(env, { mode: 'all', entitlement: freshEntitlement() });
+    const { project } = await liveProject(env);
+    await env.db
+      .insert(projectSecuritySettings)
+      .values({ project_id: project.id, model: 'openai/gpt-6.1-sol' });
+    const block = ['openai/gpt-6.2-sol'];
+    const preview = await call('/security/policy', { body: { dryRun: true, block } });
+    expect(preview.status).toBe(200);
+    expect(preview.body.preview).toContainEqual(
+      expect.stringContaining('Block openai/gpt-6.2-sol: 1 project picked it.'),
+    );
+  });
+
   it('previews and applies input-token and spend limits by revision', async () => {
     await saveSecurityPolicy(env, {
       revision: 4,
