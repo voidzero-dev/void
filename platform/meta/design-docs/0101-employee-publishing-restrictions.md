@@ -115,11 +115,12 @@ Proposal:
   Until then only the former owner or a platform administrator can claim them.
 - **Code fix**: refuse a slug equal to the first label of a configured platform hostname under
   the application domain.
-- **New operator setting** `projects.reservedNames`: extra names only a platform administrator
-  can claim.
 - **Code fix**: add role names (`it`, `hr`, `finance`, `legal`, `payroll`, `people`, `helpdesk`,
   `ceo`) to `RESERVED_SLUGS`, which applies to new projects. Not to `EMAIL_RESERVED_SLUGS`, which
   would stop mail for existing projects with those names.
+- **Operator setting today**: to hold any other name, a platform administrator creates a
+  placeholder project with that slug. No new setting: the derived labels and role names cover the
+  common cases, and the docs describe the placeholder.
 
 Defaults: all apply to new installations and on upgrade. Existing projects keep their names;
 quarantine covers deletions after the upgrade. Docs: `administration/projects.md`, `administration/email.md`.
@@ -231,7 +232,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 6   | `maxProjects`                                                          | New operator setting  |
 | 7   | `resourcesPerProject`; remove storage limits                           | New setting, code fix |
 | 8   | Name quarantine                                                        | Code fix              |
-| 9   | Derived, operator-reserved and role names                              | New setting, code fix |
+| 9   | Derived hostname labels and role names                                 | Code fix              |
 | 10  | `domains.verifiedZones`                                                | New operator setting  |
 | 11  | Admission re-check at login; OIDC company restriction                  | Code fix              |
 | 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
@@ -254,7 +255,11 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 ## Decisions needed
 
 1. Existing installations keep `publicApproval: project` on upgrade. Recommendation: yes.
-2. `standard` is `pro` plus 20 projects and 20 resources per project. Recommendation: yes.
+2. `standard` is `pro` (`packages/platform/src/plans.ts:101-122`) plus 20 projects and 20
+   resources per project. Per account per month: 100M requests, 500,000 AI neurons, 200 Sandbox
+   hours, 20 Browser Run hours, 50,000 image transformations. Per request: 50 ms CPU by default,
+   30 s maximum, 1,000 subrequests. Also 3,000 deploys a day, 25 retained deployments,
+   10 concurrent Sandboxes, 3 concurrent builds of up to 15 minutes. Recommendation: yes.
 3. Remove the unenforced storage limits rather than enforce them. Recommendation: remove.
 4. Name quarantine lasts 30 days. Recommendation: 30 days.
 5. New installations default to 7-day sessions. Recommendation: 7 days.
