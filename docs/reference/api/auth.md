@@ -154,7 +154,7 @@ Returns the visitor that a Void platform verified with Cloudflare Access for thi
 
 ```ts
 import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/cloudflare-access';
+import { getAccessIdentity } from 'void/auth/access-identity';
 
 export const GET = defineHandler((c) => c.json(getAccessIdentity(c.req.raw)));
 ```

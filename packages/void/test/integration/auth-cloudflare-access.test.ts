@@ -128,7 +128,7 @@ export const POST = GET;
   write(
     'routes/identity.ts',
     `import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/cloudflare-access';
+import { getAccessIdentity } from 'void/auth/access-identity';
 export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
 `,
   );
