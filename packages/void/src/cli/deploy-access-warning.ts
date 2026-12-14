@@ -1,3 +1,4 @@
+import type { BetterAuthPlugin } from 'better-auth';
 import { loadVoidAuthConfig, projectAuthConfigImporter } from '../auth/config.ts';
 import type { VoidAuthBuildOptions } from '../auth/drizzle.ts';
 import { VOID_EMAIL_AUTH_PROVIDER } from '../auth/providers.ts';
@@ -19,11 +20,34 @@ function methodName(provider: string): string {
   return provider === VOID_EMAIL_AUTH_PROVIDER ? 'email and password' : provider;
 }
 
+/** Plugin IDs whose factory isn't the camel-cased ID. */
+const PLUGIN_CALL_NAMES = new Map([
+  ['email-otp', 'emailOTP'],
+  ['generic-oauth', 'genericOAuth'],
+]);
+
+/** The name an app calls in `auth.ts`: `magicLink` for `magic-link`. */
+function pluginCallName(id: string): string {
+  return (
+    PLUGIN_CALL_NAMES.get(id) ??
+    id.replaceAll(/-([a-z0-9])/g, (_, letter: string) => letter.toUpperCase())
+  );
+}
+
+/** A plugin signs people in when it adds a `/sign-in/…` or `/sign-up/…` endpoint. */
+function isSignInPlugin(plugin: BetterAuthPlugin): boolean {
+  return Object.values(plugin.endpoints ?? {}).some((endpoint) =>
+    /^\/sign-(in|up)\//.test(endpoint.path ?? ''),
+  );
+}
+
 /**
  * The sign-in methods the app chose itself: `auth.providers` in `void.config.ts`, and in
- * `auth.ts` the email, social providers and plugin endpoints it set rather than passed on from
+ * `auth.ts` the email, social providers and sign-in plugins it set rather than passed on from
  * `defaults`. Void's implicit email and password isn't the author's choice, so it isn't listed.
- * Returns nothing when `auth.ts` can't be evaluated; the build reports that.
+ * An app that lists `cloudflareAccess()` already turns its other methods off on every request,
+ * so going public changes nothing and there is nothing to say. When `auth.ts` can't be
+ * evaluated, the build reports that, and only `void.config.ts` is listed.
  */
 export async function findOwnSignIn(
   root: string,
@@ -51,9 +75,13 @@ export async function findOwnSignIn(
       { ...loadLocalEnv(root), ...process.env },
     );
   } catch {
-    return [];
+    return found;
   }
   const { defaults, options } = resolved;
+  const plugins = options.plugins ?? [];
+  if (plugins.some((plugin) => plugin.id === CLOUDFLARE_ACCESS_PLUGIN_ID)) {
+    return [];
+  }
   const listed = new Set(providers.map(methodName));
   if (
     options.emailAndPassword !== defaults.emailAndPassword &&
@@ -82,14 +110,9 @@ export async function findOwnSignIn(
       found.push({ methods: social, source: 'auth.ts socialProviders' });
     }
   }
-  const plugins = (options.plugins ?? [])
-    .filter(
-      (plugin) =>
-        plugin.id !== CLOUDFLARE_ACCESS_PLUGIN_ID && Object.keys(plugin.endpoints ?? {}).length > 0,
-    )
-    .map((plugin) => plugin.id);
-  if (plugins.length > 0) {
-    found.push({ methods: plugins, source: 'auth.ts plugins' });
+  const signInPlugins = plugins.filter(isSignInPlugin).map((plugin) => pluginCallName(plugin.id));
+  if (signInPlugins.length > 0) {
+    found.push({ methods: signInPlugins, source: 'auth.ts plugins' });
   }
   return found;
 }

@@ -91,7 +91,7 @@ is configured. See [Deploy to another Void platform](../../guide/deployment.md#d
 
 ### Access protection notice
 
-When the project is protected by Cloudflare Access and the app sets up its own sign-in methods, such as `auth.providers` in `void.config.ts` or social providers in `auth.ts`, `void deploy` warns before the build that they are off while the project is protected. The deploy continues. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
+When the project is protected by Cloudflare Access and the app sets up its own sign-in methods, such as `auth.providers` in `void.config.ts` or social providers in `auth.ts`, `void deploy` warns before the build that they are off while the project is protected. The deploy continues. An app that lists `cloudflareAccess()` in `auth.ts` gets no notice, since that plugin keeps its other sign-in methods off whether or not the project is protected. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
 
 ### Security notice
 

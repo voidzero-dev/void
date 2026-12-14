@@ -97,13 +97,23 @@ async function deploy(config: VoidConfig, authTs?: string) {
   expect(upload).toHaveBeenCalledOnce();
 }
 
-/** An `auth.ts` that adds a sign-in plugin. The type-only import keeps it free of runtime imports. */
-const magicLinkAuth = `import type { VoidAuthConfig } from 'void/auth';
+/**
+ * An `auth.ts` with plugins shaped like Better Auth's: `magicLink` signs people in,
+ * `organization` doesn't. The type-only import keeps it free of runtime imports.
+ */
+function pluginsAuth(...plugins: Array<string>): string {
+  return `import type { VoidAuthConfig } from 'void/auth';
 export default (({ defaults }) => ({
   ...defaults,
-  plugins: [{ id: 'magic-link', endpoints: { signInMagicLink: {} } }],
+  plugins: [${plugins.join(', ')}],
 })) satisfies VoidAuthConfig;
 `;
+}
+const magicLink =
+  "{ id: 'magic-link', endpoints: { signInMagicLink: { path: '/sign-in/magic-link' } } }";
+const organization =
+  "{ id: 'organization', endpoints: { createOrganization: { path: '/organization/create' } } }";
+const cloudflareAccess = "{ id: 'cloudflare-access', endpoints: {} }";
 
 function warnings(): Array<string> {
   return warn.mock.calls.map((call) => String(call[0]));
@@ -111,13 +121,16 @@ function warnings(): Array<string> {
 
 describe('void deploy on a protected Void platform project', () => {
   it('warns before the build about the sign-in methods protection turns off', async () => {
-    await deploy({ auth: { providers: ['email', 'github', 'google'] } }, magicLinkAuth);
+    await deploy(
+      { auth: { providers: ['email', 'github', 'google'] } },
+      pluginsAuth(magicLink, organization),
+    );
     expect(getProjectZeroTrust).toHaveBeenCalledWith('proj_test');
     expect(warnings()).toContain(
       [
         'test-app-b is protected by Cloudflare Access, so visitors sign in with their company identity. These sign-in methods are off while it is protected, and their /api/auth endpoints return 404:',
         '  • email and password, github, google   void.config.ts auth.providers',
-        '  • magic-link                           auth.ts plugins',
+        '  • magicLink                            auth.ts plugins',
         'They turn on if a platform administrator makes the project public.',
         'https://void.cloud/guide/auth#void-platform',
       ].join('\n'),
@@ -160,6 +173,24 @@ export default (({ defaults }) => ({ ...defaults, emailAndPassword: { enabled: f
     );
     expect(getProjectZeroTrust).not.toHaveBeenCalled();
     expect(warnings().join('\n')).not.toContain('Cloudflare Access');
+  });
+
+  it('says nothing for an app that signs in with cloudflareAccess() itself', async () => {
+    // The plugin turns the app's other sign-in off on every request, so going public changes nothing.
+    await deploy({ auth: { providers: ['email'] } }, pluginsAuth(cloudflareAccess, magicLink));
+    expect(getProjectZeroTrust).not.toHaveBeenCalled();
+    expect(warnings().join('\n')).not.toContain('Cloudflare Access');
+  });
+
+  it('still lists void.config.ts providers when auth.ts fails to load', async () => {
+    await deploy(
+      { auth: { providers: ['github'] } },
+      `import type { VoidAuthConfig } from 'void/auth';
+throw new Error('auth.ts is broken');
+export default {} satisfies VoidAuthConfig;
+`,
+    );
+    expect(warnings().join('\n')).toContain('  • github   void.config.ts auth.providers');
   });
 
   it('says nothing for a public project or a platform that cannot tell', async () => {
