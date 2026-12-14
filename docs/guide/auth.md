@@ -302,13 +302,13 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
-- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
+- Void reads only the `Cf-Access-Jwt-Assertion` header. On a Void platform with [Project Zero Trust](./platform/administration/zero-trust.md#what-your-app-receives), the platform verifies the token before your app runs, and Void reads the identity it passes on instead. `audience` must still be set there. Void ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
 - The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A `POST` or WebSocket connection from another origin doesn't start a session unless that origin is in `trustedOrigins`.
 - `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
 
-This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
+This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required. To read the visitor's identity on a Void platform without Void auth, use [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives).
 
 ::: warning Choosing an audience on a Void platform
 With [Project Zero Trust](./platform/administration/zero-trust.md#access-applications-void-creates), ask your platform operator for the team domain and the AUD tag for the hostnames where visitors sign in.
