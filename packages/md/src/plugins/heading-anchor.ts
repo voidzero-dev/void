@@ -1,5 +1,6 @@
-import type { MarkdownExit, PluginWithOptions } from 'markdown-exit';
+import type { MarkdownExit, PluginWithOptions, Token } from 'markdown-exit';
 import anchor from 'markdown-it-anchor';
+import type { Heading } from '../compile.ts';
 
 export function headingAnchorPlugin(markdown: MarkdownExit): void {
   // Both parsers support the same plugin API, but markdown-it 15's private
@@ -9,4 +10,24 @@ export function headingAnchorPlugin(markdown: MarkdownExit): void {
   markdown.use(plugin, {
     permalink: anchor.permalink.ariaHidden({ placement: 'before' }),
   });
+}
+
+export function extractHeadings(tokens: ReadonlyArray<Token>): ReadonlyArray<Heading> {
+  const headings: Array<Heading> = [];
+  for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex++) {
+    const token = tokens[tokenIndex];
+    if (token.type === 'heading_open') {
+      const depth = Number(token.tag.slice(1));
+      const slug = token.attrGet?.('id') ?? '';
+      const inline = tokens[tokenIndex + 1];
+      const text = (
+        inline?.children
+          ?.filter((child) => child.type === 'text' || child.type === 'code_inline')
+          .map((child) => child.content)
+          .join('') ?? ''
+      ).trim();
+      headings.push({ depth, slug, text });
+    }
+  }
+  return headings;
 }
