@@ -319,12 +319,15 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(mockPreflight).not.toHaveBeenCalled();
   });
 
-  it('refuses fields the platform does not honour in a supported key', async () => {
+  it('refuses fields the platform does not honor in a supported key', async () => {
     const refusal = await deployToManagedPlatform({
-      cloudflare: { placement: { mode: 'targeted', region: 'aws:us-east-1' } },
+      cloudflare: {
+        placement: { mode: 'targeted', region: 'aws:us-east-1' },
+        limits: { cpu_ms: 50, memory_mb: 256 },
+      },
     });
     expect(refusal).toContain(
-      "Void platforms don't support cloudflare.placement.region in void.config.ts.",
+      'Void platforms don\'t support cloudflare.placement.region, cloudflare.placement.mode "targeted", cloudflare.limits.memory_mb in void.config.ts.',
     );
     expect(mockPreflight).not.toHaveBeenCalled();
   });

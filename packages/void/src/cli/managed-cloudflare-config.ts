@@ -22,17 +22,31 @@ export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<stri
     if (value === undefined) {
       continue;
     }
-    const { status, fields, otherFieldsSkipped } = managedCloudflareKeySupport(key);
+    const { status, fields, fieldValues, otherFieldsSkipped } = managedCloudflareKeySupport(key);
     if (status === 'refused') {
       refused.push(`cloudflare.${key}`);
-    } else if (fields && !otherFieldsSkipped && isRecord(value)) {
+      continue;
+    }
+    if (!isRecord(value)) {
+      continue;
+    }
+    if (fields && !otherFieldsSkipped) {
       refused.push(...otherFields(value, fields).map((field) => `cloudflare.${key}.${field}`));
+    }
+    for (const [field, accepted] of Object.entries(fieldValues ?? {})) {
+      const fieldValue = value[field];
+      if (
+        fieldValue !== undefined &&
+        (typeof fieldValue !== 'string' || !accepted.includes(fieldValue))
+      ) {
+        refused.push(`cloudflare.${key}.${field} ${JSON.stringify(fieldValue)}`);
+      }
     }
   }
   return refused;
 }
 
-/** The fields set in a key's value that the platform doesn't honour. */
+/** The fields set in a key's value that the platform doesn't honor. */
 function otherFields(value: Record<string, unknown>, fields: ReadonlyArray<string>): Array<string> {
   return Object.keys(value).filter(
     (field) => value[field] !== undefined && !fields.includes(field),
@@ -106,15 +120,11 @@ export function managedVoidConfig(config: VoidConfig): VoidConfig {
  * can check before building.
  */
 export function findManagedWorkerSettings(config: VoidConfig): Array<string> {
-  const { placement, version_metadata, limits, assets, ai } = config.cloudflare ?? {};
+  const { placement, version_metadata, limits, ai } = config.cloudflare ?? {};
   return [
     placement !== undefined && 'cloudflare.placement',
     version_metadata !== undefined && 'cloudflare.version_metadata',
     isRecord(limits) && limits.subrequests !== undefined && 'cloudflare.limits.subrequests',
-    isRecord(assets) &&
-      typeof assets.binding === 'string' &&
-      assets.binding !== 'ASSETS' &&
-      'cloudflare.assets.binding',
     isRecord(ai) && typeof ai.binding === 'string' && 'cloudflare.ai',
   ].filter((setting): setting is string => typeof setting === 'string');
 }
@@ -140,7 +150,11 @@ export function managedCloudflareSkipNotes(config: VoidConfig): Array<string> {
     }
     const { status, note, fields, otherFieldsSkipped } = managedCloudflareKeySupport(key);
     if (fields && otherFieldsSkipped && isRecord(value)) {
-      return otherFields(value, fields).map(
+      // Void's runtime reads ASSETS, so naming that binding changes nothing.
+      const skipped = otherFields(value, fields).filter(
+        (field) => !(key === 'assets' && field === 'binding' && value.binding === 'ASSETS'),
+      );
+      return skipped.map(
         (field) => `Skipping cloudflare.${key}.${field}, ${native} ${otherFieldsSkipped}`,
       );
     }

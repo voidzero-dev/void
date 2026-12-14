@@ -364,8 +364,11 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
   });
   const { artifact, warnings } = await prepareDeployArtifact(root);
   const { manifest } = artifact;
+  // Void's runtime reads ASSETS by name, so the platform skips another name with a note.
   expect(warnings).toEqual([
     'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
+    'Skipping cloudflare.assets.binding, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+    'Skipping cloudflare.assets.directory, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   ]);
   expect(manifest.version).toBe(10);
   expect(manifest.vars).toEqual({ PUBLIC_API_BASE: 'https://api.example.com', REGION: 'eu' });
@@ -374,7 +377,6 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
   expect(manifest.bindings).toEqual({
     versionMetadata: 'VERSION',
     workersAi: 'MODELS',
-    assets: 'STATIC',
   });
   // Void's own worker-first rules stay, so its routes still reach the Worker.
   expect(manifest.assetConfig?.run_worker_first).toEqual(

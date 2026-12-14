@@ -28,10 +28,12 @@ export type ManagedCloudflareKeySupport = {
    */
   readonly note?: string;
   /**
-   * The fields the platform honours, when it honours only some. Any other field is refused
+   * The fields the platform honors, when it honors only some. Any other field is refused
    * as `cloudflare.<key>.<field>`, unless `otherFieldsSkipped` is set.
    */
   readonly fields?: ReadonlyArray<string>;
+  /** Values the platform accepts for a field. Any other value is refused. */
+  readonly fieldValues?: Readonly<Record<string, ReadonlyArray<string>>>;
   /**
    * When set, fields outside `fields` are skipped rather than refused, and `void deploy` prints
    * this note for them. Plain text.
@@ -71,8 +73,8 @@ const SUPPORT = {
   artifacts: { status: 'refused' },
   assets: {
     status: 'supported',
-    note: 'Honors `binding`, and adds `run_worker_first` rules to the ones Void infers. The platform serves assets itself and skips other fields. Configure serving with [`routing`](./config.md#routing).',
-    fields: ['binding', 'directory', 'run_worker_first'],
+    note: "Adds `run_worker_first` rules to the ones Void infers. The platform serves assets itself under the `ASSETS` binding, which Void's runtime reads, and skips other fields. Configure serving with [`routing`](./config.md#routing).",
+    fields: ['run_worker_first'],
     otherFieldsSkipped:
       'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   },
@@ -134,13 +136,14 @@ const SUPPORT = {
   limits: {
     status: 'supported',
     note: '`cpu_ms` works like [`worker.limits`](./config.md#worker). The platform’s plan caps both `cpu_ms` and `subrequests`.',
+    fields: ['cpu_ms', 'subrequests'],
   },
   logfwdr: { status: 'refused' },
   logpush: { status: 'refused' },
   main: { status: 'supported' },
   media: {
     status: 'refused',
-    note: 'Media Transformations need their own platform metering.',
+    note: 'Not supported on a Void platform yet.',
   },
   migrations: {
     status: 'per-project',
@@ -161,8 +164,9 @@ const SUPPORT = {
   pipelines: { status: 'refused' },
   placement: {
     status: 'supported',
-    note: 'Smart Placement only: `mode` and `hint`.',
+    note: "Smart Placement only: `mode` 'smart' or 'off', and `hint`.",
     fields: ['mode', 'hint'],
+    fieldValues: { mode: ['smart', 'off'] },
   },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
@@ -188,7 +192,7 @@ const SUPPORT = {
   secrets_store_secrets: { status: 'refused' },
   send_email: {
     status: 'refused',
-    note: 'Use [`void/email`](../guide/email.md). An `EmailMessage` cannot cross to the platform proxy.',
+    note: 'Not supported on a Void platform yet. Send email with [`void/email`](../guide/email.md).',
   },
   send_metrics: { status: 'refused' },
   services: { status: 'refused' },

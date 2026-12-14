@@ -15,6 +15,7 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestProjectSecret,
   mockCfApi,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -65,9 +66,16 @@ type UploadMetadata = {
 };
 
 /** Deploys the manifest and returns the metadata of each application Worker upload. */
-async function deploy(manifest: TestManifest, deployEnv: TestEnv = env) {
+async function deploy(
+  manifest: TestManifest,
+  deployEnv: TestEnv = env,
+  options: { secret?: string } = {},
+) {
   const user = await createTestUser(env.db);
   const project = await createTestProject(env.db, user.id, 'settings-app');
+  if (options.secret) {
+    await createTestProjectSecret(env.db, env, project.id, options.secret, 'secret-value');
+  }
   const fetchMock = mockCfApi();
   const res = await app.fetch(buildDeployRequest(project.id, user.jwt, manifest), deployEnv);
   const body = await res.text();
@@ -135,6 +143,14 @@ describe('cloudflare Worker settings in managed deployments', () => {
     const result = await deploy({ version: 9, bindings: {}, ...fields });
     expect(result.status).toBe(400);
     expect(result.body).toContain('requires manifest version 10');
+    expect(result.uploads).toEqual([]);
+  });
+
+  it('refuses a project secret that would shadow the version metadata binding', async () => {
+    const result = await deploy({ version: 10, bindings: { versionMetadata: 'VERSION' } }, env, {
+      secret: 'VERSION',
+    });
+    expect(result.body).toContain('project secrets use binding names: VERSION');
     expect(result.uploads).toEqual([]);
   });
 
