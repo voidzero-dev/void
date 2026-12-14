@@ -5,7 +5,7 @@
 # not the version this image pins (drift: see test/unit/image-pins.test.ts).
 set -eu
 BIN=/opt/void-scanner/codex-bin
-EXPECTED_VERSION=0.169.0
+EXPECTED_VERSION=0.177.4
 if [ "${1:-}" != "exec" ]; then
   echo "codex-wrapper: refusing subcommand ${1:-<none>}" >&2
   exit 64

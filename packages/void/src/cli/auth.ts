@@ -4,9 +4,15 @@ import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import { browserPageLead, browserPageStatus, renderBrowserPage } from '@void/platform/browser-page';
 import { join } from 'pathslash';
+import { voidWarn } from '../log.ts';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
-import { deleteKeyringPassword, readKeyringPassword, writeKeyringPassword } from './keyring.ts';
+import {
+  deleteKeyringPassword,
+  KeychainUnavailableError,
+  readKeyringPassword,
+  writeKeyringPassword,
+} from './keyring.ts';
 import {
   getActivePlatformConnection,
   listPlatformConnections,
@@ -60,13 +66,25 @@ function writeConfig(config: Config): void {
 function readOriginScopedToken(apiUrl: string, config: Config): string | null {
   const normalizedApiUrl = normalizePlatformApiUrl(apiUrl);
   const account = platformCredentialAccount(normalizedApiUrl);
-  const keyringToken = keyringGet(account);
+  const tokens = config.tokens;
+  const fileToken = tokens?.[normalizedApiUrl];
+  let keyringToken: string | null;
+  try {
+    keyringToken = keyringGet(account);
+  } catch (error) {
+    // A legacy plaintext login keeps working without a keychain, but is not migrated into one
+    // that could not be read.
+    if (fileToken) {
+      return fileToken;
+    }
+    throw new KeychainUnavailableError(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read. Unlock or set up a system keychain, or set VOID_TOKEN and VOID_API_URL from a secret manager in headless environments.",
+      { cause: error },
+    );
+  }
   if (keyringToken) {
     return keyringToken;
   }
-
-  const tokens = config.tokens;
-  const fileToken = tokens?.[normalizedApiUrl];
   if (!tokens || !fileToken) {
     return null;
   }
@@ -126,6 +144,27 @@ export function getToken(root: string = process.cwd()): string | null {
   return readTokenForOrigin(apiUrl, config);
 }
 
+let warnedPluginKeychain = false;
+
+/**
+ * The deploy token for the Vite plugin. A keychain that can't be read warns once and counts as no
+ * login, so dev and build still start, with platform-backed bindings unavailable.
+ */
+export function getPluginToken(root: string = process.cwd()): string | null {
+  try {
+    return getToken(root);
+  } catch (error) {
+    if (!(error instanceof KeychainUnavailableError)) {
+      throw error;
+    }
+    if (!warnedPluginKeychain) {
+      warnedPluginKeychain = true;
+      voidWarn(error.message);
+    }
+    return null;
+  }
+}
+
 type AccountCredential = { apiUrl: string; token: string | null };
 
 /** Account actions follow the selected connection, independently of application metadata. */
@@ -181,11 +220,9 @@ export function savePlatformToken(token: string, origin: string): void {
 export function removeToken(root: string = process.cwd()): boolean {
   const apiUrl = getApiUrl(root);
   const account = platformCredentialAccount(apiUrl);
+  // Remove a legacy plaintext token before the keychain entry, so a keychain that can't be used
+  // doesn't also keep the file token in use.
   let removed = false;
-
-  if (keyringDelete(account)) {
-    removed = true;
-  }
   try {
     const config = readConfig();
     let configChanged = false;
@@ -204,7 +241,7 @@ export function removeToken(root: string = process.cwd()): boolean {
     // ignore
   }
 
-  return removed;
+  return keyringDelete(account) || removed;
 }
 
 function base64Url(buffer: Buffer): string {
@@ -412,21 +449,20 @@ export async function awaitBrowserCallback<T>(options: {
         return;
       }
 
-      // The timeout may settle while finalize is in flight.
       let result: T;
       try {
         result = await finalize(url.searchParams);
       } catch (err) {
-        if (settled) {
-          return;
-        }
         res.writeHead(400, { 'Content-Type': 'text/html' });
         res.end(page('Login failed', 'Could not complete login. Please try again.'));
         fail(err instanceof Error ? err : new Error('auth: Failed to complete login.'));
         return;
       }
 
+      // The timeout may settle while finalize is in flight, and the CLI has already given up.
       if (settled) {
+        res.writeHead(400, { 'Content-Type': 'text/html' });
+        res.end(page('Login failed', 'Could not complete login. Please try again.'));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -441,6 +477,7 @@ export async function awaitBrowserCallback<T>(options: {
 
     // Close immediately after callback — don't wait for keep-alive timeout
     server.on('connection', (socket) => socket.unref());
+    server.on('error', fail);
 
     server.listen(0, '127.0.0.1', async () => {
       const addr = server.address();

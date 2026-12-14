@@ -412,6 +412,23 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
     });
   });
 
+  it('keeps a scan claimed before its model was renamed on its original model', async () => {
+    h.scan = scanRow({ modelUsed: 'openai/gpt-6.1-sol' });
+    fetchOk();
+    // The runner from before the upgrade still names the old model.
+    expect((await call('/v1/responses', { model: 'gpt-6.1-sol', input: 'x' })).status).toBe(200);
+    // Sent as the original model, metered at its replacement's (same) list price.
+    expect(sent().body).toMatchObject({ model: 'gpt-6.1-sol' });
+    expect(h.settles.at(-1)?.actualNano).toBe(securityModelCostNanoUsd('openai/gpt-6.2-sol', 1, 1));
+    expect((await call('/v1/responses', { model: TERRA, input: 'x' })).status).toBe(422);
+    h.scan = scanRow({ modelUsed: 'openai/gpt-5-retired' });
+    const retired = await call('/v1/responses', { model: 'gpt-5-retired', input: 'x' });
+    expect(retired.status).toBe(422);
+    await expect(retired.json()).resolves.toMatchObject({
+      message: 'This scan has no model on the list.',
+    });
+  });
+
   it('refuses tools the provider runs, mcp_servers, container and background', async () => {
     const refused: Array<[string, Record<string, unknown>]> = [
       ['/v1/messages', opusBody({ tools: [{ type: 'web_search_20260209', name: 'web_search' }] })],

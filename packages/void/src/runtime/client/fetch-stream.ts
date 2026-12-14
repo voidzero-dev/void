@@ -73,6 +73,7 @@ export async function* fetchStream<
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let afterCR = false;
   let event = '';
   const terminal = (data: string) => {
     if (event !== 'void:error' && event !== 'void:limit') {
@@ -101,9 +102,14 @@ export async function* fetchStream<
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true });
-
-      const lines = buffer.split('\n');
+      const text = decoder.decode(value, { stream: true });
+      if (!text) {
+        continue;
+      }
+      // SSE accepts CR, LF and CRLF, including a CRLF split across reads.
+      buffer += afterCR && text.startsWith('\n') ? text.slice(1) : text;
+      afterCR = text.endsWith('\r');
+      const lines = buffer.split(/\r\n?|\n/);
       buffer = lines.pop() ?? ''; // Keep incomplete last line
 
       for (const line of lines) {

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { Server } from 'node:http';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { awaitBrowserCallback } from '../../src/cli/auth.ts';
 
 // A no-op stand-in for node:child_process.execFile so the helper never tries
@@ -14,6 +15,7 @@ function startCallback<T = URLSearchParams>(options?: {
   describeError?: (params: URLSearchParams) => string | null;
   finalize?: (params: URLSearchParams) => Promise<T>;
   state?: string;
+  timeoutMs?: number;
 }): {
   resultPromise: Promise<T>;
   callbackPromise: Promise<URL>;
@@ -33,6 +35,7 @@ function startCallback<T = URLSearchParams>(options?: {
     execFile: noopExecFile,
     describeError: options?.describeError,
     finalize,
+    timeoutMs: options?.timeoutMs,
     buildAuthUrl: (callback) => {
       resolveCallback(callback);
       return 'https://example.test/authorize';
@@ -42,7 +45,90 @@ function startCallback<T = URLSearchParams>(options?: {
   return { resultPromise, callbackPromise, state };
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
 describe('awaitBrowserCallback', () => {
+  it('rejects when the callback server cannot listen', async () => {
+    vi.spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+      process.nextTick(() =>
+        this.emit(
+          'error',
+          Object.assign(new Error('listen EACCES: permission denied 127.0.0.1'), {
+            code: 'EACCES',
+          }),
+        ),
+      );
+      return this;
+    });
+    const { resultPromise } = startCallback({ timeoutMs: 1000 });
+
+    await expect(resultPromise).rejects.toThrow('listen EACCES: permission denied 127.0.0.1');
+  });
+
+  it('ends the browser response when the login times out while finalize runs', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let finalizeStarted!: () => void;
+    let finishFinalize!: () => void;
+    const started = new Promise<void>((resolve) => {
+      finalizeStarted = resolve;
+    });
+    const finalize = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          finalizeStarted();
+          finishFinalize = () => resolve('token');
+        }),
+    );
+    const { resultPromise, callbackPromise } = startCallback({ finalize, timeoutMs: 60_000 });
+    const rejection = expect(resultPromise).rejects.toThrow(
+      'auth: Login timed out after 5 minutes. Try again.',
+    );
+    const response = fetch(await callbackPromise, { signal: AbortSignal.timeout(2000) });
+    await started;
+
+    vi.advanceTimersByTime(60_000);
+    await rejection;
+    finishFinalize();
+
+    const res = await response;
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('Could not complete login. Please try again.');
+    expect(finalize).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends the browser response when finalize fails after the login timed out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let finalizeStarted!: () => void;
+    let failFinalize!: () => void;
+    const started = new Promise<void>((resolve) => {
+      finalizeStarted = resolve;
+    });
+    const finalize = vi.fn(
+      () =>
+        new Promise<string>((_resolve, reject) => {
+          finalizeStarted();
+          failFinalize = () => reject(new Error('code expired'));
+        }),
+    );
+    const { resultPromise, callbackPromise } = startCallback({ finalize, timeoutMs: 60_000 });
+    const rejection = expect(resultPromise).rejects.toThrow(
+      'auth: Login timed out after 5 minutes. Try again.',
+    );
+    const response = fetch(await callbackPromise, { signal: AbortSignal.timeout(2000) });
+    await started;
+
+    vi.advanceTimersByTime(60_000);
+    await rejection;
+    failFinalize();
+
+    const res = await response;
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('Could not complete login. Please try again.');
+  });
+
   it('escapes callback error text without altering the failure reported to the CLI', async () => {
     const message = '<script>alert("callback")</script>';
     const { resultPromise, callbackPromise } = startCallback({ describeError: () => message });
