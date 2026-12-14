@@ -19,13 +19,14 @@ function readJournal(): Array<JournalEntry> {
 }
 
 async function applyMigration(db: PGlite, tag: string): Promise<void> {
-  for (const chunk of readFileSync(resolve(root, `${tag}.sql`), 'utf8').split(
+  for (let statement of readFileSync(resolve(root, `${tag}.sql`), 'utf8').split(
     '--> statement-breakpoint',
   )) {
-    const statement = chunk.trim();
-    if (statement) {
-      await db.query(statement);
+    statement = statement.trim();
+    if (!statement) {
+      continue;
     }
+    await db.query(statement);
   }
 }
 

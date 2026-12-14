@@ -101,13 +101,14 @@ it('keeps only GitHub connections and memberships that current authority rules a
         ('b-non-member', 'p-org-non-member', 'other', 'github_actions', 'deploying', NULL);
     `);
 
-    for (const chunk of readFileSync(resolve(root, `${MIGRATION}.sql`), 'utf8').split(
+    for (let statement of readFileSync(resolve(root, `${MIGRATION}.sql`), 'utf8').split(
       '--> statement-breakpoint',
     )) {
-      const statement = chunk.trim();
-      if (statement) {
-        await db.query(statement);
+      statement = statement.trim();
+      if (!statement) {
+        continue;
       }
+      await db.query(statement);
     }
 
     expect(
