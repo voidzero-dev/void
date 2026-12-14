@@ -10,9 +10,9 @@ Background: [project Zero Trust](./0083-project-zero-trust.md),
 [installation plans](./0090-installation-plans.md),
 [platform login](./0080-platform-login-methods.md),
 [security audits](./0095-security-audits.md). Cross-project Access token replay and
-`__VOID_PROXY_TOKEN` are covered by the proposed
+`__VOID_PROXY_TOKEN` are covered by the
 [0102 cross-project Access token replay](./0102-cross-project-access-token-replay.md) record.
-No code has changed. Code is cited at `0e92d0d3e`. `api/src/` means `platform/packages/api/src/`;
+No code has changed. Code is cited at `f431ee36d`. `api/src/` means `platform/packages/api/src/`;
 `administration/` and `installation/` mean the folders under `docs/guide/platform/`.
 
 ## Problem
@@ -66,7 +66,7 @@ Docs: `administration/zero-trust.md`, `administration/security-audits.md`.
 
 Today:
 
-- Self-hosted installations give new accounts the `custom` plan (`api/src/auth/identities.ts:180`,
+- Self-hosted installations give new accounts the `custom` plan (`api/src/auth/identities.ts:187`,
   `api/src/plans.ts:72-77`). Its limits are all 0, meaning unlimited
   (`packages/platform/src/plans.ts:145-166`): AI, Images, Sandbox, Browser Run, CPU, retained
   deployments, builds.
@@ -102,7 +102,7 @@ Docs: `administration/plans.md`, `administration/projects.md`.
 ## 3. Plan CPU and subrequest limits on every entry point
 
 **Code fix.** Fetch applies the routing entry's `limits`
-(`platform/packages/dispatch/src/index.ts:2595-2603`), as do Workflows
+(`platform/packages/dispatch/src/index.ts:2602-2610`), as do Workflows
 (`api/src/managed-workflow-bridge.ts:26`), email
 (`platform/packages/email-gateway/src/router.ts:300-302`), cron since
 [#1235](https://github.com/voidzero-dev/void/pull/1235) (`api/src/cron-fires-queue.ts:57-59`, read
@@ -111,7 +111,7 @@ from the routing entry at line 178) and proxy since
 (`platform/packages/proxy/src/dispatch.ts:111-113`). Three paths still run tenant code with no
 limits:
 
-- the queue relay (`platform/packages/dispatch/src/index.ts:2314`);
+- the queue relay (`platform/packages/dispatch/src/index.ts:2321`);
 - the deploy's readiness probe, migration probe and migration run
   (`api/src/deploy/migrate-worker.ts:111,181,229,270,282`);
 - the prerender prewarm, which renders the app's pages (`api/src/deploy/publish-worker.ts:338`).
@@ -168,23 +168,24 @@ Docs: `installation/domains.md`.
 
 Today:
 
-- Admission is checked only when an account is created (`api/src/auth/identities.ts:139-176`).
+- Admission is checked only when an account is created (`api/src/auth/identities.ts:139-179`).
   Removing someone from an allowlist doesn't stop their existing account.
 - Sessions last 30 days. `platform_auth_settings.session_seconds` accepts 300 to 2,592,000
   (`api/src/schema.ts:174-185`), but nothing writes it. Users can't revoke all their sessions.
 - An administrator's `api` session exchanges for an operator session without signing in again
   (`api/src/operator/auth.ts:78-121`).
-- Company admission refuses GitHub and unrestricted Google
-  (`packages/platform/src/authentication.ts:411-416`), but a generic OIDC connection can name any
-  issuer (`packages/platform/src/authentication.ts:325-327`), including a public one anyone can
-  join.
+- Company admission refuses GitHub, unrestricted Google and, since
+  [#1238](https://github.com/voidzero-dev/void/pull/1238), an OIDC login without a required group
+  (`packages/platform/src/authentication.ts:494-499`). Sign-in refuses new accounts through a
+  saved policy that still trusts one (`api/src/auth/identities.ts:152-161`).
 
 Proposal:
 
 - **Operator setting today**: use company admission through Cloudflare Access, Google restricted
   to the company domain, or an OIDC login with a required group (`administration/access.md`).
   Document it as the recommended setup.
-- **Code fix**: re-check admission at every login in `restricted` and `company` modes. Accounts
+- **Code fix**, being built in [#1272](https://github.com/voidzero-dev/void/pull/1272): re-check
+  admission at every login in `restricted` and `company` modes. Accounts
   admitted by an invitation or signup grant stay admitted while the grant exists. A refused login
   revokes the account's sessions. The existing administrator recovery path stays.
 - **New operator setting**: `void platform config auth session --lifetime <duration>` writes the
@@ -192,10 +193,9 @@ Proposal:
 - **Code fix**: "Sign out everywhere" for users, and the same action per user for administrators.
 - **Code fix**: an operator session needs a login from the last 15 minutes; otherwise the CLI and
   dashboard ask the administrator to sign in again.
-- **Code fix**, in open PR [#1238](https://github.com/voidzero-dev/void/pull/1238): company
-  admission requires an OIDC login to have a required group, with no issuer deny list. Sign-in
-  refuses new accounts through a saved policy that trusts a group-less OIDC login, and the Access
-  page names that login. This record adds nothing to it. Existing accounts that sign in through
+- **Done in #1238**: company admission requires an OIDC login to have a required group, with no
+  issuer deny list, and the Access page names a saved group-less login. #1238 covers only new
+  accounts. Existing accounts that sign in through
   such a login stay admitted until an administrator fixes the policy, and the Access page notice
   keeps showing meanwhile. Logins that have a group get the re-check above at every login.
 
@@ -240,12 +240,11 @@ Docs: `installation/domains.md`.
 
 ## 9. Smaller items
 
-- **Code fix**: dispatch strips only a client-sent `X-Void-Original-URL`
-  (`platform/packages/dispatch/src/index.ts:960-968`); the preview path strips `x-void-*` and
-  `cf-access-*`. The token replay work in
-  [#1194](https://github.com/voidzero-dev/void/pull/1194) rewrites this block to also delete
-  client-sent `Void-Access-*` identity headers on every request. Phase 16 builds on that and
-  strips every client `x-void-*` too, a prefix `Void-Access-*` does not match. `cf-access-*`
+- **Code fix**: dispatch strips a client-sent `X-Void-Original-URL` and, since
+  [#1194](https://github.com/voidzero-dev/void/pull/1194), client-sent `Void-Access-*` identity
+  headers (`platform/packages/dispatch/src/index.ts:961-976`); the preview path strips `x-void-*`
+  and `cf-access-*`. Phase 16 strips every other client `x-void-*` too, a prefix
+  `Void-Access-*` does not match. `cf-access-*`
   stays with the token replay record. No exploit is known.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
   (`api/src/db/resources.ts:176`), `project_access_events` cascade (`api/src/schema.ts:579-581`),
@@ -274,7 +273,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 8   | Name quarantine                                                        | Code fix              |
 | 9   | Derived hostname labels and role names                                 | Code fix              |
 | 10  | `domains.verifiedZones`                                                | New operator setting  |
-| 11  | Admission re-check at login, except group-less OIDC logins (item 6)    | Code fix              |
+| 11  | Admission re-check at login, except group-less OIDC logins (#1272)     | Code fix              |
 | 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
 | 13  | Recent login for operator sessions                                     | Code fix              |
 | 14  | Outbound Worker and deny list                                          | New operator setting  |
