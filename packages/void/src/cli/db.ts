@@ -256,12 +256,13 @@ async function withMySqlClient<T>(
 function validatePendingMigrations(
   migrations: Array<{ name: string; sql: string }>,
   appliedNames: Set<string>,
+  dialect: DatabaseDialect,
 ): void {
   const pending = migrations.filter((migration) => !appliedNames.has(migration.name));
   if (pending.length === 0) {
     return;
   }
-  validateMigrations(pending);
+  validateMigrations(pending, dialect);
 }
 
 export async function runDbCommand(
@@ -1651,7 +1652,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
           return;
         }
-        validateMigrations(pending);
+        validateMigrations(pending, dialect);
         const applied = await applyMigrations();
         for (const migration of applied) {
           log.step(migration);
@@ -1686,7 +1687,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
         return;
       }
       try {
-        validateMigrations(pending);
+        validateMigrations(pending, dialect);
       } catch (error) {
         log.error(getErrorMessage(error));
         process.exit(1);
@@ -1775,7 +1776,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     }
 
     try {
-      validateMigrations(pendingMigrations);
+      validateMigrations(pendingMigrations, dialect);
     } catch (err: unknown) {
       log.error(getErrorMessage(err));
       process.exit(1);
@@ -1814,7 +1815,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     const applied = await withPgClient(root, async (client) => {
       const appliedNames = await readPgAppliedMigrations(client).catch(() => []);
       try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames));
+        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
       } catch (err: unknown) {
         log.error(getErrorMessage(err));
         process.exit(1);
@@ -1841,7 +1842,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
     const applied = await withMySqlClient(root, async (client) => {
       const appliedNames = await readMySqlAppliedMigrations(client).catch(() => []);
       try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames));
+        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
       } catch (err: unknown) {
         log.error(getErrorMessage(err));
         process.exit(1);
@@ -1867,7 +1868,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
   try {
     const existingRows = await getAppliedMigrations(dbPath);
-    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)));
+    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);

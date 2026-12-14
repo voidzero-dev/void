@@ -245,6 +245,7 @@ export async function runFullDeploy(
   const validatedMigrations = validateDeployMigrations(
     paths.migrationsDir,
     analysis.migrations,
+    dialect,
     paths.sourceRelative,
   );
 

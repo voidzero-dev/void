@@ -6,48 +6,48 @@ import { afterEach, beforeEach, describe, it, expect } from 'vite-plus/test';
 import { classifyMigration } from '../../src/migrations/plan.ts';
 import { assertJournalCoherence, validateMigrations } from '../../src/migrations/validate.ts';
 
+const destructive = (sql: string) => isDestructiveSql(sql, 'sqlite');
+
 describe('isDestructiveSql', () => {
   it('detects DROP TABLE', () => {
-    expect(isDestructiveSql('DROP TABLE users;')).toBe(true);
+    expect(destructive('DROP TABLE users;')).toBe(true);
   });
 
   it('detects DROP TABLE case-insensitive', () => {
-    expect(isDestructiveSql('drop table users;')).toBe(true);
-    expect(isDestructiveSql('Drop Table users;')).toBe(true);
+    expect(destructive('drop table users;')).toBe(true);
+    expect(destructive('Drop Table users;')).toBe(true);
   });
 
   it('detects DROP COLUMN', () => {
-    expect(isDestructiveSql('ALTER TABLE users DROP COLUMN email;')).toBe(true);
+    expect(destructive('ALTER TABLE users DROP COLUMN email;')).toBe(true);
   });
 
   it('detects ALTER TABLE ... RENAME', () => {
-    expect(isDestructiveSql('ALTER TABLE users RENAME TO people;')).toBe(true);
+    expect(destructive('ALTER TABLE users RENAME TO people;')).toBe(true);
   });
 
   it('returns false for safe SQL', () => {
-    expect(isDestructiveSql('CREATE TABLE users (id TEXT PRIMARY KEY);')).toBe(false);
+    expect(destructive('CREATE TABLE users (id TEXT PRIMARY KEY);')).toBe(false);
   });
 
   it.each(['NULL', 'DEFAULT'])('allows foreign-key SET %s actions in table DDL', (action) => {
     const reference = `REFERENCES users(id) ON UPDATE NO ACTION ON DELETE SET ${action}`;
-    expect(isDestructiveSql(`CREATE TABLE posts (userId TEXT ${reference});`)).toBe(false);
-    expect(isDestructiveSql(`CREATE TEMP TABLE posts (userId TEXT ${reference});`)).toBe(false);
-    expect(isDestructiveSql(`ALTER TABLE posts ADD COLUMN userId TEXT ${reference};`)).toBe(false);
+    expect(destructive(`CREATE TABLE posts (userId TEXT ${reference});`)).toBe(false);
+    expect(destructive(`CREATE TEMP TABLE posts (userId TEXT ${reference});`)).toBe(false);
+    expect(destructive(`ALTER TABLE posts ADD COLUMN userId TEXT ${reference};`)).toBe(false);
     expect(
-      isDestructiveSql(
-        `CREATE TABLE posts (userId TEXT ${reference}); UPDATE users SET name = NULL;`,
-      ),
+      destructive(`CREATE TABLE posts (userId TEXT ${reference}); UPDATE users SET name = NULL;`),
     ).toBe(true);
   });
 
   it('does not treat a stored trigger body as a write', () => {
     const trigger =
       'CREATE TRIGGER clear_names AFTER INSERT ON posts BEGIN UPDATE users SET name = NULL; SELECT CASE WHEN 1 THEN 2 END; END;';
-    expect(isDestructiveSql(trigger)).toBe(false);
+    expect(destructive(trigger)).toBe(false);
     // Statements after the trigger are still checked.
-    expect(isDestructiveSql(`${trigger}\nDELETE FROM users;`)).toBe(true);
+    expect(destructive(`${trigger}\nDELETE FROM users;`)).toBe(true);
     // An unterminated body is split at its first `;`, so it cannot hide a later statement.
-    expect(isDestructiveSql('CREATE TRIGGER t AFTER INSERT ON p SELECT 1; DROP TABLE users;')).toBe(
+    expect(destructive('CREATE TRIGGER t AFTER INSERT ON p SELECT 1; DROP TABLE users;')).toBe(
       true,
     );
   });
@@ -56,69 +56,105 @@ describe('isDestructiveSql', () => {
     const create = (name: string) =>
       `CREATE TRIGGER ${name} -- void:managed\nAFTER INSERT ON \`p\`\nFOR EACH ROW\nBEGIN\n  SELECT 1;\nEND;`;
     const breakpoint = '\n--> statement-breakpoint\n';
-    expect(isDestructiveSql(['DROP TRIGGER `t`;', create('`t`')].join(breakpoint))).toBe(false);
-    expect(isDestructiveSql(['DROP TRIGGER IF EXISTS "T";', create('t')].join(breakpoint))).toBe(
-      false,
-    );
-    expect(isDestructiveSql('DROP TRIGGER `t`;')).toBe(true);
+    expect(destructive(['DROP TRIGGER `t`;', create('`t`')].join(breakpoint))).toBe(false);
+    expect(destructive(['DROP TRIGGER IF EXISTS "T";', create('t')].join(breakpoint))).toBe(false);
+    expect(destructive('DROP TRIGGER `t`;')).toBe(true);
     // A rename drops the old name, like a table rename.
-    expect(isDestructiveSql(['DROP TRIGGER `old`;', create('`new`')].join(breakpoint))).toBe(true);
+    expect(destructive(['DROP TRIGGER `old`;', create('`new`')].join(breakpoint))).toBe(true);
     // A quoted name cannot smuggle a statement past the check.
-    expect(isDestructiveSql(['DROP TRIGGER `t`;', create('`t; DROP TABLE users`')].join(''))).toBe(
+    expect(destructive(['DROP TRIGGER `t`;', create('`t; DROP TABLE users`')].join(''))).toBe(true);
+  });
+
+  it('returns false for bounded INSERT/UPDATE/DELETE', () => {
+    expect(destructive("INSERT INTO users VALUES ('1', 'test');")).toBe(false);
+    expect(destructive("UPDATE users SET name = 'test' WHERE id = '1';")).toBe(false);
+    expect(destructive("DELETE FROM users WHERE id = '1';")).toBe(false);
+  });
+
+  it('detects unbounded UPDATE and DELETE', () => {
+    expect(destructive("UPDATE users SET name = 'test';")).toBe(true);
+    expect(destructive('DELETE FROM users;')).toBe(true);
+  });
+
+  it('detects unbounded writes per statement', () => {
+    expect(destructive("DELETE FROM users; UPDATE posts SET name = 'test' WHERE id = '1';")).toBe(
+      true,
+    );
+    expect(destructive("UPDATE users SET name = (SELECT name FROM posts WHERE id = '1');")).toBe(
       true,
     );
   });
 
-  it('returns false for bounded INSERT/UPDATE/DELETE', () => {
-    expect(isDestructiveSql("INSERT INTO users VALUES ('1', 'test');")).toBe(false);
-    expect(isDestructiveSql("UPDATE users SET name = 'test' WHERE id = '1';")).toBe(false);
-    expect(isDestructiveSql("DELETE FROM users WHERE id = '1';")).toBe(false);
-  });
-
-  it('detects unbounded UPDATE and DELETE', () => {
-    expect(isDestructiveSql("UPDATE users SET name = 'test';")).toBe(true);
-    expect(isDestructiveSql('DELETE FROM users;')).toBe(true);
-  });
-
-  it('detects unbounded writes per statement', () => {
-    expect(
-      isDestructiveSql("DELETE FROM users; UPDATE posts SET name = 'test' WHERE id = '1';"),
-    ).toBe(true);
-    expect(
-      isDestructiveSql("UPDATE users SET name = (SELECT name FROM posts WHERE id = '1');"),
-    ).toBe(true);
-  });
-
   it('does not treat nested WHERE clauses as the UPDATE or DELETE bound', () => {
-    expect(
-      isDestructiveSql('DELETE FROM users WHERE id IN (SELECT id FROM posts WHERE ok = 1);'),
-    ).toBe(false);
-    expect(
-      isDestructiveSql('UPDATE users SET name = name WHERE id IN (SELECT id FROM posts);'),
-    ).toBe(false);
+    expect(destructive('DELETE FROM users WHERE id IN (SELECT id FROM posts WHERE ok = 1);')).toBe(
+      false,
+    );
+    expect(destructive('UPDATE users SET name = name WHERE id IN (SELECT id FROM posts);')).toBe(
+      false,
+    );
   });
 
   it('returns false for ADD COLUMN', () => {
-    expect(isDestructiveSql('ALTER TABLE users ADD COLUMN age INTEGER;')).toBe(false);
+    expect(destructive('ALTER TABLE users ADD COLUMN age INTEGER;')).toBe(false);
   });
 
   it('detects TRUNCATE TABLE', () => {
-    expect(isDestructiveSql('TRUNCATE TABLE users;')).toBe(true);
-    expect(isDestructiveSql('truncate table users;')).toBe(true);
+    expect(destructive('TRUNCATE TABLE users;')).toBe(true);
+    expect(destructive('truncate table users;')).toBe(true);
   });
 
   it('detects TRUNCATE without TABLE keyword (PostgreSQL)', () => {
-    expect(isDestructiveSql('TRUNCATE users;')).toBe(true);
-    expect(isDestructiveSql('truncate users, posts;')).toBe(true);
+    expect(destructive('TRUNCATE users;')).toBe(true);
+    expect(destructive('truncate users, posts;')).toBe(true);
+  });
+});
+
+describe('isDestructiveSql outside SQLite', () => {
+  it('checks PostgreSQL and MySQL triggers like any other statement', () => {
+    const postgres = [
+      'CREATE TRIGGER t AFTER INSERT ON posts FOR EACH ROW EXECUTE FUNCTION f();',
+      'DROP TABLE users;',
+      'CREATE FUNCTION g() RETURNS trigger AS $ BEGIN RETURN NEW; END $ LANGUAGE plpgsql;',
+    ].join('\n');
+    const mysql = [
+      'CREATE TRIGGER a BEFORE INSERT ON posts FOR EACH ROW SET NEW.x = 1;',
+      'DROP TABLE old_t;',
+      'CREATE TRIGGER b AFTER INSERT ON posts FOR EACH ROW BEGIN UPDATE c SET n = n + 1 WHERE id = 1; END;',
+    ].join('\n');
+
+    expect(isDestructiveSql(postgres, 'postgresql')).toBe(true);
+    expect(isDestructiveSql(mysql, 'mysql')).toBe(true);
+    // Even read as SQLite, a trigger can't hide the statements after its first `;` without a body.
+    expect(destructive(postgres)).toBe(true);
+    expect(destructive(mysql)).toBe(true);
+  });
+
+  it('keeps the trigger replace rule to SQLite', () => {
+    const replace =
+      'DROP TRIGGER t;\nCREATE TRIGGER t AFTER INSERT ON p FOR EACH ROW EXECUTE FUNCTION f();';
+
+    expect(isDestructiveSql(replace, 'postgresql')).toBe(true);
+  });
+
+  it('flags a PostgreSQL constraint rename', () => {
+    expect(
+      isDestructiveSql(
+        'ALTER TABLE users RENAME CONSTRAINT users_pkey TO people_pkey;',
+        'postgresql',
+      ),
+    ).toBe(true);
   });
 });
 
 describe('validateMigrations', () => {
   it('returns validated files for safe migrations', () => {
-    const result = validateMigrations([
-      { name: '001_create.sql', sql: 'CREATE TABLE users (id TEXT);' },
-      { name: '002_add_col.sql', sql: 'ALTER TABLE users ADD COLUMN name TEXT;' },
-    ]);
+    const result = validateMigrations(
+      [
+        { name: '001_create.sql', sql: 'CREATE TABLE users (id TEXT);' },
+        { name: '002_add_col.sql', sql: 'ALTER TABLE users ADD COLUMN name TEXT;' },
+      ],
+      'sqlite',
+    );
     expect(result).toHaveLength(2);
     expect(result[0]).toEqual({
       name: '001_create.sql',
@@ -129,28 +165,31 @@ describe('validateMigrations', () => {
 
   it('allows destructive migration with pragma', () => {
     const sql = '-- void:allow-destructive\nDROP TABLE old_users;';
-    const result = validateMigrations([{ name: '003_drop.sql', sql }]);
+    const result = validateMigrations([{ name: '003_drop.sql', sql }], 'sqlite');
     expect(result).toHaveLength(1);
     expect(result[0].destructive).toBe(true);
   });
 
   it('throws for destructive migration without pragma', () => {
     expect(() =>
-      validateMigrations([{ name: '003_drop.sql', sql: 'DROP TABLE old_users;' }]),
+      validateMigrations([{ name: '003_drop.sql', sql: 'DROP TABLE old_users;' }], 'sqlite'),
     ).toThrow('Destructive migrations detected');
   });
 
   it('includes all failing filenames in error', () => {
     expect(() =>
-      validateMigrations([
-        { name: '003_drop.sql', sql: 'DROP TABLE a;' },
-        { name: '004_rename.sql', sql: 'ALTER TABLE b RENAME TO c;' },
-      ]),
+      validateMigrations(
+        [
+          { name: '003_drop.sql', sql: 'DROP TABLE a;' },
+          { name: '004_rename.sql', sql: 'ALTER TABLE b RENAME TO c;' },
+        ],
+        'sqlite',
+      ),
     ).toThrow(/003_drop\.sql[\s\S]*004_rename\.sql/);
   });
 
   it('handles empty list', () => {
-    const result = validateMigrations([]);
+    const result = validateMigrations([], 'sqlite');
     expect(result).toEqual([]);
   });
 });

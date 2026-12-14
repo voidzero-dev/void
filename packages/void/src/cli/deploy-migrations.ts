@@ -402,7 +402,7 @@ export function assertRemoteMigrationsDeployable(
   }
   assertJournalCoherence(migrationsDir, migrations, readProjectPaths(root).sourceRelative);
   if (migrations.length > 0) {
-    validateMigrations(migrations);
+    validateMigrations(migrations, dialect);
   }
 }
 

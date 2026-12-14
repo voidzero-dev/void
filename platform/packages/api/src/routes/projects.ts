@@ -435,7 +435,8 @@ function hasUnauthorizedDestructive(
 ): ReadonlyArray<string> {
   const violations: Array<string> = [];
   for (const m of migrations) {
-    if (!isDestructiveSql(m.sql)) {
+    // This route applies migrations to D1.
+    if (!isDestructiveSql(m.sql, 'sqlite')) {
       continue;
     }
     // The pragma is only honored when it appears as a standalone line-comment

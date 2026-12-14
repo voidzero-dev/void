@@ -165,6 +165,7 @@ export async function prepareDeployArtifact(
   const migrations = validateDeployMigrations(
     paths.migrationsDir,
     analysis.migrations,
+    dialect,
     paths.sourceRelative,
   );
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);

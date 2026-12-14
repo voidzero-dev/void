@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
+import type { DestructiveSqlDialect } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { readJournal, stripSqlExt } from './collect.ts';
 import { DESTRUCTIVE_PRAGMA } from './plan.ts';
@@ -16,12 +17,13 @@ export type MigrationFile = {
  */
 export function validateMigrations(
   files: Array<{ name: string; sql: string }>,
+  dialect: DestructiveSqlDialect,
 ): Array<MigrationFile> {
   const results: Array<MigrationFile> = [];
   const errors: Array<string> = [];
 
   for (const file of files) {
-    const destructive = isDestructiveSql(file.sql);
+    const destructive = isDestructiveSql(file.sql, dialect);
     if (destructive && !hasStandalonePragma(file.sql, DESTRUCTIVE_PRAGMA)) {
       errors.push(file.name);
     }

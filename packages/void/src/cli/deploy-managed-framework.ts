@@ -151,6 +151,7 @@ export async function runFrameworkDeploy(
   const validatedMigrations = validateDeployMigrations(
     paths.migrationsDir,
     analysis.migrations,
+    dialect,
     paths.sourceRelative,
   );
 
