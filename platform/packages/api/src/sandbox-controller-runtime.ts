@@ -5,9 +5,9 @@ import { getSandboxShim } from './sandbox-shim.ts';
 
 type Admission = { ok: true } | { ok: false; reason: string };
 type Control = {
-  reserve(instanceId: string, generation: string): Promise<Admission>;
-  started(instanceId: string, generation: string): Promise<Admission>;
-  heartbeat(instanceId: string, generation: string): Promise<Admission>;
+  reserve(instanceId: string, generation: string, internet: boolean): Promise<Admission>;
+  started(instanceId: string, generation: string, internet: boolean): Promise<Admission>;
+  heartbeat(instanceId: string, generation: string, internet: boolean): Promise<Admission>;
   stopped(instanceId: string, generation: string): Promise<void>;
 };
 type ControllerEnv = {
@@ -16,7 +16,9 @@ type ControllerEnv = {
   __VOID_SANDBOX_IMAGE?: string;
   __VOID_SANDBOX_INSTANCE?: SandboxInstance;
 };
-type Lease = { generation: string; phase: 'pending' | 'running' | 'stopped' };
+// `internet` is fixed when the lease is reserved: the container starts with what the
+// platform admitted, even if the app reconfigures the Sandbox while admission is pending.
+type Lease = { generation: string; phase: 'pending' | 'running' | 'stopped'; internet: boolean };
 const LEASE_KEY = '__voidSandboxLease';
 const ACTIVITY_KEY = '__voidSandboxActivity';
 type Activity = { lastActivity: number; idleDeadline: number };
@@ -25,7 +27,7 @@ const CONTROL_TIMEOUT_MS = 5000;
 
 function denied(reason: string): Error {
   return new Error(
-    `VOID_SANDBOX_${reason === 'concurrency' || reason === 'runtime_budget' ? reason : 'unavailable'}`,
+    `VOID_SANDBOX_${['concurrency', 'runtime_budget', 'internet_disabled'].includes(reason) ? reason : 'unavailable'}`,
   );
 }
 async function bounded<T>(operation: Promise<T>): Promise<T> {
@@ -82,6 +84,10 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   #activityReady: Promise<void> | undefined;
   #busy = 0;
   #generation: LaunchFailure = {};
+  #internet: boolean | undefined;
+  protected override get enableInternet(): boolean {
+    return this.#internet ?? super.enableInternet;
+  }
   protected override processContext(exitCode: Promise<number>): LaunchFailure {
     const generation = this.#generation;
     const completion: LaunchFailure = {};
@@ -268,7 +274,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
   async #control(method: 'reserve' | 'started' | 'heartbeat', lease: Lease): Promise<void> {
     const result = await bounded(
-      this.env.__VOID_SANDBOX_CONTROL[method](this.ctx.id.toString(), lease.generation),
+      this.env.__VOID_SANDBOX_CONTROL[method](
+        this.ctx.id.toString(),
+        lease.generation,
+        lease.internet,
+      ),
     );
     if (!result.ok) {
       throw denied(result.reason);
@@ -293,7 +303,8 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await this.container.destroy();
     }
     this.#generation = {};
-    lease = { generation: crypto.randomUUID(), phase: 'pending' };
+    lease = { generation: crypto.randomUUID(), phase: 'pending', internet: super.enableInternet };
+    this.#internet = lease.internet;
     await this.ctx.storage.put(LEASE_KEY, lease);
     await this.#arm();
     await this.#control('reserve', lease);

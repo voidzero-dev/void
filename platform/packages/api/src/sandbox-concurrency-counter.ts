@@ -22,7 +22,10 @@ export type SandboxUsageAttribution = Readonly<{
 
 export type SandboxControlResult =
   | { ok: true }
-  | { ok: false; reason: 'concurrency' | 'runtime_budget' | 'unavailable' };
+  | {
+      ok: false;
+      reason: 'concurrency' | 'runtime_budget' | 'unavailable' | 'internet_disabled' | 'redeploy';
+    };
 
 type Entry = {
   generation: string;

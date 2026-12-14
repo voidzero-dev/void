@@ -130,8 +130,53 @@ describe('trusted Sandbox lifecycle', () => {
       }),
     );
     expect(f.control.reserve).toHaveBeenCalledOnce();
-    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String));
+    expect(f.control.started).toHaveBeenCalledWith('namespace-instance', expect.any(String), false);
     expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running' });
+  });
+  it('reports the internet access it starts with on every admission call', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    await f.start();
+    await f.controller.alarm();
+    for (const call of [f.control.reserve, f.control.started, f.control.heartbeat]) {
+      expect(call).toHaveBeenCalledWith('namespace-instance', expect.any(String), true);
+    }
+    expect(f.container.start).toHaveBeenCalledWith(
+      expect.objectContaining({ enableInternet: true }),
+    );
+  });
+  it('starts with the admitted internet access even if reconfigured during admission', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: false });
+    f.control.reserve.mockImplementation(async () => {
+      await f.controller.configure({ enableInternet: true });
+      return { ok: true };
+    });
+    await f.start();
+    expect(f.control.reserve).toHaveBeenCalledWith('namespace-instance', expect.any(String), false);
+    expect(f.container.start).toHaveBeenCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
+    await f.controller.alarm();
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      false,
+    );
+  });
+  it('tells the app when the platform turns off Sandbox internet access', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    f.control.reserve.mockResolvedValue({ ok: false, reason: 'internet_disabled' });
+    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_internet_disabled');
+    expect(f.container.start).not.toHaveBeenCalled();
+  });
+  it('stops a running Sandbox when a heartbeat is refused', async () => {
+    const f = fixture();
+    await f.start();
+    f.control.heartbeat.mockResolvedValue({ ok: false, reason: 'redeploy' });
+    await f.controller.alarm();
+    expect(f.container.destroy).toHaveBeenCalled();
   });
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
     const f = fixture();
@@ -246,7 +291,11 @@ describe('trusted Sandbox lifecycle', () => {
     f.container.running = false;
     f.control.stopped.mockRejectedValueOnce(new Error('unavailable'));
     await expect(f.controller.destroy()).rejects.toThrow('unavailable');
-    expect(f.data.get('__voidSandboxLease')).toEqual({ generation, phase: 'stopped' });
+    expect(f.data.get('__voidSandboxLease')).toEqual({
+      generation,
+      phase: 'stopped',
+      internet: false,
+    });
     await f.controller.alarm();
     expect(f.control.stopped).toHaveBeenLastCalledWith('namespace-instance', generation);
     expect(f.data.size).toBe(0);

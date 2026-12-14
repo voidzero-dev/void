@@ -138,11 +138,18 @@ export class SandboxControl extends WorkerEntrypoint<
     action: 'reserve' | 'started' | 'heartbeat',
     instance: string,
     generation: string,
+    internet: boolean | undefined,
   ): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(instance) || !validIdentifier(generation)) {
       return unavailable;
+    }
+    // While the outbound network policy is on, a Sandbox must run without internet access.
+    // Controllers before admission protocol 4 do not report it, so they are refused until
+    // the project redeploys. A refused heartbeat stops a running container.
+    if (this.env.PLATFORM_OUTBOUND_POLICY === 'on' && internet !== false) {
+      return { ok: false, reason: internet === true ? 'internet_disabled' : 'redeploy' };
     }
     const authority = await this.authorize(identity);
     if (!authority.ok) {
@@ -159,16 +166,21 @@ export class SandboxControl extends WorkerEntrypoint<
       : counter[action](id, generation, authority.limit);
   }
 
-  reserve(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('reserve', instance, generation);
+  /** `internet` is what the Sandbox starts with; controllers before protocol 4 omit it. */
+  reserve(instance: string, generation: string, internet?: boolean): Promise<SandboxControlResult> {
+    return this.admit('reserve', instance, generation, internet);
   }
 
-  started(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('started', instance, generation);
+  started(instance: string, generation: string, internet?: boolean): Promise<SandboxControlResult> {
+    return this.admit('started', instance, generation, internet);
   }
 
-  heartbeat(instance: string, generation: string): Promise<SandboxControlResult> {
-    return this.admit('heartbeat', instance, generation);
+  heartbeat(
+    instance: string,
+    generation: string,
+    internet?: boolean,
+  ): Promise<SandboxControlResult> {
+    return this.admit('heartbeat', instance, generation, internet);
   }
 
   async stopped(instance: string, generation: string): Promise<void> {

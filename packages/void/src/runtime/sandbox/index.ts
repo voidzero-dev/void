@@ -67,6 +67,11 @@ function rethrowSandboxError(error: unknown): never {
       throw new SandboxLimitError(reason);
     }
   }
+  if (message.includes('VOID_SANDBOX_internet_disabled')) {
+    throw new SandboxUnavailableError(
+      'Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet.',
+    );
+  }
   if (message.includes('VOID_SANDBOX_unavailable')) {
     throw new SandboxUnavailableError();
   }
