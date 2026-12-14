@@ -1,3 +1,5 @@
+import { consumeStream } from './worker-upload.ts';
+
 /**
  * R2 calls one Worker invocation runs at once. Cloudflare lets an invocation
  * have six connections waiting for response headers, R2 `get`, `put`,
@@ -118,6 +120,36 @@ export function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> 
       },
     );
   });
+}
+
+/**
+ * The bytes of the R2 object at `key`, or null when it is missing. R2 calls
+ * take no signal, so once `signal` aborts the read stops here: a body being
+ * read is cancelled, and one that arrives later is cancelled unread.
+ */
+export async function readR2Bytes(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  signal: AbortSignal,
+): Promise<Uint8Array | null> {
+  const pending = bucket.get(key);
+  let object: R2ObjectBody | null;
+  try {
+    object = await abortable(pending, signal);
+  } catch (error) {
+    pending.then((late) => late?.body.cancel()).catch(() => {});
+    throw error;
+  }
+  if (!object) {
+    return null;
+  }
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  return bytes;
 }
 
 /** `r2` with `count` called before each get, put, head, list and delete. */
