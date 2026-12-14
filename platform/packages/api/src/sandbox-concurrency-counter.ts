@@ -150,14 +150,14 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
   /** Durable Object state cannot wait for an operator, so the first touch moves it. */
   private async migrateCompletions(legacy: Record<string, number>): Promise<void> {
     const oldestDay = dayOf(Date.now()) - 1;
+    // Arm first: an interrupted attempt may already have written receipts
+    // that a retry on a later day no longer selects.
+    await this.armBy(sweepTime(oldestDay));
     const receipts = Object.entries(legacy)
       .filter(([, completedAt]) => dayOf(completedAt) >= oldestDay)
       .map(([run, completedAt]) => [receiptDay(dayOf(completedAt)) + run, completedAt] as const);
     for (let index = 0; index < receipts.length; index += BATCH_KEYS) {
       await this.ctx.storage.put(Object.fromEntries(receipts.slice(index, index + BATCH_KEYS)));
-    }
-    if (receipts.length > 0) {
-      await this.armBy(sweepTime(oldestDay));
     }
     await this.ctx.storage.delete(LEGACY_COMPLETIONS_KEY);
   }
@@ -405,8 +405,11 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       const entries = await this.getEntries();
       const stopped = Object.keys(entries).filter((id) => entries[id].stoppedAt !== undefined);
       const failures = await this.finishStopped(entries, stopped);
-      for (const failure of failures) {
-        console.error('[void/sandbox] final usage for a stopped Sandbox failed; retrying', failure);
+      if (failures.length > 0) {
+        console.error(
+          `[void/sandbox] final usage for ${failures.length} stopped Sandbox runs failed; retrying`,
+          failures[0],
+        );
       }
       // Never infer stop from age or meter unverified time. The controller's
       // own alarm verifies liveness and destroys denied containers.

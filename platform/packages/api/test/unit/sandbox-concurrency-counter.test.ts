@@ -106,9 +106,6 @@ function makeStorage() {
     setAlarm: vi.fn(async (time: number) => {
       alarm = time;
     }),
-    deleteAlarm: vi.fn(async () => {
-      alarm = null;
-    }),
   };
   return { data, storage, alarm: () => alarm };
 }
@@ -523,6 +520,54 @@ describe('Sandbox receipt storage', () => {
     expect(await reserve(instanceId(0), runId(0))).toEqual(unavailable);
   });
 
+  it('arms the sweep when a retried migration on a later day selects no receipts', async () => {
+    const { counter, reserve, data, storage, alarm } = makeCounter();
+    await storage.put(LEGACY_KEY, legacyCompletions(300, 60_000));
+    const put = storage.put.getMockImplementation()!;
+    let batches = 0;
+    storage.put.mockImplementation(async (key, value) => {
+      if (typeof key !== 'string' && ++batches === 2) {
+        throw new Error('storage unavailable');
+      }
+      await put(key, value);
+    });
+    await expect(reserve('other')).rejects.toThrow('storage unavailable');
+    expect(receiptKeys(data)).toHaveLength(128);
+
+    // Retried two days later: every old entry has expired, so none is moved.
+    vi.setSystemTime((TODAY + 2) * DAY);
+    expect(await reserve('other')).toEqual({ ok: true });
+    expect(data.has(LEGACY_KEY)).toBe(false);
+    // An alarm is due, so the receipts the first attempt wrote get swept.
+    expect(alarm()).toBeLessThanOrEqual((TODAY + 2) * DAY);
+    await counter.alarm();
+    expect(receiptKeys(data)).toEqual([]);
+  });
+
+  it('logs one line per alarm however many stopped runs fail', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { counter, reserve } = makeCounter({
+      send: async () => {
+        throw new Error('queue unavailable');
+      },
+    });
+    for (const id of ['a', 'b', 'c']) {
+      await reserve(id, 'run', 0);
+      await counter.started(id, 'run', 0);
+    }
+    vi.setSystemTime(START + 10_000);
+    for (const id of ['a', 'b', 'c']) {
+      await expect(counter.stopped(id, 'run')).rejects.toThrow('queue unavailable');
+    }
+    await counter.alarm();
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      '[void/sandbox] final usage for 3 stopped Sandbox runs failed; retrying',
+      new Error('queue unavailable'),
+    );
+    error.mockRestore();
+  });
+
   it('sweeps expired receipts in pages and stops arming once none remain', async () => {
     const { counter, reserve, data, storage, alarm } = makeCounter();
     for (let n = 0; n < 300; n++) {
@@ -796,6 +841,9 @@ export default {
   },
 };`,
           },
+          // workerd loads these modules as listed and resolves nothing else, so
+          // this list (and the stand-in for @void/platform) must match the
+          // runtime imports of sandbox-concurrency-counter.ts and its imports.
           {
             type: 'ESModule',
             path: resolve(root, '@void/platform'),
