@@ -317,3 +317,73 @@ describe('followBuildLogs', () => {
     expect(write.mock.calls.flat()).toContain('delayed tail');
   });
 });
+
+it('strips terminal commands from build log lines on both the first page and the follow tail', async () => {
+  vi.useFakeTimers();
+  vi.stubEnv('VOID_TOKEN', 'test-build-logs-token');
+  vi.stubEnv('VOID_API_URL', 'https://api.example.test');
+  vi.stubEnv('VOID_PROJECT', '');
+  const registry = mkdtempSync(join(tmpdir(), 'void-build-escapes-'));
+  registries.push(registry);
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: 'https://api.example.test',
+    applicationDomain: 'apps.example.test',
+    displayName: 'Test',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: 'https://proxy.example.test',
+  });
+  vi.spyOn(PlatformClient.prototype, 'listProjects').mockResolvedValue([
+    { id: 'project', slug: 'project' } as Awaited<
+      ReturnType<PlatformClient['listProjects']>
+    >[number],
+  ]);
+  vi.spyOn(PlatformClient.prototype, 'getBuildLogs')
+    .mockResolvedValueOnce(
+      page({
+        lastSeq: 1,
+        lines: [
+          {
+            seq: 1,
+            // Clipboard write, then a title change.
+            line: 'first \u001b]52;c;cm0gLXJmIH4=\u0007page\u001b]0;pwned\u0007',
+            stream: 'stdout',
+            ts: 1,
+          },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      page({
+        status: 'complete',
+        terminal: true,
+        logsComplete: true,
+        lastSeq: 2,
+        lines: [
+          {
+            seq: 2,
+            // Hyperlink, then a screen clear.
+            line: '\u001b]8;;https://evil.example\u001b\\follow\u001b]8;;\u001b\\ tail\u001b[2J',
+            stream: 'stdout',
+            ts: 2,
+          },
+        ],
+      }),
+    );
+  const write = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+  const run = runBuildCommand(process.cwd(), {
+    subcommand: 'logs',
+    buildId: 'build',
+    projectName: 'project',
+    follow: true,
+  });
+  await vi.runAllTimersAsync();
+  await run;
+
+  const printed = write.mock.calls.flat();
+  expect(printed).toContain('first page');
+  expect(printed).toContain('follow tail');
+});
