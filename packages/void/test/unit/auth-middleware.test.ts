@@ -307,7 +307,12 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
 
     expect((await app.request('/', undefined, env)).status).toBe(200);
 
-    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['first', 'second', 'void-cookies']);
+    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual([
+      'first',
+      'second',
+      'void-platform-access',
+      'void-cookies',
+    ]);
     expect(pluginsOf(0)[0]).toBe(plugins[0]);
     expect(plugins.map((plugin) => plugin.id)).toEqual(['first', 'second']);
   });
@@ -318,9 +323,15 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
     await app.request('/', undefined, env);
     await app.request('/', undefined, env);
 
-    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['void-cookies']);
-    expect(pluginsOf(1).map((plugin) => plugin.id)).toEqual(['void-cookies']);
-    expect(pluginsOf(0)[0]).not.toBe(pluginsOf(1)[0]);
+    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual([
+      'void-platform-access',
+      'void-cookies',
+    ]);
+    expect(pluginsOf(1).map((plugin) => plugin.id)).toEqual([
+      'void-platform-access',
+      'void-cookies',
+    ]);
+    expect(pluginsOf(0)[1]).not.toBe(pluginsOf(1)[1]);
   });
 
   it('leaves the cookie plugin out of instances created outside the middleware', async () => {
@@ -331,7 +342,15 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
       { ...authRuntimeOptions, userConfig: { plugins: [{ id: 'only' }] } },
       {},
     );
-    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['only']);
+    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['only', 'void-platform-access']);
+  });
+
+  it('leaves out the Void platform Access sign-in when the app lists cloudflareAccess()', async () => {
+    const app = pluginApp({ plugins: [{ id: 'cloudflare-access' }] });
+
+    expect((await app.request('/', undefined, env)).status).toBe(200);
+
+    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['cloudflare-access', 'void-cookies']);
   });
 
   it('skips Better Auth for internal routes', async () => {
