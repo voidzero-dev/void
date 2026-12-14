@@ -142,11 +142,31 @@ import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({
   messages: { client: ${anything}, server: ${anything} },
   onBeforeConnect(ctx) {
+    // \`?whoami\` reports the room's user instead of connecting.
+    if (new URL(ctx.request.url).searchParams.has('whoami')) {
+      return Response.json({ email: ctx.user?.email ?? null });
+    }
     if (!ctx.user) {
       return new Response('Unauthorized', { status: 401 });
     }
   },
   onRequest: () => Response.json({ token: getSession()?.session.token ?? null }),
+});
+`,
+  );
+  // Adds the Worker's user to a `?whoami` answer from a room.
+  write(
+    'middleware/02.whoami.ts',
+    `import { defineMiddleware } from 'void';
+import { getUser } from 'void/auth';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.query('whoami') === undefined) {
+    return next();
+  }
+  const worker = getUser()?.email ?? '';
+  await next();
+  c.res = new Response(c.res.body, c.res);
+  c.res.headers.set('x-worker-user', worker);
 });
 `,
   );
@@ -388,19 +408,26 @@ function describeApp(mode: 'dev' | 'production') {
     });
 
     describe('WebSocket upgrades', () => {
-      /** Sends a same-origin WebSocket upgrade with an Access token and the jar's cookies. */
+      type Upgraded = {
+        status: number;
+        cookies: Array<string>;
+        headers: Record<string, unknown>;
+        body: string;
+      };
+
+      /** Sends a WebSocket upgrade with an Access token and the jar's cookies, from `origin`. */
       function upgrade(
         path: string,
         token: string,
-        jar = new CookieJar(),
-      ): Promise<{ status: number; cookies: Array<string> }> {
+        { jar = new CookieJar(), origin = server.base }: { jar?: CookieJar; origin?: string } = {},
+      ): Promise<Upgraded> {
         const cookie = jar.header();
         return new Promise((resolve, reject) => {
           const req = httpRequest(server.base + path, {
             headers: {
               connection: 'Upgrade',
               upgrade: 'websocket',
-              origin: server.base,
+              origin,
               'sec-websocket-version': '13',
               'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
               'cf-access-jwt-assertion': token,
@@ -412,18 +439,40 @@ function describeApp(mode: 'dev' | 'production') {
             resolve({
               status: response.statusCode ?? 0,
               cookies: response.headers['set-cookie'] ?? [],
+              headers: response.headers,
+              body: '',
             });
           });
           req.on('response', (response) => {
-            response.resume();
-            resolve({
-              status: response.statusCode ?? 0,
-              cookies: response.headers['set-cookie'] ?? [],
-            });
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', (chunk: string) => (body += chunk));
+            response.on('end', () =>
+              resolve({
+                status: response.statusCode ?? 0,
+                cookies: response.headers['set-cookie'] ?? [],
+                headers: response.headers,
+                body,
+              }),
+            );
           });
           req.on('error', reject);
           req.end();
         });
+      }
+
+      /** The user the Worker and the room each give an upgrade, without connecting. */
+      async function whoami(
+        token: string,
+        options?: { jar?: CookieJar; origin?: string },
+      ): Promise<{ worker: string | null; room: string | null; cookies: Array<string> }> {
+        const answer = await upgrade('/socket?whoami', token, options);
+        expect(answer.status, answer.body).toBe(200);
+        return {
+          worker: (answer.headers['x-worker-user'] as string | undefined) || null,
+          room: (JSON.parse(answer.body) as { email: string | null }).email,
+          cookies: answer.cookies,
+        };
       }
 
       async function signInTo(path: string, token: string): Promise<CookieJar> {
@@ -436,12 +485,45 @@ function describeApp(mode: 'dev' | 'production') {
         return jar;
       }
 
-      it('starts no session for an upgrade without a session cookie', async () => {
+      const cleared = (cookies: Array<string>) =>
+        cookies.some((cookie) => cookie.includes('better-auth.session_token=;'));
+
+      // The route refuses a connection without a user, so 101 means the connection has one.
+      it('gives an upgrade without a session the token’s user and saves no session', async () => {
         const before = await sessionCount();
-        const upgraded = await upgrade('/socket', await sign({ email: 'socket@example.test' }));
-        // The route refuses a connection without a user.
-        expect(upgraded.status).toBe(401);
-        expect(upgraded.cookies).toEqual([]);
+        const token = await sign({ email: 'socket@example.test' });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const upgraded = await upgrade('/socket', token);
+          expect(upgraded.status).toBe(101);
+          expect(upgraded.cookies).toEqual([]);
+        }
+        expect(await whoami(token)).toEqual({
+          worker: 'socket@example.test',
+          room: 'socket@example.test',
+          cookies: [],
+        });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('gives an upgrade from an untrusted origin no user', async () => {
+        const before = await sessionCount();
+        const token = await sign({ email: 'socket@example.test' });
+        const origin = 'https://attacker.example';
+        expect((await upgrade('/socket', token, { origin })).status).toBe(401);
+        expect(await whoami(token, { origin })).toEqual({ worker: null, room: null, cookies: [] });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('neither replaces a session nor connects the token’s user from an untrusted origin', async () => {
+        const jar = await signInTo('/me', await sign({ email: 'socket@example.test' }));
+        const before = await sessionCount();
+        // Void ignores the session cookie from an untrusted origin, so the session is untouched.
+        expect(
+          await whoami(await sign({ email: 'other-socket@example.test' }), {
+            jar,
+            origin: 'https://attacker.example',
+          }),
+        ).toEqual({ worker: null, room: null, cookies: [] });
         expect(await sessionCount()).toBe(before);
       });
 
@@ -455,24 +537,43 @@ function describeApp(mode: 'dev' | 'production') {
         const token = await sign({ email: 'socket@example.test' });
         const jar = await signInTo('/me', token);
         const before = await sessionCount();
-        const upgraded = await upgrade('/socket', token, jar);
+        const upgraded = await upgrade('/socket', token, { jar });
         expect(upgraded.status).toBe(101);
         expect(upgraded.cookies).toEqual([]);
+        expect(await whoami(token, { jar })).toEqual({
+          worker: 'socket@example.test',
+          room: 'socket@example.test',
+          cookies: [],
+        });
         expect(await sessionCount()).toBe(before);
       });
 
+      it('ends the session an upgrade carries and connects the token’s user instead', async () => {
+        const jar = await signInTo('/me', await sign({ email: 'socket@example.test' }));
+        const before = await sessionCount();
+        const answer = await whoami(await sign({ email: 'other-socket@example.test' }), { jar });
+        expect(answer).toMatchObject({
+          worker: 'other-socket@example.test',
+          room: 'other-socket@example.test',
+        });
+        expect(cleared(answer.cookies)).toBe(true);
+        expect(await sessionCount()).toBe(before - 1);
+      });
+
       // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
-      it.skipIf(mode === 'dev')(
-        'keeps the session an upgrade through c.rewrite() carries',
-        async () => {
-          const token = await sign({ email: 'rewrite@example.test' });
-          const jar = await signInTo('/me', token);
-          const before = await sessionCount();
-          const upgraded = await upgrade('/rewritten-socket', token, jar);
-          expect(upgraded.status).toBe(101);
-          expect(await sessionCount()).toBe(before);
-        },
-      );
+      it.skipIf(mode === 'dev')('gives an upgrade through c.rewrite() its user', async () => {
+        const token = await sign({ email: 'rewrite@example.test' });
+        const before = await sessionCount();
+        const cookieless = await upgrade('/rewritten-socket', token);
+        expect(cookieless.status).toBe(101);
+        expect(cookieless.cookies).toEqual([]);
+        expect(await sessionCount()).toBe(before);
+
+        const jar = await signInTo('/me', token);
+        const withSession = await upgrade('/rewritten-socket', token, { jar });
+        expect(withSession.status).toBe(101);
+        expect(await sessionCount()).toBe(before + 1);
+      });
     });
 
     it('creates one session row for a request rewritten to the session endpoint', async () => {
