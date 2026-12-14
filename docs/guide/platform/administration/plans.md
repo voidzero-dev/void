@@ -22,6 +22,8 @@ A new installation gives new accounts the `standard` plan. It has the limits of 
 - Per request: 50 ms of CPU by default, up to 30 seconds when an app asks for more, and 1,000 subrequests.
 - 3,000 deploys a day, 25 retained deployments, 10 simultaneous Sandboxes, and 3 simultaneous builds of up to 15 minutes.
 
+The first administrator starts on `standard` too. To lift your own limits, move your account to `custom` with `void platform user plan <user-id> custom --yes`.
+
 The `custom` plan has no limits. An installation that had accounts before `standard` existed keeps `custom` as its signup default, and every account keeps its plan. To bound new accounts there, make `standard` the default:
 
 ```sh
