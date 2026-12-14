@@ -273,9 +273,12 @@ describe('the advice a failed D1 migration gives', () => {
     );
 
     // Deferring checks does not cover dropping a referenced table: the commit fails, or
-    // ON DELETE CASCADE removes the child rows.
+    // ON DELETE CASCADE removes rows down the chain. No rebuild recipe is offered, since
+    // copying one child aside still loses the grandchildren.
     expect(applied).toBe(false);
     expect(errorText()).toContain('defer_foreign_keys works only when no other table references');
-    expect(errorText()).toContain('ON DELETE CASCADE deletes the child rows');
+    expect(errorText()).toContain('ON DELETE CASCADE deletes rows');
+    expect(errorText()).toContain('compare the row counts of the dependent tables');
+    expect(errorText()).not.toContain('restore it');
   });
 });
