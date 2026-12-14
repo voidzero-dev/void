@@ -36,6 +36,7 @@ export function workerConfigs(
       proxy: 'proxy.mjs',
       tail: 'tail.mjs',
     },
+    workersSubdomain: 'account',
     ...overrides,
   });
 }

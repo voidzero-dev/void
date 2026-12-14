@@ -22,6 +22,7 @@ describe('platform Worker configuration', () => {
       platformVersion: '1.0.0',
       proxyUrl: 'https://void-example-proxy.example.workers.dev',
       emailGatewayUrl: 'https://void-example-email-gateway.example.workers.dev',
+      workersSubdomain: 'example',
       resources: {
         hyperdrive: 'hyperdrive',
         isrCacheKv: 'isr',
@@ -94,6 +95,7 @@ describe('platform Worker configuration', () => {
       platformVersion: '1.0.0',
       proxyUrl: 'https://proxy.example.com',
       emailGatewayUrl: 'https://void-example-email-gateway.example.workers.dev',
+      workersSubdomain: 'example',
       publicEndpoints: false,
       trafficState: 'staging',
       resources: {
