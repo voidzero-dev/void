@@ -136,20 +136,21 @@ export function listSavedPlatformInstallPlans(
     }
     throw error;
   }
-  return entries
-    .filter((entry) => entry.isFile() && /^plan-[a-f0-9]{64}\.json$/.test(entry.name))
-    .flatMap((entry) => {
-      const path = join(directory, entry.name);
-      try {
-        return [readSavedPlatformInstallPlan(path, entry.name.slice(5, -5))];
-      } catch (error) {
-        log.warn(`Skipped invalid ${describeSavedPlanError(path, error)}`);
-        return [];
-      }
-    })
-    .sort(
-      (left, right) => right.savedAt.localeCompare(left.savedAt) || left.id.localeCompare(right.id),
-    );
+  const plans: Array<SavedPlatformInstallPlan> = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^plan-[a-f0-9]{64}\.json$/.test(entry.name)) {
+      continue;
+    }
+    const path = join(directory, entry.name);
+    try {
+      plans.push(readSavedPlatformInstallPlan(path, entry.name.slice(5, -5)));
+    } catch (error) {
+      log.warn(`Skipped invalid ${describeSavedPlanError(path, error)}`);
+    }
+  }
+  return plans.sort(
+    (left, right) => right.savedAt.localeCompare(left.savedAt) || left.id.localeCompare(right.id),
+  );
 }
 
 export function removeSavedPlatformInstallPlan(
