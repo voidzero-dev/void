@@ -19,6 +19,8 @@ import {
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
 import {
+  domainRouteKey,
+  previewRouteKey,
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
@@ -840,14 +842,17 @@ const dispatcher = {
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    const routingKey = slug ?? `domain:${url.hostname}`;
+    const routingKey = slug ?? domainRouteKey(url.hostname);
 
-    let routingRaw = await env.ROUTING.get(privatePreview ? 'preview:' + routingKey : routingKey, {
-      cacheTtl: 60,
-    });
+    let routingRaw = await env.ROUTING.get(
+      privatePreview ? previewRouteKey(routingKey) : routingKey,
+      {
+        cacheTtl: 60,
+      },
+    );
     let previewRoute = privatePreview;
     if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
-      routingRaw = await env.ROUTING.get('preview:' + routingKey, { cacheTtl: 60 });
+      routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
     if (!routingRaw) {

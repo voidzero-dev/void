@@ -257,3 +257,28 @@ describe('the D1 restore point a deploy takes before migrating', () => {
     expect(runner.calls).not.toContain('d1.time-travel.bookmark');
   });
 });
+
+describe('the advice a failed D1 migration gives', () => {
+  it('limits PRAGMA defer_foreign_keys to tables no other table references', async () => {
+    const runner = recordingRunner({
+      'd1.migrations.list': [pending([]), pending([])],
+      'd1.migrations.apply': [{ status: 1, stdout: '', stderr: '' }],
+    });
+
+    const applied = await applyAndVerifyRemoteD1Migrations(
+      'app-db',
+      'wrangler.json',
+      runner.run,
+      () => true,
+    );
+
+    // Deferring checks does not cover dropping a referenced table: the commit fails, or
+    // ON DELETE CASCADE removes rows down the chain. No rebuild recipe is offered, since
+    // copying one child aside still loses the grandchildren.
+    expect(applied).toBe(false);
+    expect(errorText()).toContain('defer_foreign_keys works only when no other table references');
+    expect(errorText()).toContain('ON DELETE CASCADE deletes rows');
+    expect(errorText()).toContain('compare the row counts of the dependent tables');
+    expect(errorText()).not.toContain('restore it');
+  });
+});
