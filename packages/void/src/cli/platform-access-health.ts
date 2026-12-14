@@ -7,6 +7,7 @@ import {
   platformAccessHostnameMatches,
 } from '@void/platform';
 import type { PlatformAppAccessSetup, PlatformInstallationManifest } from '@void/platform';
+import { getErrorMessage } from './output.ts';
 import {
   PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
@@ -676,7 +677,7 @@ async function reconcilePlatformAccessHealthChecks(
   const failures = [
     ...new Map(
       results.flatMap((result) =>
-        result.status === 'rejected' ? [[errorMessage(result.reason), result.reason]] : [],
+        result.status === 'rejected' ? [[getErrorMessage(result.reason), result.reason]] : [],
       ),
     ).values(),
   ];
@@ -691,14 +692,10 @@ async function reconcilePlatformAccessHealthChecks(
   if (failures.length > 1) {
     throw new AggregateError(
       failures,
-      `platform: Access reconciliation failed:\n${failures.map((failure) => `- ${errorMessage(failure).replace(/^platform: /, '')}`).join('\n')}`,
+      `platform: Access reconciliation failed:\n${failures.map((failure) => `- ${getErrorMessage(failure).replace(/^platform: /, '')}`).join('\n')}`,
     );
   }
   if (failures.length) {
     throw failures[0];
   }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }

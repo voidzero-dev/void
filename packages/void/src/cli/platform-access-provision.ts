@@ -1059,7 +1059,10 @@ export async function verifyPlatformAccessApplication(
       'platform: Access application policies do not match the reviewed company policies.',
     );
   }
-  for (const policy of currentPolicies.filter((policy) => policy.decision === 'non_identity')) {
+  for (const policy of currentPolicies) {
+    if (policy.decision !== 'non_identity') {
+      continue;
+    }
     const includes = Array.isArray(policy.include) ? policy.include : [];
     if (
       !machineId ||

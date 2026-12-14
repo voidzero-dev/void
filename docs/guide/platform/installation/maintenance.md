@@ -78,10 +78,11 @@ application. Or create a self-hosted Access application for the hostname with an
 The upgrade that moves a platform hostname keeps the old hostname's public
 application, because clients use the old hostname until the switch. The next
 upgrade removes it, after checking that it still covers only that hostname with its
-single Bypass policy. If someone changed the application, every upgrade stops
-until you delete it or restore it. Without `VOID_PLATFORM_APP_ACCESS_TOKEN`, the
-upgrade continues and names the applications to remove; set the variable and
-rerun the upgrade to remove them.
+single Bypass policy. Removing it needs `VOID_PLATFORM_APP_ACCESS_TOKEN` or the
+app-access management token Void stores. Without either, the upgrade continues
+and names the applications to remove; set the variable and rerun the upgrade to
+remove them. If someone changed the application, every upgrade that can remove
+it stops until you delete it or restore it.
 
 Platforms with Access protection use the company Access application instead, so
 Void adds no Bypass applications for them. Cloudflare allows one Access
