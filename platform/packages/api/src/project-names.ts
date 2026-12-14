@@ -144,3 +144,12 @@ function platformHostnameLabels(env: PlatformHostnameEnv): Set<string> {
   }
   return labels;
 }
+
+/**
+ * The refusal for a name a deleted project released, held for its former owner
+ * until `heldUntil` (a UTC day) so its traffic, OAuth callbacks and mail do not
+ * pass to whoever claims it next.
+ */
+export function heldProjectNameMessage(heldUntil: string): string {
+  return `this name belonged to a deleted project and is held for its former owner until ${heldUntil}`;
+}

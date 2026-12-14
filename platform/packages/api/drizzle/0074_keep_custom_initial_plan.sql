@@ -83,6 +83,7 @@ SELECT 'plans:catalog', '{
       "id": "standard",
       "name": "standard",
       "archived": false,
+      "builtin": true,
       "limits": {
         "requestsPerMonth": 100000000,
         "cpuMsPerRequest": 50,

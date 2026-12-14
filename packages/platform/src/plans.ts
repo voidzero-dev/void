@@ -228,6 +228,12 @@ export type PlatformPlanDefinition = Readonly<{
   limits: PlanLimits;
   buildInstanceType: BuildInstanceType;
   allowShortSlugs: boolean;
+  /**
+   * Marks the built-in `standard` plan. Catalogs saved before it existed may hold an
+   * operator's own plan with that ID, which must keep reading the defaults it had, so
+   * only a marked plan reads `standard`'s defaults for limits it doesn't contain.
+   */
+  builtin?: true;
 }>;
 export type PlatformPlanReconciliation = Readonly<{
   revision: number;
@@ -256,6 +262,7 @@ export function createDefaultPlanCatalog(
       limits: { ...limits },
       buildInstanceType: id === 'free' ? BUILD_INSTANCE_FREE : BUILD_INSTANCE_LARGE,
       allowShortSlugs: id !== 'free',
+      ...(id === 'standard' ? { builtin: true as const } : {}),
     })),
     reconciliation: null,
   };
@@ -346,26 +353,35 @@ const ADDED_PLAN_LIMITS = [
   'maxProjects',
 ] as const satisfies ReadonlyArray<keyof PlanLimits>;
 
-/** The values a saved plan with this ID reads for limits it doesn't contain. */
-export function missingPlanLimitDefaults(id: PlanId): PlanLimits {
+/**
+ * The values a saved plan reads for limits it doesn't contain. A built-in plan
+ * gets its own defaults; any other plan gets the Free defaults, so an upgrade
+ * never lifts a quota by treating a missing limit as unlimited. `standard` counts
+ * as built-in only when marked (see `builtin`). The Browser Run request rate is
+ * the exception: Free's one render every 10 seconds would throttle every app of a
+ * copied plan, so such a plan gets the `pro` rate.
+ */
+export function missingPlanLimitDefaults(
+  plan: Pick<PlatformPlanDefinition, 'id' | 'builtin'>,
+): PlanLimits {
+  const builtin =
+    plan.id === 'standard' && !plan.builtin
+      ? undefined
+      : Object.entries(PLAN_LIMITS).find(([id]) => id === plan.id)?.[1];
   return (
-    Object.entries(PLAN_LIMITS).find(([planId]) => planId === id)?.[1] ?? {
+    builtin ?? {
       ...PLAN_LIMITS.free,
       browserRequestsPer10Seconds: PLAN_LIMITS.pro.browserRequestsPer10Seconds,
     }
   );
 }
 
-/**
- * Completes plan limits by adding any missing limits that were introduced after
- * an installation saved its catalog. A saved plan gets the built-in default of
- * the same ID; any other plan gets the Free default, so an upgrade never lifts
- * a quota by treating a missing limit as unlimited. The Browser Run request rate
- * is the exception: Free's one render every 10 seconds would throttle every app
- * of a copied plan, so such a plan gets the `pro` rate.
- */
-function completePlanLimits(id: PlanId, limits: Record<string, unknown>): Record<string, unknown> {
-  const defaults = missingPlanLimitDefaults(id);
+/** Adds the limits introduced after an installation saved its catalog. */
+function completePlanLimits(
+  plan: Pick<PlatformPlanDefinition, 'id' | 'builtin'>,
+  limits: Record<string, unknown>,
+): Record<string, unknown> {
+  const defaults = missingPlanLimitDefaults(plan);
   const missing = ADDED_PLAN_LIMITS.filter((key) => !Object.hasOwn(limits, key));
   return missing.length
     ? { ...limits, ...Object.fromEntries(missing.map((key) => [key, defaults[key]])) }
@@ -412,7 +428,11 @@ export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
     if (typeof plan.allowShortSlugs !== 'boolean') {
       throw new Error('allowShortSlugs must be a boolean.');
     }
-    const limits = completePlanLimits(id, record(plan.limits, 'Plan limits'));
+    if (plan.builtin !== undefined && plan.builtin !== true) {
+      throw new Error('builtin must be true when present.');
+    }
+    const builtin = plan.builtin === true ? { builtin: true as const } : {};
+    const limits = completePlanLimits({ id, ...builtin }, record(plan.limits, 'Plan limits'));
     assertCompletePlanLimits(limits);
     validatePlanLimitBounds(limits);
     return {
@@ -422,6 +442,7 @@ export function parsePlatformPlanCatalog(value: unknown): PlatformPlanCatalog {
       limits,
       buildInstanceType: parseBuildInstanceType(plan.buildInstanceType),
       allowShortSlugs: plan.allowShortSlugs,
+      ...builtin,
     };
   });
   const defaultPlanId = parsePlatformPlanId(input.defaultPlanId);
