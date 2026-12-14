@@ -54,7 +54,11 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
-import { moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
+import {
+  DurableObjectHostsNotInPlaceError,
+  finishAfterHostMoves,
+  moveDurableObjectHosts,
+} from '../provisioning/durable-objects.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { requireProjectRouteCapability } from '../routes/project-access.ts';
@@ -841,6 +845,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // Objects is claimed in one admission transaction, its hosts move outside
   // the lock, and the next transaction finishes it.
   let takeover: AdmissionTakeover | undefined;
+  // Whether this admission is the takeover's last try to find its hosts in
+  // place; before it, one not in place sends them back to the mover.
+  let lastHostAttempt = false;
   const transactionStartedAt = Date.now();
   try {
     const admission = async (tx: Tx) => {
@@ -1095,6 +1102,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           const committedActive = committedActiveDeploymentId
             ? await getDeployment(tx, committedActiveDeploymentId)
             : null;
+          // Hosts are only verified under the lock. Until the last attempt, one
+          // not in place rolls this admission back and moves them again.
+          const hostsNotInPlace = (error: unknown) =>
+            ownTakeover !== undefined &&
+            !lastHostAttempt &&
+            error instanceof DurableObjectHostsNotInPlaceError;
           const compensateRecovery = async (
             reason: string,
             originalError?: unknown,
@@ -1107,15 +1120,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                   lockedProject,
                   committedActive,
                   lockedProject.type,
-                  { restoreCommitted: true, deadline: ownTakeover?.deadline },
+                  { restoreCommitted: true, verifyHosts: true },
                 );
               } else {
-                await clearProjectExternalState(
-                  context.env,
-                  tx,
-                  lockedProject,
-                  ownTakeover?.deadline,
-                );
+                await clearProjectExternalState(context.env, tx, lockedProject, {
+                  verifyHosts: true,
+                });
               }
               // Write the durable marker before the PostgreSQL transition. If
               // COMMIT acknowledgement is lost, the next recovery knows the
@@ -1126,6 +1136,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 projectId,
               );
             } catch (compensationError) {
+              if (hostsNotInPlace(compensationError)) {
+                throw compensationError;
+              }
               await updateDeploymentStatus(
                 tx,
                 protectedDeployment.id,
@@ -1203,9 +1216,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 lockedProject,
                 protectedDeployment,
                 undefined,
-                {
-                  deadline: ownTakeover?.deadline,
-                },
+                { verifyHosts: true },
               );
               await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               await context.env.ROUTING.put(
@@ -1214,6 +1225,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
               );
             } catch (error) {
               replayError = error;
+            }
+            if (hostsNotInPlace(replayError)) {
+              throw replayError;
             }
             if (replayError === undefined) {
               await promoteProtectedDeployment();
@@ -1337,33 +1351,48 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     };
     const admit = () => context.get('db').transaction(admission);
     let attempt = await admit();
+    // A takeover that cannot promote its cutover after its last attempt
+    // switches to compensation, which gets attempts of its own.
     while ('takeover' in attempt && attempt.takeover !== undefined) {
       const claimed = attempt.takeover;
       takeover = claimed;
-      try {
-        await moveDurableObjectHosts(context.env, context.get('db'), projectId, claimed.target, {
-          deadline: claimed.deadline,
-          owns: async () => {
-            if (
-              !(await holdsDeploymentCompensation(
-                context.get('db'),
-                claimed.deploymentId,
-                claimed.claim,
-              ))
-            ) {
-              throw new Error('The cutover takeover lost its claim.');
-            }
-          },
-        });
-      } catch (error) {
-        // A move that failed or lost its acknowledgement may still have
-        // landed. The replay under the lock reads every host again.
-        logger.warn('precheck', 'durable_object_restore_failed', {
-          deploymentId: claimed.deploymentId,
-          err: error instanceof Error ? error.message : String(error),
-        });
-      }
-      attempt = await admit();
+      attempt = await finishAfterHostMoves(
+        async () => {
+          try {
+            await moveDurableObjectHosts(
+              context.env,
+              context.get('db'),
+              projectId,
+              claimed.target,
+              {
+                deadline: claimed.deadline,
+                owns: async () => {
+                  if (
+                    !(await holdsDeploymentCompensation(
+                      context.get('db'),
+                      claimed.deploymentId,
+                      claimed.claim,
+                    ))
+                  ) {
+                    throw new Error('The cutover takeover lost its claim.');
+                  }
+                },
+              },
+            );
+          } catch (error) {
+            // A move that failed or lost its acknowledgement may still have
+            // landed. The admission under the lock reads every host again.
+            logger.warn('precheck', 'durable_object_restore_failed', {
+              deploymentId: claimed.deploymentId,
+              err: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
+        (lastAttempt) => {
+          lastHostAttempt = lastAttempt;
+          return admit();
+        },
+      );
     }
     precheckResult = attempt;
   } catch (err) {
