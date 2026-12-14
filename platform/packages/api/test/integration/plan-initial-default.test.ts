@@ -110,6 +110,32 @@ describe('initial plan for self-hosted installations', () => {
     });
   });
 
+  it("never changes an operator's own plan that is called standard", async () => {
+    // Saved before the built-in existed: a copy of Free with Images off, so the
+    // Images limit is absent and the plan read Free's 1,000 before the upgrade.
+    const catalog = createDefaultPlanCatalog('free');
+    const free = catalog.plans.find((plan) => plan.id === 'free')!;
+    const { imageTransformationsPerMonth: _, ...limits } = free.limits;
+    await setPlatformSetting(env.db, PLAN_CATALOG_SETTING, {
+      ...catalog,
+      plans: [
+        ...catalog.plans
+          .filter((plan) => plan.id !== 'standard')
+          .map(({ limits: { imageTransformationsPerMonth: _images, ...rest }, ...plan }) => ({
+            ...plan,
+            limits: rest,
+          })),
+        { ...free, id: 'standard', name: 'Our standard', limits },
+      ],
+    });
+    const standard = (await readPlanCatalog(env.db, installationDefault)).plans.find(
+      (plan) => plan.id === 'standard',
+    );
+    expect(standard?.limits).toEqual(free.limits);
+    expect(standard?.limits.imageTransformationsPerMonth).toBe(1000);
+    expect(standard).not.toHaveProperty('builtin');
+  });
+
   it('keeps a saved catalog', async () => {
     await inRolledBackTransaction(async (tx) => {
       await markInstallerManaged(tx);

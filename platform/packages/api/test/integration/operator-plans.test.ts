@@ -1,4 +1,4 @@
-import { PLAN_LIMITS } from '@void/platform/plans';
+import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
@@ -8,6 +8,7 @@ import {
   readPlanCatalog,
   requireAssignablePlan,
   resolvePlan,
+  writePlanCatalog,
 } from '../../src/plans.ts';
 import {
   operatorEvents,
@@ -157,6 +158,33 @@ describe('operator installation plans', () => {
       200,
     );
     expect((await req('/sync', { expectedRevision: 1 }, mature)).status).toBe(200);
+  });
+
+  test('reset adds the built-in standard plan to a catalog saved before it existed', async () => {
+    const catalog = createDefaultPlanCatalog('free');
+    await writePlanCatalog(
+      env.db,
+      { ...catalog, plans: catalog.plans.filter((plan) => plan.id !== 'standard') },
+      { images: true },
+    );
+    const reset = await change('/standard/reset', {});
+    expect(reset.status).toBe(200);
+    const standard = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'standard');
+    expect(standard).toEqual(catalog.plans.find((plan) => plan.id === 'standard'));
+    expect(standard?.builtin).toBe(true);
+
+    // A copy is the operator's own plan: it keeps the copied values, not the marker.
+    expect((await change('/add', { id: 'team', name: 'Team', copyFrom: 'standard' })).status).toBe(
+      200,
+    );
+    const team = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'team');
+    expect(team).not.toHaveProperty('builtin');
+    // Images is off here, so the copy saves without the Images limit and reads Free's,
+    // like any copied plan.
+    expect({ ...team?.limits, imageTransformationsPerMonth: 0 }).toEqual({
+      ...standard?.limits,
+      imageTransformationsPerMonth: 0,
+    });
   });
 
   test('preserves hosted and installed signup defaults without writing settings on reads', async () => {
