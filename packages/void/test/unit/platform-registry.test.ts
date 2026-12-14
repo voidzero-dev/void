@@ -167,6 +167,15 @@ describe('platform registry', () => {
       release();
     });
 
+    // Windows can't remove a directory while the lock file in it is open.
+    it.skipIf(process.platform === 'win32')('releases a lock whose directory was removed', () => {
+      const directory = temporaryRegistry();
+      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+      rmSync(join(directory, 'locks'), { recursive: true });
+
+      expect(release).not.toThrow();
+    });
+
     function lifecycleLockPath(directory: string): string {
       mkdirSync(join(directory, 'locks'), { recursive: true });
       return join(directory, 'locks', 'account_123-example.lock');

@@ -304,6 +304,10 @@ function createLockGuard(path: string, file: LockFile): (() => void) | null {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       return null;
     }
+    // The lock directory is gone, and with it the file to remove.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return () => {};
+    }
     throw error;
   }
   const contents = lockOwnerContents();
