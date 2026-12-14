@@ -254,6 +254,8 @@ interface MdPage {
 }
 ```
 
+Each heading's `slug` is the `id` of its anchor on the rendered page, including a [custom id](#attributes) such as `{#my-id}`. Link to a heading with `` `${page.path}#${heading.slug}` ``.
+
 The array is sorted by path and updates on HMR in dev when `.md` files are added, removed, or changed.
 
 ## Default CSS Theme
