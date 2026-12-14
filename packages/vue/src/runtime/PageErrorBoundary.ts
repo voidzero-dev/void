@@ -13,12 +13,14 @@ import {
 import type { AppConfig, Component, PropType } from 'vue';
 
 /**
- * Whether Vue's error `info` names an event handler or a watcher. Those failures leave the
- * page rendered, so they keep Vue's usual handling instead of replacing the page. Vue passes a
- * label in development and an error-reference link with the code in production.
+ * Whether a Vue failure came after the component rendered: in an event handler, a watcher, or a
+ * hook that runs once it is mounted. Its content is on screen, so it stays, and the failure
+ * keeps Vue's usual handling. Failures in setup, render or the hooks before mounting leave
+ * nothing to show, so they get an error page. Vue passes a label in development and an
+ * error-reference link with the code in production.
  */
-export function isVueHandlerError(info: string): boolean {
-  return /^(?:native event handler|component event handler|watcher (?:getter|callback|cleanup function))$|#runtime-[2-6]$/.test(
+export function isVueErrorAfterRender(info: string): boolean {
+  return /^(?:(?:native|component) event handler|watcher (?:getter|callback|cleanup function)|(?:mounted|beforeUnmount|unmounted|activated|deactivated) hook|updated)$|#runtime-(?:[2-6]|m|u|bum|um|a|da)$/.test(
     info,
   );
 }
@@ -44,7 +46,7 @@ export const PageErrorBoundary: Component = defineComponent({
       },
     );
     onErrorCaptured((failure, instance, info) => {
-      if (error.value || isVueHandlerError(info)) {
+      if (error.value || isVueErrorAfterRender(info)) {
         return;
       }
       error.value = reportPageError(failure, props.dev);

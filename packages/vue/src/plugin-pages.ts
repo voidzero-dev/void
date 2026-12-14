@@ -386,32 +386,29 @@ function generateClientEntry(
   prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  // Event handler and watcher failures leave the page rendered, so they keep Vue's usual
-  // handling: the app's own errorHandler, or the console.
+  // Reaches only failures no boundary caught. One after the page rendered leaves it on screen
+  // with Vue's usual handling: the app's own errorHandler, or the console. One before it
+  // rendered shows the fallback screen, after the app's handler has seen it.
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
     // A boundary stops propagation so outer boundaries keep their content, then calls this.
     app.provide("__void_app_error_handler", handleAppError);
     app.config.errorHandler = (error, instance, info) => {
-      if (!isVueHandlerError(info) && (!handleAppError || boundaryManifest.plans[currentPageId] ||
-          pageBoundarySlots(boundaryManifest, currentPageId, components).length)) {
-        showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
-      } else if (!handleAppError) {
-        console.error(error);
-      }
-      handleAppError?.(error, instance, info);
+      if (handleAppError) handleAppError(error, instance, info);
+      else if (isVueErrorAfterRender(info)) console.error(error);
+      if (!isVueErrorAfterRender(info)) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
     };
   }`
     : `app.config.errorHandler = (error, instance, info) => {
-  if (isVueHandlerError(info)) console.error(error);
+  if (isVueErrorAfterRender(info)) console.error(error);
   else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
 };`;
   return `
 import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, ref } from "vue";
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
-import { PageErrorBoundary, isVueHandlerError } from "@void/vue/pages-boundary";
+import { PageErrorBoundary, isVueErrorAfterRender } from "@void/vue/pages-boundary";
 import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
