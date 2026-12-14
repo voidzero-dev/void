@@ -70,6 +70,18 @@ The project keeps serving traffic with its existing Cloudflare resources. If ver
 
 Use `browser-rate` to override the owner’s plan for one project: `1` or `300` requests per 10 seconds, `0` for unlimited, or `inherit` to return to the plan rate. See [Browser Run rate](../../guide/platform/administration/projects.md#browser-run-rate).
 
+### Custom Domains in Verified Zones {#operator-custom-domains}
+
+Require a TXT record before projects add hostnames in your company's zones, and approve a hostname whose record can't be published:
+
+```sh
+void platform custom-domains verified-zones
+void platform custom-domains verified-zones-set <zones|none> [--plan | --yes]
+void platform custom-domains approve <project-id> <hostname> [--plan | --yes]
+```
+
+Separate zones with commas. `none` clears the list. See [Require a TXT record in company zones](../../guide/platform/installation/domains.md#verified-zones).
+
 ### AI Gateway Logging
 
 Choose what AI Gateway records for a project. For example, keep request metadata without storing prompts or responses:

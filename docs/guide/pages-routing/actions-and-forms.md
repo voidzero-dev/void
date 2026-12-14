@@ -152,6 +152,7 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 | `hasChanges`                     | `true` if form data differs from the current defaults. After a successful submit, defaults update to the submitted values, so `hasChanges` becomes `false` unless the form was edited during the submit. |
 | `wasSuccessful`                  | `true` after a successful submission. Stays `true` until the next submission.                                                                                                                            |
 | `recentlySuccessful`             | `true` for 2 seconds after a successful submission. Useful for flash messages.                                                                                                                           |
+| `result`                         | The return value of a `reload: false` action, or `undefined` when the action answered with a page: a reload, a redirect, or an older server.                                                             |
 | `reset(...fields)`               | Reset form data to the current defaults (last submitted values after success). Field names autocomplete. Pass `{ initial: true }` first to reset to the values passed to `useForm`.                      |
 | `resetOnSuccess` (option)        | When `true`, a successful submit resets defaults to the mount-time values, and form data too unless it was edited during the submit. Useful for create forms that should clear after save.               |
 | `setError(field, message)`       | Set a client-side validation error on a field, including a nested path such as `profile.name`.                                                                                                           |
@@ -336,7 +337,34 @@ if (reply.ok) console.log(reply.result?.count); // 2
 
 The full Pages router returns the count in `reply.result` and skips the loader. The URL and history entry stay the same, and `pageData` is undefined. The action can return a serializable value such as a `Date`, or simply acknowledge the request by returning nothing. Check permissions in the action or middleware because the loader won't run.
 
-Forms and older servers still refresh the page. If you navigate away or refresh while waiting, `action()` rejects with an `AbortError`. The server may still finish the work. In React, showing a navigation fallback while waiting can affect focus or scroll position.
+A form submitting to the same action gets the count in `form.result`:
+
+```ts
+import { useForm } from '@void/vue'; // or "@void/svelte", "@void/solid"
+
+const form = useForm('/imports?preview', { names: '' });
+
+async function preview() {
+  await form.post();
+  console.log(form.result?.count); // 2
+}
+```
+
+In React, submit methods return nothing, so `onSuccess` receives the result and `form.result` holds it after the submission renders. An action without `reload: false` keeps the zero-argument callback, so a helper such as `onSuccess: form.reset` works. An action with a result can still redirect or be answered by an older server, which calls the callback without one, so guard the value.
+
+```tsx
+const form = useForm(
+  '/imports?preview',
+  { names: '' },
+  {
+    onSuccess: (result) => {
+      if (result) toast.success(`${result.count} names ready`);
+    },
+  },
+);
+```
+
+A form that submits to an action without `reload: false`, and an older server, still refresh the page. If you navigate away or refresh while waiting, `action()` rejects with an `AbortError`. The server may still finish the work. In React, showing a navigation fallback while waiting can affect focus or scroll position.
 
 To refresh the page after a mutation, await the action before calling `router.refresh()`. A refresh can still serve a cached page from public ISR.
 

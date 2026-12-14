@@ -460,8 +460,15 @@
     {
       "idx": 72,
       "version": "7",
-      "when": 1797252684253,
-      "tag": "0072_keep_custom_initial_plan",
+      "when": 1797253766728,
+      "tag": "0072_domain_challenges",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797255471280,
+      "tag": "0073_keep_custom_initial_plan",
       "breakpoints": true
     }
   ]

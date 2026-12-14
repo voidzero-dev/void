@@ -47,6 +47,14 @@ describe('reserved slugs (real implementation)', () => {
     }
   });
 
+  // Refused for new projects only: an existing project named `hr` keeps its mail.
+  it('blocks role names for new projects without stopping existing mail', () => {
+    for (const slug of ['it', 'hr', 'finance', 'legal', 'payroll', 'people', 'helpdesk', 'ceo']) {
+      expect(RESERVED_SLUGS.has(slug)).toBe(true);
+      expect(isReservedEmailSlug(slug)).toBe(false);
+    }
+  });
+
   it('allows normal project slugs', () => {
     for (const slug of ['my-app', 'cool-project', 'hello-world', 'test123']) {
       expect(RESERVED_SLUGS.has(slug)).toBe(false);

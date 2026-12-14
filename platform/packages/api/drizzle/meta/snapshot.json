@@ -1,6 +1,6 @@
 {
   "id": "a1fd8996-ec3a-4a7a-833d-f661e2e1d15d",
-  "prevId": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
+  "prevId": "d97e110e-1d11-4b09-bea3-6ba821c2b768",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -710,6 +710,65 @@
         }
       },
       "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.domain_challenges": {
+      "name": "domain_challenges",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hostname": {
+          "name": "hostname",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "token": {
+          "name": "token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "domain_challenges_project_id_projects_id_fk": {
+          "name": "domain_challenges_project_id_projects_id_fk",
+          "tableFrom": "domain_challenges",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "domain_challenges_project_id_hostname_pk": {
+          "name": "domain_challenges_project_id_hostname_pk",
+          "columns": ["project_id", "hostname"]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
