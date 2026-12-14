@@ -80,9 +80,8 @@ type StoredConnection = {
   state?: unknown;
 };
 
-type RoomRouteMatch = { matched: boolean; params: Record<string, string> };
-
-function matchRoute(pattern: string, pathname: string): RoomRouteMatch {
+/** The raw params of `pathname`, or `null` when it doesn't match `pattern`. */
+function matchRoute(pattern: string, pathname: string): Record<string, string> | null {
   const patternSegments = pattern.split('/').filter(Boolean);
   const pathSegments = pathname.split('/').filter(Boolean);
   const params: Record<string, string> = {};
@@ -93,39 +92,48 @@ function matchRoute(pattern: string, pathname: string): RoomRouteMatch {
     const pathSegment = pathSegments[i];
 
     if (patternSegment === '*') {
-      return { matched: true, params };
+      return params;
     }
 
     if (patternSegment.endsWith('{.+}') && patternSegment.startsWith(':')) {
-      params[patternSegment.slice(1, -4)] = decodeURIComponent(pathSegments.slice(i).join('/'));
-      return { matched: true, params };
+      params[patternSegment.slice(1, -4)] = pathSegments.slice(i).join('/');
+      return params;
     }
 
     if (pathSegment === null || pathSegment === undefined) {
-      return { matched: false, params: {} };
+      return null;
     }
 
     if (patternSegment.startsWith(':')) {
-      params[patternSegment.slice(1)] = decodeURIComponent(pathSegment);
+      params[patternSegment.slice(1)] = pathSegment;
       continue;
     }
 
     if (patternSegment !== pathSegment) {
-      return { matched: false, params: {} };
+      return null;
     }
   }
 
-  if (i !== pathSegments.length) {
-    return { matched: false, params: {} };
-  }
-
-  return { matched: true, params };
+  return i === pathSegments.length ? params : null;
 }
 
-function getRouteMatch(request: Request, route: WebSocketRouteMeta): Record<string, string> | null {
+/**
+ * The decoded params of `request`, `{}` when it doesn't match `route`, or `null` when a
+ * param holds a malformed percent escape, which can't name an instance.
+ */
+function getRouteParams(
+  request: Request,
+  route: WebSocketRouteMeta,
+): Record<string, string> | null {
   const { pathname } = new URL(request.url);
-  const match = matchRoute(route.pattern, pathname);
-  return match.matched ? match.params : null;
+  const params = matchRoute(route.pattern, pathname) ?? {};
+  try {
+    return Object.fromEntries(
+      Object.entries(params).map(([name, value]) => [name, decodeURIComponent(value)]),
+    );
+  } catch {
+    return null;
+  }
 }
 
 export function buildWebSocketInstanceId(
@@ -300,7 +308,12 @@ function createRoomController<ServerEvent>(
         if (excludeIds.includes(stored.id)) {
           continue;
         }
-        socket.send(payload);
+        try {
+          socket.send(payload);
+        } catch {
+          // A closing socket stays in getWebSockets() until its close event has run, and
+          // send() throws on it. It has left the room, so skip it and reach the rest.
+        }
       }
     },
     getConnections() {
@@ -404,7 +417,8 @@ export function createWebSocketDurableObject(
     }
 
     async #handleFetch(request: Request): Promise<Response> {
-      const params = getRouteMatch(request, route) ?? {};
+      // forwardWebSocketRequest has already turned away a malformed path.
+      const params = getRouteParams(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
       // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
       // Hooks see the request as the client sent it.
@@ -575,7 +589,12 @@ export async function forwardWebSocketRequest(
   env: Record<string, unknown>,
   route: WebSocketRouteMeta,
 ): Promise<Response> {
-  const params = getRouteMatch(request, route) ?? {};
+  const params = getRouteParams(request, route);
+  if (!params) {
+    return new Response('Bad Request: malformed percent-encoding in the URL path.', {
+      status: 400,
+    });
+  }
   const stub = getStub(env, route, params);
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
