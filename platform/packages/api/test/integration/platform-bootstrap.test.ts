@@ -964,7 +964,7 @@ describe('provider-independent first administrator setup', () => {
       role: 'admin',
       provider: 'oidc:company',
       provider_id: 'administrator-subject',
-      plan: 'custom',
+      plan: 'standard',
     });
     expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
       enabled: true,
