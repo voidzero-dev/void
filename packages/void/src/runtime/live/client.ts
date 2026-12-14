@@ -384,7 +384,7 @@ export function connectLiveStream(
     subscription.attempt = 0;
     subscription.previous = undefined;
     if (result.cursor !== undefined) {
-      subscription.cursor = result.cursor;
+      subscription.cursor = laterCursor(subscription.cursor, result.cursor);
     }
     if (released) {
       setStatus(subscription, { state: 'paused' });
@@ -815,6 +815,19 @@ function toSubscriptionError(error: unknown): LiveSubscriptionError {
     'CONNECTION_CLOSED',
     error instanceof Error ? error.message : String(error),
   );
+}
+
+/**
+ * An event published right after the server placed the subscription can arrive before the answer,
+ * with a newer cursor than the answer's. Keep the newer one; a new epoch always wins.
+ */
+function laterCursor(seen: string | undefined, answered: string): string {
+  if (seen === undefined) {
+    return answered;
+  }
+  const [seenEpoch, seenSeq] = seen.split(':');
+  const [epoch, seq] = answered.split(':');
+  return seenEpoch === epoch && Number(seenSeq) > Number(seq) ? seen : answered;
 }
 
 function subscribeOperation(subscription: Subscription): LiveControlOperation {

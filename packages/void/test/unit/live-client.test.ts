@@ -803,6 +803,32 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
   });
 
+  it('keeps a newer cursor from an event that arrived before the subscribe answer', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      MockEventSource.instances
+        .at(-1)
+        ?.emit(
+          'message',
+          JSON.stringify({ subscriptionId: 'card', topic: 'post:12', cursor: 'abc:5', data: 1 }),
+        );
+      return ackAll(init, { cursor: 'abc:4', missed: false });
+    });
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    const first = await emitOpen();
+    await pending;
+
+    first.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(25);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(20);
+
+    expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations[0]).toMatchObject({
+      resume: 'abc:5',
+    });
+  });
+
   it('does not resubscribe a subscription whose unsubscribe finished during a reconnect', async () => {
     vi.useFakeTimers();
     let releaseUnsubscribe: (() => void) | undefined;
