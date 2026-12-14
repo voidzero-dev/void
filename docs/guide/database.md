@@ -143,6 +143,8 @@ Omit `dialect` for D1. If your database already has tables, run `void db generat
 
 ### Triggers <Badge type="tip" text="D1" /> {#triggers}
 
+Drizzle can't declare SQLite triggers, and drizzle-kit doesn't track them in migrations ([drizzle-team/drizzle-orm#843](https://github.com/drizzle-team/drizzle-orm/issues/843)). When drizzle-kit rebuilds a table, it also deletes that table's triggers without a warning ([drizzle-team/drizzle-orm#6693](https://github.com/drizzle-team/drizzle-orm/issues/6693)). `sqliteTrigger` is Void's own addition for this, and `void db generate` keeps your triggers through table rebuilds.
+
 Declare SQLite triggers in your schema with `sqliteTrigger`. `void db generate` writes the `CREATE TRIGGER` statements into the same migration as your table changes, and updates them when you change the declaration.
 
 ```ts
