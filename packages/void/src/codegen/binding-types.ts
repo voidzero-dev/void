@@ -1,7 +1,9 @@
 import { rmSync } from 'node:fs';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
+import { resolveBindingNames } from '../config.ts';
 import type { VoidConfig } from '../config.ts';
+import { DEFAULT_IMAGES_BINDING } from '../plugin-binding-utils.ts';
 import type { WorkflowModule } from '../workflows/scan.ts';
 import { writeFileIfChanged } from './write-if-changed.ts';
 
@@ -52,11 +54,12 @@ const bindingTypes: Array<[path: string, name: string, type: string]> = [
 ];
 const managedBindings = new Set(['DB', 'KV', 'STORAGE', 'AI', 'SANDBOX', 'ASSETS']);
 
-/** Generate types for configured bindings and local Workflow entrypoints. */
+/** Generate types for configured and inferred bindings and local Workflow entrypoints. */
 export function generateBindingTypes(
   config: VoidConfig,
   workflows: ReadonlyArray<WorkflowModule> = [],
   needsFlags = false,
+  needsImages = false,
 ): string | null {
   if (config.target && config.target !== 'cloudflare') {
     return null;
@@ -90,6 +93,12 @@ export function generateBindingTypes(
   if (needsFlags && !bindings.has(FLAGS_BINDING)) {
     bindings.set(FLAGS_BINDING, '    "FLAGS"?: Flagship;');
   }
+  if (needsImages && config.cloudflare?.images === undefined) {
+    const name = resolveBindingNames(config.inference?.bindings)?.images ?? DEFAULT_IMAGES_BINDING;
+    if (!managedBindings.has(name) && !bindings.has(name)) {
+      bindings.set(name, `    ${JSON.stringify(name)}: VoidImagesBinding;`);
+    }
+  }
   if (bindings.size === 0) {
     return null;
   }
@@ -113,9 +122,10 @@ export function syncBindingTypes(
   config: VoidConfig,
   workflows: ReadonlyArray<WorkflowModule> = [],
   needsFlags = false,
+  needsImages = false,
 ): void {
   const path = join(root, '.void', 'bindings.d.ts');
-  const dts = generateBindingTypes(config, workflows, needsFlags);
+  const dts = generateBindingTypes(config, workflows, needsFlags, needsImages);
   if (dts) {
     writeFileIfChanged(path, dts);
   } else {

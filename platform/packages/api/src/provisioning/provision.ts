@@ -248,6 +248,13 @@ export async function provisionBindings(
       entrypoint: 'Images',
       props: { projectId },
     });
+    if (manifest.bindings.images !== 'IMAGES') {
+      bindings.push({
+        type: 'plain_text',
+        name: '__VOID_IMAGES_BINDING',
+        text: manifest.bindings.images,
+      });
+    }
   }
 
   return bindings;

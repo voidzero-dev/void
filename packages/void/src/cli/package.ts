@@ -436,10 +436,24 @@ export function resolveBrowserBinding(
   return typeof name === 'string' ? name : 'BROWSER';
 }
 
-/** The Cloudflare Images binding name from `cloudflare.images`. */
-export function resolveImagesBinding(config: VoidConfig): string | undefined {
+/**
+ * The Cloudflare Images binding name: `cloudflare.images` when configured, otherwise the
+ * `inference.bindings.images` name or `IMAGES` for an app that needs the binding
+ * (`Image` through the default optimizer, or an `env.IMAGES` read).
+ */
+export function resolveImagesBinding(
+  config: VoidConfig,
+  bindings: Pick<InferredBindings, 'needsImages'>,
+): string | undefined {
   const images = config.cloudflare?.images;
-  return isRecord(images) && typeof images.binding === 'string' ? images.binding : undefined;
+  if (isRecord(images) && typeof images.binding === 'string') {
+    return images.binding;
+  }
+  if (!bindings.needsImages) {
+    return undefined;
+  }
+  const name = config.inference?.bindings?.images;
+  return typeof name === 'string' ? name : 'IMAGES';
 }
 
 /**
@@ -522,7 +536,7 @@ export function buildVoidManifest(opts: {
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** Browser Run binding name from `cloudflare.browser`. */
   browser?: string;
-  /** Cloudflare Images binding name from `cloudflare.images`. */
+  /** Cloudflare Images binding name from `resolveImagesBinding`. */
   images?: string;
 }): DeployManifest {
   const {
@@ -838,7 +852,7 @@ export function buildFrameworkManifest(opts: {
   dialect?: 'sqlite' | 'postgresql' | 'mysql';
   /** Browser Run binding name from `cloudflare.browser`. */
   browser?: string;
-  /** Cloudflare Images binding name from `cloudflare.images`. */
+  /** Cloudflare Images binding name from `resolveImagesBinding`. */
   images?: string;
 }): DeployManifest {
   const po = opts.packageOptions;

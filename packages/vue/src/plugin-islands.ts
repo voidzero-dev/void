@@ -295,6 +295,7 @@ export async function renderIslandPage(pageObj, assetTags${appSetup ? ', request
   }${appSetup ? ', request' : ''});
 
   ${generateSsrRender(appSetup)}
+  const imagePreloads = ssrContext.__voidImagePreloads ? ssrContext.__voidImagePreloads.render() : "";
   // Islands hydrate as separate roots. Send the page frontmatter so their
   // useFrontmatter() returns the same value in the browser.
   const __frontmatterScript = __pagesNeedingClientJS.has(pageObj.component) && html.includes("data-island=")
@@ -307,7 +308,7 @@ export async function renderIslandPage(pageObj, assetTags${appSetup ? ', request
 
   return \`<!doctype html>
 <html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${__pagesNeedingClientJS.has(pageObj.component) ? assetTags.preloads : ""}</head>
+<head>\${headHtml}\${imagePreloads}\${assetTags.css}\${__pagesNeedingClientJS.has(pageObj.component) ? assetTags.preloads : ""}</head>
 <body\${bodyAttrs}>
   <div id="app"\${__mdScriptAttr}>\${html}</div>
   \${__frontmatterScript}\${__pagesNeedingClientJS.has(pageObj.component) ? assetTags.body : ""}

@@ -1,0 +1,527 @@
+/**
+ * Node-side `image` config handling: validation for `void.config.ts`,
+ * normalization, glob compilation and the subsets sent to the endpoint and to
+ * `Image` components.
+ */
+import { existsSync } from 'node:fs';
+import { isRecord } from '@void/deploy-core';
+import { isAbsolute, join, resolve } from 'pathslash';
+import picomatch from 'picomatch';
+import { ascending } from './runtime/image/optimize/client-config.ts';
+import {
+  CLOUDFLARE_IMAGE_PATH,
+  DEFAULT_IMAGE_PATH,
+  IMAGE_CONFIG_KEYS,
+  VALID_IMAGE_FORMATS,
+  VALID_IMAGE_LOADERS,
+  imageConfigDefault,
+} from './runtime/image/optimize/config.ts';
+import type {
+  CompiledLocalPattern,
+  CompiledRemotePattern,
+  ImageConfig,
+  LocalPattern,
+  RemotePattern,
+  ResolvedImageConfig,
+} from './runtime/image/optimize/config.ts';
+
+export { toClientImageConfig } from './runtime/image/optimize/client-config.ts';
+
+/** `image` schema limits. */
+export const IMAGE_CONFIG_LIMITS = {
+  sizeMin: 1,
+  sizeMax: 10_000,
+  deviceSizesMaxItems: 25,
+  imageSizesMaxItems: 25,
+  qualityMin: 1,
+  qualityMax: 100,
+  qualitiesMinItems: 1,
+  qualitiesMaxItems: 20,
+  formatsMaxItems: 4,
+  remotePatternsMaxItems: 50,
+  localPatternsMaxItems: 25,
+  portMaxLength: 5,
+} as const;
+
+const BOOLEAN_KEYS = ['unoptimized', 'dangerouslyAllowSvg', 'dangerouslyAllowLocalIp'] as const;
+
+const STRING_KEYS = ['loaderFile', 'path'] as const;
+
+const REMOTE_PATTERN_KEYS = ['protocol', 'hostname', 'port', 'pathname', 'search'];
+const LOCAL_PATTERN_KEYS = ['pathname', 'search'];
+
+/** Vite's default `build.assetsDir`, where static `?image` imports are emitted. */
+const DEFAULT_ASSETS_DIR = 'assets';
+
+const NODE_TARGETS = new Set(['node', 'bun', 'deno']);
+
+function isInteger(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+function validateSizes(
+  value: unknown,
+  key: 'deviceSizes' | 'imageSizes',
+  maxItems: number,
+  configFile: string,
+): void {
+  const { sizeMin, sizeMax } = IMAGE_CONFIG_LIMITS;
+  if (
+    !Array.isArray(value) ||
+    value.length > maxItems ||
+    !value.every((size) => isInteger(size, sizeMin, sizeMax))
+  ) {
+    throw new Error(
+      `config: "image.${key}" in ${configFile} must be an array of at most ${maxItems} integers between ${sizeMin} and ${sizeMax}.`,
+    );
+  }
+}
+
+function validatePatternString(
+  pattern: Record<string, unknown>,
+  key: string,
+  label: string,
+  configFile: string,
+): void {
+  if (pattern[key] !== undefined && typeof pattern[key] !== 'string') {
+    throw new Error(`config: "${label}.${key}" in ${configFile} must be a string.`);
+  }
+}
+
+function validateRemotePatterns(value: unknown, configFile: string): void {
+  const { remotePatternsMaxItems, portMaxLength } = IMAGE_CONFIG_LIMITS;
+  if (!Array.isArray(value) || value.length > remotePatternsMaxItems) {
+    throw new Error(
+      `config: "image.remotePatterns" in ${configFile} must be an array of at most ${remotePatternsMaxItems} URL objects or patterns.`,
+    );
+  }
+  value.forEach((pattern: unknown, index) => {
+    // `isRecord` accepts URL instances, so check them first.
+    if (pattern instanceof URL) {
+      return;
+    }
+    const label = `image.remotePatterns[${index}]`;
+    if (!isRecord(pattern)) {
+      throw new Error(
+        `config: "${label}" in ${configFile} must be a URL or an object with a "hostname".`,
+      );
+    }
+    for (const key of Object.keys(pattern)) {
+      if (!REMOTE_PATTERN_KEYS.includes(key)) {
+        throw new Error(
+          `config: Unknown key '${label}.${key}' in ${configFile}. Valid: ${REMOTE_PATTERN_KEYS.join(', ')}.`,
+        );
+      }
+    }
+    if (typeof pattern.hostname !== 'string') {
+      throw new Error(`config: "${label}.hostname" in ${configFile} must be a string.`);
+    }
+    if (
+      pattern.protocol !== undefined &&
+      pattern.protocol !== 'http' &&
+      pattern.protocol !== 'https'
+    ) {
+      throw new Error(`config: "${label}.protocol" in ${configFile} must be "http" or "https".`);
+    }
+    if (
+      pattern.port !== undefined &&
+      (typeof pattern.port !== 'string' || pattern.port.length > portMaxLength)
+    ) {
+      throw new Error(
+        `config: "${label}.port" in ${configFile} must be a string of at most ${portMaxLength} characters.`,
+      );
+    }
+    validatePatternString(pattern, 'pathname', label, configFile);
+    validatePatternString(pattern, 'search', label, configFile);
+  });
+}
+
+function validateLocalPatterns(value: unknown, configFile: string): void {
+  const { localPatternsMaxItems } = IMAGE_CONFIG_LIMITS;
+  if (!Array.isArray(value) || value.length > localPatternsMaxItems) {
+    throw new Error(
+      `config: "image.localPatterns" in ${configFile} must be an array of at most ${localPatternsMaxItems} patterns.`,
+    );
+  }
+  value.forEach((pattern: unknown, index) => {
+    const label = `image.localPatterns[${index}]`;
+    if (!isRecord(pattern) || pattern instanceof URL) {
+      throw new Error(`config: "${label}" in ${configFile} must be an object.`);
+    }
+    for (const key of Object.keys(pattern)) {
+      if (!LOCAL_PATTERN_KEYS.includes(key)) {
+        throw new Error(
+          `config: Unknown key '${label}.${key}' in ${configFile}. Valid: ${LOCAL_PATTERN_KEYS.join(', ')}.`,
+        );
+      }
+    }
+    validatePatternString(pattern, 'pathname', label, configFile);
+    validatePatternString(pattern, 'search', label, configFile);
+  });
+}
+
+/**
+ * Validate `image`. Unknown keys are rejected. `loader`/`path`/`loaderFile`
+ * combinations are checked when the config is resolved.
+ */
+export function validateImageConfig(value: unknown, configFile: string): void {
+  if (value === undefined) {
+    return;
+  }
+  // `isRecord` accepts URL instances, which have no own keys.
+  if (!isRecord(value) || value instanceof URL) {
+    throw new Error(`config: "image" in ${configFile} must be an object.`);
+  }
+  for (const key of Object.keys(value)) {
+    if (!(IMAGE_CONFIG_KEYS as ReadonlyArray<string>).includes(key)) {
+      throw new Error(
+        `config: Unknown key 'image.${key}' in ${configFile}. Valid: ${IMAGE_CONFIG_KEYS.join(', ')}.`,
+      );
+    }
+  }
+
+  const image = value;
+  const limits = IMAGE_CONFIG_LIMITS;
+
+  if (image.deviceSizes !== undefined) {
+    validateSizes(image.deviceSizes, 'deviceSizes', limits.deviceSizesMaxItems, configFile);
+  }
+  if (image.imageSizes !== undefined) {
+    validateSizes(image.imageSizes, 'imageSizes', limits.imageSizesMaxItems, configFile);
+  }
+  if (image.qualities !== undefined) {
+    const qualities = image.qualities;
+    if (
+      !Array.isArray(qualities) ||
+      qualities.length < limits.qualitiesMinItems ||
+      qualities.length > limits.qualitiesMaxItems ||
+      !qualities.every((q) => isInteger(q, limits.qualityMin, limits.qualityMax))
+    ) {
+      throw new Error(
+        `config: "image.qualities" in ${configFile} must be an array of ${limits.qualitiesMinItems} to ${limits.qualitiesMaxItems} integers between ${limits.qualityMin} and ${limits.qualityMax}.`,
+      );
+    }
+  }
+  if (image.formats !== undefined) {
+    const formats = image.formats;
+    if (
+      !Array.isArray(formats) ||
+      formats.length > limits.formatsMaxItems ||
+      !formats.every((format) => (VALID_IMAGE_FORMATS as ReadonlyArray<unknown>).includes(format))
+    ) {
+      throw new Error(
+        `config: "image.formats" in ${configFile} must be an array of at most ${limits.formatsMaxItems} of: ${VALID_IMAGE_FORMATS.join(', ')}.`,
+      );
+    }
+  }
+  for (const key of ['defaultCacheTtl', 'minimumRemoteCacheTtl'] as const) {
+    if (image[key] !== undefined && !isInteger(image[key], 0, Number.MAX_SAFE_INTEGER)) {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a non-negative integer.`);
+    }
+  }
+  if (image.remotePatterns !== undefined) {
+    validateRemotePatterns(image.remotePatterns, configFile);
+  }
+  if (image.localPatterns !== undefined) {
+    validateLocalPatterns(image.localPatterns, configFile);
+  }
+  for (const key of BOOLEAN_KEYS) {
+    if (image[key] !== undefined && typeof image[key] !== 'boolean') {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a boolean.`);
+    }
+  }
+  for (const key of STRING_KEYS) {
+    if (image[key] !== undefined && typeof image[key] !== 'string') {
+      throw new Error(`config: "image.${key}" in ${configFile} must be a string.`);
+    }
+  }
+  if (
+    image.loader !== undefined &&
+    !(VALID_IMAGE_LOADERS as ReadonlyArray<unknown>).includes(image.loader)
+  ) {
+    throw new Error(
+      `config: "image.loader" in ${configFile} must be one of: ${VALID_IMAGE_LOADERS.join(', ')}.`,
+    );
+  }
+}
+
+/** Options for `resolveImageConfig`. */
+export type ResolveImageConfigOptions = {
+  /** Project root. `image.loaderFile` resolves from here and must exist. */
+  root: string;
+  /** True for the Vite dev server (`vp dev`), false for builds and preview. */
+  dev: boolean;
+  /** `target` from the Void config. `node`, `bun` and `deno` have no optimizer. */
+  target?: string;
+  /** `output` from the Void config. Static output has no optimizer. */
+  output?: 'server' | 'static';
+  /**
+   * Vite's `build.assetsDir` (default `assets`). User `localPatterns` get a
+   * pattern for it so static `?image` imports stay allowed. The plugin
+   * corrects it with `setImageAssetsDir` once Vite's config is resolved.
+   */
+  assetsDir?: string;
+};
+
+/** Normalize one remote pattern and compile its globs (picomatch v4). */
+export function compileRemotePattern(p: URL | RemotePattern): CompiledRemotePattern {
+  // Read the fields through getters so `URL` instances work.
+  const { protocol, hostname, port, pathname, search } = p;
+  const proto = protocol?.replace(/:$/, '');
+  if (proto !== undefined && proto !== 'http' && proto !== 'https') {
+    throw new Error(
+      `Specified image.remotePatterns must have protocol "http" or "https" received "${proto}".`,
+    );
+  }
+  const compiled: CompiledRemotePattern = {
+    hostname,
+    hostnameRe: picomatch.makeRe(hostname).source,
+    pathnameRe: picomatch.makeRe(pathname ?? '**', { dot: true }).source,
+  };
+  if (proto !== undefined) {
+    compiled.protocol = proto;
+  }
+  if (port !== undefined) {
+    compiled.port = port;
+  }
+  if (pathname !== undefined) {
+    compiled.pathname = pathname;
+  }
+  if (search !== undefined) {
+    compiled.search = search;
+  }
+  return compiled;
+}
+
+/** Compile one local pattern's glob (picomatch v4). */
+export function compileLocalPattern(p: LocalPattern): CompiledLocalPattern {
+  const compiled: CompiledLocalPattern = {
+    pathnameRe: picomatch.makeRe(p.pathname ?? '**', { dot: true }).source,
+  };
+  if (p.pathname !== undefined) {
+    compiled.pathname = p.pathname;
+  }
+  if (p.search !== undefined) {
+    compiled.search = p.search;
+  }
+  return compiled;
+}
+
+/** The local pattern for static `?image` imports emitted under `assetsDir`. */
+function staticImportPattern(assetsDir: string): LocalPattern {
+  const dir = assetsDir.replaceAll(/^\/+|\/+$/g, '');
+  return { pathname: dir ? `/${dir}/**` : '/*', search: '' };
+}
+
+/**
+ * The user's `localPatterns` and the static import pattern, or the default
+ * `[{ pathname: '**', search: '' }]` when the user sets none.
+ */
+function resolveLocalPatterns(
+  user: ReadonlyArray<LocalPattern> | undefined,
+  assetsDir: string,
+): Array<LocalPattern> {
+  if (!user) {
+    return [{ pathname: '**', search: '' }];
+  }
+  const patterns = user.map((p) => ({ ...p }));
+  const staticImports = staticImportPattern(assetsDir);
+  if (
+    !patterns.some(
+      (p) => p.pathname === staticImports.pathname && p.search === staticImports.search,
+    )
+  ) {
+    // Static `?image` imports are always allowed.
+    patterns.push(staticImports);
+  }
+  return patterns;
+}
+
+/** The user's `localPatterns` and how many leading entries `resolveImageConfig` compiled from them. */
+const localPatternSources = new WeakMap<
+  ResolvedImageConfig,
+  { user: ReadonlyArray<LocalPattern> | undefined; count: number }
+>();
+
+/**
+ * Allow static `?image` imports under Vite's resolved `build.assetsDir` in
+ * place of the directory `resolved` was resolved with. Patterns appended to
+ * `resolved.localPatterns` after resolution are kept.
+ */
+export function setImageAssetsDir(resolved: ResolvedImageConfig, assetsDir: string): void {
+  const source = localPatternSources.get(resolved);
+  if (!source?.user) {
+    return;
+  }
+  const compiled = resolveLocalPatterns(source.user, assetsDir).map(compileLocalPattern);
+  resolved.localPatterns.splice(0, source.count, ...compiled);
+  source.count = compiled.length;
+}
+
+/**
+ * Next.js joins `loaderFile` to the project directory, so `/lib/loader.ts`
+ * is `<root>/lib/loader.ts`. An absolute path to an existing file outside it
+ * also works.
+ */
+function resolveLoaderFile(root: string, loaderFile: string): string {
+  const joined = join(root, loaderFile);
+  if (!existsSync(joined) && isAbsolute(loaderFile) && existsSync(loaderFile)) {
+    return resolve(loaderFile);
+  }
+  if (!existsSync(joined)) {
+    throw new Error(`Specified image.loaderFile does not exist at "${joined}".`);
+  }
+  return joined;
+}
+
+/**
+ * Apply defaults and normalization to `image`, compile the patterns, resolve
+ * `loaderFile`, and set `noOptimizer` where no optimizer exists
+ * (`node`/`bun`/`deno` targets, static output, Void Platform builds) unless a
+ * custom loader or `loaderFile` is set.
+ */
+export function resolveImageConfig(
+  image: ImageConfig | undefined,
+  options: ResolveImageConfigOptions,
+): ResolvedImageConfig {
+  const user: Partial<ImageConfig> = { ...image };
+  for (const key of Object.keys(user) as Array<keyof ImageConfig>) {
+    if (user[key] === undefined || user[key] === null) {
+      delete user[key];
+    }
+  }
+  const merged = {
+    ...imageConfigDefault,
+    ...user,
+  };
+
+  const localPatterns = resolveLocalPatterns(
+    merged.localPatterns,
+    options.assetsDir ?? DEFAULT_ASSETS_DIR,
+  );
+
+  const loader = merged.loader || 'default';
+  let path = merged.path;
+  if (loader === 'cloudflare' && path === DEFAULT_IMAGE_PATH) {
+    path = CLOUDFLARE_IMAGE_PATH;
+  }
+  // Append a trailing slash for a custom loader. Cloudflare URLs add their own
+  // `/` separator.
+  if (path && !path.endsWith('/') && loader === 'custom') {
+    path += '/';
+  }
+
+  let loaderFile = '';
+  if (merged.loaderFile) {
+    if (loader === 'cloudflare') {
+      throw new Error(
+        `Specified image.loader property (${loader}) cannot be used with image.loaderFile property. Please set image.loader to "custom".`,
+      );
+    }
+    loaderFile = resolveLoaderFile(options.root, merged.loaderFile);
+  }
+
+  const optimizerUnavailable =
+    (options.target !== undefined && NODE_TARGETS.has(options.target)) ||
+    options.output === 'static';
+  const customLoader = loader !== 'default' || loaderFile !== '';
+
+  const deviceSizes = [...merged.deviceSizes].sort(ascending);
+  const imageSizes = [...merged.imageSizes].sort(ascending);
+
+  const resolved: ResolvedImageConfig = {
+    deviceSizes,
+    imageSizes,
+    allSizes: [...deviceSizes, ...imageSizes].sort(ascending),
+    qualities: [...merged.qualities].sort(ascending),
+    formats: [...merged.formats],
+    defaultCacheTtl: merged.defaultCacheTtl,
+    minimumRemoteCacheTtl: merged.minimumRemoteCacheTtl,
+    remotePatterns: merged.remotePatterns.map(compileRemotePattern),
+    localPatterns: localPatterns.map(compileLocalPattern),
+    dangerouslyAllowSvg: merged.dangerouslyAllowSvg,
+    dangerouslyAllowLocalIp: merged.dangerouslyAllowLocalIp,
+    loader,
+    loaderFile,
+    path,
+    unoptimized: merged.unoptimized,
+    noOptimizer: optimizerUnavailable && !customLoader,
+    dev: options.dev,
+  };
+  localPatternSources.set(resolved, {
+    user: merged.localPatterns,
+    count: resolved.localPatterns.length,
+  });
+  return resolved;
+}
+
+/** `http(s)://host/...` or `//host/...`. */
+const ABSOLUTE_URL = /^(?:https?:)?\/\//i;
+
+/**
+ * The request path the app serves the optimizer at for `images.path`: the
+ * path itself, or the pathname of an absolute URL (an image CDN in front of
+ * the app, which forwards requests to that path). `undefined` for other
+ * values and for a bare origin, whose root path the app's pages own.
+ */
+function getImageOptimizerPath(path: string): string | undefined {
+  if (!ABSOLUTE_URL.test(path)) {
+    return path.startsWith('/') ? path : undefined;
+  }
+  let pathname: string;
+  try {
+    pathname = new URL(path, 'https://localhost').pathname;
+  } catch {
+    return undefined;
+  }
+  return pathname === '/' ? undefined : pathname;
+}
+
+/**
+ * Whether the app should serve the optimizer endpoint: the default loader,
+ * no `loaderFile`, not `unoptimized`, an optimizer for this target, and a
+ * `path` with a mountable request path.
+ */
+export function isImageOptimizerActive(resolved: ResolvedImageConfig): boolean {
+  return (
+    !resolved.unoptimized &&
+    !resolved.noOptimizer &&
+    resolved.loader === 'default' &&
+    !resolved.loaderFile &&
+    getImageOptimizerPath(resolved.path) !== undefined
+  );
+}
+
+/**
+ * The config the endpoint and the generated routes use: `path` is the request
+ * path the endpoint is mounted at (the pathname of an absolute
+ * `images.path`). `Image` keeps the configured `path`.
+ */
+export function toMountedImageConfig(resolved: ResolvedImageConfig): ResolvedImageConfig {
+  const path = getImageOptimizerPath(resolved.path);
+  return path === undefined || path === resolved.path ? resolved : { ...resolved, path };
+}
+
+/**
+ * `isImageOptimizerActive` from the authored config alone (no file system),
+ * for binding inference: `Image` usage needs the Images binding only when
+ * this is true.
+ */
+export function imageOptimizerConfigured(
+  images: ImageConfig | undefined,
+  project: { target?: string; output?: string },
+): boolean {
+  if (project.target !== undefined && NODE_TARGETS.has(project.target)) {
+    return false;
+  }
+  if (project.output === 'static') {
+    return false;
+  }
+  if (images?.unoptimized || images?.loaderFile) {
+    return false;
+  }
+  if ((images?.loader || 'default') !== 'default') {
+    return false;
+  }
+  return getImageOptimizerPath(images?.path ?? DEFAULT_IMAGE_PATH) !== undefined;
+}

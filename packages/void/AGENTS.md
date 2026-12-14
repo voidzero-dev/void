@@ -36,4 +36,14 @@
   declared dependencies. Keep the [agent template](./AGENTS_TEMPLATE.md) to a brief description
   of Void and a pointer to the installed docs. Preserve surrounding instructions in existing projects,
   and retain their noninteractive behavior.
+
+## Image optimization
+
+- Keep `void/image`'s browser entry free of Node imports. The image plugin injects
+  `virtual:void/image-config` into both entries; don't prebundle them away. Keep source
+  inference, endpoint mounting and the emitted Images binding in agreement.
+- Keep `?image` asset cache metadata in the client manifest and out of the Worker
+  bypass rules. Use Rolldown's immutability metadata; a filename alone is insufficient.
+- Managed deployments check the platform's Images capability and bind its metered
+  proxy. Await the transformation result's methods because they cross RPC.
 - **Git setup in `void init`** — match `vp create`'s Yes-default prompt, `--git` / `--no-git`, CI/non-TTY opt-in, plain `git init`, nonfatal failures, and optional initial-commit hint. Preserve existing and parent repositories; skip workspace members and reject explicit Git flags there. Git flags alone keep the full wizard; targeted setup skips Git unless explicitly requested. Never stage or commit automatically.

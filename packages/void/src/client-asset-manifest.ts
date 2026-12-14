@@ -9,11 +9,13 @@ export type ClientAsset = {
 /**
  * Attach cache provenance to the existing manifest without changing its entry inventory.
  * Returns the stamped immutable files, relative to the client root.
+ * Images stay in the manifest but do not consume Worker bypass rules.
  */
 export function stampClientAssetCachePolicy(
   bundle: Rolldown.OutputBundle,
   manifestPath: string,
   cacheControlPatterns: Array<string> = [],
+  imageSources?: ReadonlySet<string>,
 ): Array<ClientAsset> {
   const asset = bundle[manifestPath];
   if (asset?.type !== 'asset') {
@@ -27,6 +29,7 @@ export function stampClientAssetCachePolicy(
   }
   const entries = Object.values(manifest);
   const manifestFiles = new Set(entries.map((entry) => entry.file));
+  const imageFiles = new Set(Array.from(imageSources ?? [], (source) => manifest[source]?.file));
   // The manifest is shared by every host and contains decoded filenames.
   const authoredCachePatterns = cacheControlPatterns.map((pattern) => {
     const path = safeDecodePathname(pattern.replace(/^https:\/\/[^/]*/i, '') || '/');
@@ -61,5 +64,5 @@ export function stampClientAssetCachePolicy(
     }
   }
   asset.source = JSON.stringify(manifest, null, 2);
-  return [...files.values()];
+  return [...files.values()].filter(({ file }) => !imageFiles.has(file));
 }

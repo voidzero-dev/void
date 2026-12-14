@@ -41,6 +41,8 @@ import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
+import { collectPublicImageDigests } from './plugin-image.ts';
+import type { ImagePluginApi } from './plugin-image.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
 import {
@@ -61,6 +63,7 @@ import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import type { ResolvedImageConfig } from './runtime/image/optimize/config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
@@ -126,6 +129,8 @@ type RoutingPluginOptions = {
    * app build sets this.
    */
   assetWorkerBypass?: boolean;
+  /** Image optimizer mounting and the `?image` sources stamped into the client manifest. */
+  images?: Pick<ImagePluginApi, 'getMountedConfig' | 'imageSources'>;
 };
 
 /**
@@ -204,7 +209,10 @@ export function routingPlugin(
 
   // Inputs to the last successful route table and generated entries, including
   // authored auth settings that can change without changing the source scan.
-  const routeInputsKey = () => JSON.stringify([scan, authConfigPath, ssr, compileOptions.auth]);
+  // The image endpoint config, when the Worker serves it (`shouldMountImageOptimizer`).
+  let imageEndpoint: ResolvedImageConfig | undefined;
+  const routeInputsKey = () =>
+    JSON.stringify([scan, authConfigPath, ssr, compileOptions.auth, imageEndpoint]);
   let generatedRouteInputs: string | undefined;
   // Size and mtime of the generated files that checkpoint wrote.
   let generatedFiles: string | undefined;
@@ -287,6 +295,7 @@ export function routingPlugin(
     const analysis = options.getApplicationAnalysis(routeEnvironment, refresh);
     directoryMiddleware = analysis.directoryMiddleware;
     const nextScan = (await completeApplicationAnalysis(analysis)).scan;
+    imageEndpoint = options.images?.getMountedConfig(analysis.bindings.usesImageOptimizer);
     const entries = validateSsrEntries(root, paths);
     scan = nextScan;
     authConfigPath = analysis.authConfigPath;
@@ -571,6 +580,7 @@ export function routingPlugin(
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       notFound: options.routing?.notFound,
+      imagePath: imageEndpoint?.path,
     });
   }
 
@@ -745,6 +755,14 @@ export function routingPlugin(
         dev: compileOptions.dev,
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
+        image: imageEndpoint && {
+          config: imageEndpoint,
+          // Builds key the cache of a `public/` image by its content, never by deployment.
+          ...(!compileOptions.dev &&
+            publicDir && { digests: collectPublicImageDigests(publicDir) }),
+          // Workers for Platforms disables `caches.default` for tenant Workers.
+          ...(compileOptions.managedDispatch && { cacheName: 'void:image' }),
+        },
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
@@ -933,6 +951,7 @@ export function routingPlugin(
                 bundle,
                 typeof manifest === 'string' ? manifest : '.vite/manifest.json',
                 cacheControlPatterns,
+                options.images?.imageSources,
               )
             : [];
         }

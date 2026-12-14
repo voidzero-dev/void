@@ -286,4 +286,23 @@ describe('Images binding in managed deployments', () => {
     expect(await capabilities(env)).toMatchObject({ images: false });
     expect(await capabilities(withImages(true))).toMatchObject({ images: true });
   });
+
+  it('records a custom binding name for the image endpoint', async () => {
+    const result = await deploy(
+      { version: 9, bindings: { images: 'PHOTOS' } },
+      { env: withImages(true) },
+    );
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.uploads).not.toHaveLength(0);
+    for (const bindings of result.uploads) {
+      expect(bindings.find(({ name }) => name === 'PHOTOS')).toMatchObject({
+        entrypoint: 'Images',
+      });
+      expect(bindings.find(({ name }) => name === '__VOID_IMAGES_BINDING')).toMatchObject({
+        type: 'plain_text',
+        text: 'PHOTOS',
+      });
+    }
+  });
 });

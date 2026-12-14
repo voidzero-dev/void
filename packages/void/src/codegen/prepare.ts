@@ -101,6 +101,7 @@ export async function prepareProject(root: string): Promise<PrepareProjectResult
     config,
     analysis.workflows,
     analysis.bindings.needsFlags,
+    analysis.bindings.needsImages,
   );
   if (bindingTypes) {
     writeGeneratedFile(outDir, 'bindings.d.ts', bindingTypes, written);

@@ -1,4 +1,5 @@
 export { default as Form } from './Form.svelte';
+export { default as Image } from './Image.svelte';
 export { default as Link } from './Link.svelte';
 export { useRouter } from './use-router.ts';
 export { useParams } from './use-params.ts';
@@ -24,6 +25,15 @@ export {
   type RouterPage,
   type VoidActionError,
 } from 'void/pages-client';
+export { getImageProps } from './image.ts';
+export type { ImageProps, ImgAttributes as ImageAttributes } from './image.ts';
+export type {
+  ImageLoader,
+  ImageLoaderProps,
+  PlaceholderValue,
+  StaticImageData,
+  StaticImport,
+} from 'void/image';
 export type { DeferredState as Deferred, InferProps } from 'void';
 
 export type { ClientHead, PageError, ErrorPageProps } from 'void/pages-client';

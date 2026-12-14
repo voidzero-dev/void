@@ -79,7 +79,11 @@ import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
-import { sameMigrationsDir, writeProvisionedWranglerConfig } from './wrangler.ts';
+import {
+  addsImagesBinding,
+  sameMigrationsDir,
+  writeProvisionedWranglerConfig,
+} from './wrangler.ts';
 
 /** Validate source-level native deploy inputs before account operations or project code. */
 export async function prepareCloudflareDeploySource(
@@ -245,6 +249,8 @@ export async function preflightCloudflareWorker(input: {
     authEnabled,
     needsAI,
     inferredBrowserBinding,
+    needsImages,
+    imagesBindingName,
     expectedCrons,
     desired,
     migrations: preBuildMigrations,
@@ -459,6 +465,7 @@ export async function preflightCloudflareWorker(input: {
       needsSandbox ||
       needsAI ||
       inferredBrowserBinding !== undefined ||
+      addsImagesBinding(rootConfig, needsImages, imagesBindingName) ||
       expectedCrons.length ||
       desired.queues.length ||
       preBuildMigrations.length
@@ -768,6 +775,8 @@ export async function preflightCloudflareWorker(input: {
       needsAI,
       aiBindingName: source.aiBindingName,
       inferredBrowserBinding: source.inferredBrowserBinding,
+      needsImages,
+      imagesBindingName,
       expectedCrons,
       expectedContainers: reconstructExpectedContainers(
         voidConfig,

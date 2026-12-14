@@ -23,6 +23,17 @@ describe('custom Cloudflare binding types', () => {
     expect(readFileSync(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(declaration);
   });
 
+  it('types inferred Images under its configured name', () => {
+    const config = { inference: { bindings: { images: 'PHOTOS' } } };
+    expect(generateBindingTypes(config, [], false, true)).toContain('"PHOTOS": VoidImagesBinding;');
+    expect(generateBindingTypes(config)).toBeNull();
+  });
+
+  it('keeps authored types when an env.IMAGES read refers to a different binding', () => {
+    const config = { cloudflare: { kv_namespaces: [{ binding: 'IMAGES' }] } };
+    expect(generateBindingTypes(config, [], false, true)).toContain('"IMAGES": KVNamespace;');
+  });
+
   it('generates nested, array and singleton bindings, with quoted names and stable ordering', () => {
     const dts = generateBindingTypes({
       cloudflare: {

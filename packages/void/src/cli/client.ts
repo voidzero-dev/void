@@ -1026,7 +1026,7 @@ export class PlatformClient {
     const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
     if (capabilities?.images !== true) {
       throw new Error(
-        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
+        'deploy: This app uses Cloudflare Images, which this Void platform does not enable. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
       );
     }
   }

@@ -1,5 +1,7 @@
 export { Form } from './form.tsx';
 export { Link, useLinkStatus, type LinkProps } from './link.tsx';
+export { Image, getImageProps } from './image.tsx';
+export type { ImageProps, ImageLoader, ImageLoaderProps, StaticImageData } from './image.tsx';
 export { useRouter } from './use-router.ts';
 export { useParams } from './use-params.ts';
 export { usePageQuery } from './use-page-query.ts';

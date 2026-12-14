@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, toSlash } from 'pathslash';
 import { globSync } from 'tinyglobby';
-import { applyBindingOverrides } from './application-features.ts';
+import { applyBindingOverrides, applyImageOptimizerRequirement } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
+import { scriptBlocks } from './pages/island-imports.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
@@ -24,7 +25,7 @@ import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
 
-const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
+const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro,vue,svelte}`;
 
 /** Framework class determines integration depth. */
 export type FrameworkClass = 'a' | 'b' | 'c';
@@ -135,7 +136,13 @@ export type InferenceOptions = {
     storage?: boolean | string;
     ai?: boolean | string;
     email?: boolean;
+    images?: boolean | string;
   };
+  /**
+   * The default `/_void/image` optimizer serves this app, so `Image` and
+   * `getImageProps` usage requires the Images binding.
+   */
+  imageOptimizer?: boolean;
   paths?: ProjectPaths;
   /** Filter route files for a Vite serve/build environment. Other source files are always scanned. */
   environment?: RouteEnvironment;
@@ -145,13 +152,54 @@ export type InferenceOptions = {
   hasWorkflows?: boolean;
 };
 
+function isInDirectory(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(dir.endsWith('/') ? dir : `${dir}/`);
+}
+
 function extractAstroFrontmatter(code: string): string {
   const match = code.match(/^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   return match?.[1] ?? '';
 }
 
-function inferBindingsFromFile(file: string, code: string): InferredBindings {
+/**
+ * Infer one source file. `.astro` files are read from their frontmatter.
+ * Vue and Svelte `<script>` blocks are read for image usage only, so other
+ * bindings are still inferred from `.ts`/`.js` modules alone. A namespace
+ * import there counts when the file uses one of its image exports anywhere,
+ * such as `<UI.Image>` in the template. The leading `<script>` of a Markdown
+ * page runs only in the browser, so it is read for `Image` and
+ * `getImageProps` usage alone, and a namespace import counts only when the
+ * script itself uses it.
+ */
+export function inferBindingsFromFile(file: string, code: string): InferredBindings {
   const filename = file.split('/').pop() ?? 'unknown.ts';
+  if (filename.endsWith('.md')) {
+    if (!/image/i.test(code)) {
+      return mergeBindings([]);
+    }
+    const blocks = scriptBlocks(code, filename).map((block) =>
+      inferBindingsFromSource(block.source, block.filename),
+    );
+    return {
+      ...mergeBindings([]),
+      usesImageOptimizer: mergeBindings(blocks).usesImageOptimizer,
+    };
+  }
+  if (/\.(?:vue|svelte)$/.test(filename)) {
+    // Every image signal (`Image`, `getImageProps`, `*/image`, `IMAGES`) contains "image".
+    if (!/image/i.test(code)) {
+      return mergeBindings([]);
+    }
+    const blocks = scriptBlocks(code, filename).map((block) =>
+      inferBindingsFromSource(block.source, block.filename, code),
+    );
+    const merged = mergeBindings(blocks);
+    return {
+      ...mergeBindings([]),
+      needsImages: merged.needsImages,
+      usesImageOptimizer: merged.usesImageOptimizer,
+    };
+  }
   if (!filename.endsWith('.astro')) {
     return inferBindingsFromSource(code, filename);
   }
@@ -193,6 +241,13 @@ export function inferProjectBindings(
     const prefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
     if (hasWorkflows && prefix !== '..' && !prefix.startsWith('../')) {
       patterns.push(join(prefix, `**/*.{${COMMONJS_EXTENSIONS.join(',')}}`));
+    }
+    // Only a Markdown page has a client script, so `.md` files elsewhere are not read.
+    const pagesRelative = relative(dirPath, pagesDir);
+    if (isInDirectory(dirPath, pagesDir)) {
+      patterns.push('**/*.md');
+    } else if (pagesRelative !== '..' && !pagesRelative.startsWith('../')) {
+      patterns.push(join(pagesRelative, '**/*.md'));
     }
     return globSync(patterns, {
       cwd: dirPath,
@@ -267,5 +322,9 @@ export function inferProjectBindings(
 
   // Overrides apply to their named binding only. Setting KV must not suppress
   // auth, Sandbox, queues, or any other feature found in the same application.
-  return applyBindingOverrides(mergeBindings(allBindings), options?.bindings);
+  // `inference.bindings.images` also wins over the optimizer requirement.
+  return applyBindingOverrides(
+    applyImageOptimizerRequirement(mergeBindings(allBindings), options?.imageOptimizer === true),
+    options?.bindings,
+  );
 }

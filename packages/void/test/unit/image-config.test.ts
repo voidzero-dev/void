@@ -1,0 +1,453 @@
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import {
+  compileLocalPattern,
+  imageOptimizerConfigured,
+  isImageOptimizerActive,
+  resolveImageConfig,
+  setImageAssetsDir,
+  toClientImageConfig,
+  toMountedImageConfig,
+  validateImageConfig,
+} from '../../src/image-config.ts';
+import { hasLocalMatch, imageConfigDefault } from '../../src/runtime/image/optimize/index.ts';
+import type { ImageConfig, ResolvedImageConfig } from '../../src/runtime/image/optimize/index.ts';
+
+const root = join(import.meta.dirname, '.tmp-image-config-test');
+
+beforeAll(() => {
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(join(root, 'lib'), { recursive: true });
+  writeFileSync(join(root, 'lib/loader.ts'), 'export default ({ src }) => src;\n');
+});
+
+afterAll(() => {
+  rmSync(root, { recursive: true, force: true });
+});
+
+const resolve = (
+  images: ImageConfig | undefined,
+  options: Partial<Parameters<typeof resolveImageConfig>[1]> = {},
+) => resolveImageConfig(images, { root, dev: false, ...options });
+
+describe('validateImageConfig', () => {
+  const validate = (value: unknown) => () => validateImageConfig(value, 'void.config.ts');
+
+  it('accepts undefined, an empty object and every image key', () => {
+    expect(validate(undefined)).not.toThrow();
+    expect(validate({})).not.toThrow();
+    expect(
+      validate({
+        deviceSizes: [640, 10_000],
+        imageSizes: [],
+        qualities: [1, 100],
+        formats: ['image/avif', 'image/webp'],
+        defaultCacheTtl: 0,
+        minimumRemoteCacheTtl: 0,
+        remotePatterns: [
+          new URL('https://example.com/a/**'),
+          { protocol: 'https', hostname: '**.example.com', port: '', pathname: '/**', search: '' },
+        ],
+        localPatterns: [{ pathname: '/img/**', search: '' }, {}],
+        dangerouslyAllowSvg: true,
+        dangerouslyAllowLocalIp: false,
+        loader: 'cloudflare',
+        loaderFile: './loader.ts',
+        path: '/img',
+        unoptimized: false,
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['a string', 'x', '"image" in void.config.ts must be an object.'],
+    ['an array', [], '"image" in void.config.ts must be an object.'],
+    ['a URL', new URL('https://example.com'), '"image" in void.config.ts must be an object.'],
+    [
+      'an unknown key',
+      { sizes: [1] },
+      "Unknown key 'image.sizes' in void.config.ts. Valid: deviceSizes, imageSizes, qualities, formats, defaultCacheTtl, minimumRemoteCacheTtl, remotePatterns, localPatterns, dangerouslyAllowSvg, dangerouslyAllowLocalIp, loader, loaderFile, path, unoptimized.",
+    ],
+    [
+      'removed Next.js keys',
+      { domains: ['example.com'] },
+      "Unknown key 'image.domains' in void.config.ts.",
+    ],
+    [
+      'removed minimumCacheTtl',
+      { minimumCacheTtl: 60 },
+      "Unknown key 'image.minimumCacheTtl' in void.config.ts.",
+    ],
+    [
+      'old dangerouslyAllowSVG spelling',
+      { dangerouslyAllowSVG: true },
+      "Unknown key 'image.dangerouslyAllowSVG' in void.config.ts.",
+    ],
+    [
+      'deviceSizes above 10000',
+      { deviceSizes: [10_001] },
+      '"image.deviceSizes" in void.config.ts must be an array of at most 25 integers between 1 and 10000.',
+    ],
+    ['deviceSizes with 0', { deviceSizes: [0] }, '"image.deviceSizes"'],
+    [
+      '26 deviceSizes',
+      { deviceSizes: Array.from({ length: 26 }, (_, i) => i + 1) },
+      '"image.deviceSizes"',
+    ],
+    ['fractional imageSizes', { imageSizes: [1.5] }, '"image.imageSizes"'],
+    [
+      'empty qualities',
+      { qualities: [] },
+      '"image.qualities" in void.config.ts must be an array of 1 to 20 integers between 1 and 100.',
+    ],
+    ['quality 101', { qualities: [101] }, '"image.qualities"'],
+    [
+      '21 qualities',
+      { qualities: Array.from({ length: 21 }, (_, i) => i + 1) },
+      '"image.qualities"',
+    ],
+    [
+      'an unknown format',
+      { formats: ['image/png'] },
+      '"image.formats" in void.config.ts must be an array of at most 4 of: image/avif, image/webp.',
+    ],
+    ['five formats', { formats: Array(5).fill('image/webp') }, '"image.formats"'],
+    [
+      'negative defaultCacheTtl',
+      { defaultCacheTtl: -1 },
+      '"image.defaultCacheTtl" in void.config.ts must be a non-negative integer.',
+    ],
+    [
+      'negative minimumRemoteCacheTtl',
+      { minimumRemoteCacheTtl: -1 },
+      '"image.minimumRemoteCacheTtl" in void.config.ts must be a non-negative integer.',
+    ],
+    ['remotePatterns not an array', { remotePatterns: {} }, '"image.remotePatterns"'],
+    [
+      '51 remotePatterns',
+      { remotePatterns: Array.from({ length: 51 }, () => ({ hostname: 'a' })) },
+      '"image.remotePatterns"',
+    ],
+    [
+      'a remote pattern without hostname',
+      { remotePatterns: [{ pathname: '/**' }] },
+      '"image.remotePatterns[0].hostname" in void.config.ts must be a string.',
+    ],
+    [
+      'a remote pattern with an unknown key',
+      { remotePatterns: [{ hostname: 'a', host: 'a' }] },
+      "Unknown key 'image.remotePatterns[0].host'",
+    ],
+    [
+      'a remote pattern with protocol ftp',
+      { remotePatterns: [{ hostname: 'a', protocol: 'ftp' }] },
+      '"image.remotePatterns[0].protocol" in void.config.ts must be "http" or "https".',
+    ],
+    [
+      'a remote pattern with a long port',
+      { remotePatterns: [{ hostname: 'a', port: '123456' }] },
+      '"image.remotePatterns[0].port" in void.config.ts must be a string of at most 5 characters.',
+    ],
+    [
+      'a remote pattern with a numeric port',
+      { remotePatterns: [{ hostname: 'a', port: 443 }] },
+      '"image.remotePatterns[0].port"',
+    ],
+    [
+      '26 localPatterns',
+      { localPatterns: Array.from({ length: 26 }, () => ({})) },
+      '"image.localPatterns" in void.config.ts must be an array of at most 25 patterns.',
+    ],
+    [
+      'a local pattern with an unknown key',
+      { localPatterns: [{ path: '/x' }] },
+      "Unknown key 'image.localPatterns[0].path'",
+    ],
+    [
+      'a local pattern with a numeric search',
+      { localPatterns: [{ search: 1 }] },
+      '"image.localPatterns[0].search" in void.config.ts must be a string.',
+    ],
+    [
+      'a non-boolean unoptimized',
+      { unoptimized: 'yes' },
+      '"image.unoptimized" in void.config.ts must be a boolean.',
+    ],
+    [
+      'a non-boolean dangerouslyAllowSvg',
+      { dangerouslyAllowSvg: 1 },
+      '"image.dangerouslyAllowSvg"',
+    ],
+    ['a non-string path', { path: 1 }, '"image.path" in void.config.ts must be a string.'],
+    ['a non-string loaderFile', { loaderFile: true }, '"image.loaderFile"'],
+    [
+      'a removed Next.js loader',
+      { loader: 'imgix' },
+      '"image.loader" in void.config.ts must be one of: default, custom, cloudflare.',
+    ],
+    ['removed Void keys', { maximumRedirects: 3 }, "Unknown key 'image.maximumRedirects'"],
+    ['null deviceSizes', { deviceSizes: null }, '"image.deviceSizes"'],
+  ])('rejects %s', (_label, value, message) => {
+    expect(validate(value)).toThrow(message);
+  });
+});
+
+describe('resolveImageConfig', () => {
+  it('resolves defaults with the /_void/image path', () => {
+    const resolved = resolve(undefined);
+    expect(resolved).toEqual({
+      deviceSizes: imageConfigDefault.deviceSizes,
+      imageSizes: imageConfigDefault.imageSizes,
+      allSizes: [32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048, 3840],
+      qualities: [75],
+      formats: ['image/webp'],
+      defaultCacheTtl: 14_400,
+      minimumRemoteCacheTtl: 14_400,
+      remotePatterns: [],
+      localPatterns: [
+        {
+          pathname: '**',
+          search: '',
+          pathnameRe: String.raw`^(?:(?!(?:^|\/)\.{1,2}(?:\/|$))(?:(?:(?!(?:^|\/)\.{1,2}(?:\/|$)).)*?)\/?)$`,
+        },
+      ],
+      dangerouslyAllowSvg: false,
+      dangerouslyAllowLocalIp: false,
+      loader: 'default',
+      loaderFile: '',
+      path: '/_void/image',
+      unoptimized: false,
+      noOptimizer: false,
+      dev: false,
+    });
+    expect(isImageOptimizerActive(resolved)).toBe(true);
+    // JSON-serializable, so it can be baked into generated code.
+    // oxlint-disable-next-line unicorn/prefer-structured-clone -- The assertion is about the JSON round trip.
+    expect(JSON.parse(JSON.stringify(resolved))).toEqual(resolved);
+  });
+
+  it('sorts sizes and qualities and drops undefined and null', () => {
+    const resolved = resolve({
+      deviceSizes: [1200, 400],
+      imageSizes: [64, 16],
+      qualities: [90, 40],
+      formats: ['image/avif', 'image/webp'],
+      defaultCacheTtl: undefined,
+      minimumRemoteCacheTtl: 3600,
+      path: null as unknown as string,
+    });
+    expect(resolved).toMatchObject({
+      deviceSizes: [400, 1200],
+      imageSizes: [16, 64],
+      allSizes: [16, 64, 400, 1200],
+      qualities: [40, 90],
+      formats: ['image/avif', 'image/webp'],
+      defaultCacheTtl: 14_400,
+      minimumRemoteCacheTtl: 3600,
+      path: '/_void/image',
+    });
+  });
+
+  it('appends the static import pattern to user localPatterns once', () => {
+    expect(resolve({ localPatterns: [{ pathname: '/img/**' }] }).localPatterns).toEqual([
+      expect.objectContaining({ pathname: '/img/**' }),
+      expect.objectContaining({ pathname: '/assets/**', search: '' }),
+    ]);
+    expect(
+      resolve({ localPatterns: [{ pathname: '/assets/**', search: '' }] }).localPatterns,
+    ).toHaveLength(1);
+  });
+
+  it('allows static imports under a custom build.assetsDir', () => {
+    const allows = (resolved: ResolvedImageConfig, path: string) =>
+      hasLocalMatch(resolved.localPatterns, path);
+    const images: ImageConfig = { localPatterns: [{ pathname: '/photos/**', search: '' }] };
+    const resolved = resolve(images, { assetsDir: '/static/' });
+    expect(resolved.localPatterns.map((p) => p.pathname)).toEqual(['/photos/**', '/static/**']);
+    expect(allows(resolved, '/static/hero-abc.png')).toBe(true);
+    expect(allows(resolved, '/assets/hero-abc.png')).toBe(false);
+
+    // The plugin learns `build.assetsDir` after resolving; later entries are kept.
+    const late = resolve(images);
+    late.localPatterns.push(compileLocalPattern({ pathname: '/@fs/**', search: '' }));
+    setImageAssetsDir(late, 'static');
+    expect(late.localPatterns.map((p) => p.pathname)).toEqual([
+      '/photos/**',
+      '/static/**',
+      '/@fs/**',
+    ]);
+    expect(allows(late, '/static/hero-abc.png')).toBe(true);
+    expect(allows(late, '/assets/hero-abc.png')).toBe(false);
+    setImageAssetsDir(late, 'assets');
+    expect(late.localPatterns.map((p) => p.pathname)).toEqual([
+      '/photos/**',
+      '/assets/**',
+      '/@fs/**',
+    ]);
+
+    // A pattern the user lists is not added twice; an empty assetsDir is the root.
+    const listed = resolve({ localPatterns: [{ pathname: '/assets/**', search: '' }] });
+    setImageAssetsDir(listed, 'static');
+    expect(listed.localPatterns.map((p) => p.pathname)).toEqual(['/assets/**', '/static/**']);
+    setImageAssetsDir(listed, '');
+    expect(listed.localPatterns.map((p) => p.pathname)).toEqual(['/assets/**', '/*']);
+    expect(allows(listed, '/hero-abc.png')).toBe(true);
+
+    // Without user localPatterns every path is already allowed.
+    const open = resolve(undefined);
+    setImageAssetsDir(open, 'static');
+    expect(open.localPatterns.map((p) => p.pathname)).toEqual(['**']);
+  });
+
+  it('normalizes remote patterns', () => {
+    const [fromUrl, plain] = resolve({
+      remotePatterns: [new URL('https://example.com/a/**'), { hostname: '*.example.com' }],
+    }).remotePatterns;
+    expect(fromUrl).toEqual({
+      protocol: 'https',
+      hostname: 'example.com',
+      port: '',
+      pathname: '/a/**',
+      search: '',
+      hostnameRe: expect.any(String),
+      pathnameRe: expect.any(String),
+    });
+    expect(Object.keys(plain)).toEqual(['hostname', 'hostnameRe', 'pathnameRe']);
+  });
+
+  it('ends a custom loader path with a slash', () => {
+    expect(resolve({ loader: 'custom' }).path).toBe('/_void/image/');
+    expect(resolve({ loader: 'custom', path: 'https://cdn.test/img' }).path).toBe(
+      'https://cdn.test/img/',
+    );
+  });
+
+  it('defaults the Cloudflare loader path to /cdn-cgi/image without a trailing slash', () => {
+    const resolved = resolve({ loader: 'cloudflare' });
+    expect(resolved.path).toBe('/cdn-cgi/image');
+    expect(isImageOptimizerActive(resolved)).toBe(false);
+    expect(resolve({ loader: 'cloudflare', path: 'https://example.com/cdn-cgi/image' }).path).toBe(
+      'https://example.com/cdn-cgi/image',
+    );
+  });
+
+  it('resolves loaderFile from the project root', () => {
+    const resolved = resolve({ loaderFile: './lib/loader.ts' });
+    expect(resolved.loaderFile).toBe(join(root, 'lib/loader.ts').replaceAll('\\', '/'));
+    expect(resolved.loader).toBe('default');
+    expect(isImageOptimizerActive(resolved)).toBe(false);
+    expect(resolve({ loader: 'custom', loaderFile: 'lib/loader.ts' }).path).toBe('/_void/image/');
+  });
+
+  it('resolves a loaderFile with a leading slash from the project root', () => {
+    const inRoot = join(root, 'lib/loader.ts').replaceAll('\\', '/');
+    expect(resolve({ loader: 'custom', loaderFile: '/lib/loader.ts' }).loaderFile).toBe(inRoot);
+    // An absolute path to an existing file still works.
+    expect(resolve({ loader: 'custom', loaderFile: inRoot }).loaderFile).toBe(inRoot);
+    expect(() => resolve({ loaderFile: '/missing.ts' })).toThrow(
+      `Specified image.loaderFile does not exist at "${join(root, 'missing.ts').replaceAll('\\', '/')}".`,
+    );
+  });
+
+  it('rejects a missing loaderFile and loaderFile with a built-in CDN loader', () => {
+    expect(() => resolve({ loaderFile: './missing.ts' })).toThrow(
+      `Specified image.loaderFile does not exist at "${join(root, 'missing.ts')}".`,
+    );
+    expect(() => resolve({ loader: 'cloudflare', loaderFile: './lib/loader.ts' })).toThrow(
+      'Specified image.loader property (cloudflare) cannot be used with image.loaderFile property. Please set image.loader to "custom".',
+    );
+  });
+
+  it.each([
+    ['node target', { target: 'node' }],
+    ['bun target', { target: 'bun' }],
+    ['deno target', { target: 'deno' }],
+    ['static output', { output: 'static' as const }],
+  ])('has no optimizer for a %s unless a custom loader is set', (_label, options) => {
+    const resolved = resolve(undefined, options);
+    // `unoptimized` stays the user's switch, so `loader` props still apply.
+    expect(resolved.unoptimized).toBe(false);
+    expect(resolved.noOptimizer).toBe(true);
+    expect(toClientImageConfig(resolved, 'client').noOptimizer).toBe(true);
+    expect(isImageOptimizerActive(resolved)).toBe(false);
+    expect(resolve({ unoptimized: true }, options).unoptimized).toBe(true);
+    expect(resolve({ loader: 'cloudflare' }, options).noOptimizer).toBe(false);
+    expect(resolve({ loader: 'custom' }, options).noOptimizer).toBe(false);
+    expect(resolve({ loaderFile: './lib/loader.ts' }, options).noOptimizer).toBe(false);
+    expect(imageOptimizerConfigured(undefined, options)).toBe(false);
+  });
+
+  it('keeps the optimizer for Cloudflare server builds', () => {
+    const resolved = resolve(undefined, { target: 'cloudflare', output: 'server', dev: true });
+    expect(resolved.unoptimized).toBe(false);
+    expect(resolved.noOptimizer).toBe(false);
+    expect(resolved.dev).toBe(true);
+  });
+});
+
+describe('isImageOptimizerActive and imageOptimizerConfigured', () => {
+  it.each([
+    [undefined, true],
+    [{}, true],
+    [{ path: '/img' }, true],
+    [{ unoptimized: true }, false],
+    [{ loader: 'custom' as const }, false],
+    [{ loader: 'cloudflare' as const }, false],
+    [{ loaderFile: './lib/loader.ts' }, false],
+    // A CDN in front of the app: the endpoint is served at the URL's path.
+    [{ path: 'https://images.example.com/_next/image' }, true],
+    [{ path: '//images.example.com/_void/image' }, true],
+    [{ path: 'https://images.example.com' }, false],
+    [{ path: 'https://images.example.com/' }, false],
+    [{ path: 'images/optimize' }, false],
+  ])('%j is %s', (images, expected) => {
+    expect(imageOptimizerConfigured(images, {})).toBe(expected);
+    expect(imageOptimizerConfigured(images, { target: 'cloudflare', output: 'server' })).toBe(
+      expected,
+    );
+    expect(isImageOptimizerActive(resolve(images))).toBe(expected);
+  });
+
+  it('mounts an absolute images.path at its pathname and keeps the URL for Image', () => {
+    const resolved = resolve({ path: 'https://images.example.com/_next/image' });
+    const mounted = toMountedImageConfig(resolved);
+    expect(mounted.path).toBe('/_next/image');
+    expect(isImageOptimizerActive(mounted)).toBe(true);
+    expect(resolved.path).toBe('https://images.example.com/_next/image');
+    expect(toClientImageConfig(resolved, 'client').path).toBe(
+      'https://images.example.com/_next/image',
+    );
+    expect(toMountedImageConfig(resolve({ path: '//cdn.example.com/img' })).path).toBe('/img');
+
+    const relative = resolve({ path: '/img' });
+    expect(toMountedImageConfig(relative)).toBe(relative);
+  });
+});
+
+describe('toClientImageConfig', () => {
+  it('sends patterns to server environments and to the client only in development', () => {
+    const image: ImageConfig = {
+      remotePatterns: [{ hostname: 'example.com' }],
+    };
+    const keys = [
+      'deviceSizes',
+      'imageSizes',
+      'allSizes',
+      'qualities',
+      'path',
+      'loader',
+      'dangerouslyAllowSvg',
+      'unoptimized',
+      'dev',
+    ];
+    expect(Object.keys(toClientImageConfig(resolve(image), 'client'))).toEqual(keys);
+    const server = toClientImageConfig(resolve(image), 'server');
+    expect(Object.keys(server)).toEqual([...keys, 'localPatterns', 'remotePatterns']);
+    expect(Object.keys(toClientImageConfig(resolve(image, { dev: true }), 'client'))).toEqual([
+      ...keys,
+      'localPatterns',
+      'remotePatterns',
+    ]);
+  });
+});

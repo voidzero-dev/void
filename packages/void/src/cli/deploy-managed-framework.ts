@@ -71,7 +71,7 @@ export async function runFrameworkDeploy(
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
-  if (resolveImagesBinding(voidConfig) !== undefined) {
+  if (resolveImagesBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireImagesSupport();
   }
   if (preBuildBindings.needsFlags) {
@@ -144,6 +144,7 @@ export async function runFrameworkDeploy(
   }
 
   const browserBinding = resolveBrowserBinding(voidConfig, bindings);
+  const imagesBinding = resolveImagesBinding(voidConfig, bindings);
 
   assertDeploySchemaDriftFree(root, dialect);
 
@@ -242,7 +243,7 @@ export async function runFrameworkDeploy(
     alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
     storage: voidConfig.storage,
     browser: browserBinding,
-    images: resolveImagesBinding(voidConfig),
+    images: imagesBinding,
     database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
     workerMain: actualWorkerMain,
     bindings,
