@@ -17,6 +17,10 @@ import {
   vi,
 } from 'vite-plus/test';
 import {
+  initializeInstalledPlatformAuthentication,
+  resumeInstalledPlatformAuthentication,
+} from '../../../../../packages/void/src/cli/platform-auth-bootstrap.ts';
+import {
   commitAuthenticationRecovery,
   parseAuthenticationRecoveryInput,
   recoverAuthenticationCredential,
@@ -1092,6 +1096,72 @@ describe('provider-independent first administrator setup', () => {
     const replay = await initialize({ admission: company });
     expect(replay.status).toBe(200);
     expect(await replay.json()).toMatchObject({ setupPending: false });
+  });
+
+  /** What an earlier release stored for a pending setup that trusted an OIDC login without a group. */
+  async function savePendingGrouplessSetup(expiresAt: string) {
+    const company = { mode: 'company', connections: ['company'], access: false } as const;
+    expect((await initialize()).status).toBe(200);
+    const pending = { ...parsePlatformAuthenticationSetup(await input()), admission: company };
+    await env.db
+      .update(platformAuthBootstrap)
+      .set({ request_hash: await hashLoginProof(JSON.stringify(pending)), expires_at: expiresAt })
+      .where(eq(platformAuthBootstrap.singleton, true));
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: company })
+      .where(eq(platformAuthSettings.singleton, true));
+    return JSON.stringify(pending);
+  }
+  function resumeFromCli(setupJson: string) {
+    const replacements: Array<{ authenticationSetupJson: string; authBootstrapCode: string }> = [];
+    const fetcher = ((url: string, init?: RequestInit) =>
+      app.fetch(new Request(url, init), bindings())) as typeof fetch;
+    return {
+      replacements,
+      result: resumeInstalledPlatformAuthentication(
+        {
+          apiUrl: origin,
+          installationId,
+          setupToken: 'setup-authority-fixture',
+          setupJson,
+          checkpoint: (replacement) => replacements.push(replacement),
+        },
+        (apiUrl, id, token, json) =>
+          initializeInstalledPlatformAuthentication(apiUrl, id, token, json, fetcher),
+      ),
+    };
+  }
+
+  it('renews an expired setup code without judging unchanged signup settings again', async () => {
+    const setupJson = await savePendingGrouplessSetup(new Date(Date.now() - 1000).toISOString());
+    const { replacements, result } = resumeFromCli(setupJson);
+    expect(await result).toMatchObject({ setupPending: true });
+    expect(replacements).toHaveLength(1);
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'company',
+      connections: ['company'],
+      access: false,
+    });
+
+    const start = await form('/auth/bootstrap', { code: replacements[0].authBootstrapCode });
+    expect(start.status).toBe(302);
+    expect(new URL(start.headers.get('Location')!).origin).toBe(issuer);
+  });
+
+  it('still judges a pending setup whose replacement changes the signup policy', async () => {
+    expect((await initialize()).status).toBe(200);
+    const changed = await initialize({
+      admission: { mode: 'company', connections: ['company'], access: false },
+      resetPending: true,
+    });
+    expect(changed.status).toBe(400);
+    expect(await changed.text()).toContain(
+      'Company admission through OIDC login company requires a required group.',
+    );
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'restricted',
+    });
   });
 
   it('governs a completed setup replay by current protection, not the stale proposal', async () => {

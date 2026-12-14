@@ -37,6 +37,7 @@ export {
   validatePlatformAdmissionPolicy,
   type PlatformAccessProtection,
   type PlatformAdmissionPolicy,
+  type PlatformAdmissionSettings,
   type PlatformAuthenticationSetup,
   type PlatformLoginConfiguration,
   type PlatformLoginDescriptor,

@@ -12,6 +12,7 @@ import {
 } from '@void/platform';
 import type {
   PlatformAppAccess,
+  PlatformAdmissionSettings,
   PlatformAuthenticationSetup,
   PlatformDeploymentManifest,
   PlatformLoginKind,
@@ -418,11 +419,11 @@ export async function collectInstallationAuthentication(
     protection,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
-  validateNewAuthenticationSetup(setup);
-  if (selection.file && checkpoint.authenticationSetupJson) {
-    const previous = parsePlatformAuthenticationSetup(
-      JSON.parse(checkpoint.authenticationSetupJson),
-    );
+  const previous = checkpoint.authenticationSetupJson
+    ? parsePlatformAuthenticationSetup(JSON.parse(checkpoint.authenticationSetupJson))
+    : null;
+  validateAuthenticationSetupChange(setup, previous);
+  if (selection.file && previous) {
     if (JSON.stringify({ ...previous, resetPending: undefined }) !== JSON.stringify(setup)) {
       authBootstrapCode = randomBytes(32).toString('hex');
       setup = parsePlatformAuthenticationSetup({
@@ -585,15 +586,28 @@ export async function replacePendingInstallationAuthentication(input: {
     resetPending: true,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
-  validateNewAuthenticationSetup(setup);
+  validateAuthenticationSetupChange(setup, previous);
   return { authenticationSetupJson: JSON.stringify(setup), authBootstrapCode };
 }
 
-/** Saved setups are only read; the signup rules apply to a setup when the installer creates it. */
-function validateNewAuthenticationSetup(setup: PlatformAuthenticationSetup): void {
+function setupAdmissionSettings(setup: PlatformAuthenticationSetup): PlatformAdmissionSettings {
+  return {
+    policy: setup.admission,
+    connections: setup.connections.map((entry) => entry.configuration),
+    protection: setup.protection,
+  };
+}
+
+/** Saved setups are only read. A setup the installer writes is compared with the one it replaces. */
+function validateAuthenticationSetupChange(
+  setup: PlatformAuthenticationSetup,
+  previous: PlatformAuthenticationSetup | null,
+): void {
+  const next = setupAdmissionSettings(setup);
   validatePlatformAdmissionPolicy(
-    setup.admission,
-    setup.connections.map((entry) => entry.configuration),
-    setup.protection,
+    next.policy,
+    next.connections,
+    next.protection,
+    previous && setupAdmissionSettings(previous),
   );
 }

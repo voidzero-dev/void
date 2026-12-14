@@ -183,7 +183,6 @@ export async function readConnection(
   ).rows[0];
 }
 
-/** Judges only the recovered login: other saved logins are not part of this change. */
 async function validateRecoveryAdmission(
   db: QueryConnection,
   connectionId: string,
@@ -201,11 +200,20 @@ async function validateRecoveryAdmission(
     'SELECT r.configuration FROM platform_login_connections c JOIN platform_login_revisions r ON r.connection_id = c.id AND r.revision = CASE WHEN c.id = $1 THEN $2 ELSE c.active_revision END WHERE c.enabled = true OR c.id = $1',
     [connectionId, revision],
   );
+  const enabled = await db.query<{ configuration: PlatformLoginConfiguration }>(
+    'SELECT r.configuration FROM platform_login_connections c JOIN platform_login_revisions r ON r.connection_id = c.id AND r.revision = c.active_revision WHERE c.enabled = true',
+  );
+  const policy = parsePlatformAdmissionPolicy(settings.admission);
+  const protection = parsePlatformAccessProtection(settings.protection);
   validatePlatformAdmissionPolicy(
-    parsePlatformAdmissionPolicy(settings.admission),
+    policy,
     prospective.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
-    parsePlatformAccessProtection(settings.protection),
-    [connectionId],
+    protection,
+    {
+      policy,
+      connections: enabled.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
+      protection,
+    },
   );
 }
 

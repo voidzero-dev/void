@@ -363,7 +363,8 @@ describe('company signup policy', () => {
       link: '/admin/config/auth/connections/company',
     });
 
-    expect((await savePolicy()).status).toBe(400);
+    // Saving the same policy again changes nothing about admission, so it is not judged again.
+    expect((await savePolicy()).status).toBe(302);
     expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual(admission);
 
     // A policy that no longer trusts the unrestricted login saves normally.

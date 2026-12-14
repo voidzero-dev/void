@@ -142,11 +142,11 @@ describe('platform authentication configuration', () => {
 
   it('does not allow company signup to become public by removing its gate', () => {
     const policy = parsePlatformAdmissionPolicy({ mode: 'company', access: true, connections: [] });
-    expect(() => validatePlatformAdmissionPolicy(policy, [], null)).toThrow(
+    expect(() => validatePlatformAdmissionPolicy(policy, [], null, null)).toThrow(
       'requires enabled protection',
     );
     expect(() =>
-      validatePlatformAdmissionPolicy(policy, [], parsePlatformAccessProtection(protection)),
+      validatePlatformAdmissionPolicy(policy, [], parsePlatformAccessProtection(protection), null),
     ).not.toThrow();
     expect(() =>
       parsePlatformAdmissionPolicy({ mode: 'company', access: false, connections: [] }),
@@ -159,11 +159,14 @@ describe('platform authentication configuration', () => {
       access: false,
       connections: ['company'],
     });
-    expect(() => validatePlatformAdmissionPolicy(policy, [], null)).toThrow('enabled connection');
+    expect(() => validatePlatformAdmissionPolicy(policy, [], null, null)).toThrow(
+      'enabled connection',
+    );
     expect(() =>
       validatePlatformAdmissionPolicy(
         policy,
         [parsePlatformLoginConfiguration({ ...company, requiredGroups: ['employees'] })],
+        null,
         null,
       ),
     ).not.toThrow();
@@ -173,12 +176,18 @@ describe('platform authentication configuration', () => {
       connections: ['google'],
     });
     expect(() =>
-      validatePlatformAdmissionPolicy(social, [parsePlatformLoginConfiguration(google)], null),
+      validatePlatformAdmissionPolicy(
+        social,
+        [parsePlatformLoginConfiguration(google)],
+        null,
+        null,
+      ),
     ).toThrow('company membership');
     expect(() =>
       validatePlatformAdmissionPolicy(
         social,
         [parsePlatformLoginConfiguration({ ...google, allowedDomains: ['example.com'] })],
+        null,
         null,
       ),
     ).not.toThrow();
@@ -209,6 +218,7 @@ describe('platform authentication configuration', () => {
             policy,
             [parsePlatformLoginConfiguration(configuration)],
             null,
+            null,
           ),
         ).toThrow(new Error(unrestricted));
       }
@@ -218,22 +228,38 @@ describe('platform authentication configuration', () => {
       expect(parsePlatformAuthenticationSetup(setup(company)).admission).toEqual(policy);
     });
 
-    it('judges only the logins a login change touches', () => {
+    it('judges a trusted login without a group again only when admission changes', () => {
       const saved = parsePlatformLoginConfiguration(company);
       const grouped = parsePlatformLoginConfiguration({
         ...publicIssuer,
         id: 'replacement',
         requiredGroups: ['employees'],
       });
+      const stored = { policy, connections: [saved], protection: null };
+      // Renewing a setup code, replaying setup or recovering another login leaves admission as is.
+      expect(() => validatePlatformAdmissionPolicy(policy, [saved], null, stored)).not.toThrow();
       expect(() =>
-        validatePlatformAdmissionPolicy(policy, [saved, grouped], null, ['replacement']),
+        validatePlatformAdmissionPolicy(policy, [saved, grouped], null, stored),
       ).not.toThrow();
-      expect(() => validatePlatformAdmissionPolicy(policy, [saved], null, ['company'])).toThrow(
-        new Error(unrestricted),
-      );
+      // Trusting another login changes the policy, so the saved login is judged again.
+      const widened = parsePlatformAdmissionPolicy({
+        mode: 'company',
+        access: false,
+        connections: ['company', 'replacement'],
+      });
       expect(() =>
-        validatePlatformAdmissionPolicy(policy, [grouped], null, ['replacement']),
-      ).toThrow('Company admission requires enabled connection company.');
+        validatePlatformAdmissionPolicy(widened, [saved, grouped], null, stored),
+      ).toThrow(new Error(unrestricted));
+      // So is a trusted login that drops the group it relied on.
+      expect(() =>
+        validatePlatformAdmissionPolicy(policy, [saved], null, {
+          ...stored,
+          connections: [parsePlatformLoginConfiguration({ ...company, requiredGroups: ['staff'] })],
+        }),
+      ).toThrow(new Error(unrestricted));
+      expect(() => validatePlatformAdmissionPolicy(policy, [grouped], null, stored)).toThrow(
+        'Company admission requires enabled connection company.',
+      );
     });
 
     it('accepts an OIDC connection with required groups', () => {
@@ -242,6 +268,7 @@ describe('platform authentication configuration', () => {
         validatePlatformAdmissionPolicy(
           policy,
           [parsePlatformLoginConfiguration(restricted)],
+          null,
           null,
         ),
       ).not.toThrow();
@@ -274,7 +301,7 @@ describe('platform authentication configuration', () => {
       });
       const enabled = parsePlatformAccessProtection(protection);
       expect(companyLoginsWithoutMembership(covered, [login], enabled)).toEqual([]);
-      expect(() => validatePlatformAdmissionPolicy(covered, [login], enabled)).not.toThrow();
+      expect(() => validatePlatformAdmissionPolicy(covered, [login], enabled, null)).not.toThrow();
     });
 
     it('leaves OIDC usable for invited signup and Access logins trusted without groups', () => {
@@ -283,6 +310,7 @@ describe('platform authentication configuration', () => {
           { mode: 'restricted' },
           [parsePlatformLoginConfiguration(publicIssuer)],
           null,
+          null,
         ),
       ).not.toThrow();
       const access = parsePlatformLoginConfiguration({
@@ -290,7 +318,7 @@ describe('platform authentication configuration', () => {
         kind: 'cloudflare-access',
         issuer: 'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client',
       });
-      expect(() => validatePlatformAdmissionPolicy(policy, [access], null)).not.toThrow();
+      expect(() => validatePlatformAdmissionPolicy(policy, [access], null, null)).not.toThrow();
     });
   });
 

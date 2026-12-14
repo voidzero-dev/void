@@ -6,6 +6,7 @@ import {
 import type {
   PlatformAccessProtection,
   PlatformAdmissionPolicy,
+  PlatformAdmissionSettings,
   PlatformLoginConfiguration,
 } from '@void/platform';
 import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
@@ -59,10 +60,14 @@ export async function updateAuthenticationAdmission(
         'revision_conflict',
       );
     }
+    const enabled = (await readEnabledLoginConnections(transaction)).map(
+      (row) => row.configuration,
+    );
     const admission = validateAdmission(
       input.admission,
-      (await readEnabledLoginConnections(transaction)).map((row) => row.configuration),
+      enabled,
       parsePlatformAccessProtection(settings.protection),
+      storedAdmission(settings, enabled),
     );
     if (!dryRun) {
       await transaction
@@ -74,19 +79,19 @@ export async function updateAuthenticationAdmission(
 }
 
 /**
- * Check a signup policy against the login methods and protection a change would leave. A login
- * change names the logins it changes; see `validatePlatformAdmissionPolicy`. Failures name what
- * the administrator must fix, so they are invalid input rather than server errors.
+ * Check a signup policy against the login methods and protection a change would leave, compared
+ * with what is stored (see `validatePlatformAdmissionPolicy`). Failures name what the administrator
+ * must fix, so they are invalid input rather than server errors.
  */
 export function validateAdmission(
   admission: unknown,
   connections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
-  changedConnectionIds?: ReadonlyArray<string>,
+  stored: PlatformAdmissionSettings | null,
 ): PlatformAdmissionPolicy {
   try {
     const policy = parsePlatformAdmissionPolicy(admission);
-    validatePlatformAdmissionPolicy(policy, connections, protection, changedConnectionIds);
+    validatePlatformAdmissionPolicy(policy, connections, protection, stored);
     return policy;
   } catch (error) {
     throw new AuthenticationConfigurationError(
@@ -95,6 +100,18 @@ export function validateAdmission(
       400,
     );
   }
+}
+
+/** The stored admission settings, with the login configurations they apply to. */
+export function storedAdmission(
+  settings: { admission: unknown; protection: unknown },
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+): PlatformAdmissionSettings {
+  return {
+    policy: parsePlatformAdmissionPolicy(settings.admission),
+    connections,
+    protection: parsePlatformAccessProtection(settings.protection),
+  };
 }
 
 async function requireActor(db: Db, actor: AuthenticationActor, admin: boolean): Promise<void> {
@@ -376,7 +393,10 @@ export async function enableLoginConnection(
       settings.admission,
       [...alternative.map((row) => row.configuration), revision.configuration],
       parsePlatformAccessProtection(settings.protection),
-      [connection.id],
+      storedAdmission(
+        settings,
+        enabled.map((row) => row.configuration),
+      ),
     );
     if (dryRun) {
       return;
@@ -416,9 +436,8 @@ export async function disableLoginConnection(
     if (!connection.enabled) {
       return;
     }
-    const remaining = (await readEnabledLoginConnections(transaction)).filter(
-      (row) => row.connection.id !== connection.id,
-    );
+    const enabled = await readEnabledLoginConnections(transaction);
+    const remaining = enabled.filter((row) => row.connection.id !== connection.id);
     if (remaining.length === 0) {
       throw new AuthenticationConfigurationError(
         'The last login method cannot be disabled.',
@@ -435,7 +454,10 @@ export async function disableLoginConnection(
       settings.admission,
       remaining.map((row) => row.configuration),
       parsePlatformAccessProtection(settings.protection),
-      [],
+      storedAdmission(
+        settings,
+        enabled.map((row) => row.configuration),
+      ),
     );
     if (dryRun) {
       return;
