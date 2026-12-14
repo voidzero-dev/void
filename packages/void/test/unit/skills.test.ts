@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '@voidzero-dev/vite-plus-prompts';
@@ -49,4 +49,18 @@ it('warns once about a conflict in a folder that several agents read', () => {
   ]);
   // The user's folder stays as it was.
   expect(existsSync(join(root, '.agents/skills/void/SKILL.md'))).toBe(false);
+});
+
+it('replaces a link that points nowhere', () => {
+  // Moving the project or reinstalling node_modules leaves the old link dangling.
+  mkdirSync(join(root, '.claude/skills'), { recursive: true });
+  symlinkSync(
+    join(root, 'missing/skills/void'),
+    join(root, '.claude/skills/void'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+
+  expect(linkedAgents()).toEqual(['Claude Code']);
+  expect(existsSync(join(root, '.claude/skills/void/SKILL.md'))).toBe(true);
+  expect(vi.mocked(log.warn)).not.toHaveBeenCalled();
 });

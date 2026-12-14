@@ -1,10 +1,12 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   readlinkSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import { join, relative } from 'pathslash';
 import { getPackageDir } from './agents.ts';
@@ -62,7 +64,12 @@ function linkSkills(
     const sourcePath = join(skillsDir, skill.dirName);
     const relativeTarget = relative(targetDir, sourcePath);
 
-    if (existsSync(linkPath)) {
+    const entry = lstatSync(linkPath, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink() && !existsSync(linkPath)) {
+      // A link that points nowhere, left by moving the project or reinstalling
+      // node_modules. Nothing is behind it, so link the skill in its place.
+      unlinkSync(linkPath);
+    } else if (entry) {
       try {
         const existing = readlinkSync(linkPath);
         if (existing === relativeTarget) {
