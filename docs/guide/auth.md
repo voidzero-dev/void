@@ -358,7 +358,7 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
-- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie. If you keep the plugin on a Void platform, it uses the identity the platform verified, and the AUD the platform verified must still be in `audience`.
+- Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie. If you keep the plugin on a Void platform, it uses the identity the platform verified, and the AUD the platform verified must still be in `audience`. Ask your platform operator for it. Each request also carries it as [`Void-Access-Audience`](./platform/administration/zero-trust.md#what-your-app-receives).
 - The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A `POST` or WebSocket connection from another origin doesn't sign the visitor in unless that origin is in `trustedOrigins`.
