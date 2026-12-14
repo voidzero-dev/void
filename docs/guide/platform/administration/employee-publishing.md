@@ -57,6 +57,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <employees-policy-id> \
   --existing-projects protected \
   --protect-new-projects \
+  --public-approval admin \
   --token-stdin \
   --yes
 ```
@@ -69,7 +70,9 @@ Check the result:
 void platform zero-trust status --check
 ```
 
-The owner or a project administrator can still make their project public with `void project zero-trust public`. To review that change first, turn on [scan before a project goes public](./security-audits.md#scan-before-public):
+With `--public-approval admin`, only a platform administrator can make a project public. When the owner or a project administrator runs `void project zero-trust public`, the project stays protected and the request waits under **Public requests** on the **Zero Trust** page until a platform administrator approves or rejects it. See [Approve Public Projects](./zero-trust.md#approve-public-projects).
+
+To have a scan check the live deployment as well, turn on [scan before a project goes public](./security-audits.md#scan-before-public):
 
 ```sh
 void platform security public-gate on
