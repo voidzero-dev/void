@@ -140,11 +140,10 @@ async function seedProjects(userId: string, count: number, prefix = 'bulk') {
 
 /**
  * For the paging cases that make three account plan changes over more than a page
- * of projects. Each change publishes up to a page, about four statements per
- * project, and then `reconcileOperatorUserPlan` rereads and republishes every
- * project the account owns under its own row lock, about ten statements per
- * project. That is roughly 4,000 statements in a row: one to two seconds on an idle
- * machine, and past the 5s default on a loaded CI runner. Seeding is one insert.
+ * of projects. Each change publishes up to a page of AI logging keys, then
+ * `reconcileOperatorUserPlan` rereads and republishes every project the account owns,
+ * each under its own row lock: about 1,200 queries per change and 3,400 per test.
+ * Seeding is one insert. That takes 1-2s on an idle machine and up to 9s under load.
  */
 const LARGE_ACCOUNT_TIMEOUT_MS = 30_000;
 
