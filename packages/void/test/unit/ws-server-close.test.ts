@@ -121,32 +121,35 @@ it('also completes close handshakes for removed WebSocket routes', async () => {
   expect(close).toHaveBeenCalledWith(1000, 'done');
 });
 
-it('broadcasts from onClose to every other socket while the closing socket is still listed', async () => {
-  // workerd keeps the closing socket in getWebSockets() during webSocketClose,
-  // and send() throws on it once the close handshake has been answered.
-  const closing = roomSocket('closing', 2);
-  closing.send.mockImplementation(() => {
-    throw new TypeError("Can't call WebSocket send() after close().");
-  });
-  const open = roomSocket('open', 1);
-  const DurableObject = createWebSocketDurableObject(
-    defineRoom({
-      messages: { client: schema, server: schema },
-      async onClose(ctx) {
-        await ctx.room.broadcast({ type: 'left' });
-      },
-    }),
-    route,
-  );
-  const roomState = {
-    storage: {},
-    getWebSockets: () => [closing.webSocket, open.webSocket],
-  } as unknown as DurableObjectState;
+// workerd keeps a closing socket in getWebSockets(), and send() throws on it: readyState 3 for
+// the socket in onClose, 2 for one the room closed itself.
+it.each([3, 2])(
+  'broadcasts from onClose to every other socket while a socket in readyState %i is still listed',
+  async (readyState) => {
+    const closing = roomSocket('closing', readyState);
+    closing.send.mockImplementation(() => {
+      throw new TypeError("Can't call WebSocket send() after close().");
+    });
+    const open = roomSocket('open', 1);
+    const DurableObject = createWebSocketDurableObject(
+      defineRoom({
+        messages: { client: schema, server: schema },
+        async onClose(ctx) {
+          await ctx.room.broadcast({ type: 'left' });
+        },
+      }),
+      route,
+    );
+    const roomState = {
+      storage: {},
+      getWebSockets: () => [closing.webSocket, open.webSocket],
+    } as unknown as DurableObjectState;
 
-  await new DurableObject(roomState, {}).webSocketClose(closing.webSocket, 1000, 'bye', true);
+    await new DurableObject(roomState, {}).webSocketClose(closing.webSocket, 1000, 'bye', true);
 
-  expect(open.send.mock.calls).toEqual([['{"type":"left"}']]);
-});
+    expect(open.send.mock.calls).toEqual([['{"type":"left"}']]);
+  },
+);
 
 function roomSocket(id: string, readyState: number) {
   const send = vi.fn<(message: string) => void>();

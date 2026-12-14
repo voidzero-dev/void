@@ -304,16 +304,12 @@ function createRoomController<ServerEvent>(
     async broadcast(event, excludeIds = []) {
       const payload = await serializeServerEvent(serverSchema, event);
       for (const socket of state.getWebSockets()) {
-        const stored = getStoredConnection(socket);
-        if (excludeIds.includes(stored.id)) {
+        // workerd keeps a closing socket in getWebSockets() (the one in onClose, or one this
+        // room just closed), and send() throws on it. It has left the room, so skip it.
+        if (socket.readyState !== 1 || excludeIds.includes(getStoredConnection(socket).id)) {
           continue;
         }
-        try {
-          socket.send(payload);
-        } catch {
-          // A closing socket stays in getWebSockets() until its close event has run, and
-          // send() throws on it. It has left the room, so skip it and reach the rest.
-        }
+        socket.send(payload);
       }
     },
     getConnections() {
