@@ -138,6 +138,7 @@ import secrets from './routes/secrets.ts';
 import securityPageRoutes from './routes/security-page.ts';
 import { projectUsage, accountUsage } from './routes/usage.ts';
 import { webhookRoutes } from './routes/webhooks.ts';
+import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import {
@@ -1131,7 +1132,7 @@ async function cleanupPendingDomainUnderProjectFence(
       return false;
     }
     await beforeDelete?.();
-    await env.ROUTING.delete(`domain:${domain.hostname}`).catch(() => {});
+    await env.ROUTING.delete(domainRouteKey(domain.hostname)).catch(() => {});
     await markProjectCustomDomainsChanged(tx, domain.project_id);
     await deleteDomain(tx, domain.id);
     return true;

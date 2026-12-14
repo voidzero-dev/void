@@ -12,6 +12,17 @@ const dbCalls = {
   suspend: [] as Array<{ id: string; reason: string }>,
   unsuspendIfReason: [] as Array<{ id: string; reason: string }>,
 };
+// Project rows the mocked db returns. Their slugs match the counter states and
+// routes these tests seed, as a real projects row would.
+const projectRow = vi.hoisted(() => {
+  const slugs: Record<string, string> = {
+    p1: 's1',
+    retained: 'retained-app',
+    transferred: 'app',
+    next: 'next-app',
+  };
+  return (id: string) => ({ id, user_id: 'u1', slug: slugs[id] ?? id, preview_client_id: null });
+});
 vi.mock('../../src/browser-rate.ts', () => ({
   readProjectBrowserRateOverride: vi.fn(async () => null),
 }));
@@ -30,10 +41,8 @@ vi.mock('../../src/db.ts', () => ({
   // The DO module also re-exports nothing else from db.ts at module scope,
   // so a minimal mock is sufficient.
   getUser: vi.fn(async (_db: unknown, id: string) => ({ id, plan: 'pro' })),
-  getProject: vi.fn(async (_db: unknown, id: string) => ({ id, user_id: 'u1', slug: id })),
-  getProjectsByIds: vi.fn(async (_db: unknown, ids: ReadonlyArray<string>) =>
-    ids.map((id) => ({ id, user_id: 'u1', slug: id })),
-  ),
+  getProject: vi.fn(async (_db: unknown, id: string) => projectRow(id)),
+  getProjectsByIds: vi.fn(async (_db: unknown, ids: ReadonlyArray<string>) => ids.map(projectRow)),
   getProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
   getOpenProjectOwnershipPeriodsByProjectIds: vi.fn(async () => []),
   // routing.ts (imported transitively via setProjectsRoutingSuspension) reads a
@@ -1159,12 +1168,10 @@ describe('UsageCounter ownership changes', () => {
     vi.mocked(getProjectOwnershipPeriodsByProjectIds).mockReset().mockResolvedValue([]);
     vi.mocked(getProject)
       .mockReset()
-      .mockImplementation(async (_db, id) => ({ id, user_id: 'u1', slug: id }) as never);
+      .mockImplementation(async (_db, id) => projectRow(id) as never);
     vi.mocked(getProjectsByIds)
       .mockReset()
-      .mockImplementation(async (_db, ids) =>
-        ids.map((id) => ({ id, user_id: 'u1', slug: id }) as never),
-      );
+      .mockImplementation(async (_db, ids) => ids.map((id) => projectRow(id) as never));
     vi.mocked(getUser)
       .mockReset()
       .mockImplementation(

@@ -60,6 +60,7 @@ import {
 } from '../routes/usage.ts';
 import {
   computeDispatchLimits,
+  projectRouteKeys,
   sandboxBlockKey,
   setProjectBrowserRate,
   setProjectsRoutingSuspension,
@@ -749,7 +750,7 @@ async function republishProjectOwnerState(
       manifest?.limits,
     );
     const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-    for (const key of [project.slug, ...domains.map((domain) => `domain:${domain.hostname}`)]) {
+    for (const key of projectRouteKeys(project, domains)) {
       const raw = await context.env.ROUTING.get(key);
       if (!raw) {
         continue;
@@ -824,10 +825,7 @@ export async function previewOperatorProjectOwner(
       targetPreviousRole: inspection.targetMembership?.role ?? null,
       blockers: inspection.blockers,
       github: inspection.github,
-      routingUpdates: [
-        inspection.project.slug,
-        ...inspection.domains.map((domain) => `domain:${domain.hostname}`),
-      ],
+      routingUpdates: projectRouteKeys(inspection.project, inspection.domains),
       counterUpdates: {
         detachUserId:
           inspection.previousOwnerId === inspection.newOwner.id ? null : inspection.previousOwnerId,
