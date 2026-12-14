@@ -523,4 +523,71 @@ describe('Cloudflare Access provisioning', () => {
     expect(result.resources).toMatchObject([{ id: 'external', adopted: true }]);
     expect(env.calls.some((call) => call.method !== 'GET')).toBe(false);
   });
+
+  it('does not retry a service-token create whose response was lost', async () => {
+    const env = fixture();
+    let state = fresh();
+    const save = (value: PlatformAccessCheckpoint) => {
+      state = structuredClone(value);
+    };
+    let lose = true;
+    const client = new PlatformAccessClient(
+      {
+        request: async <T>(path: string, init?: RequestInit) => {
+          const result = await env.transport.request<T>(path, init);
+          if (lose && init?.method === 'POST' && path.endsWith('/access/service_tokens')) {
+            lose = false;
+            throw new Error('response lost');
+          }
+          return result;
+        },
+      },
+      'account',
+    );
+    const input = { ...base, protection: {} };
+    await expect(provisionPlatformAccess(client, input, state, save)).rejects.toThrow(
+      'response lost',
+    );
+    await expect(provisionPlatformAccess(client, input, state, save)).rejects.toThrow(
+      'uncertain outcome or its secret was lost',
+    );
+    expect(state.resources['service-token']).toMatchObject({ id: 'token-1', pending: true });
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('stops connecting an existing protection application while Void Bypass apps remain', async () => {
+    const env = fixture();
+    env.tokens.set('ci-token', { id: 'ci-token', name: 'Managed CI', client_id: 'external-ci' });
+    env.apps.set('bypass-api', {
+      id: 'bypass-api',
+      name: 'bypass-api',
+      type: 'self_hosted',
+      domain: 'api.example.com',
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    });
+    await expect(
+      provisionPlatformAccess(
+        env.client,
+        {
+          ...base,
+          protection: { applicationId: 'external-gate' },
+          serviceToken: { id: 'ci-token', clientId: 'external-ci', clientSecret: 'secret' },
+          publicAccess: {
+            applications: [
+              {
+                key: 'public-api',
+                id: 'bypass-api',
+                name: 'bypass-api',
+                fingerprint: publicAccessFingerprint('api.example.com'),
+              },
+            ],
+            record: () => {},
+          },
+        },
+        fresh(),
+        () => {},
+      ),
+    ).rejects.toThrow('overlap a platform endpoint: bypass-api (bypass-api)');
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+  });
 });
