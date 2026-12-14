@@ -11,6 +11,7 @@ import {
   platformLoginConnections,
   platformLoginIdentities,
   platformLoginRevisions,
+  users,
 } from '../schema.ts';
 
 export type LoginConnection = typeof platformLoginConnections.$inferSelect;
@@ -238,16 +239,19 @@ export async function importLegacyAuthentication(
         .insert(platformLoginRevisions)
         .values({ connection_id: source.id, revision: 1, configuration, secret });
       const identities = await transaction
-        .select()
+        .select({ account: oauthAccounts, user: users })
         .from(oauthAccounts)
+        .innerJoin(users, eq(users.id, oauthAccounts.user_id))
         .where(eq(oauthAccounts.provider, source.id));
-      for (const identity of identities) {
+      for (const { account, user } of identities) {
         await transaction.insert(platformLoginIdentities).values({
           id: crypto.randomUUID(),
-          user_id: identity.user_id,
+          user_id: account.user_id,
           connection_id: source.id,
           issuer: loginIdentityIssuer(configuration),
-          subject: identity.provider_id,
+          subject: account.provider_id,
+          // The account's username is this provider's only when it joined through it.
+          login: user.provider === source.id ? user.login : null,
           last_authenticated_at: new Date(0).toISOString(),
         });
       }

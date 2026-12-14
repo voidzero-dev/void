@@ -1,6 +1,6 @@
 {
-  "id": "888ef0c3-58c1-4bde-8ceb-d9bd3a515668",
-  "prevId": "d97e110e-1d11-4b09-bea3-6ba821c2b768",
+  "id": "e42c3f7b-1cb1-4072-ad81-3894033facb6",
+  "prevId": "888ef0c3-58c1-4bde-8ceb-d9bd3a515668",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3512,6 +3512,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "login": {
+          "name": "login",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "last_authenticated_at": {
           "name": "last_authenticated_at",

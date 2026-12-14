@@ -322,6 +322,7 @@ export async function linkTestedIdentity(
         connection_id: connection.id,
         issuer: test.issuer,
         subject: test.subject,
+        login: test.login || null,
       });
     }
   });

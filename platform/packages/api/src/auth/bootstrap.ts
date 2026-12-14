@@ -379,6 +379,7 @@ export async function confirmBootstrapIdentity(
       connection_id: connection.id,
       issuer: identity.issuer,
       subject: identity.subject,
+      login: identity.login,
     });
     if (connection.kind === 'github' || connection.kind === 'google') {
       await createOAuthAccount(transaction, user.id, connection.kind, identity.subject);

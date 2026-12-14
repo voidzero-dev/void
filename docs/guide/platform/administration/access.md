@@ -216,20 +216,23 @@ access, not just who can join. Void checks the account again each time someone
 signs in, through whichever login they use. The account keeps signing in while
 anything still admits it:
 
-| What admits the account   | What it matches                                                                      |
-| ------------------------- | ------------------------------------------------------------------------------------ |
-| Email entry or invitation | The account’s saved email, or the verified email of the login in use                 |
-| GitHub entry              | The username of an account that joined through GitHub, or of the GitHub login in use |
-| Identity entry            | Any login linked to the account                                                      |
-| Company login             | The login in use, while it passes that method's required groups or Workspace domains |
-| Access company signup     | The Access identity presented at that sign-in                                        |
+| What admits the account   | What it matches                                                                                                  |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Email entry or invitation | The email saved on the account                                                                                   |
+| GitHub entry              | The account’s GitHub username, or that of any GitHub login linked to it                                          |
+| Identity entry            | Any login linked to the account                                                                                  |
+| Company login             | A linked login of a method the policy trusts, while it passes that method’s required groups or Workspace domains |
+| Access company signup     | Every account, while Access protection is on                                                                     |
 
 So someone approved by GitHub username keeps access when they sign in through a
-linked Google login. A company login is different: it vouches only for the
-sign-in it carries. Someone who leaves its required groups is refused at their
-next sign-in through it, unless an entry still admits the account. When nothing
-admits the account any more,
-Void refuses the login and ends all of the account's sessions, including CLI
+linked Google login. A GitHub login linked before this release has no saved
+username until it is next used.
+
+A company login vouches only for the sign-in it carries. If the account has no
+other grant, signing in through another login is refused with a prompt to use
+the company login, and nothing is revoked. Someone who leaves the required
+groups is refused at their next sign-in through the company login. When nothing
+admits the account any more, Void refuses the login and ends all of the account's sessions, including CLI
 logins and connected-app access. Project deploy tokens the account created are
 revoked too.
 
@@ -239,8 +242,8 @@ accounts, the Access page names them and asks you to confirm. The
 list them too. Accounts the saved rules already refuse, such as ones that joined
 while signup was open, stay listed at the top of the Access page and in
 `void platform signup show` until a grant admits them or they are removed.
-Accounts a company login or Access company signup could still admit aren't
-listed, since only their next sign-in can tell.
+Accounts linked to a trusted company login aren't listed, because only their
+next sign-in shows whether they are still in its required groups.
 
 The check runs when the person signs in, so sessions they already have keep
 working until they sign in again or the sessions expire. To end them right

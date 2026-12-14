@@ -21,6 +21,7 @@ export function SignupChangeReviewPage({
   change,
   refused,
   action,
+  returnTo,
   fields,
   platformName,
   username,
@@ -28,6 +29,7 @@ export function SignupChangeReviewPage({
   change: string;
   refused: RefusedAccounts;
   action: string;
+  returnTo: string;
   fields: ReadonlyArray<readonly [name: string, value: string]>;
   platformName: string;
   username?: string;
@@ -72,7 +74,7 @@ export function SignupChangeReviewPage({
           ))}
           <input type="hidden" name="confirm" defaultValue="true" />
           <Button type="submit" label="Save anyway" variant="destructive" />
-          <Button href="/admin/signup-control" label="Cancel" variant="secondary" />
+          <Button href={returnTo} label="Cancel" variant="secondary" />
         </form>
       </SectionStack>
     </Layout>

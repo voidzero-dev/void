@@ -441,10 +441,78 @@ describe('platform admission re-check at login', () => {
       .update(platformLoginConnections)
       .set({ active_revision: 2 })
       .where(eq(platformLoginConnections.id, 'company'));
+    const grouped = (await readAdmissionState(env.db, env))!;
+    expect((await accountsRefusedAtNextSignIn(env.db, grouped)).total).toBe(0);
+    expect(
+      await accountsRefusedAtNextSignIn(env.db, { ...grouped, admission: { mode: 'restricted' } }),
+    ).toMatchObject({ total: 2, accounts: [{ login: 'joined' }, { login: 'linked-only' }] });
+  });
+
+  it('refuses only the login in use when a linked company login could still admit the account', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
+    const sso = await linkCompanyLogin(user.id, ['engineering']);
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+    const session = await openSession(user.id);
+    const state = (await readAdmissionState(env.db, env))!;
+    expect((await accountsRefusedAtNextSignIn(env.db, state)).total).toBe(0);
+
+    // GitHub no longer admits this account, but its company login still may: refuse, don't revoke.
+    await expect(resolvePlatformLogin(env.db, env, attempt, identity)).rejects.toMatchObject({
+      code: 'admission_login_required',
+      message: 'This login no longer admits your account. Sign in with Company SSO.',
+    });
+    expect(await revokedAt(session)).toBeNull();
+    expect(
+      (await resolvePlatformLogin(env.db, env, sso, { ...oidcIdentity, groups: ['engineering'] }))
+        .user.id,
+    ).toBe(user.id);
+  });
+
+  it('lists nobody that Access company signup admits, with or without a bound Access identity', async () => {
+    await importLegacyAuthentication(env.db, env);
+    await createTestUser(env.db, 'before-protection', 'github', 'before-subject');
+    await env.db
+      .update(platformAuthSettings)
+      .set({ protection, admission: { mode: 'company', access: true, connections: [] } });
+    const state = (await readAdmissionState(env.db, env))!;
     expect((await accountsRefusedAtNextSignIn(env.db, state)).total).toBe(0);
     expect(
-      await accountsRefusedAtNextSignIn(env.db, { ...state, admission: { mode: 'restricted' } }),
-    ).toMatchObject({ total: 2, accounts: [{ login: 'joined' }, { login: 'linked-only' }] });
+      (
+        await accountsRefusedAtNextSignIn(env.db, {
+          ...state,
+          admission: { mode: 'company', access: false, connections: [] },
+        })
+      ).accounts,
+    ).toMatchObject([{ login: 'before-protection' }]);
+  });
+
+  it('matches a GitHub grant against a linked GitHub login, whichever login the account joined with', async () => {
+    await importLegacyAuthentication(env.db, env);
+    await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+    const member = await createTestUser(env.db, 'sso-name', 'oidc:company', 'sso-subject');
+    const sso = await linkCompanyLogin(member.id);
+    // Linked before usernames were stored: the GitHub login has none until it is used.
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: member.id,
+      connection_id: 'github',
+      issuer: identity.issuer,
+      subject: identity.subject,
+    });
+    await allow([{ type: 'github', pattern: identity.login }]);
+    const state = (await readAdmissionState(env.db, env))!;
+    expect((await accountsRefusedAtNextSignIn(env.db, state)).accounts).toMatchObject([
+      { login: 'sso-name' },
+    ]);
+
+    expect((await resolvePlatformLogin(env.db, env, attempt, identity)).user.id).toBe(member.id);
+    expect((await accountsRefusedAtNextSignIn(env.db, state)).total).toBe(0);
+    const session = await openSession(member.id);
+    expect((await resolvePlatformLogin(env.db, env, sso, oidcIdentity)).user.id).toBe(member.id);
+    expect(await revokedAt(session)).toBeNull();
   });
 
   it('applies the group-less exception only to the login the account joined through', async () => {
