@@ -99,6 +99,30 @@ describe('platform args', () => {
       ).toThrow();
     }
   });
+  it('accepts the outbound network policy flags only in upgrade', () => {
+    expect(parsePlatformArgs(['upgrade', '--outbound', 'on'])).toMatchObject({ outbound: 'on' });
+    expect(parsePlatformArgs(['upgrade', '--outbound', 'off'])).toMatchObject({ outbound: 'off' });
+    expect(
+      parsePlatformArgs(['upgrade', '--outbound-deny', 'Intranet.example.com, 10.0.0.0/8,']),
+    ).toMatchObject({ outboundDeny: ['intranet.example.com', '10.0.0.0/8'] });
+    expect(parsePlatformArgs(['upgrade', '--outbound-deny', ''])).toMatchObject({
+      outboundDeny: [],
+    });
+    expect(parsePlatformArgs(['upgrade'])).not.toHaveProperty('outbound');
+    expect(parsePlatformArgs(['upgrade'])).not.toHaveProperty('outboundDeny');
+    expect(() => parsePlatformArgs(['upgrade', '--outbound', 'yes'])).toThrow(
+      'platform: --outbound must be on or off.',
+    );
+    expect(() => parsePlatformArgs(['upgrade', '--outbound-deny', 'https://x.test'])).toThrow(
+      "platform: Outbound deny list entry 'https://x.test' must be a hostname",
+    );
+    expect(() =>
+      parsePlatformArgs(['upgrade', '--outbound', 'off', '--outbound-deny', 'x.test']),
+    ).toThrow('cannot be combined with --outbound off');
+    for (const command of ['install', 'repair', 'rollback', 'enable', 'disable']) {
+      expect(() => parsePlatformArgs([command, '--runtime', 'dir', '--outbound', 'on'])).toThrow();
+    }
+  });
   it('turns on custom domains only in install, upgrade, and repair', () => {
     for (const command of ['install', 'upgrade', 'repair']) {
       expect(parsePlatformArgs([command, '--custom-domains'])).toMatchObject({

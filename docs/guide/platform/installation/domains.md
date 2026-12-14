@@ -79,6 +79,24 @@ The runtime token needs **SSL and Certificates: Edit** on the application zone. 
 
 A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
 
+### Require a TXT Record in Company Zones {#verified-zones}
+
+A CNAME to `cname.<application domain>` is enough for Cloudflare to accept a custom hostname. In your company's own zones, that means anyone who can change a project's settings could claim a hostname left over from an old service, or one covered by a wildcard CNAME. List those zones as verified:
+
+```sh
+void platform custom-domains verified-zones-set corp.example,example.com
+```
+
+Now when someone runs `void domain add wiki.corp.example`, Void creates nothing yet and prints a TXT record to publish, such as `_void-challenge.wiki.corp.example` with a value that starts with `void-challenge_`. Each project gets its own value for each hostname. Once the record is public, they run `void domain add` again and setup continues as usual. The zone itself and every hostname under it need the record. Other hostnames work as before.
+
+If the record can't be published, a platform administrator can approve the hostname for that project instead. The project then runs `void domain add` again:
+
+```sh
+void platform custom-domains approve <project-id> wiki.corp.example
+```
+
+Add `--plan` to either command to preview it. Run `void platform custom-domains verified-zones` to see the list, and `verified-zones-set none` to clear it. No zones are listed until you set them, including after an upgrade. Domains added before a zone was listed keep working and are not checked again.
+
 ## Optional Dashboard
 
 The API's `/admin/` pages are included in the core installation. You can deploy

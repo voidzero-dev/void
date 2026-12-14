@@ -1,6 +1,10 @@
+import { platformOutboundDenied } from '@void/platform';
+
 type Env = Readonly<{
   ANALYTICS: AnalyticsEngineDataset;
   PLATFORM_DISPATCH_WORKER_NAME?: string;
+  // Set while the outbound network policy is on: comma-separated denied hosts and ranges.
+  PLATFORM_OUTBOUND_DENY?: string;
   // Set by `--runtime-logs minimal`: keep URLs and message text out of rows.
   PLATFORM_RUNTIME_LOGS?: 'minimal';
 }>;
@@ -94,7 +98,25 @@ function minimalExceptions(exceptions: ReadonlyArray<TraceException> | undefined
   }));
 }
 
+/**
+ * The outbound handler. Platform Workers bind this Worker as their dispatch namespace's
+ * outbound Worker, so it receives every `fetch()` subrequest a project Worker makes.
+ */
+export function outboundFetch(request: Request, env: Env): Response | Promise<Response> {
+  // Turning the policy off deploys this Worker first, so a request can still arrive briefly
+  // after the list is gone. It passes through, as it will once the other Workers update.
+  const deny = env.PLATFORM_OUTBOUND_DENY?.split(',') ?? [];
+  if (platformOutboundDenied(new URL(request.url), deny)) {
+    return new Response('The platform outbound network policy blocks this host.', {
+      status: 403,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+  return fetch(request);
+}
+
 export default {
+  fetch: outboundFetch,
   async tail(events: ReadonlyArray<TraceItem>, env: Env) {
     for (const event of events) {
       const scriptName = event.scriptName;

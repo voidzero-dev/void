@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { writeProjectBrowserRateOverride } from '../browser-rate.ts';
 import { generateId } from '../id.ts';
 import { getProjectQueueName } from '../naming.ts';
@@ -15,6 +15,7 @@ import type { Resource } from '../types.ts';
 import { terminateBuildsForProject } from './builds.ts';
 import type { TerminatedBuild } from './builds.ts';
 import type { Db, DbOrTx } from './client.ts';
+import { holdDeletedProjectNames } from './projects.ts';
 
 // --- Resources ---
 
@@ -140,7 +141,11 @@ export async function deleteProjectCascade(
     // lock is caught by terminateBuildsForProject; one that lost the race blocks
     // until this tx commits, then finds the project (and its ON DELETE CASCADE
     // github_connections row) gone and creates nothing.
-    await tx.execute(sql`SELECT id FROM ${projects} WHERE id = ${projectId} FOR UPDATE`);
+    const [project] = await tx
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .for('update');
     // Terminalize + capture in-flight builds BEFORE deleting their rows. The build
     // row is the only durable handle the reaper/cancel path uses to stop a running
     // container DO; once the row is gone the DO (or a GitHub Actions runner) would
@@ -175,6 +180,10 @@ export async function deleteProjectCascade(
     await tx.delete(builds).where(eq(builds.project_id, projectId));
     await tx.delete(deployments).where(eq(deployments.project_id, projectId));
     await writeProjectBrowserRateOverride(tx, projectId, null);
+    // A concurrent teardown may have removed the row and held its names already.
+    if (project) {
+      await holdDeletedProjectNames(tx, project);
+    }
     await tx.delete(projects).where(eq(projects.id, projectId));
     return { cancelledBuilds: cancelled, deletedResources };
   });
