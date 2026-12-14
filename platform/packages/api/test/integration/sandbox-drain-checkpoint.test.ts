@@ -91,7 +91,7 @@ describe('Sandbox drain deployment settlement', () => {
     const project = await createTestProject(env.db, user.id, 'sandbox-settlement-failure');
     // An abandoned cutover settles through the routing store, which is down.
     // One deployment has no manifest and one has a Sandbox manifest, so both
-    // settlement call sites run.
+    // settlement call sites run. A third, healthy deployment still settles.
     const abandoned = { status: 'cutover' as const, updated_at: '2020-01-01T00:00:00.000Z' };
     const manifestless = await createTestDeployment(
       env.db,
@@ -129,6 +129,17 @@ describe('Sandbox drain deployment settlement', () => {
         }),
       })
       .where(eq(deployments.id, sandboxed.id));
+    const healthy = await createTestDeployment(
+      env.db,
+      project.id,
+      'pending',
+      undefined,
+      undefined,
+      {
+        admissionProtocol: 2,
+      },
+    );
+    await env.db.update(deployments).set({ manifest: null }).where(eq(deployments.id, healthy.id));
     const read = env.ROUTING.get.bind(env.ROUTING) as (
       key: string,
       ...rest: Array<unknown>
@@ -164,13 +175,25 @@ describe('Sandbox drain deployment settlement', () => {
       const body = await response.json<{
         busy?: boolean;
         blockers: Array<{ deploymentId: string }>;
+        cancelRequested: Array<string>;
       }>();
       expect(body.busy).toBeUndefined();
       const byDeployment = (left: { deploymentId: string }, right: { deploymentId: string }) =>
         left.deploymentId.localeCompare(right.deploymentId);
       expect(body.blockers.sort(byDeployment)).toEqual(
-        [blocker(manifestless.id), blocker(sandboxed.id)].sort(byDeployment),
+        [
+          blocker(manifestless.id),
+          blocker(sandboxed.id),
+          {
+            kind: 'active_deployment',
+            deploymentId: healthy.id,
+            projectId: project.id,
+            message: `Deployment ${healthy.id} must settle before the Sandbox drain can advance.`,
+          },
+        ].sort(byDeployment),
       );
+      // The first run asks the healthy deployment to cancel; it then waits out its grace.
+      expect(body.cancelRequested).toEqual(run === 0 ? [healthy.id] : []);
       expect(await readSandboxDrainCheckpoint(env.db)).toMatchObject({
         state: 'draining',
         phase: 'deployments',
