@@ -189,6 +189,8 @@ describe('Pages build recovery', () => {
   };
 
   it('reloads the destination when another build answered the navigation', async () => {
+    // The reload is recorded so a reload that lands on the same failure stops.
+    stubReloadGuard();
     stubClientGlobals();
     vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
     const fetch = vi.fn(async () => staleJson(stalePage));
@@ -211,6 +213,8 @@ describe('Pages build recovery', () => {
   });
 
   it('drops a prefetch from another build and reloads on the visit instead', async () => {
+    // The reload is recorded so a reload that lands on the same failure stops.
+    stubReloadGuard();
     stubClientGlobals();
     vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
     vi.stubGlobal(
@@ -395,6 +399,8 @@ describe('Pages build recovery', () => {
   });
 
   it('reloads a back/forward visit whose prefetch was answered by another build', async () => {
+    // The reload is recorded so a reload that lands on the same failure stops.
+    stubReloadGuard();
     stubClientGlobals();
     vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
     const reload = vi.fn();
@@ -5691,6 +5697,8 @@ describe('page clientProps', () => {
   });
 
   it('recovers from a newer deployment whose chunks this tab cannot load', async () => {
+    // The reload is recorded so a reload that lands on the same failure stops.
+    stubReloadGuard();
     vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-1');
     const { router, fetch, applyUpdate } = await createRouter(async () => {
       throw new TypeError('Failed to fetch dynamically imported module');

@@ -309,7 +309,8 @@ const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
  * Claims the one full document load this tab may spend to recover `url`, after a
  * newer build answered or a page or layout module failed to load. Returns false when
  * that load already happened: a cache can keep serving the old document, or the
- * module can keep failing, and loading it again would loop.
+ * module can keep failing, and loading it again would loop. Also returns false when
+ * the claim cannot be recorded, for the same reason.
  */
 function claimDocumentReload(url: string): boolean {
   try {
@@ -329,10 +330,12 @@ function claimDocumentReload(url: string): boolean {
       return false;
     }
     sessionStorage.setItem(DOCUMENT_RELOAD_KEY, JSON.stringify({ url, at: now }));
+    return true;
   } catch {
-    // Storage may be blocked or full. A reload is still better than a dead page.
+    // Storage is blocked or full, so the next document could not tell it already
+    // reloaded. Skip the reload: the boundary or the fallback screen renders instead.
+    return false;
   }
-  return true;
 }
 
 /**
