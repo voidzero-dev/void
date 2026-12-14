@@ -59,6 +59,7 @@ export {
   updateDeploymentManifest,
   updateDeploymentStatus,
   beginDeploymentCompensation,
+  holdsDeploymentCompensation,
   releaseDeploymentCompensation,
   beginDeploymentCutover,
   getDeployment,

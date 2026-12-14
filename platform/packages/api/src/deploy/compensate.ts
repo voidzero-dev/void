@@ -7,6 +7,7 @@ import {
   getDeployment,
   updateDeploymentStatus,
   beginDeploymentCompensation,
+  holdsDeploymentCompensation,
   releaseDeploymentCompensation,
   updateProjectType,
   getDomainsByProjectId,
@@ -20,7 +21,7 @@ import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
-import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.ts';
+import { moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
@@ -48,7 +49,7 @@ import {
   publishRecentAssetDeployments,
   cutoverReadyKey,
   cutoverCompensatedKey,
-  CUTOVER_RECOVERY_STALE_MS,
+  hostRestoreDeadline,
   parseCutoverMarker,
   replayDeploymentCutover,
   clearProjectExternalState,
@@ -89,6 +90,8 @@ export async function recoverFailedDeployment(input: {
    */
   readonly securityScanModules: ReadonlyArray<WorkerModule>;
   readonly securityScanOriginalSources?: WorkerModule;
+  /** The queued run's upload deadline; undefined for a request deploy. */
+  readonly runDeadline?: number;
 }): Promise<void> {
   const {
     err,
@@ -317,27 +320,29 @@ export async function recoverFailedDeployment(input: {
     // this stale request must not touch its external state or artifacts.
     const needsProtectedClaim = !teardownRaceLost && input.currentStatus === 'cutover';
     // Admission and the Sandbox drain wait for a compensation claimed less
-    // than CUTOVER_RECOVERY_STALE_MS ago, so host moves outside the lock must
-    // end by then.
-    const hostMoveDeadline = Date.now() + CUTOVER_RECOVERY_STALE_MS;
+    // than CUTOVER_RECOVERY_STALE_MS ago, and a queued run ends with its
+    // invocation, so host moves outside the lock end before either.
+    let hostMoveDeadline = 0;
+    let claim: string | null = null;
     if (needsProtectedClaim) {
-      const claimed = await context.get('db').transaction(async (tx) => {
+      claim = await context.get('db').transaction(async (tx) => {
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const intent = parseCutoverMarker(
           await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
         );
         if (intent?.projectId !== projectId || intent.ownerId !== cutoverOwnerId) {
-          return false;
+          return null;
         }
         return await beginDeploymentCompensation(tx, deployment.id);
       });
-      if (!claimed) {
+      if (claim === null) {
         logger.warn('catch', 'cutover_compensation_claim_lost', {
           deploymentId: deployment.id,
         });
         emitError();
         return;
       }
+      hostMoveDeadline = hostRestoreDeadline(Date.now(), input.runDeadline);
       input.currentStatus = 'compensating';
     }
 
@@ -389,40 +394,37 @@ export async function recoverFailedDeployment(input: {
         ),
       );
     let failedInRestore = false;
-    if (needsProtectedClaim) {
+    if (needsProtectedClaim && claim !== null) {
+      const compensationClaim = claim;
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
       // than a transaction holding the project lock keeps its connection. Move
       // the hosts first, under this deployment's compensation claim, which
-      // keeps other deploys out until `hostMoveDeadline`. The reconcile under
+      // keeps other deploys out until `hostMoveDeadline`. The replay under
       // the lock then finds them on the committed release.
       const db = context.get('db');
       try {
         try {
           const unlockedProject = await getProject(db, projectId);
-          const committedActive = unlockedProject?.active_deployment_id
-            ? await getDeployment(db, unlockedProject.active_deployment_id)
-            : null;
-          if (
-            unlockedProject &&
-            unlockedProject.status !== 'deleting' &&
-            (!committedActive || committedActive.manifest)
-          ) {
-            await reconcileManagedDurableObjects(
-              context.env,
-              db,
-              projectId,
-              committedActive?.id ?? null,
-              committedActive?.manifest
-                ? (JSON.parse(committedActive.manifest) as DeployManifest)
-                : null,
-              undefined,
-              hostMoveDeadline,
-            );
-          }
+          await moveDurableObjectHosts(
+            context.env,
+            db,
+            projectId,
+            unlockedProject?.active_deployment_id
+              ? await getDeployment(db, unlockedProject.active_deployment_id)
+              : null,
+            {
+              deadline: hostMoveDeadline,
+              owns: async () => {
+                if (!(await holdsDeploymentCompensation(db, deployment.id, compensationClaim))) {
+                  throw new Error('The compensation lost its claim.');
+                }
+              },
+            },
+          );
         } catch (error) {
           // A move that failed or lost its acknowledgement may still have
-          // landed. The reconcile under the lock re-reads every host.
+          // landed. The replay under the lock re-reads every host.
           logger.warn('catch', 'durable_object_restore_failed', {
             err: error instanceof Error ? error.message : String(error),
           });
@@ -464,10 +466,10 @@ export async function recoverFailedDeployment(input: {
                 lockedProject,
                 committedActive,
                 lockedProject.type,
-                { restoreCommitted: true },
+                { restoreCommitted: true, deadline: hostMoveDeadline },
               );
             } else {
-              await clearProjectExternalState(context.env, tx, lockedProject);
+              await clearProjectExternalState(context.env, tx, lockedProject, hostMoveDeadline);
             }
           } else {
             const committedActive = lockedProject.active_deployment_id
@@ -481,6 +483,8 @@ export async function recoverFailedDeployment(input: {
               committedActive?.manifest
                 ? (JSON.parse(committedActive.manifest) as DeployManifest)
                 : null,
+              undefined,
+              hostMoveDeadline,
             );
             if (!routingSwitched) {
               return;

@@ -138,14 +138,42 @@ export async function updateDeploymentStatus(
     );
 }
 
-/** Claim a protected cutover for compensation before reverting external state. */
-export async function beginDeploymentCompensation(db: Db, id: string): Promise<boolean> {
-  const updated = await db
+/**
+ * Claim a protected cutover for compensation before reverting external state.
+ * Returns the claim, which `holdsDeploymentCompensation` checks, or null when
+ * the deployment is not in one of the `from` states. Admission and recovery
+ * wait for a claim younger than `CUTOVER_RECOVERY_STALE_MS`.
+ */
+export async function beginDeploymentCompensation(
+  db: Db,
+  id: string,
+  from: ReadonlyArray<'cutover' | 'compensating'> = ['cutover'],
+): Promise<string | null> {
+  const [claimed] = await db
     .update(deployments)
     .set({ status: 'compensating', updated_at: sql`now()` })
-    .where(and(eq(deployments.id, id), eq(deployments.status, 'cutover')))
-    .returning({ id: deployments.id });
-  return updated.length === 1;
+    .where(and(eq(deployments.id, id), inArray(deployments.status, [...from])))
+    .returning({ claim: deployments.updated_at });
+  return claimed?.claim ?? null;
+}
+
+/** Whether the compensation claimed as `claim` still holds the deployment. */
+export async function holdsDeploymentCompensation(
+  db: Db,
+  id: string,
+  claim: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: deployments.id })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.id, id),
+        eq(deployments.status, 'compensating'),
+        eq(deployments.updated_at, claim),
+      ),
+    );
+  return row !== undefined;
 }
 
 /**

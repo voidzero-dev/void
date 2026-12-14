@@ -15,12 +15,13 @@ import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
+import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
 import { projects, resources, deployments } from '../schema.ts';
-import type { DeployManifest, Resource } from '../types.ts';
+import type { DeployManifest, Deployment, Resource } from '../types.ts';
 import {
   listStoredWorkerModules,
   workerModuleKey,
@@ -1091,12 +1092,85 @@ export async function reconcileManagedDurableObjects(
   beforeHost?: () => Promise<void>,
   onlyFrom?: string,
 ): Promise<void> {
+  await moveClassHosts(env, db, projectId, deploymentId, manifest, {
+    recordUndo,
+    deadline,
+    projectResources,
+    beforeHost,
+    onlyFrom,
+    keepUndoTime: true,
+  });
+}
+
+/**
+ * Move every class host of a project to `target`'s release, idling a class
+ * `target` does not declare, or every class for `null`. This is the one way a
+ * deployment restore moves hosts: compensation, recovery and a superseded
+ * deployment all call it.
+ *
+ * Before each host the project must not be deleting, and `owns` must not
+ * throw. A caller outside the project lock holds a claim that keeps other
+ * deployments out, and throws from `owns` once it has lost it. Hosts already
+ * on their release are only read. Nothing here is undone, so each host may
+ * use all the time left before `deadline`. `onlyFrom` limits the move to
+ * hosts that still run that release.
+ */
+export async function moveDurableObjectHosts(
+  env: Env,
+  db: Db,
+  projectId: string,
+  target: Pick<Deployment, 'id' | 'manifest'> | null,
+  { deadline, owns, onlyFrom }: { deadline: number; owns: () => Promise<void>; onlyFrom?: string },
+): Promise<void> {
+  if (target && !target.manifest) {
+    throw new Error(`deployment ${target.id} has no manifest to restore Durable Object hosts from`);
+  }
+  await moveClassHosts(
+    env,
+    db,
+    projectId,
+    target?.id ?? null,
+    target?.manifest ? (JSON.parse(target.manifest) as DeployManifest) : null,
+    {
+      deadline,
+      beforeHost: async () => {
+        await assertProjectNotDeleting(db, projectId);
+        await owns();
+      },
+      onlyFrom,
+    },
+  );
+}
+
+async function moveClassHosts(
+  env: Env,
+  db: Db,
+  projectId: string,
+  deploymentId: string | null,
+  manifest: DeployManifest | null,
+  {
+    recordUndo,
+    deadline,
+    projectResources,
+    beforeHost,
+    onlyFrom,
+    keepUndoTime = false,
+  }: {
+    recordUndo?: (undo: () => Promise<void>) => void;
+    deadline?: number;
+    projectResources?: ReadonlyArray<Resource>;
+    beforeHost?: () => Promise<void>;
+    onlyFrom?: string;
+    /** Leave time before `deadline` to move each host back, as compensation would. */
+    keepUndoTime?: boolean;
+  },
+): Promise<void> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
   );
   // Undoing a move replays a release onto the host again, which takes about as
-  // long as the move did. So each upload may use half of what is left before
-  // `deadline` once the hosts this pass already moved are paid for.
+  // long as the move did. So a move that may be undone uses half of what is
+  // left before `deadline` once the hosts this pass already moved are paid for.
   let movedMs = 0;
   for (const resource of projectResources ?? (await getProjectResources(db, projectId))) {
     if (resource.type !== 'durable-object') {
@@ -1135,7 +1209,9 @@ export async function reconcileManagedDurableObjects(
       projectId,
       resource,
       next,
-      deadline === undefined ? undefined : started + (deadline - started - movedMs) / 2,
+      deadline === undefined || !keepUndoTime
+        ? deadline
+        : started + (deadline - started - movedMs) / 2,
     );
     movedMs += Date.now() - started;
     const [deployment] = next
