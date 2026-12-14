@@ -3990,6 +3990,122 @@ describe('managed native Durable Objects', () => {
       };
     }
 
+    describe('admission takeovers', () => {
+      const counter = { ...binding, bindingName: 'COUNTER', className: 'CounterDurableObject' };
+      /** Record each class host upload: the release it left and the project locks held. */
+      function recordHostUploads(workers: ReadonlyArray<string>) {
+        const locks = trackProjectLocks();
+        const uploads: Array<{ release: unknown; locks: number }> = [];
+        const stubbed = globalThis.fetch;
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+          const worker = workers.find((value) => urlOf(input).endsWith(`/scripts/${value}`));
+          if (init?.method !== 'PUT' || !worker) {
+            return stubbed(input, init);
+          }
+          const held = locks.held;
+          const response = await stubbed(input, init);
+          uploads.push({ release: currentRelease(worker), locks: held });
+          return response;
+        });
+        return uploads;
+      }
+
+      it('moves class hosts back outside the lock when it compensates an abandoned cutover', async () => {
+        const worker = await durableObjectWorkerName(project.id, binding.className);
+        const first = await deploy();
+        // The next release lands on the host, then its runner stops answering
+        // during its compensation.
+        const upload = holdHostUpload(worker, 'after');
+        const abandoned = deploy('two');
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = String(currentRelease(worker));
+        await env.db
+          .update(deployments)
+          .set({
+            status: 'compensating',
+            updated_at: new Date(Date.now() - CUTOVER_RECOVERY_STALE_MS - 1).toISOString(),
+          })
+          .where(eq(deployments.id, abandonedId));
+        const uploads = recordHostUploads([worker]);
+
+        const winner = await deploy('three');
+
+        expect(winner.id).toBeDefined();
+        expect(uploads).toEqual([
+          { release: first.id, locks: 0 },
+          { release: winner.id, locks: 0 },
+        ]);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        upload.release();
+        await abandoned;
+        expect(currentRelease(worker)).toBe(winner.id);
+      });
+
+      it('moves class hosts outside the lock when it promotes an abandoned cutover', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        // The next release lands on its first host, then its runner stops
+        // answering with the other host still on the first release.
+        const upload = holdHostUpload(workers[0], 'after');
+        const abandoned = deploy('two', [binding, counter]);
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = await cutoverDeploymentId();
+        expect(workers.map(currentRelease)).toEqual([abandonedId, first.id]);
+        await makeStale(abandonedId);
+        const uploads = recordHostUploads(workers);
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(winner.id).toBeDefined();
+        expect(uploads[0]).toEqual({ release: abandonedId, locks: 0 });
+        expect(uploads.map((entry) => entry.locks)).toEqual([0, 0, 0]);
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        upload.release();
+        await abandoned;
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+      });
+
+      it('moves class hosts back outside the lock when an abandoned cutover fails to promote', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        const upload = holdHostUpload(workers[0], 'after');
+        const abandoned = deploy('two', [binding, counter]);
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = await cutoverDeploymentId();
+        await makeStale(abandonedId);
+        const uploads = recordHostUploads(workers);
+        // Publishing the abandoned cutover's route fails once its hosts moved.
+        const put = env.ROUTING.put.bind(env.ROUTING);
+        let failed = false;
+        vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value, options) => {
+          if (key === project.slug && !failed) {
+            failed = true;
+            throw new Error('routing publication failed');
+          }
+          return put(key, value, options);
+        });
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(failed).toBe(true);
+        expect(winner.id).toBeDefined();
+        expect(uploads.slice(0, 3)).toEqual([
+          { release: abandonedId, locks: 0 },
+          { release: first.id, locks: 0 },
+          { release: first.id, locks: 0 },
+        ]);
+        expect(uploads.every((entry) => entry.locks === 0)).toBe(true);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        upload.release();
+        await abandoned;
+      });
+    });
+
     it('moves a host a superseded upload reaches after the takeover fence onto the takeover', async () => {
       const worker = await durableObjectWorkerName(project.id, binding.className);
       await deploy();
