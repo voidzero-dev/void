@@ -12,6 +12,17 @@ import {
 } from 'vue';
 import type { AppConfig, Component, PropType } from 'vue';
 
+/**
+ * Whether Vue's error `info` names an event handler or a watcher. Those failures leave the
+ * page rendered, so they keep Vue's usual handling instead of replacing the page. Vue passes a
+ * label in development and an error-reference link with the code in production.
+ */
+export function isVueHandlerError(info: string): boolean {
+  return /^(?:native event handler|component event handler|watcher (?:getter|callback|cleanup function))$|#runtime-[2-6]$/.test(
+    info,
+  );
+}
+
 export const PageErrorBoundary: Component = defineComponent({
   props: {
     boundary: { type: Object as PropType<ClientPageBoundary>, required: true },
@@ -33,7 +44,7 @@ export const PageErrorBoundary: Component = defineComponent({
       },
     );
     onErrorCaptured((failure, instance, info) => {
-      if (error.value) {
+      if (error.value || isVueHandlerError(info)) {
         return;
       }
       error.value = reportPageError(failure, props.dev);

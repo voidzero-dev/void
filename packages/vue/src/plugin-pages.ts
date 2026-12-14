@@ -386,25 +386,32 @@ function generateClientEntry(
   prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
+  // Event handler and watcher failures leave the page rendered, so they keep Vue's usual
+  // handling: the app's own errorHandler, or the console.
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
     // A boundary stops propagation so outer boundaries keep their content, then calls this.
     app.provide("__void_app_error_handler", handleAppError);
-    app.config.errorHandler = (error, ...args) => {
-      if (!handleAppError || boundaryManifest.plans[currentPageId] ||
-          pageBoundarySlots(boundaryManifest, currentPageId, components).length) {
+    app.config.errorHandler = (error, instance, info) => {
+      if (!isVueHandlerError(info) && (!handleAppError || boundaryManifest.plans[currentPageId] ||
+          pageBoundarySlots(boundaryManifest, currentPageId, components).length)) {
         showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
+      } else if (!handleAppError) {
+        console.error(error);
       }
-      handleAppError?.(error, ...args);
+      handleAppError?.(error, instance, info);
     };
   }`
-    : 'app.config.errorHandler = (error) => showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });';
+    : `app.config.errorHandler = (error, instance, info) => {
+  if (isVueHandlerError(info)) console.error(error);
+  else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
+};`;
   return `
 import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, ref } from "vue";
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
-import { PageErrorBoundary } from "@void/vue/pages-boundary";
+import { PageErrorBoundary, isVueHandlerError } from "@void/vue/pages-boundary";
 import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
