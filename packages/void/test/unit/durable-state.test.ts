@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { defineDurableState } from '../../src/runtime/durable/index.ts';
 import { getRuntimeRequestResource, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { afterResponse } from '../../src/runtime/handler/index.ts';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class {
@@ -184,6 +185,31 @@ describe('defineDurableState', () => {
 
     expect(await object.readResource()).toEqual([1, 1]);
     expect(await object.readResource()).toEqual([2, 2]);
+  });
+
+  it("runs a method's afterResponse callbacks in the object's waitUntil after it settles", async () => {
+    const events: Array<string> = [];
+    const State = defineDurableState({
+      initialState: { count: 0 },
+      methods: {
+        increment(context) {
+          afterResponse(() => {
+            events.push('callback');
+          });
+          events.push('method');
+          context.state.count += 1;
+        },
+      },
+    });
+    const fixture = createObjectState();
+    const kept: Array<Promise<unknown>> = [];
+    Object.assign(fixture.state, { waitUntil: (promise: Promise<unknown>) => kept.push(promise) });
+    const object = new State.class(fixture.state, {});
+
+    await object.increment();
+    expect(kept).toHaveLength(1);
+    await Promise.all(kept);
+    expect(events).toEqual(['method', 'callback']);
   });
 
   it('resolves its convention-bound namespace for typed stub lookup', async () => {

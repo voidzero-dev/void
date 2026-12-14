@@ -24,7 +24,8 @@ import {
   requestAppSetup,
   serializePageData,
 } from '../../src/pages/serialize.ts';
-import { defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
+import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { afterResponse, defineHandler, definePageAction } from '../../src/runtime/handler/index.ts';
 import type { CloudContext, CloudEnv } from '../../src/runtime/handler/index.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import {
@@ -1805,6 +1806,53 @@ describe('handlePageMutation', () => {
 });
 
 describe('handlePageGet with deferred props', () => {
+  // No callback is waiting when the page returns, so Void leaves the body alone. A deferred
+  // resolver's callback must still wait for the last chunk, not run mid-stream.
+  it('runs a callback a deferred resolver registers after the last deferred chunk', async () => {
+    const c = await createTestContext('GET', '/dashboard', {
+      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    });
+    const events: Array<string> = [];
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+
+    const response = await withRuntimeEnv({}, () =>
+      handlePageGet(
+        () => ({
+          fast: defer(async () => {
+            await new Promise((resolve) => {
+              setTimeout(resolve, 1);
+            });
+            afterResponse(() => {
+              events.push('callback');
+            });
+            return 1;
+          }),
+          slow: defer(async () => {
+            await slowGate;
+            events.push('slow chunk');
+            return 2;
+          }),
+        }),
+        undefined,
+        c,
+        'dashboard',
+        mockRenderFn,
+        mockGetAssetTags,
+      ),
+    );
+    const body = response.text();
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+    expect(events).toEqual([]);
+    releaseSlow();
+    await body;
+    await vi.waitFor(() => expect(events).toEqual(['slow chunk', 'callback']));
+  });
+
   it('SPA — streams NDJSON with immediate props first, then deferred', async () => {
     const c = await createTestContext('GET', '/dashboard', {
       headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
