@@ -1,19 +1,9 @@
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
-import type { PlatformPath } from 'pathslash';
+import { dirname, join, resolve } from 'pathslash';
 import { setJsoncValue } from './config.ts';
 import { workflowExports } from './workflows.ts';
 
@@ -53,71 +43,30 @@ export function renderCloudflareStaticEntry(options: {
 }
 
 /**
- * Whether `path` is `directory` or below it. A `relative()` result that is still absolute means
- * the paths share no root, such as two Windows drives, so the path is outside.
- */
-export function isPathInside(
-  directory: string,
-  path: string,
-  paths: Pick<PlatformPath, 'isAbsolute' | 'relative'> = { isAbsolute, relative },
-): boolean {
-  const fromDirectory = paths.relative(directory, path);
-  return (
-    fromDirectory === '' ||
-    (!paths.isAbsolute(fromDirectory) && fromDirectory !== '..' && !fromDirectory.startsWith('../'))
-  );
-}
-
-/** Resolve symlinks and, on case-insensitive filesystems, the on-disk spelling. */
-function realPath(path: string): string {
-  return resolve(realpathSync.native(path));
-}
-
-/**
  * Copy static assets into Void's deploy area without Cloudflare's reserved routing files.
  *
  * Void has already compiled the root `_headers` and `_redirects` files into the thin edge
  * Worker. Wrangler parses those files independently of `.assetsignore`, so uploading the source
  * directory would apply every rule twice and can reject valid Void fallbacks as redirect loops.
  * `headers` becomes the staged `_headers` for rules Cloudflare applies to asset responses itself.
+ *
+ * The destination is replaced, so the caller must keep the source and the destination apart:
+ * neither may contain the other.
  */
 export function stageCloudflareStaticAssets(options: {
   sourceDirectory: string;
   destinationDirectory: string;
   headers?: string;
 }): void {
-  // Staging replaces the destination, so a source at or below it would be deleted before it is
-  // copied. A source that contains it, such as a project root holding `.void`, would publish
-  // Void's local state and copy each staging folder into the next deploy. Compare real paths so
-  // symlinks, case-insensitive spellings and aliases such as /var and /private/var can't hide
-  // either overlap.
-  // `rmSync` removes a symlinked destination without following it, so only the link's own
-  // location is replaced then; otherwise the destination itself is resolved when it exists.
-  const requestedDestination = resolve(options.destinationDirectory);
-  mkdirSync(dirname(requestedDestination), { recursive: true });
-  const destinationEntry = lstatSync(requestedDestination, { throwIfNoEntry: false });
-  const destinationDirectory =
-    destinationEntry && !destinationEntry.isSymbolicLink()
-      ? realPath(requestedDestination)
-      : join(realPath(dirname(requestedDestination)), basename(requestedDestination));
-  const sourceDirectory = realPath(options.sourceDirectory);
-  if (
-    isPathInside(destinationDirectory, sourceDirectory) ||
-    isPathInside(sourceDirectory, destinationDirectory)
-  ) {
-    throw new Error(
-      `deploy: static output directory "${resolve(options.sourceDirectory)}" overlaps the ` +
-        `staging directory "${requestedDestination}". Point --dir or inference.outputDir at ` +
-        'the built static folder, such as dist, not a folder inside or containing .void.',
-    );
-  }
-
+  const sourceDirectory = resolve(options.sourceDirectory);
+  const destinationDirectory = resolve(options.destinationDirectory);
   const reserved = new Set([
     join(sourceDirectory, '_headers'),
     join(sourceDirectory, '_redirects'),
   ]);
 
   rmSync(destinationDirectory, { recursive: true, force: true });
+  mkdirSync(dirname(destinationDirectory), { recursive: true });
   cpSync(sourceDirectory, destinationDirectory, {
     recursive: true,
     filter: (path) => !reserved.has(resolve(path)),
