@@ -51,6 +51,12 @@ const LEGACY_COMPLETIONS_KEY = 'controlled-completions-v1';
 const BATCH_KEYS = 128;
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 
+const dayOf = (time: number) => Math.floor(time / DAY_MS);
+const receiptDay = (day: number) => `${RECEIPT_PREFIX}${String(day).padStart(8, '0')}:`;
+const runKey = (id: string, generation: string) => JSON.stringify([id, generation]);
+/** When the receipts of `day` expire. */
+const sweepTime = (day: number) => (day + 2) * DAY_MS;
+
 /**
  * Two unrelated jobs share this class so neither needs a new Durable Object
  * migration:
@@ -63,12 +69,6 @@ const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
  *   Its methods use only their own `cf-read-*` keys, never set an alarm and
  *   never touch the `controlled-*` keys.
  */
-const dayOf = (time: number) => Math.floor(time / DAY_MS);
-const receiptDay = (day: number) => `${RECEIPT_PREFIX}${String(day).padStart(8, '0')}:`;
-const runKey = (id: string, generation: string) => JSON.stringify([id, generation]);
-/** When the receipts of `day` expire. */
-const sweepTime = (day: number) => (day + 2) * DAY_MS;
-
 export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']> {
   private entries: EntriesMap | null = null;
   private operationTail: Promise<void> = Promise.resolve();
