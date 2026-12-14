@@ -149,27 +149,40 @@ describe('platform registry', () => {
       return join(directory, 'locks', 'account_123-example.lock');
     }
 
-    it('lets only one of two racing processes take over a lifecycle lock', () => {
-      const directory = temporaryRegistry();
-      const lockPath = lifecycleLockPath(directory);
-      writeFileSync(lockPath, owner(deadPid));
-      const other = owner(process.pid);
-      const kill = process.kill.bind(process);
-      // Another CLI process also finds the owner dead, and takes the lock over first.
-      vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-        if (pid !== deadPid) {
-          return kill(pid, signal);
-        }
-        rmSync(lockPath);
-        writeFileSync(lockPath, other);
-        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
-      });
+    // A file system may give the replacement lock the inode number of the one just removed.
+    // Overwriting in place models that exactly.
+    const replace = {
+      'a new file': (path: string, contents: string) => {
+        rmSync(path);
+        writeFileSync(path, contents);
+      },
+      'a new file with the old inode number': (path: string, contents: string) =>
+        writeFileSync(path, contents),
+    };
 
-      expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
-        'platform: Another lifecycle operation is active for example in account account_123.',
-      );
-      expect(readFileSync(lockPath, 'utf8')).toBe(other);
-    });
+    it.each(Object.keys(replace) as Array<keyof typeof replace>)(
+      'lets only one of two racing processes take over a lifecycle lock, replaced by %s',
+      (replacement) => {
+        const directory = temporaryRegistry();
+        const lockPath = lifecycleLockPath(directory);
+        writeFileSync(lockPath, owner(deadPid));
+        const other = owner(process.pid);
+        const kill = process.kill.bind(process);
+        // Another CLI process also finds the owner dead, and takes the lock over first.
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (pid !== deadPid) {
+            return kill(pid, signal);
+          }
+          replace[replacement](lockPath, other);
+          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        });
+
+        expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
+          'platform: Another lifecycle operation is active for example in account account_123.',
+        );
+        expect(readFileSync(lockPath, 'utf8')).toBe(other);
+      },
+    );
 
     it('lets only one of two processes remove the same stale lifecycle lock', () => {
       const directory = temporaryRegistry();
@@ -249,20 +262,22 @@ describe('platform registry', () => {
       expect(readdirSync(join(directory, 'locks'))).toEqual([]);
     });
 
-    it('releases only its own lifecycle lock', () => {
-      const directory = temporaryRegistry();
-      const lockPath = lifecycleLockPath(directory);
-      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
-      // Another host judged this lock stale and replaced it.
-      const other = owner(process.pid);
-      rmSync(lockPath);
-      writeFileSync(lockPath, other);
+    it.each(Object.keys(replace) as Array<keyof typeof replace>)(
+      'releases only its own lifecycle lock, replaced by %s',
+      (replacement) => {
+        const directory = temporaryRegistry();
+        const lockPath = lifecycleLockPath(directory);
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+        // Another host judged this lock stale and replaced it.
+        const other = `${JSON.stringify({ host: 'other-host', pid: 1, startedAt: new Date().toISOString() })}\n`;
+        replace[replacement](lockPath, other);
 
-      release();
+        release();
 
-      expect(readFileSync(lockPath, 'utf8')).toBe(other);
-      expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
-    });
+        expect(readFileSync(lockPath, 'utf8')).toBe(other);
+        expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
+      },
+    );
 
     const connection = {
       accountId: null,
@@ -290,7 +305,7 @@ describe('platform registry', () => {
       // file aside rather than deleting it, since Windows keeps an open file's name.
       race.afterStat = () => {
         renameSync(lockPath, crashed);
-        writeFileSync(lockPath, '');
+        writeFileSync(lockPath, 'other process\n');
       };
 
       expect(() => savePlatformConnection(connection, directory)).toThrow(

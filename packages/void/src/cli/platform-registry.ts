@@ -184,12 +184,12 @@ function acquireLockFile(
         throw busy();
       }
       if (lock) {
-        takeOverLockFile(path, lock.stats.ino, busy);
+        takeOverLockFile(path, lock, busy);
       }
       continue;
     }
     writeFileSync(descriptor, contents);
-    const { ino } = fstatSync(descriptor, { bigint: true });
+    const lock: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
     let released = false;
     return () => {
       if (released) {
@@ -197,7 +197,7 @@ function acquireLockFile(
       }
       released = true;
       closeSync(descriptor);
-      removeLockFile(path, ino);
+      removeLockFile(path, lock);
     };
   }
 }
@@ -228,7 +228,7 @@ function readLockFile(path: string): LockFile | null {
  * of several processes that judged the same lock stale, only one removes it, and none removes the
  * lock that replaced it. Whoever then creates the lock exclusively wins.
  */
-function takeOverLockFile(path: string, ino: bigint, busy: () => Error): void {
+function takeOverLockFile(path: string, lock: LockFile, busy: () => Error): void {
   const guard = `${path}.takeover`;
   let descriptor: number;
   try {
@@ -245,19 +245,23 @@ function takeOverLockFile(path: string, ino: bigint, busy: () => Error): void {
     return;
   }
   try {
-    removeLockFile(path, ino);
+    removeLockFile(path, lock);
   } finally {
     closeSync(descriptor);
     rmSync(guard, { force: true });
   }
 }
 
-/** Remove the lock at `path` if it is still file `ino`. */
-function removeLockFile(path: string, ino: bigint): void {
+/**
+ * Remove the lock at `path` if it is still `lock`. A file system may give a new lock the inode
+ * number of one just removed, so the contents, unique to each lock, identify it too.
+ */
+function removeLockFile(path: string, lock: LockFile): void {
   // Renaming first frees the name on Windows, even while another process has the file open.
   const removed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
   try {
-    if (statSync(path, { bigint: true }).ino !== ino) {
+    const current = readLockFile(path);
+    if (current?.stats.ino !== lock.stats.ino || current.contents !== lock.contents) {
       return;
     }
     renameSync(path, removed);
@@ -285,7 +289,7 @@ function withRegistryLock<T>(directory: string, operation: () => T): T {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const release = acquireLockFile(
     join(directory, '.registry.lock'),
-    '',
+    `${process.pid} ${randomBytes(8).toString('hex')}\n`,
     ({ stats }) => Date.now() - Number(stats.mtimeMs) >= 10 * 60 * 1000,
     () => new Error('platform: Another process is updating the platform registry.'),
   );
