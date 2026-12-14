@@ -766,7 +766,7 @@ export function rescanConfirmLines(preview: SecurityRescanPreview): Array<string
   const cost = typeof estimate === 'number' ? ` Estimated cost: up to ${usd(estimate)}.` : '';
   const whole = preview.clientAssets
     ? 'This reviews the whole app, and the sources of its client bundles.'
-    : 'This reviews the whole app.';
+    : 'This reviews the whole app, or its next part while it is reviewed in parts.';
   const lines = [
     preview.alreadyScanned
       ? `Live deployment ${id} was already scanned. Run a full scan with ${model}? ${whole}${cost}`
