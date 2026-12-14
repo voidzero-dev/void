@@ -1,3 +1,5 @@
+import { VoidHeader } from './void-headers.ts';
+
 /** Current Pages wire version; a missing header identifies legacy clients. */
 export const PAGES_PROTOCOL_VERSION = '2';
 
@@ -6,7 +8,7 @@ export const PAGES_PROTOCOL_VERSION = '2';
  * changes with every deploy, so a tab that outlives a deployment can tell that
  * the chunks it still holds are gone.
  */
-export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
+export const PAGES_BUILD_HEADER: typeof VoidHeader.PagesBuild.name = VoidHeader.PagesBuild.name;
 
 /**
  * The `<meta name>` that carries the build of a server-rendered or prerendered
@@ -16,9 +18,11 @@ export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
  */
 export const PAGES_BUILD_META = 'void-pages-build';
 
-export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
+export const PAGE_ACTION_RESULT_HEADER: typeof VoidHeader.PagesActionResult.name =
+  VoidHeader.PagesActionResult.name;
 export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
-export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';
+export const PAGE_ACTION_VALIDATION_HEADER: typeof VoidHeader.PagesActionValidation.name =
+  VoidHeader.PagesActionValidation.name;
 
 export function isPageActionResult(headers: Headers): boolean {
   const type = headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
