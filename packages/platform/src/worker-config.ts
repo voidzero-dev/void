@@ -45,8 +45,11 @@ export function createPlatformWorkerConfigs(input: {
     Record<'api' | 'dispatch' | 'proxy' | 'tail' | 'emailGateway', string>
   >;
   runtimeApiAssetsDirectory?: string;
-  /** The account's workers.dev subdomain, where platform Workers also answer. */
-  workersSubdomain: string;
+  /**
+   * The account's workers.dev subdomain, where platform Workers also answer. Required
+   * while the outbound network policy is on, so the policy can deny those hostnames.
+   */
+  workersSubdomain?: string;
   trafficState?: 'enabled' | 'sandbox-drain' | 'staging';
 }): PlatformWorkerConfigSet {
   const {
@@ -118,6 +121,9 @@ export function createPlatformWorkerConfigs(input: {
       ...(outbound ? { outbound: { service: names.tailWorker } } : {}),
     },
   ];
+  if (outbound && !input.workersSubdomain) {
+    throw new Error('The outbound network policy needs the workers.dev subdomain.');
+  }
   // The policy always refuses the platform's own hostnames.
   const outboundDeny = outbound
     ? [

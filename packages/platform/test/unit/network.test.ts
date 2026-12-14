@@ -4,6 +4,7 @@ import {
   parsePlatformDeploymentManifest,
 } from '../../src/manifest.ts';
 import { parsePlatformOutboundDenyEntry, platformOutboundDenied } from '../../src/network.ts';
+import { createPlatformWorkerConfigs } from '../../src/worker-config.ts';
 import { deploymentInput, workerConfigs } from '../worker-config-fixture.ts';
 
 const denied = (url: string, deny: ReadonlyArray<string>) =>
@@ -119,6 +120,45 @@ describe('outbound network policy Worker configs', () => {
       ]);
     }
     expect(tailVars(configs)).not.toHaveProperty('PLATFORM_OUTBOUND_DENY');
+  });
+
+  it('keeps the existing call shape, without a workers.dev subdomain, while the policy is off', () => {
+    // Callers written before the policy existed pass no workersSubdomain; this must type-check.
+    const input = {
+      accountId: 'account',
+      apiUrl: 'https://api.example.com',
+      proxyUrl: 'https://proxy.example.com',
+      emailGatewayUrl: 'https://email-gateway.account.workers.dev',
+      deployment: createPlatformDeploymentManifest(deploymentInput),
+      healthProbeToken: 'probe',
+      installationId: 'installation',
+      ownershipNonce: 'ownership',
+      platformVersion: '1.0.0',
+      resources: {
+        hyperdrive: 'db',
+        isrCacheKv: 'isr',
+        legacyAssetsKv: 'assets',
+        routingKv: 'routing',
+        zone: 'zone',
+      },
+      runtimeEntrypoints: {
+        api: 'api.mjs',
+        dispatch: 'dispatch.mjs',
+        emailGateway: 'email-gateway.mjs',
+        proxy: 'proxy.mjs',
+        tail: 'tail.mjs',
+      },
+    } satisfies Parameters<typeof createPlatformWorkerConfigs>[0];
+    expect(createPlatformWorkerConfigs(input)).toEqual(workerConfigs());
+    expect(() =>
+      createPlatformWorkerConfigs({
+        ...input,
+        deployment: createPlatformDeploymentManifest({
+          ...deploymentInput,
+          network: { outbound: { deny: [] } },
+        }),
+      }),
+    ).toThrow('The outbound network policy needs the workers.dev subdomain.');
   });
 
   it('routes every platform DISPATCH through the tail Worker and denies platform hostnames', () => {
