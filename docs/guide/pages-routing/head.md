@@ -185,6 +185,95 @@ export default secureHeaders({
 
 Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
 
+### Inline tags in components {#use-nonce}
+
+Void's own tags get the nonce automatically. A `<style>` or `<script>` your component renders needs it too, or the policy blocks it. Read it with `useNonce()`. Here an avatar draws a ring in the user's color:
+
+::: code-group
+
+```tsx [React]
+// components/AvatarRing.tsx
+import { useNonce } from '@void/react';
+
+export function AvatarRing({ id, color }: { id: string; color: string }) {
+  const nonce = useNonce();
+  return (
+    <>
+      <style href={`ring-${id}`} precedence="avatar" nonce={nonce}>
+        {`.ring-${id} { box-shadow: 0 0 0 3px ${color}; }`}
+      </style>
+      <img className={`ring-${id}`} src={`/avatars/${id}.png`} alt="" />
+    </>
+  );
+}
+```
+
+```vue [Vue]
+<!-- components/AvatarRing.vue -->
+<script setup lang="ts">
+import { useNonce } from '@void/vue';
+
+const { id, color } = defineProps<{ id: string; color: string }>();
+const nonce = useNonce();
+</script>
+
+<template>
+  <!-- templates can't hold a literal <style>, so use component is="style" -->
+  <component is="style" :nonce="nonce">
+    .ring-{{ id }} { box-shadow: 0 0 0 3px {{ color }}; }
+  </component>
+  <img :class="`ring-${id}`" :src="`/avatars/${id}.png`" alt="" />
+</template>
+```
+
+```svelte [Svelte]
+<!-- components/AvatarRing.svelte -->
+<script lang="ts">
+  import { useNonce } from '@void/svelte';
+
+  let { id, color }: { id: string; color: string } = $props();
+  const nonce = useNonce();
+</script>
+
+<!-- a top-level <style> becomes component CSS, so render this one at runtime -->
+<svelte:element this="style" {nonce}>
+  {`.ring-${id} { box-shadow: 0 0 0 3px ${color}; }`}
+</svelte:element>
+<img class="ring-{id}" src="/avatars/{id}.png" alt="" />
+```
+
+```tsx [Solid]
+// components/AvatarRing.tsx
+import { useNonce } from '@void/solid';
+
+export function AvatarRing(props: { id: string; color: string }) {
+  const nonce = useNonce();
+  return (
+    <>
+      <style nonce={nonce}>{`.ring-${props.id} { box-shadow: 0 0 0 3px ${props.color}; }`}</style>
+      <img class={`ring-${props.id}`} src={`/avatars/${props.id}.png`} alt="" />
+    </>
+  );
+}
+```
+
+:::
+
+`useNonce()` returns the same value on the server and in the browser, so the tag hydrates without a mismatch, and a style the component adds later in the browser is allowed too. One page load has one nonce: client navigation keeps the page's policy, so the nonce stays valid until the next full load. Without a nonce policy, `useNonce()` returns `undefined` and the attribute is left out. Call it where your framework allows context reads: in a component's body, `setup`, or initialization.
+
+In React, a `<style>` with `precedence` must carry the nonce: React hoists it into the head and drops a style whose nonce doesn't match the page's.
+
+Libraries that inject styles at runtime take the same value:
+
+```tsx
+// Mantine
+<MantineProvider getStyleNonce={() => nonce} />;
+// Emotion
+const cache = createCache({ key: 'css', nonce });
+// styled-components
+<StyleSheetManager nonce={nonce}>…</StyleSheetManager>;
+```
+
 The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
 
 ```ts
