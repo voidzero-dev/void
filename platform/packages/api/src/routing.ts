@@ -413,7 +413,10 @@ export async function setProjectsRoutingSuspension(
         // could escape the suspension entirely.
         const domainMap = await getDomainsByProjectIds(tx, [project.id]);
         const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-        const keys = projectRouteKeys(current, domainMap.get(project.id) ?? []);
+        const keys = projectRouteKeys(
+          { slug: project.slug, preview_client_id: current.preview_client_id },
+          domainMap.get(project.id) ?? [],
+        );
         await applyRoutingSuspension(routing, keys, update, {
           id: project.id,
           protection,
