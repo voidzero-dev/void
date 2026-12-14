@@ -404,6 +404,8 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
     stagedVersionId: string,
     previousTriggers: CloudflareTriggerConfig,
   ) => Promise<void>;
+  /** Saves roll-forward intent before a deploy that creates a Durable Object class. */
+  onProvisionIntent?: () => Promise<void>;
   onTrafficPublished: () => Promise<void>;
   onUnsafeTraffic: () => Promise<void>;
   /**

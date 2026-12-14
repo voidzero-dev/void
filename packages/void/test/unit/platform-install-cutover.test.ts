@@ -336,6 +336,26 @@ async function createFakeCloudflare() {
         worker,
       });
     }
+    if (args.type === 'worker.deploy' && workers.get(worker!)?.deployments.length) {
+      // An atomic deploy of an existing Worker applies its new classes on activation.
+      const version = storeVersion(worker!, args);
+      const unprovisioned = version.boundClasses.find(
+        (className) =>
+          !provisioned(worker!).has(className) && !version.declaredClasses.includes(className),
+      );
+      if (unprovisioned) {
+        return failed(
+          `Durable Object binding for ${unprovisioned} references an unprovisioned class`,
+        );
+      }
+      const before = provisioned(worker!).size;
+      activate(worker!, version.id);
+      if (loseSchedulerActivationResponse && provisioned(worker!).size > before) {
+        loseSchedulerActivationResponse = false;
+        return failed('lost activation response');
+      }
+      return ok({ versionId: version.id });
+    }
     if (args.type === 'worker.deploy') {
       // The installer deploys only Workers it creates, and never touches one that exists.
       if (args.createOnly !== true) {
@@ -368,6 +388,13 @@ async function createFakeCloudflare() {
         return failed(
           `Durable Object binding for ${unprovisioned} references an unprovisioned class`,
         );
+      }
+      // Cloudflare applies a Durable Object class lifecycle change only through a deploy.
+      const created = version.declaredClasses.find(
+        (className) => !provisioned(worker!).has(className),
+      );
+      if (created) {
+        return failed(`A version upload cannot create Durable Object class ${created}; deploy it`);
       }
       return ok({ versionId: version.id });
     }
@@ -914,8 +941,21 @@ it('upgrades an installation with security audits to Insights through a maintena
   ).toBe(false);
   expect(cloud.provisionedOnUpdate).toEqual([]);
 
+  const start = cloud.commands.length;
   const upgraded = await runInstall(cloud, manifest);
   expect(upgraded.manifest.status).toBe('installed');
+  // Cloudflare creates the class only through a deploy; the staged and enabled versions
+  // that bind it follow as version uploads.
+  expect(
+    cloud.commands
+      .slice(start)
+      .filter(
+        ({ args, worker }) =>
+          worker === apiWorker &&
+          (args.type === 'worker.deploy' || args.type === 'versions.upload'),
+      )
+      .map(({ args }) => args.type),
+  ).toEqual(['worker.deploy', 'versions.upload', 'versions.upload']);
   // Only the new class went through the maintenance version; the security class stayed bound.
   expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
   for (const className of ['SecurityScanScheduler', 'InsightsScheduler']) {

@@ -509,7 +509,8 @@ export function platformWorkerApiReadRunner(
 
 /**
  * Upload one version of a platform Worker: a new version of an existing Worker,
- * or the guarded create of a new one. With a fingerprint source, the upload
+ * or the guarded create of a new one. With `deploy`, an existing Worker's
+ * version is deployed with the upload. With a fingerprint source, the upload
  * reads a snapshot of the inputs it fingerprints, so the version holds the
  * content its message claims.
  */
@@ -525,6 +526,7 @@ async function uploadPlatformWorkerVersion(
     triggers: CloudflareTriggerConfig;
     secrets: Record<string, string> | null;
     guardedCreate?: Readonly<{ apiBaseUrl: string; operatorApiToken?: string }>;
+    deploy?: boolean;
     acquireUploadSlot?: () => Promise<(failure?: unknown) => void>;
     runner: typeof runPlatformWrangler;
   }>,
@@ -567,7 +569,12 @@ async function uploadPlatformWorkerVersion(
           guardedCreate.apiBaseUrl,
           guardedCreate.operatorApiToken,
         )
-      : await input.runner({ type: 'versions.upload', ...version }, accountId, directory, true);
+      : await input.runner(
+          { type: input.deploy ? 'worker.deploy' : 'versions.upload', ...version },
+          accountId,
+          directory,
+          true,
+        );
     assertCleanPlatformWrangler(
       uploaded,
       `${guardedCreate ? 'bootstrap' : 'upload'} ${workerName}`,
@@ -887,7 +894,7 @@ export async function deployPlatformWorker(
         );
       }
     };
-    const uploadVersion = async (): Promise<string> => {
+    const uploadVersion = async (deploy: boolean): Promise<string> => {
       const versionId = await uploadPlatformWorkerVersion({
         accountId,
         workerName,
@@ -899,7 +906,7 @@ export async function deployPlatformWorker(
         triggers: nextTriggers,
         secrets: uploadSecrets,
         ...(options.workerExisted
-          ? {}
+          ? { deploy }
           : {
               guardedCreate: {
                 apiBaseUrl: options.apiBaseUrl,
@@ -909,7 +916,7 @@ export async function deployPlatformWorker(
         acquireUploadSlot: options.acquireUploadSlot,
         runner: options.runner,
       });
-      if (!options.workerExisted) {
+      if (!options.workerExisted || deploy) {
         activatedVersionId = versionId;
       }
       return versionId;
@@ -987,6 +994,7 @@ export async function deployPlatformWorker(
         );
       }
     }
+    let deploysNewClass = false;
     if (options.workerExisted) {
       const previous = await readActivePlatformWorkerSnapshot(
         configPath,
@@ -1042,6 +1050,10 @@ export async function deployPlatformWorker(
       writeFileSync(configPath, `${JSON.stringify(uploadConfig, null, 2)}\n`, {
         mode: 0o600,
       });
+      // Cloudflare creates a Durable Object class only through a deploy, never a version
+      // upload, so that deploy is the activation.
+      deploysNewClass =
+        options.provisionsDurableObject === true && Array.isArray(uploadConfig.migrations);
       previousTriggers = resolvePlatformPreviousTriggerConfig(
         withoutPlatformCustomDomainTriggers(previous.triggerConfig),
         previousTriggers,
@@ -1051,9 +1063,11 @@ export async function deployPlatformWorker(
         mergePreservedTriggerRoutes(previousTriggers, options.preservedRoutes),
       );
       // A version built on the active one inherited its secrets, so with the
-      // same content it is the version this call would upload.
+      // same content it is the version this call would upload. No version upload
+      // creates a class, so a deploy that creates one never reuses a version.
       if (
         contentHash &&
+        !deploysNewClass &&
         !retiringSecrets &&
         options.liveVersion?.baseVersionId === previousVersionId
       ) {
@@ -1068,33 +1082,45 @@ export async function deployPlatformWorker(
         );
       }
     }
-    if (!uploadedVersionId) {
-      uploadedVersionId = await uploadVersion();
-    }
-    await options.onStaged(previousVersionId, uploadedVersionId, previousTriggers);
-    await options.onReadyForActivation?.();
-    await options.waitForPriorWorker?.();
-    // Deployments already listed before activation. A stale read can return
-    // one of these at the head; it is not evidence of a newer deployment.
     const knownDeploymentIds = new Set<string>();
-    if (options.workerExisted) {
-      const deploymentsBeforeActivation = await readPlatformWorkerDeployments(
+    const assertUnchangedBeforeActivation = async () => {
+      await options.onReadyForActivation?.();
+      await options.waitForPriorWorker?.();
+      if (!options.workerExisted) {
+        return;
+      }
+      const deployments = await readPlatformWorkerDeployments(
         configPath,
         accountId,
         workerName,
         readRunner,
       );
       if (
-        deploymentsBeforeActivation[0]?.id !== previousDeploymentId ||
-        !deploymentRunsOnlyVersion(deploymentsBeforeActivation[0], previousVersionId)
+        deployments[0]?.id !== previousDeploymentId ||
+        !deploymentRunsOnlyVersion(deployments[0], previousVersionId)
       ) {
         throw new Error(
           `platform: Worker ${workerName} changed concurrently before activation; refusing to overwrite it.`,
         );
       }
-      for (const deployment of deploymentsBeforeActivation) {
+      // A stale read can return one of these at the head; it is not a newer deployment.
+      for (const deployment of deployments) {
         knownDeploymentIds.add(deployment.id);
       }
+    };
+    if (deploysNewClass) {
+      // Save roll-forward intent and check the lineage before the deploy activates.
+      await options.onProvisionIntent?.();
+      await assertUnchangedBeforeActivation();
+    }
+    if (!uploadedVersionId) {
+      uploadedVersionId = await uploadVersion(deploysNewClass);
+    }
+    await options.onStaged(previousVersionId, uploadedVersionId, previousTriggers);
+    if (!deploysNewClass) {
+      await assertUnchangedBeforeActivation();
+    }
+    if (options.workerExisted && !deploysNewClass) {
       activatedVersionId = uploadedVersionId;
       const activated = await options.runner(
         {
