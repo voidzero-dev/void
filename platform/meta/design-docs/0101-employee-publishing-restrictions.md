@@ -44,6 +44,13 @@ Proposal:
   request (the record the scan gate already uses) instead of applying it. A platform administrator
   approves or rejects it in the admin dashboard or the CLI. The setting also makes gate bypass and
   resolving or downgrading an urgent finding platform-administrator only.
+- Not a separate "protected projects only" option. One was proposed at install time
+  (`--protected-projects-only` in [#1096](https://github.com/voidzero-dev/void/pull/1096)) and
+  left out of its slimmed successor [#1104](https://github.com/voidzero-dev/void/pull/1104).
+  `admin` covers it: only platform administrators can make a project public, and they could lift
+  a stricter setting anyway. The installer asks whether project owners may publish without
+  approval and writes `publicApproval` from the answer, so a team that wants no public projects
+  never approves one.
 - **Operator setting today**, new default: `void platform zero-trust configure` protects new
   projects unless `--public-new-projects` is passed. The new default applies only when no
   configuration is saved; a later run without either flag keeps the saved value.
@@ -232,7 +239,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | --- | ---------------------------------------------------------------------- | --------------------- |
 | 1   | Employee installation guide: protection, bounded plan, company sign-in | Docs                  |
 | 2   | Limits on queue relay (cron and proxy are done; see item 3)            | Code fix              |
-| 3   | `zeroTrust.publicApproval`                                             | New operator setting  |
+| 3   | `zeroTrust.publicApproval`, asked by the installer                     | New operator setting  |
 | 4   | Protect new projects by default                                        | Code fix              |
 | 5   | `standard` initial plan with the catalog migration                     | Code fix              |
 | 6   | `maxProjects`                                                          | New operator setting  |
