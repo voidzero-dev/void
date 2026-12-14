@@ -73,7 +73,7 @@ export function withPagesHeaderNames(source: Headers, names: PagesHeaderNames): 
     return lower.startsWith(from) ? to + lower.slice(from.length) : name;
   };
   const headers = new Headers(source);
-  for (const name of [...source.keys()]) {
+  for (const name of source.keys()) {
     if (renamed(name) !== name) {
       headers.delete(name);
       headers.set(renamed(name), source.get(name) ?? '');

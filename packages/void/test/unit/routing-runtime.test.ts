@@ -2665,7 +2665,7 @@ describe('Pages requests under the header names from before the x-void-* rename'
     const load = async () => mod;
     app.get('/notes', createPageGetHandler({ ...pageOptions, load }));
     app.post('/notes', createPageMutationHandler({ ...pageOptions, load }));
-    return worker({ app: app as never, ...overrides });
+    return worker({ app, ...overrides });
   }
 
   // What a tab from a build before the rename sends.

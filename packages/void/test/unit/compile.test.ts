@@ -28,6 +28,7 @@ import {
   createManifestLoader,
   createSsrFallback,
   createAssetNotFound,
+  withLegacyPagesHeaders,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext, RoutingRuntime } from '../../src/runtime/routing/index.ts';
 
@@ -265,6 +266,7 @@ function evalCompiledApp(code: string): Hono {
     '__createManifestLoader',
     '__createSsrFallback',
     '__createAssetNotFound',
+    '__withLegacyPagesHeaders',
     ['const withRuntimeEnv = (_e, fn) => fn();', stripped, 'return app;'].join('\n'),
   ) as (...imports: Array<unknown>) => Hono;
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- vitest runs in node; node:async_hooks is built-in.
@@ -283,6 +285,7 @@ function evalCompiledApp(code: string): Hono {
     createManifestLoader,
     createSsrFallback,
     createAssetNotFound,
+    withLegacyPagesHeaders,
   );
 }
 

@@ -208,6 +208,46 @@ describe('Pages build recovery', () => {
     expect(window.location.href).toBe('/next');
   });
 
+  it('reloads when a server still on the old header names answers, as after a rollback', async () => {
+    stubClientGlobals();
+    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    // A server from before the x-void-* rename ignores this tab's headers and
+    // answers with its prerendered HTML, naming its build the old way.
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString() {
+          return {
+            getElementById: (id: string) =>
+              id === '__VOID_PAGE_DATA__' ? { textContent: serializePageData(stalePage) } : null,
+          };
+        }
+      },
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string) =>
+        input === '/_void/pages/next.json'
+          ? Response.json(stalePage)
+          : new Response('<html></html>', {
+              headers: { 'Content-Type': 'text/html', 'X-VoidPages-Build': 'build-1' },
+            }),
+      ),
+    );
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({
+      routeMeta: { home: { prerender: true } },
+      staticPageData: true,
+      staticPageDataFastPath: false,
+      adapter: { applyUpdate },
+    });
+
+    await router.visit('/next');
+
+    expect(window.location.href).toBe('/next');
+    expect(applyUpdate).not.toHaveBeenCalled();
+  });
+
   it('treats a response from a server with no build id as unchanged', async () => {
     stubClientGlobals();
     vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');

@@ -15,7 +15,7 @@ const app = new Hono<ApiEnv>();
 app.onError(renderOperationError);
 
 app.get('/', async (context) =>
-  isPagesRequest(context.req.raw)
+  isPagesRequest(context.req)
     ? renderFateListPage(context, 'invitations')
     : context.redirect('/admin/signup-control'),
 );

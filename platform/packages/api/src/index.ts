@@ -288,7 +288,7 @@ const app = new Hono<ApiEnv>()
       if (
         context.req.method === 'GET' &&
         (context.req.path === '/admin' || context.req.path.startsWith('/admin/')) &&
-        (context.req.header('Accept')?.includes('text/html') || isPagesRequest(context.req.raw))
+        (context.req.header('Accept')?.includes('text/html') || isPagesRequest(context.req))
       ) {
         context.header('Cache-Control', 'private, no-store');
         return context.redirect('/admin/status', 302);

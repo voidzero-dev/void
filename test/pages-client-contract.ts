@@ -1149,6 +1149,53 @@ export function registerSharedClientTests({
     }
   });
 
+  it('answers a tab still on the old Pages header names under those names', async () => {
+    const page = await newPage();
+    const answers: Array<Record<string, string>> = [];
+    const errors: Array<string> = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const rename = (headers: Record<string, string>, from: RegExp, to: string) =>
+      Object.fromEntries(
+        Object.entries(headers).map(([name, value]) => [name.replace(from, to), value]),
+      );
+    try {
+      await page.route('**/users', async (route) => {
+        const headers = route.request().headers();
+        if (headers['x-void-pages'] !== 'true') {
+          await route.continue();
+          return;
+        }
+        // Ask with the names a tab from before the x-void-* rename sends.
+        const response = await route.fetch({
+          headers: rename(headers, /^x-void-pages/, 'x-voidpages'),
+        });
+        answers.push(response.headers());
+        // Hand this tab the answer under the names its client reads.
+        await route.fulfill({
+          response,
+          headers: rename(response.headers(), /^x-voidpages/, 'x-void-pages'),
+        });
+      });
+      await page.goto(BASE + '/');
+      await waitForHydration(page);
+      await page.evaluate(() => {
+        (window as TestWindow).__SPA_MARKER = true;
+      });
+      await page.click('nav a[href="/users"]');
+      await page.waitForURL(BASE + '/users');
+      await page.waitForFunction(() => document.body.textContent?.includes('Alice'));
+      expect(answers.length).toBeGreaterThan(0);
+      for (const answer of answers) {
+        expect(answer['x-voidpages']).toBe('true');
+        expect(answer['x-void-pages']).toBeUndefined();
+      }
+      expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('replaces shared data when a page response omits a previous key', async () => {
     const page = await newPage();
     await page.route('**/users', async (route) => {

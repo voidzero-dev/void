@@ -176,6 +176,27 @@ describe('classifyPageView', () => {
     expect(classify(request, response)).toBeNull();
   });
 
+  it('reads the Pages header names from before the x-void-* rename', () => {
+    // Apps on older Void releases, and tabs opened before an app crossed the rename.
+    const navigation = page('/about', {
+      headers: { 'X-VoidPages': 'true', Accept: 'application/json' },
+    });
+    const answer = new Response('{}', {
+      headers: { 'Content-Type': 'application/json', 'X-VoidPages': 'true' },
+    });
+    expect(classify(navigation, answer)).toMatchObject({ kind: 'nav', path: '/about' });
+    // Neither a document view nor a nav: the client reloads and that load counts.
+    expect(classify(navigation, json())).toBeNull();
+    const redirected = new Response(null, {
+      headers: { 'X-VoidPages-Redirect': '302', Location: '/login' },
+    });
+    expect(classify(navigation, redirected)).toBeNull();
+    const followup = page('/_void/pages/about.json', {
+      headers: { 'X-VoidPages-Followup': 'true', Accept: 'application/json' },
+    });
+    expect(classify(followup, json())).toBeNull();
+  });
+
   it('does not count a dynamic X-Void-Pages prefetch', () => {
     const request = page('/about', {
       headers: { 'X-Void-Pages': 'true', Purpose: 'prefetch', Accept: 'application/json' },

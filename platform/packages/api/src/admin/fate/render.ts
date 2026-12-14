@@ -49,7 +49,7 @@ export async function renderDashboardFatePage(context: Context<ApiEnv>): Promise
   };
   // Page-object navigations carry a cheap route shell. The persistent browser
   // Fate client resolves it from cache or requests the missing view.
-  if (isPagesRequest(context.req.raw)) {
+  if (isPagesRequest(context.req)) {
     return renderAdminPage(context, 'dashboard', 'Dashboard', props);
   }
 
@@ -101,7 +101,7 @@ export async function renderFateListPage(
     platformName: getPlatformDisplayName(context.env, context.req.url),
     username: context.get('user').login,
   };
-  if (isPagesRequest(context.req.raw)) {
+  if (isPagesRequest(context.req)) {
     return renderAdminPage(context, page, title, props);
   }
 
@@ -177,7 +177,7 @@ export async function renderFateDetailPage(
     platformName: getPlatformDisplayName(context.env, context.req.url),
     username: context.get('user').login,
   };
-  if (isPagesRequest(context.req.raw)) {
+  if (isPagesRequest(context.req)) {
     return renderAdminPage(context, page, title, props);
   }
 

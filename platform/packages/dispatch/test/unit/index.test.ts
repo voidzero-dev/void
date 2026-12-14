@@ -3747,6 +3747,96 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     expect(await response.json()).toEqual(JSON.parse(pageData));
   });
 
+  // Apps built before the Pages headers joined the `x-void-*` family, and tabs
+  // opened before an app crossed the rename, still use the old names.
+  it('answers an app on the old Pages header names under those names', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: isrRouting,
+      workerResponse: new Response(pageHtml(), {
+        headers: { 'Content-Type': 'text/html', 'X-VoidPages-Build': 'build-2' },
+      }),
+    });
+    const documentCtx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/dashboard'), env, documentCtx);
+    await waitForBackgroundTasks(documentCtx);
+
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: {
+          'X-VoidPages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-VoidPages-Build': 'build-2',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    // The JSON entry came from the HTML, and its build was read from the old name.
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('Vary')).toBe('x-voidpages, x-voidpages-version');
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
+    expect(await response.json()).toEqual(JSON.parse(pageData));
+
+    // A tab on the current names reads the same entry under its names.
+    const current = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: {
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Build': 'build-2',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+    expect(workerFetch).toHaveBeenCalledOnce();
+    expect(current.headers.get('X-Void-Pages')).toBe('true');
+    expect(current.headers.has('X-VoidPages')).toBe(false);
+  });
+
+  it('keeps the HTML of an app whose Pages answers vary on the old names', async () => {
+    const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
+    const navigationData = JSON.stringify({ component: 'Dashboard', props: { count: 0 } });
+    let navigation = false;
+    const { env } = createEnv({
+      routing: isrRouting,
+      workerFetchImpl: async () =>
+        navigation
+          ? new Response(navigationData, {
+              headers: {
+                'content-type': 'application/json',
+                'X-VoidPages': 'true',
+                Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+              },
+            })
+          : new Response(
+              pageHtml(JSON.stringify({ __void: 'devalue', data: [], documentProps: true })),
+              { headers: { 'Content-Type': 'text/html' } },
+            ),
+    });
+    const documentCtx = createCtx();
+    await app.fetch(new Request('https://my-app.void.app/dashboard'), env, documentCtx);
+    await waitForBackgroundTasks(documentCtx);
+    expect(edgeCacheStore.has(htmlKey)).toBe(true);
+
+    navigation = true;
+    const ctx = createCtx();
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/dashboard', {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      }),
+      env,
+      ctx,
+    );
+    await waitForBackgroundTasks(ctx);
+
+    expect(await response.text()).toBe(navigationData);
+    expect(edgeCacheStore.has(htmlKey)).toBe(true);
+  });
+
   it('caches the HTML but renders navigations live when the loader read the request kind', async () => {
     const htmlKey = 'https://my-app.void.app/dashboard?__void_isr=legacy';
     const jsonKey = 'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy';
