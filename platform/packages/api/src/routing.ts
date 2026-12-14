@@ -20,21 +20,26 @@ export { computeDispatchLimits } from './routing-limits.ts';
 /** Older dispatchers never look in this namespace, so rollback cannot publish previews. */
 export function projectRouteKey(project: {
   slug: string;
-  preview_client_id?: string | null;
+  preview_client_id: string | null;
 }): string {
   return project.preview_client_id ? 'preview:' + project.slug : project.slug;
 }
 
+/** The routing KV key dispatch serves a custom domain from. */
+export function domainRouteKey(hostname: string): string {
+  return `domain:${hostname}`;
+}
+
 /**
- * Every routing KV key dispatch serves a project from: its project route and one
- * `domain:<host>` route per custom domain. Republishing project metadata (owner,
- * limits, suspension, Zero Trust) must cover all of them.
+ * A project's route key followed by one route key per given domain. Pass every
+ * domain dispatch may serve the project from, or only the active ones when a
+ * caller deliberately limits itself to those.
  */
 export function projectRouteKeys(
-  project: { slug: string; preview_client_id?: string | null },
+  project: { slug: string; preview_client_id: string | null },
   domains: ReadonlyArray<{ hostname: string }>,
 ): Array<string> {
-  return [projectRouteKey(project), ...domains.map((domain) => `domain:${domain.hostname}`)];
+  return [projectRouteKey(project), ...domains.map((domain) => domainRouteKey(domain.hostname))];
 }
 
 export function sandboxBlockKey(userId: string): string {
@@ -413,10 +418,7 @@ export async function setProjectsRoutingSuspension(
         // could escape the suspension entirely.
         const domainMap = await getDomainsByProjectIds(tx, [project.id]);
         const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-        const keys = projectRouteKeys(
-          { slug: project.slug, preview_client_id: current.preview_client_id },
-          domainMap.get(project.id) ?? [],
-        );
+        const keys = projectRouteKeys(current, domainMap.get(project.id) ?? []);
         await applyRoutingSuspension(routing, keys, update, {
           id: project.id,
           protection,

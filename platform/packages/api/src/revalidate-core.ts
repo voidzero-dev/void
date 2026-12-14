@@ -22,7 +22,7 @@ import {
 } from './isr-legacy-keys.ts';
 import { createIsrStore } from './isr-store.ts';
 import { purgeZoneCache } from './provisioning/cloudflare-api.ts';
-import { projectRouteKey } from './routing.ts';
+import { domainRouteKey, projectRouteKey } from './routing.ts';
 
 type RevalidateProject = Readonly<{
   slug: string;
@@ -101,7 +101,7 @@ export async function runRevalidate(
     ),
     ...customDomains.map((d) => ({
       hostname: d.hostname,
-      routingKey: `domain:${d.hostname}`,
+      routingKey: domainRouteKey(d.hostname),
     })),
   ];
 

@@ -47,7 +47,7 @@ import {
 } from '../project-ingress.ts';
 import { CLOSED_PROXY_TOKEN_STATE, proxyTokenStateKey } from '../proxy-token.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
-import { projectRouteKey, projectUsageBlockKey } from '../routing.ts';
+import { projectRouteKeys, projectUsageBlockKey } from '../routing.ts';
 import {
   deployments as deploymentsTable,
   projectCleanupJobs,
@@ -484,7 +484,7 @@ const WORKERS_PER_TEARDOWN = 25;
 async function cleanupBestEffortResources(
   context: Context<ApiEnv>,
   projectId: string,
-  project: Pick<Project, 'slug'>,
+  project: Pick<Project, 'slug' | 'preview_client_id'>,
 ): Promise<{ warnings: ReadonlyArray<string>; cleanedCfIds: ReadonlySet<string> }> {
   const warnings: Array<string> = [];
   const failedJobs: Array<ProjectCleanupJobInput> = [];
@@ -534,13 +534,8 @@ async function cleanupBestEffortResources(
   const legacyWorkerName = getLegacyProjectWorkerName(project.slug);
   const reusableNames = await runCleanupBatch(context.env, [
     workerJob(legacyWorkerName),
-    cleanupJob(projectId, 'routing-key', projectRouteKey(project), {
-      key: projectRouteKey(project),
-    }),
-    ...projectDomains.map((domain) =>
-      cleanupJob(projectId, 'routing-key', `domain:${domain.hostname}`, {
-        key: `domain:${domain.hostname}`,
-      }),
+    ...projectRouteKeys(project, projectDomains).map((key) =>
+      cleanupJob(projectId, 'routing-key', key, { key }),
     ),
   ]);
   if (reusableNames.failed.some((job) => job.payload.name === legacyWorkerName)) {
@@ -1022,7 +1017,7 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
 export async function teardownProject(
   context: Context<ApiEnv>,
   projectId: string,
-  project: Pick<Project, 'slug' | 'status'>,
+  project: Pick<Project, 'slug' | 'preview_client_id' | 'status'>,
   options: Readonly<{ actorUserId?: string; expectedOwnerUserId?: string }> = {},
 ): Promise<{ warnings: ReadonlyArray<string>; ownerChanged?: true }> {
   // Always run lock + mark — idempotent for `status='deleting'` (the helper

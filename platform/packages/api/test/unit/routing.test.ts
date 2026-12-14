@@ -68,7 +68,9 @@ function createRoutingDb(ownerId?: string): Parameters<typeof setProjectsRouting
   if (ownerId) {
     vi.spyOn(dbModule, 'getProject').mockResolvedValue({
       id: 'proj_a',
+      slug: 'slug-a',
       user_id: ownerId,
+      preview_client_id: null,
     } as Awaited<ReturnType<typeof dbModule.getProject>>);
   }
   return {

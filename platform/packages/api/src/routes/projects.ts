@@ -112,7 +112,7 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
+import { domainRouteKey, projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -1509,7 +1509,7 @@ const app = new Hono<ApiEnv>()
             const projectDomains = await getDomainsByProjectId(tx, projectId);
             for (const domain of projectDomains) {
               if (domain.status === 'active') {
-                await putRouting(`domain:${domain.hostname}`, routingJson);
+                await putRouting(domainRouteKey(domain.hostname), routingJson);
               }
             }
 
@@ -1837,11 +1837,11 @@ const app = new Hono<ApiEnv>()
                 try {
                   if (domain.status === 'active' && restoredProjectRouting !== null) {
                     await context.env.ROUTING.put(
-                      `domain:${domain.hostname}`,
+                      domainRouteKey(domain.hostname),
                       restoredProjectRouting,
                     );
                   } else {
-                    await context.env.ROUTING.delete(`domain:${domain.hostname}`);
+                    await context.env.ROUTING.delete(domainRouteKey(domain.hostname));
                   }
                 } catch (compensationError) {
                   compensationErrors.push(compensationError);

@@ -37,7 +37,7 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
@@ -528,7 +528,7 @@ export async function publishWorkerDeployment(input: {
 
     for (const domain of cutoverDomains) {
       if (domain.status === 'active') {
-        const domainKey = `domain:${domain.hostname}`;
+        const domainKey = domainRouteKey(domain.hostname);
         await putTrackedRouting(domainKey, routingJson);
       }
     }
