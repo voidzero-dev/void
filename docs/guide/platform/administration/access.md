@@ -207,7 +207,21 @@ void platform invitation list
 Invitation history remains available after an involved account is removed. The stored actor ID
 remains visible when that account's login no longer exists.
 
-`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again. Disallowing an entry affects future signup; it does not suspend an existing account.
+`void platform signup open` allows anyone to sign up. Everyone who signs up can deploy apps on your application domain, so check how those apps [share cookies](/guide/platform/installation/domains#adding-a-domain) before opening signup. Use `void platform signup restrict` to require an allowlist match again.
+
+### Removing someone's access
+
+With invited/allowlisted or company signup, Void checks admission again each
+time someone signs in. An account keeps signing in while something still
+admits it: a company rule, Access company signup, an invitation, or an
+allowlist entry. An identity grant for any login linked to the account counts.
+When nothing admits the account any more, Void refuses the login and ends all
+of the account's sessions, including CLI logins and connected-app access.
+
+The check runs when the person signs in, so sessions they already have keep
+working until they sign in again or the sessions expire. To end them right
+away, [suspend the account](./operations.md). Administrators are not checked
+again. Change an administrator's role in **People** first.
 
 ## Connected apps
 

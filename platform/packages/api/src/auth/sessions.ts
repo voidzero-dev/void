@@ -209,6 +209,16 @@ export async function revokeHumanSession(
     );
 }
 
+/** Ends every login session of the account, and with them its OAuth grants and operator sessions. */
+export async function revokeUserSessions(db: Db, userId: string): Promise<void> {
+  await db
+    .update(platformHumanSessions)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(
+      and(eq(platformHumanSessions.user_id, userId), isNull(platformHumanSessions.revoked_at)),
+    );
+}
+
 /** Call within the settings mutation transaction, after its lockout checks. */
 export async function revokeConnectionSessions(db: Db, connectionId: string): Promise<void> {
   await db.delete(platformLoginTests).where(eq(platformLoginTests.connection_id, connectionId));

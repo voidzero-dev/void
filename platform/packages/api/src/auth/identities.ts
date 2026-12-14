@@ -23,6 +23,7 @@ import {
 } from './configuration.ts';
 import type { PlatformOidcIdentity } from './oidc.ts';
 import { updateUserRevokingInheritedDestinations } from './profile.ts';
+import { revokeUserSessions } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 /** Link the independently verified company identity, never infer it from a GitHub email. */
@@ -136,6 +137,48 @@ export async function resolvePlatformLogin(
       connection.kind === 'github' || connection.kind === 'google'
         ? connection.kind
         : `oidc:${connection.id}`;
+    const admission = parsePlatformAdmissionPolicy(settings.admission);
+    const trusted = admission.mode === 'company' && admission.connections.includes(connection.id);
+    // A policy saved before the membership rule may trust a login that cannot admit anyone.
+    const unadmitted =
+      companyLoginsWithoutMembership(admission, [revision.configuration], settings.protection)
+        .length > 0;
+    const allowlist = admission.mode === 'public' ? [] : await getAllowlist(env.ROUTING);
+    const granted = isSignupAllowed(
+      connection.kind,
+      identity.login,
+      identity.emailVerified ? identity.email : null,
+      allowlist,
+      connection.id,
+      identity.subject,
+    );
+    const admitted = (existing: boolean) =>
+      admission.mode === 'public' ||
+      (admission.mode === 'company' &&
+        // Existing accounts keep a group-less login an older policy trusts until it is fixed.
+        ((trusted && (existing || !unadmitted)) ||
+          (admission.access && !!settings.protection && !!companyIdentity))) ||
+      granted;
+    if (user && user.role !== 'admin' && !admitted(true)) {
+      // A grant for another of the account's logins still admits it.
+      const linked = await transaction
+        .select()
+        .from(platformLoginIdentities)
+        .where(eq(platformLoginIdentities.user_id, user.id));
+      if (
+        !allowlist.some(
+          (entry) =>
+            entry.type === 'identity' &&
+            linked.some(
+              (login) =>
+                login.connection_id === entry.connectionId && login.subject === entry.subject,
+            ),
+        )
+      ) {
+        await revokeUserSessions(transaction, user.id);
+        return { refused: true as const };
+      }
+    }
     if (!user) {
       // Matching email is not proof of control of an existing platform account.
       if (
@@ -148,27 +191,7 @@ export async function resolvePlatformLogin(
           'identity_link_required',
         );
       }
-      const admission = parsePlatformAdmissionPolicy(settings.admission);
-      const trusted = admission.mode === 'company' && admission.connections.includes(connection.id);
-      // A policy saved before the membership rule may trust a login that cannot admit anyone.
-      const unadmitted =
-        companyLoginsWithoutMembership(admission, [revision.configuration], settings.protection)
-          .length > 0;
-      const allowed =
-        admission.mode === 'public' ||
-        (admission.mode === 'company' &&
-          ((trusted && !unadmitted) ||
-            (admission.access && !!settings.protection && !!companyIdentity))) ||
-        ((admission.mode === 'restricted' || admission.mode === 'company') &&
-          isSignupAllowed(
-            connection.kind,
-            identity.login,
-            identity.emailVerified ? identity.email : null,
-            await getAllowlist(env.ROUTING),
-            connection.id,
-            identity.subject,
-          ));
-      if (!allowed) {
+      if (!admitted(false)) {
         throw new AuthenticationConfigurationError(
           unadmitted
             ? `Company signup through ${revision.configuration.label} needs a required group. An administrator can add one in its settings under Authentication.`
@@ -227,8 +250,16 @@ export async function resolvePlatformLogin(
       login: identity.login,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
-    return { user, created, primaryProvider };
+    return { refused: false as const, user, created, primaryProvider };
   });
+  if (result.refused) {
+    // Thrown after the transaction commits, so the session revocation stays.
+    throw new AuthenticationConfigurationError(
+      'This account is no longer approved to use the platform. Ask an administrator for access.',
+      'admission_revoked',
+      403,
+    );
+  }
   if (
     !result.created &&
     identity.emailVerified &&

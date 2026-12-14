@@ -9,7 +9,9 @@ import { suspendUser } from '../../src/db.ts';
 import {
   platformAuthSettings,
   platformCompanyIdentities,
+  platformHumanSessions,
   platformLoginConnections,
+  platformLoginIdentities,
   users,
 } from '../../src/schema.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
@@ -108,6 +110,10 @@ describe('platform company enrollment', () => {
       message:
         'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
     });
+    // The account it already admitted keeps signing in until an administrator fixes the policy.
+    expect((await resolvePlatformLogin(env.db, env, oidcAttempt, oidcIdentity)).created).toBe(
+      false,
+    );
   });
 
   it('rejects signup and existing login without the required company proof', async () => {
@@ -221,5 +227,94 @@ describe('platform company enrollment', () => {
     await expect(suspendUser(env.db, reachable.id, 'admin_suspended')).rejects.toThrow(
       'last active administrator',
     );
+  });
+});
+
+describe('platform admission re-check at login', () => {
+  async function openSession(userId: string): Promise<string> {
+    const id = crypto.randomUUID();
+    await env.db.insert(platformHumanSessions).values({
+      id,
+      user_id: userId,
+      connection_id: 'github',
+      generation: 1,
+      audience: 'api',
+      expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    return id;
+  }
+  async function revokedAt(id: string): Promise<string | null> {
+    const [session] = await env.db
+      .select()
+      .from(platformHumanSessions)
+      .where(eq(platformHumanSessions.id, id));
+    return session.revoked_at;
+  }
+  function allow(entries: ReadonlyArray<object>): Promise<void> {
+    return env.ROUTING.put('signup:allowlist', JSON.stringify(entries));
+  }
+
+  it('refuses an existing account whose grant was removed and revokes its sessions', async () => {
+    await importLegacyAuthentication(env.db, { ...env, PLATFORM_INSTALLATION_ID: 'installation' });
+    await allow([{ type: 'email', pattern: identity.email }]);
+    const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
+    const session = await openSession(user.id);
+    // The grant still exists, so the account stays admitted.
+    expect((await resolvePlatformLogin(env.db, env, attempt, identity)).user.id).toBe(user.id);
+    expect(await revokedAt(session)).toBeNull();
+
+    await allow([]);
+    await expect(resolvePlatformLogin(env.db, env, attempt, identity)).rejects.toMatchObject({
+      code: 'admission_revoked',
+      status: 403,
+    });
+    expect(await revokedAt(session)).not.toBeNull();
+  });
+
+  it('re-checks company admission and keeps an identity grant for another linked login', async () => {
+    await importLegacyAuthentication(env.db, env);
+    await env.db
+      .update(platformAuthSettings)
+      .set({ protection, admission: { mode: 'company', access: true, connections: [] } });
+    const { user } = await resolvePlatformLogin(env.db, env, attempt, identity, company);
+    await env.db.update(platformAuthSettings).set({
+      protection: null,
+      admission: { mode: 'company', access: false, connections: ['google'] },
+    });
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      connection_id: 'google',
+      issuer: 'https://accounts.google.com',
+      subject: 'google-subject',
+    });
+    await allow([{ type: 'identity', connectionId: 'google', subject: 'google-subject' }]);
+    expect((await resolvePlatformLogin(env.db, env, attempt, identity)).user.id).toBe(user.id);
+
+    await allow([]);
+    await expect(resolvePlatformLogin(env.db, env, attempt, identity)).rejects.toMatchObject({
+      code: 'admission_revoked',
+    });
+  });
+
+  it('keeps administrators admitted, whom the admission policy never admitted', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'admin',
+      'github',
+      'admin-subject',
+      'custom',
+      'admin',
+    );
+    await importLegacyAuthentication(env.db, { ...env, PLATFORM_INSTALLATION_ID: 'installation' });
+    const session = await openSession(admin.id);
+    const login = await resolvePlatformLogin(
+      env.db,
+      env,
+      { ...attempt, audience: 'admin' },
+      { ...identity, subject: 'admin-subject', login: 'admin', email: null },
+    );
+    expect(login.user.id).toBe(admin.id);
+    expect(await revokedAt(session)).toBeNull();
   });
 });
