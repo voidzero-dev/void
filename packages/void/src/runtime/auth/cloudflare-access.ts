@@ -12,6 +12,9 @@ import { withVoidAuthRequest } from './request-plugins.ts';
 import type { VoidAuthRequest } from './request-plugins.ts';
 import { isTrustedRequestOrigin } from './trusted-origin.ts';
 
+export { getAccessIdentity } from './cloudflare-access-identity.ts';
+export type { AccessIdentity } from './cloudflare-access-identity.ts';
+
 export type CloudflareAccessOptions = {
   /**
    * Your Zero Trust team domain, such as `https://your-team.cloudflareaccess.com`.

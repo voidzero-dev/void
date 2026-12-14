@@ -1,5 +1,13 @@
+import {
+  ACCESS_EMAIL_HEADER,
+  ACCESS_IDENTITY_BINDING,
+  ACCESS_NAME_HEADER,
+  ACCESS_PROJECT_HEADER,
+  ACCESS_SUB_HEADER,
+} from '@void/edge';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
+import { getRawRuntimeEnv } from '../env/raw.ts';
 
 export type CloudflareAccessIdentity = { email: string; name: string | null };
 
@@ -220,6 +228,88 @@ function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessId
   };
 }
 
+/** The Access visitor that Void platform dispatch verified for this request. */
+export type AccessIdentity = {
+  /** The email address from the visitor's verified Access token. */
+  email: string;
+  /** The `name` from the verified token, or `null` when it carries none. */
+  name: string | null;
+  /** The visitor's Access user ID (`sub`), or `null` when the token has none. */
+  sub: string | null;
+};
+
+/**
+ * Set on `globalThis` by the routing module that Void compiles for its dev server, from
+ * `VOID_DEV_ACCESS_EMAIL`. Production builds never set it.
+ */
+export const DEV_ACCESS_EMAIL: unique symbol = Symbol.for('void.devAccessEmail.v1');
+
+function decodeName(value: string | null): string | null {
+  if (!value) {
+    return null;
+  }
+  try {
+    return nonEmptyString(decodeURIComponent(value));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The identity from platform dispatch's headers: `undefined` when this Worker isn't behind a
+ * dispatch that owns them, `null` when the request carries none for this project.
+ *
+ * Only a dispatch that deletes client copies of these headers deploys the binding, so a request
+ * through any other path can't make them count. The project check keeps an identity verified for
+ * another project's hostname from counting here.
+ */
+function readDispatchIdentity(headers: Headers): AccessIdentity | null | undefined {
+  let env: Record<string, unknown>;
+  try {
+    env = getRawRuntimeEnv();
+  } catch {
+    return undefined;
+  }
+  if (env[ACCESS_IDENTITY_BINDING] === undefined) {
+    return undefined;
+  }
+  const email = nonEmptyString(headers.get(ACCESS_EMAIL_HEADER));
+  const project = headers.get(ACCESS_PROJECT_HEADER);
+  if (!email || typeof env.__PROJECT_ID !== 'string' || project !== env.__PROJECT_ID) {
+    return null;
+  }
+  return {
+    email,
+    name: decodeName(headers.get(ACCESS_NAME_HEADER)),
+    sub: nonEmptyString(headers.get(ACCESS_SUB_HEADER)),
+  };
+}
+
+/**
+ * Returns the visitor that Cloudflare Access signed in, as verified by Void platform dispatch for
+ * this project. Returns `null` when the request carries no such identity: on a public project,
+ * outside the Void platform, and for anything else, so callers fail closed. On Void's dev server,
+ * `VOID_DEV_ACCESS_EMAIL` supplies the identity instead.
+ */
+export function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null {
+  const dispatched = readDispatchIdentity(request.headers);
+  if (dispatched !== undefined) {
+    return dispatched;
+  }
+  const devEmail = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
+  return typeof devEmail === 'string' ? { email: devEmail, name: null, sub: null } : null;
+}
+
+/** `cloudflareAccess()`'s view of the dispatch identity, with its own email rules. */
+function dispatchCheck(identity: AccessIdentity | null): AccessCheck {
+  if (!identity) {
+    return MISSING;
+  }
+  return ASCII_EMAIL.test(identity.email)
+    ? { status: 'verified', identity: { email: identity.email.toLowerCase(), name: identity.name } }
+    : INVALID;
+}
+
 /**
  * The identity source for `options`. Throws for an unusable team domain. An
  * empty audience disables sign-in: every request is `invalid`, never
@@ -235,5 +325,10 @@ export function resolveIdentitySource(options: AccessIdentityOptions): AccessIde
     );
     return async () => INVALID;
   }
-  return accessJwtSource(teamDomain, audiences);
+  const jwtSource = accessJwtSource(teamDomain, audiences);
+  // Behind platform dispatch, it has already verified the token for this project.
+  return async (headers) => {
+    const dispatched = readDispatchIdentity(headers);
+    return dispatched === undefined ? jwtSource(headers) : dispatchCheck(dispatched);
+  };
 }
