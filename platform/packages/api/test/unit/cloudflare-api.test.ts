@@ -78,6 +78,33 @@ describe('exact-name lookups', () => {
     );
   });
 
+  it('treats null totals as missing and keeps paging', async () => {
+    const page = (count: number, offset: number) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: queues(count, (i) => `app-jobs-dlq-${offset + i}`),
+        result_info: { per_page: null, total_pages: null, total_count: null },
+      });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(page(100, 0))
+      .mockResolvedValueOnce(
+        Response.json({
+          success: true,
+          errors: [],
+          result: [{ queue_id: 'id-app-jobs', queue_name: 'app-jobs' }],
+          result_info: { per_page: null, total_pages: null, total_count: null },
+        }),
+      );
+    vi.stubGlobal('fetch', request);
+    await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).resolves.toEqual({
+      queue_id: 'id-app-jobs',
+      queue_name: 'app-jobs',
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it('stops after a short page without a total', async () => {
     const request = vi.fn().mockResolvedValue(cfSuccess([{ id: 'other', title: 'app-kv-2' }]));
     vi.stubGlobal('fetch', request);

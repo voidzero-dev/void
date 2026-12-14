@@ -13,6 +13,7 @@ import {
 export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
 const LIST_PAGE_SIZE = 50;
 const LIST_ENTRY_CAP = 1000;
+const LIST_PAGE_CAP = LIST_ENTRY_CAP / LIST_PAGE_SIZE;
 
 /**
  * cfFetch with a customer credential: same envelope handling and typed error,
@@ -235,7 +236,8 @@ export function createCfCustomerClient(
       new Error(
         `Cloudflare ${what} list exceeded ${LIST_ENTRY_CAP.toLocaleString('en-US')} entries`,
       );
-    for (let page = 1; ; page++) {
+    // One page past the cap tells a full list from a longer one when totals are missing.
+    for (let page = 1; page <= LIST_PAGE_CAP + 1; page++) {
       const { result, result_info: info } = await callEnvelope<unknown>(
         `${path}?page=${page}&per_page=${LIST_PAGE_SIZE}`,
       );
@@ -243,23 +245,26 @@ export function createCfCustomerClient(
         throw new Error(`Cloudflare ${what} response was not an array`);
       }
       rows.push(...(result as Array<unknown>));
-      if (rows.length > LIST_ENTRY_CAP) {
+      const totalPages = typeof info?.total_pages === 'number' ? info.total_pages : undefined;
+      const totalCount = typeof info?.total_count === 'number' ? info.total_count : undefined;
+      if (
+        rows.length > LIST_ENTRY_CAP ||
+        (totalCount ?? 0) > LIST_ENTRY_CAP ||
+        (totalPages ?? 0) > LIST_PAGE_CAP
+      ) {
         throw exceeded();
       }
-      const known =
-        info?.total_pages !== undefined
-          ? page < info.total_pages
-          : info?.total_count !== undefined
-            ? rows.length < info.total_count
-            : undefined;
-      if (result.length === 0 || !(known ?? result.length === LIST_PAGE_SIZE)) {
+      const more =
+        totalPages !== undefined
+          ? page < totalPages
+          : totalCount !== undefined
+            ? rows.length < totalCount
+            : result.length === LIST_PAGE_SIZE;
+      if (result.length === 0 || !more) {
         return rows;
       }
-      // The totals promise entries past the cap; reading them would only confirm it.
-      if (known !== undefined && rows.length === LIST_ENTRY_CAP) {
-        throw exceeded();
-      }
     }
+    throw exceeded();
   };
 
   return {

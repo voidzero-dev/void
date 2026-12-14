@@ -293,7 +293,7 @@ describe('cf-customer client', () => {
     const subdomainPage = (
       page: number,
       size: number,
-      info?: Readonly<{ total_pages?: number; total_count?: number }>,
+      info?: Readonly<{ total_pages?: number | null; total_count?: number | null }>,
     ) =>
       Response.json({
         success: true,
@@ -320,14 +320,38 @@ describe('cf-customer client', () => {
     it.each([
       ['total_pages', { total_pages: 21 }],
       ['total_count', { total_count: 1001 }],
-    ])('throws without reading page 21 when %s promises 1,001 entries', async (_, info) => {
+    ])('throws after the first page when %s promises 1,001 entries', async (_, info) => {
       fetchMock.mockImplementation(async (url: string) => subdomainPage(pageOf(url), 50, info));
       const client = createCfCustomerClient(CREDENTIAL);
 
       await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
         'Cloudflare sending subdomains list exceeded 1,000 entries',
       );
-      expect(fetchMock).toHaveBeenCalledTimes(20);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats null totals as missing and pages until a short page', async () => {
+      const info = { total_pages: null, total_count: null };
+      fetchMock.mockImplementation(async (url: string) => {
+        const page = pageOf(url);
+        return subdomainPage(page, page <= 3 ? 50 : 7, info);
+      });
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(157);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+
+    it('stops after 21 requests even when the totals keep promising more', async () => {
+      fetchMock.mockImplementation(async (url: string) =>
+        subdomainPage(pageOf(url), 1, { total_count: 1000 }),
+      );
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(21);
     });
 
     it('reads page 21 without totals to tell 1,000 entries from 1,001', async () => {
