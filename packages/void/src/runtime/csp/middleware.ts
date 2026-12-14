@@ -6,17 +6,31 @@ import type { MiddlewareHandler } from 'hono';
 import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import { requestLocal } from '../request-local.ts';
+import type { RequestLocal } from '../request-local.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
 
+type CspRequestState = {
+  /** One nonce per request, kept through rewrites and fallbacks, which re-enter the app with a new Hono context. */
+  nonce: RequestLocal<string>;
+  /** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
+  sent: RequestLocal<Set<string>>;
+};
+
 /**
- * One nonce per request. The store keeps it through rewrites and fallbacks, which
- * re-enter the app with a new Hono context, so the header and every tag agree.
+ * On `globalThis` under a `Symbol.for` key, so a second copy of this module (Vite's SSR
+ * module runner beside the bundled runtime) reads the same request's nonce.
  */
-const cspNonce = requestLocal(() =>
-  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
-);
+const CSP_STATE_SYMBOL: unique symbol = Symbol.for('void.cspRequestState.v1');
+const shared = globalThis as { [CSP_STATE_SYMBOL]?: CspRequestState };
+shared[CSP_STATE_SYMBOL] ??= {
+  nonce: requestLocal(() =>
+    btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))),
+  ),
+  sent: requestLocal(() => new Set<string>()),
+};
+const { nonce: cspNonce, sent: sentPolicies }: CspRequestState = shared[CSP_STATE_SYMBOL];
 
 export type CspMiddlewareOptions = {
   config: true | CspConfig;
@@ -26,9 +40,6 @@ export type CspMiddlewareOptions = {
   /** Whether the app has Pages, so reports can name the route pattern. */
   pages?: boolean;
 };
-
-/** Policies this request's CSP steps sent, so a rewrite's outer pass knows the response has one. */
-const sentPolicies = requestLocal(() => new Set<string>());
 
 const POLICY_HEADERS = ['content-security-policy', 'content-security-policy-report-only'];
 
