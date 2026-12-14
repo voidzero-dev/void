@@ -9,9 +9,9 @@ created: 2026-12-13
 Background: [project Zero Trust](./0083-project-zero-trust.md),
 [installation plans](./0090-installation-plans.md), [platform login](./0080-platform-login-methods.md),
 [security audits](./0095-security-audits.md). Cross-project Access token replay and
-`__VOID_PROXY_TOKEN` are covered by the draft
-[cross-project Access token replay](https://github.com/voidzero-dev/void/pull/1194) record. No code
-has changed. Code is cited at `69d895150`; `api/src/` means `platform/packages/api/src/`.
+`__VOID_PROXY_TOKEN` are covered by
+[0102 cross-project Access token replay](https://github.com/voidzero-dev/void/pull/1194). No code
+has changed. Code is cited at `1be481dd5`; `api/src/` means `platform/packages/api/src/`.
 
 ## Problem
 
@@ -91,19 +91,23 @@ already above a new limit keep working; only new creates and new resources are r
 
 ## 3. Plan CPU and subrequest limits on every entry point
 
-**Code fix.** Fetch applies the routing entry's `limits` (`platform/packages/dispatch/src/index.ts:2590-2597`),
-as do Workflows (`api/src/managed-workflow-bridge.ts:26`) and email
-(`platform/packages/email-gateway/src/router.ts:300-302`). Three paths call `DISPATCH.get` with
-no limits: queue relay (`platform/packages/dispatch/src/index.ts:2309`), cron
-(`api/src/cron-fires-queue.ts:54`) and proxy (`platform/packages/proxy/src/dispatch.ts:106`).
-Each should read `limits` from the routing entry at dispatch time, not from the queued message,
-so messages queued before the upgrade are limited too. Regression test: a project with
-`cpuMsPerRequest` set gets the same `limits` on all six paths.
+**Code fix.** Fetch applies the routing entry's `limits`
+(`platform/packages/dispatch/src/index.ts:2595-2603`), as do Workflows
+(`api/src/managed-workflow-bridge.ts:26`), email
+(`platform/packages/email-gateway/src/router.ts:300-302`), cron since
+[#1235](https://github.com/voidzero-dev/void/pull/1235) (`api/src/cron-fires-queue.ts:57-59`, read
+from the routing entry at line 178) and proxy since
+[#1237](https://github.com/voidzero-dev/void/pull/1237)
+(`platform/packages/proxy/src/dispatch.ts:111-113`). Only the queue relay still calls
+`DISPATCH.get` with no limits (`platform/packages/dispatch/src/index.ts:2314`). It should read
+`limits` from the routing entry when it relays, not from the message, so messages queued before
+the upgrade are limited too. Regression test: a project with `cpuMsPerRequest` set gets its
+`limits` on the queue relay.
 
 ## 4. Names
 
 Today deleting a project hard-deletes the row (`api/src/db/resources.ts:178`), and the slug check
-sees only live rows (`api/src/routes/projects.ts:3616-3618`). The next person to claim the name
+sees only live rows (`api/src/routes/projects.ts:3622-3624`). The next person to claim the name
 gets its traffic, the OAuth callbacks registered for it, and mail to `<slug>@`. The reserved list
 is static (`api/src/project-names.ts:21-63`) and does not follow the installation's configured API,
 dashboard or proxy hostnames. Only five names are reserved as mailboxes
@@ -129,7 +133,7 @@ quarantine covers deletions after the upgrade. Docs: `administration/projects.md
 
 A CNAME to the SaaS zone alone proves hostname ownership. This is a documented trade-off
 (`api/src/provisioning/activate-domain.ts:59-71`). Anyone with project `settings` can add a
-hostname (`api/src/routes/domains.ts:73-99`), so any employee can claim a leftover or wildcard
+hostname (`api/src/routes/domains.ts:74-100`), so any employee can claim a leftover or wildcard
 company CNAME.
 
 Proposal: **new operator setting** `domains.verifiedZones`, empty by default. A hostname equal to
@@ -155,9 +159,9 @@ Today:
 
 Proposal:
 
-- **Operator setting today**: use company admission through Cloudflare Access or an OIDC provider
-  restricted to the company's domain or groups (`administration/access.md`). Document it as the
-  recommended setup.
+- **Operator setting today**: use company admission through Cloudflare Access, Google restricted
+  to the company domain, or an OIDC login with a required group (`administration/access.md`).
+  Document it as the recommended setup.
 - **Code fix**: re-check admission at every login in `restricted` and `company` modes. Accounts
   admitted by an invitation or signup grant stay admitted while the grant exists. A refused login
   revokes the account's sessions. The existing administrator recovery path stays.
@@ -166,20 +170,22 @@ Proposal:
 - **Code fix**: "Sign out everywhere" for users, and the same action per user for administrators.
 - **Code fix**: an operator session needs a login from the last 15 minutes; otherwise the CLI and
   dashboard ask the administrator to sign in again.
-- **Code fix**: a generic OIDC connection used for company admission must restrict email domains
-  or groups. An issuer deny list would always be incomplete. Existing policies that fail keep
-  working; the admin dashboard reports them, and the next auth config write refuses them.
+- **Code fix**, in open PR [#1238](https://github.com/voidzero-dev/void/pull/1238): company
+  admission requires an OIDC login to have a required group, with no issuer deny list. Sign-in
+  refuses new accounts through a saved policy that trusts a group-less OIDC login, and the Access
+  page names that login. This record adds nothing to it; the re-check above extends the same rule
+  to existing accounts.
 
 Docs: `administration/access.md`.
 
 ## 7. Outbound network policy
 
 The dispatch namespace has no outbound Worker; tenant Worker metadata sets none
-(`api/src/deploy/upload-worker.ts:662-671`). Sandbox containers have internet access.
+(`api/src/deploy/upload-worker.ts:664-673`). Sandbox containers have internet access.
 
 Proposal: **new operator setting** `network.outbound`, off by default for new and existing
-installations. When on, Void deploys an outbound Worker and passes it on all six `DISPATCH.get`
-paths from item 3. It refuses hosts and CIDRs on an operator deny list, which always includes the
+installations. When on, Void deploys an outbound Worker and passes it on every `DISPATCH.get`
+that runs tenant code (the six paths in item 3). It refuses hosts and CIDRs on an operator deny list, which always includes the
 installation's own API and internal hostnames. The same setting turns off Sandbox internet access.
 Every subrequest becomes an extra Worker invocation, so it stays opt-in. Docs: new section in `administration/operations.md`.
 
@@ -205,7 +211,7 @@ Docs: `installation/domains.md`.
 ## 9. Smaller items
 
 - **Code fix**: dispatch strips only a client-sent `X-Void-Original-URL`
-  (`platform/packages/dispatch/src/index.ts:955-963`); the preview path strips `x-void-*` and
+  (`platform/packages/dispatch/src/index.ts:960-968`); the preview path strips `x-void-*` and
   `cf-access-*`. Strip every client `x-void-*` on entry and leave `cf-access-*` to the token
   replay record. No exploit is known.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
@@ -225,7 +231,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | #   | Phase                                                                  | Kind                  |
 | --- | ---------------------------------------------------------------------- | --------------------- |
 | 1   | Employee installation guide: protection, bounded plan, company sign-in | Docs                  |
-| 2   | Limits on queue, cron and proxy dispatch                               | Code fix              |
+| 2   | Limits on queue relay (cron and proxy are done; see item 3)            | Code fix              |
 | 3   | `zeroTrust.publicApproval`                                             | New operator setting  |
 | 4   | Protect new projects by default                                        | Code fix              |
 | 5   | `standard` initial plan with the catalog migration                     | Code fix              |
@@ -234,7 +240,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 8   | Name quarantine                                                        | Code fix              |
 | 9   | Derived hostname labels and role names                                 | Code fix              |
 | 10  | `domains.verifiedZones`                                                | New operator setting  |
-| 11  | Admission re-check at login; OIDC company restriction                  | Code fix              |
+| 11  | Admission re-check at login (OIDC restriction: see item 6)             | Code fix              |
 | 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
 | 13  | Recent login for operator sessions                                     | Code fix              |
 | 14  | Outbound Worker and deny list                                          | New operator setting  |
@@ -252,15 +258,18 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 - Admin and dashboard writes check `Origin`.
 - CI tokens are scoped to one project.
 
-## Decisions needed
+## Decisions
 
-1. Existing installations keep `publicApproval: project` on upgrade. Recommendation: yes.
+Accepted as recommended:
+
+1. Existing installations keep `publicApproval: project` on upgrade; `status --check` recommends
+   `admin`.
 2. `standard` is `pro` (`packages/platform/src/plans.ts:101-122`) plus 20 projects and 20
    resources per project. Per account per month: 100M requests, 500,000 AI neurons, 200 Sandbox
    hours, 20 Browser Run hours, 50,000 image transformations. Per request: 50 ms CPU by default,
    30 s maximum, 1,000 subrequests. Also 3,000 deploys a day, 25 retained deployments,
-   10 concurrent Sandboxes, 3 concurrent builds of up to 15 minutes. Recommendation: yes.
-3. Remove the unenforced storage limits rather than enforce them. Recommendation: remove.
-4. Name quarantine lasts 30 days. Recommendation: 30 days.
-5. New installations default to 7-day sessions. Recommendation: 7 days.
-6. The admission re-check revokes sessions of accounts no longer admitted. Recommendation: yes.
+   10 concurrent Sandboxes, 3 concurrent builds of up to 15 minutes.
+3. The unenforced storage limits are removed, not enforced.
+4. Name quarantine lasts 30 days.
+5. New installations default to 7-day sessions; existing ones keep their stored lifetime.
+6. The admission re-check revokes the sessions of accounts no longer admitted.
