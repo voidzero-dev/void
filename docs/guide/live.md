@@ -121,17 +121,61 @@ export const live = defineLiveStream({
 });
 ```
 
+### Revoke Access
+
+`onSubscribe` runs only when a reader subscribes. To take access away from a reader who is already subscribed, for example when you remove them from a shared document, update your permission data first and then call `revoke()` with the topic and the connection owner:
+
+```ts
+import { deleteMembership } from './db/members';
+// src/members.ts
+import { live } from './live';
+
+export async function removeMember(docId: string, userId: string): Promise<void> {
+  await deleteMembership(docId, userId); // 1. onSubscribe now refuses them
+  await live.revoke(`doc:${docId}`, `user:${userId}`); // 2. end what they already have
+}
+```
+
+`revoke()` removes every subscription that owner has to the topic, in every tab, and sends each one a `revoked` event. Their connection stays open for other topics. A publish that starts after `revoke()` resolves doesn't reach them.
+
+The owner is `user:${user.id}` with Void auth, or the value `identifyConnection` returns. Anonymous connections have no owner, so they can't be revoked. Outside a request, use `live.withEnv(env).revoke(...)`.
+
+Revoking isn't a ban. If the reader subscribes again, `onSubscribe` decides, so keep your permission check there:
+
+```ts
+// src/live.ts
+import { defineLiveStream } from 'void/live';
+import { isMember } from './db/members';
+
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    const doc = /^doc:(.+)$/.exec(ctx.topic);
+    if (doc && ctx.owner && (await isMember(ctx.env, doc[1], ctx.owner))) return;
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+```
+
+A subscribe that `onSubscribe` allowed just before the revoke could otherwise land just after it. For 5 minutes after a revoke, the topic refuses that owner's subscriptions that were checked before the revoke, with `REVOKED`.
+
 ## Limits
 
-`void/live` is designed for small and medium fanout. By default, a stream allows:
+By default, a stream allows:
 
 - `256` active subscriptions per browser connection
-- `256` active subscriptions per topic
+- `16,384` active subscriptions per topic
 - `100` subscribe or unsubscribe operations per control request
 - `100` queued events per connection
 - `64 KiB` per encoded event envelope
 
-Each active topic supports up to 256 subscriptions, regardless of how many topic names your app uses. For example, `post:${postId}` gives each post its own subscriber limit. A user with two open tabs can count twice.
+Each topic name has its own limit. For example, `post:${postId}` gives each post up to 16,384 subscribers. A user with two open tabs counts twice.
+
+### Large Topics
+
+A topic's first 256 subscriptions share one Durable Object. Past 256, Void adds a Durable Object for each further 256 subscriptions, up to 64, and keeps the topic name. Your code doesn't change: `publish()` still makes one request, and Void forwards the event to each part. A new subscriber takes the first free place, so a place freed by a reader who left is reused before Void adds a part.
+
+Each publish costs one Durable Object request, plus one for each extra part, plus one for each connection that receives it. A post with 1,000 subscribers uses 4 parts, so one publish costs 1 + 3 + 1,000 = 1,004 requests. A topic under 256 subscribers costs the same as before. Workers Free includes 100,000 Durable Object requests a day, so check the cost of publishing often to a large topic.
 
 You can lower limits per stream:
 
@@ -139,15 +183,17 @@ You can lower limits per stream:
 export const live = defineLiveStream({
   id: 'app',
   limits: {
-    maxSubscriptionsPerTopic: 64,
+    maxSubscriptionsPerTopic: 2_000,
   },
 });
 ```
 
-`maxSubscriptionsPerTopic` cannot be raised above `256`. For larger broadcasts, split subscribers across application topics or use a dedicated realtime system.
+`maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe fails with `TOPIC_FULL`. For larger broadcasts, use a dedicated realtime system.
 
 ## Delivery Semantics
 
-Events are ordered within a topic and delivered at most once. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. Raw HTTP clients must resubscribe after reconnecting.
+Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. Raw HTTP clients must resubscribe after reconnecting.
+
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.
