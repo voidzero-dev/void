@@ -137,12 +137,15 @@ Enter `employees` when asked for allowed groups. Enabling the change asks you to
 sign in once to test it.
 
 Void refuses a company policy that trusts an unrestricted method. If your
-platform saved one before this check existed, it keeps admitting people. Until
-you fix it, Void refuses login method and protection changes other than adding
-that group, and names the method to fix. Add a group as shown above, or save a
-signup rule that no longer trusts that method. If the policy trusts two OIDC
-logins without groups, Void also refuses to enable either with a group until
-you save a signup rule that drops the other.
+platform saved one before this check existed, people who already have accounts
+keep signing in through that method, but Void refuses new accounts through it
+unless you invited or allowlisted them.
+**People → Access** shows a notice naming the method, with a link to add the
+group. Until you fix it, Void also refuses login method and protection changes
+other than adding that group. Add a group as shown above, or save a signup rule
+that no longer trusts that method. If the policy trusts two OIDC logins without
+groups, Void also refuses to enable either with a group until you save a signup
+rule that drops the other.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
