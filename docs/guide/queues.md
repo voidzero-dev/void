@@ -79,7 +79,7 @@ The first `ack()` or `retry()` call wins for each message. Messages without an e
 
 The `timestamp` field on each message is a `Date` object.
 
-On a Void platform, each batch is held to the plan's CPU and subrequest limits, like a request. A batch that exceeds them fails and its messages are retried. Keep batches small enough for one handler run to finish within the limit, or lower `maxBatchSize`.
+On a Void platform, each batch is held to the plan's CPU and subrequest limits, like a request. A batch that exceeds them fails and its messages are retried, and each of those retries counts toward `maxRetries`. Keep batches small enough for one handler run to finish within the limit, or lower `maxBatchSize`.
 
 ## Consumer options
 

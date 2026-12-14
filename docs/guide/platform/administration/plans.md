@@ -108,7 +108,7 @@ To replace a Workflow at the definition limit, remove it and deploy. On the defa
 
 ### Build and runtime limits
 
-The CPU and subrequest limits apply to every invocation of application code: a request, a scheduled job run, a queue batch, a Workflow step, an incoming email, and the calls a deploy makes before the new version goes live (the readiness check, migrations and prerendering). A plan change applies them to running applications at once, including their queue consumers.
+The CPU and subrequest limits apply to every invocation of application code: a request, a scheduled job run, a queue batch, a Workflow step, an incoming email, and the readiness check and prerendering a deploy runs before the new version goes live. Deploy migrations run once per deploy without them. A plan change applies the limits to running applications at once, including their queue consumers.
 
 `cpuMsPerRequest` cannot exceed `maxCpuMsPerRequest`. An unlimited default CPU limit requires an unlimited ceiling. Build instance sizes are `standard-3` (2 vCPU, 8 GiB) and `standard-4` (4 vCPU, 12 GiB). New builds use the new size and timeout; running builds keep their recorded settings.
 

@@ -49,15 +49,57 @@ export function computeDispatchLimits(
   };
 }
 
+export type DispatchLimits = ReturnType<typeof computeDispatchLimits>;
+
 /**
  * A tenant Worker from the dispatch namespace, run under `limits` from
  * {@link computeDispatchLimits}. Every platform call into tenant code goes
- * through this, so no path runs a project without its plan's limits.
+ * through this, so no path runs a project without its plan's limits; the one
+ * exception is a deploy's migrations, see {@link getDeployTimeWorker}.
  */
 export function getLimitedUserWorker(
   dispatch: DispatchNamespace,
   workerName: string,
-  limits: ReturnType<typeof computeDispatchLimits> | undefined,
+  limits: DispatchLimits | undefined,
 ): Fetcher {
   return limits ? dispatch.get(workerName, {}, { limits }) : dispatch.get(workerName);
+}
+
+/**
+ * What a deploy asks of the new Worker before cutover. Probes and prerender
+ * prewarm are requests like any other and run under the plan's per-request
+ * limits. Migrations (app, auth and the reconcile of an interrupted app run)
+ * run once per deploy and may need more than one request's budget, so they
+ * run without them.
+ */
+export type DeployWorkerCall = 'probe' | 'prewarm' | 'migration';
+
+export function getDeployTimeWorker(
+  dispatch: DispatchNamespace,
+  workerName: string,
+  limits: DispatchLimits | undefined,
+  call: DeployWorkerCall,
+): Fetcher {
+  return call === 'migration'
+    ? dispatch.get(workerName)
+    : getLimitedUserWorker(dispatch, workerName, limits);
+}
+
+/**
+ * The plan limit a dispatched Worker's exception says it went over, in the
+ * plan's terms ("exceeded the plan's 10 ms CPU limit per invocation"), or
+ * null for any other failure.
+ */
+export function describeDispatchLimitError(
+  err: unknown,
+  limits: DispatchLimits | undefined,
+): string | null {
+  const message = err instanceof Error ? err.message : String(err);
+  if (limits?.cpuMs && /CPU time limit|exceeded CPU/i.test(message)) {
+    return `exceeded the plan's ${limits.cpuMs} ms CPU limit per invocation`;
+  }
+  if (limits?.subRequests && /too many subrequests|subrequest limit/i.test(message)) {
+    return `exceeded the plan's ${limits.subRequests} subrequest limit per invocation`;
+  }
+  return null;
 }

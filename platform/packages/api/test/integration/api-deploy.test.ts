@@ -6241,16 +6241,20 @@ describe('Deploy with prerendering', () => {
 });
 
 describe('Deploy-time calls into the new Worker', () => {
-  it("run under the plan's CPU and subrequest limits", async () => {
-    const user = await createTestUser(env.db);
-    const project = await createTestProject(env.db, user.id, 'deploy-call-limits');
-    mockCfApi({ createD1: () => cfSuccess({ uuid: 'd1-limits', name: 'test-db' }) });
+  /**
+   * A dispatch namespace that enforces limits as Cloudflare does: a call to one of
+   * `heavy` paths throws once it runs under a CPU limit.
+   */
+  function enforcingDispatch(heavy: ReadonlyArray<string>) {
     const calls: Array<{ path: string; limits: unknown }> = [];
     env.DISPATCH = {
-      get: (_name: string, _args?: unknown, options?: { limits?: unknown }) => ({
+      get: (_name: string, _args?: unknown, options?: { limits?: { cpuMs?: number } }) => ({
         fetch: async (request: Request) => {
           const path = new URL(request.url).pathname;
           calls.push({ path, limits: options?.limits });
+          if (heavy.includes(path) && options?.limits?.cpuMs) {
+            throw new Error('Worker exceeded CPU time limit.');
+          }
           if (path === '/__void/ready') {
             return Response.json({ ready: true });
           }
@@ -6267,35 +6271,76 @@ describe('Deploy-time calls into the new Worker', () => {
         },
       }),
     } as unknown as DispatchNamespace;
+    return calls;
+  }
 
-    const res = await app.fetch(
-      await buildDeployRequest(env, project.id, user.jwt, {
-        manifest: {
-          version: 3,
-          bindings: { d1: ['DB'] },
-          migrations: SQLITE_MIGRATIONS,
-          revalidate: 60,
-          prerender: ['/'],
-        },
-      }),
-      env,
-    );
+  async function deployWithMigrationsAndPrerender(slug: string) {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, slug);
+    mockCfApi({ createD1: () => cfSuccess({ uuid: `d1-${slug}`, name: 'test-db' }) });
+    return { project, user };
+  }
+
+  function deployRequest(projectId: string, jwt: string) {
+    return buildDeployRequest(env, projectId, jwt, {
+      manifest: {
+        version: 3,
+        bindings: { d1: ['DB'] },
+        migrations: SQLITE_MIGRATIONS,
+        revalidate: 60,
+        prerender: ['/'],
+      },
+    });
+  }
+
+  it("run probes and prewarm under the plan's limits and migrations without them", async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-call-limits');
+    // A migration that needs more than one request's CPU budget.
+    const calls = enforcingDispatch(['/__void/migrate/app']);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt), env);
     expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({ event: 'done' });
 
-    expect(calls.map((call) => call.path)).toEqual(
-      expect.arrayContaining([
-        '/__void/ready',
-        '/__void/migrate/capabilities',
-        '/__void/migrate/app',
-        '/',
-      ]),
-    );
     // The default plan's limits, as the routing entry carries them.
     const routing = (await env.ROUTING.get(project.slug, 'json')) as { limits: unknown };
     expect(routing.limits).toEqual({ cpuMs: 10, subRequests: 50 });
-    for (const call of calls) {
-      expect(call).toEqual({ path: call.path, limits: routing.limits });
-    }
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        { path: '/__void/ready', limits: routing.limits },
+        { path: '/__void/migrate/capabilities', limits: routing.limits },
+        { path: '/__void/migrate/app', limits: undefined },
+        { path: '/', limits: routing.limits },
+      ]),
+    );
+  });
+
+  it('fails with the plan limit when the readiness probe goes over it', async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-probe-limit');
+    const calls = enforcingDispatch(['/__void/ready']);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt), env);
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining(
+        "The readiness probe exceeded the plan's 10 ms CPU limit per invocation",
+      ),
+    });
+    // Retrying cannot help, so the probe runs once.
+    expect(calls.filter((call) => call.path === '/__void/ready')).toHaveLength(1);
+  });
+
+  it('names the plan limit for a prerendered page that goes over it', async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-prewarm-limit');
+    enforcingDispatch(['/']);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt), env);
+    const events = parseDeployStream(await res.text());
+    expect(events.at(-1)).toMatchObject({ event: 'done' });
+    expect(events).toContainEqual({
+      event: 'prerender_warning',
+      message:
+        "Skipped prerendering: 1 page failed (/: exceeded the plan's 10 ms CPU limit per invocation). These pages render on their first request.",
+    });
   });
 
   it('rejects a deploy that prerenders more ISR pages than the limit', async () => {

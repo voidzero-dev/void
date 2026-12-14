@@ -73,6 +73,7 @@ export async function prewarmPages(input: {
     deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const timedOut: Array<string> = [];
   const failed: Array<string> = [];
+  const failures = new Map<string, string>();
   const unstarted: Array<string> = [];
   let completed = 0;
   let reportedAt = Date.now();
@@ -94,6 +95,7 @@ export async function prewarmPages(input: {
         input.onSkip?.(target.pathname, pageSignal.aborted ? 'timeout' : 'deadline', err);
       } else {
         failed.push(target.pathname);
+        failures.set(target.pathname, err instanceof Error ? err.message : String(err));
         input.onSkip?.(target.pathname, 'error', err);
       }
     }
@@ -104,7 +106,12 @@ export async function prewarmPages(input: {
     }
   });
 
-  const warning = skippedWarning(timedOut, failed, unstarted, pageTimeoutMs);
+  const warning = skippedWarning(
+    timedOut,
+    failed.map((pathname) => `${pathname}: ${failures.get(pathname)}`),
+    unstarted,
+    pageTimeoutMs,
+  );
   if (warning) {
     emit({ event: 'prerender_warning', message: warning });
   }
