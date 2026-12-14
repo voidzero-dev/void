@@ -1,6 +1,6 @@
 {
-  "id": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
-  "prevId": "8d115b79-812b-490c-88bf-6df5cf01d2e4",
+  "id": "e64c3e1d-cb4b-4ec9-aaa0-a84f79232d35",
+  "prevId": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1837,6 +1837,37 @@
           "with": {}
         }
       },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.held_project_names": {
+      "name": "held_project_names",
+      "schema": "",
+      "columns": {
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "former_owner_id": {
+          "name": "former_owner_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "held_until": {
+          "name": "held_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},

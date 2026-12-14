@@ -427,6 +427,16 @@ export const projects = pgTable(
   ],
 );
 
+// A deleted project's slug and email alias, held for its former owner until
+// `held_until` so the next person to claim the name does not inherit its traffic,
+// OAuth callbacks or mail. No foreign keys: the hold outlives the project, and
+// deleting the former owner's account does not release it early.
+export const heldProjectNames = pgTable('held_project_names', {
+  name: text('name').primaryKey(),
+  former_owner_id: text('former_owner_id').notNull(),
+  held_until: timestamp('held_until', { mode: 'string', withTimezone: true }).notNull(),
+});
+
 export const projectAiLogging = pgTable(
   'project_ai_logging',
   {
