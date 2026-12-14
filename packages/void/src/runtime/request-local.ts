@@ -223,7 +223,14 @@ export function openRequest<T>(
   if (result instanceof Promise) {
     const pending: Promise<unknown> = result;
     return pending.then(
-      (value) => settleRequest(scope, value),
+      (value) => {
+        const settled = settleRequest(scope, value);
+        // A prerendered response without a body to hold open, such as a redirect, waits
+        // here instead, so the build doesn't move on before its callbacks finish.
+        return scope.phase === 'responded' && scope.drain && isPrerender()
+          ? scope.drain.then(() => settled)
+          : settled;
+      },
       (error: unknown) => {
         settleRequest(scope, undefined);
         throw error;

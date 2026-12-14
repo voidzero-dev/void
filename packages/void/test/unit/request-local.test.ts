@@ -240,6 +240,23 @@ describe('afterResponse', () => {
     expect(events).toEqual(['callback']);
   });
 
+  it('holds a prerendered redirect until callbacks finish', async () => {
+    const events: Array<string> = [];
+    const response = await withPrerender(() =>
+      withRuntimeEnv({}, async () => {
+        afterResponse(async () => {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 5);
+          });
+          events.push('callback');
+        });
+        return Response.redirect('https://example.com/new', 308);
+      }),
+    );
+    expect(response.status).toBe(308);
+    expect(events).toEqual(['callback']);
+  });
+
   it('warns in dev when a callback runs past the production cutoff', async () => {
     const { markDevRequests } = await import('../../src/runtime/request-local.ts');
     markDevRequests();
