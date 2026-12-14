@@ -726,7 +726,7 @@ describe('installed platform upgrade', () => {
   it.each([
     ['storage location', { storageLocation: 'apac' }],
     ['runtime logs', { runtimeLogs: 'minimal' }],
-    ['storage location and runtime logs', { storageLocation: 'automatic', runtimeLogs: 'minimal' }],
+    ['storage location and runtime logs', { storageLocation: 'apac', runtimeLogs: 'minimal' }],
   ] as const)('replans an interrupted %s upgrade with the same inputs', async (_, change) => {
     // Recovering a cutover that staged a new Worker replans through the real
     // planner, which must accept every change the upgrade is applying.
