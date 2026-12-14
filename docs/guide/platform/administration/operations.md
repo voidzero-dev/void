@@ -102,7 +102,7 @@ void platform upgrade --outbound off --yes
 While the policy is on:
 
 - Each `fetch()` subrequest from a project runs one more Worker request on the platform account, so subrequest-heavy projects cost more.
-- Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [Hyperdrive](/guide/database/hyperdrive) bindings keep working.
+- Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [PostgreSQL through Hyperdrive](/guide/database/postgresql) keeps working.
 - Bindings such as KV, R2, D1, Queues and AI are not subrequests, and the policy does not apply to them.
 - `fetch()` calls made inside a project's own Durable Object classes are not checked, and Sandbox containers keep the internet access their app requests.
 - `void platform rollback` refuses a runtime that does not support the policy. Run `void platform upgrade --outbound off` first.
