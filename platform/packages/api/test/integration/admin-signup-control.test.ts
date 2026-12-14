@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { deserializePageData } from 'void/pages-server';
 import {
   importLegacyAuthentication,
   stageLoginConfiguration,
@@ -85,6 +86,36 @@ async function renderedForms(action: string): Promise<Array<Record<string, strin
 
 async function allowlist(): Promise<unknown> {
   return JSON.parse((await env.ROUTING.get('signup:allowlist')) ?? '[]');
+}
+
+/** Fate snapshots tag every value with its type, such as ['object', [[key, value], ...]]. */
+function decodeSnapshot(node: unknown): unknown {
+  if (!Array.isArray(node) || typeof node[0] !== 'string') {
+    return node;
+  }
+  const [type, value] = node as [string, unknown];
+  if (type === 'object') {
+    return Object.fromEntries(
+      (value as Array<[string, unknown]>).map(([key, entry]) => [key, decodeSnapshot(entry)]),
+    );
+  }
+  return type === 'array' ? (value as Array<unknown>).map(decodeSnapshot) : value;
+}
+
+function findKey(node: unknown, key: string): unknown {
+  if (!node || typeof node !== 'object') {
+    return undefined;
+  }
+  if (!Array.isArray(node) && key in node) {
+    return (node as Record<string, unknown>)[key];
+  }
+  for (const entry of Object.values(node)) {
+    const found = findKey(entry, key);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return undefined;
 }
 
 describe('signup restriction toggle', () => {
@@ -313,6 +344,26 @@ describe('company signup policy', () => {
     });
   });
 
+  /** The Access page's login methods from its page data, and its company signup notice. */
+  async function accessPage() {
+    const response = await request(page);
+    expect(response.status).toBe(200);
+    const html = (await response.text()).replaceAll('<!-- -->', '');
+    const data =
+      /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
+    const snapshot = decodeSnapshot(
+      deserializePageData<{ shared: { adminFateSnapshot: { data: unknown } } }>(data![1]).shared
+        .adminFateSnapshot.data,
+    );
+    const methods = findKey(snapshot, 'methods');
+    const title = /Company signup through ([^<]+) is off/.exec(html);
+    const link = /href="(\/admin\/config\/auth\/connections\/[^"]+)"[^>]*>Add a group</.exec(html);
+    return {
+      methods: methods as Array<Record<string, unknown>>,
+      notice: title ? { title: title[0], link: link?.[1] } : null,
+    };
+  }
+
   async function saveUnrestrictedPolicy() {
     await enableOidc([]);
     const admission = { mode: 'company' as const, connections: ['company'], access: false };
@@ -322,7 +373,15 @@ describe('company signup policy', () => {
 
   it('keeps an existing unrestricted policy until an administrator replaces it', async () => {
     const admission = await saveUnrestrictedPolicy();
-    expect((await request(page)).status).toBe(200);
+    const before = await accessPage();
+    // The page data marks the trusted login as one that cannot establish membership.
+    expect(before.methods).toContainEqual(
+      expect.objectContaining({ id: 'company', enabled: true, company: false }),
+    );
+    expect(before.notice).toEqual({
+      title: 'Company signup through Company SSO is off',
+      link: '/admin/config/auth/connections/company',
+    });
 
     expect((await savePolicy()).status).toBe(400);
     expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual(admission);
@@ -337,6 +396,7 @@ describe('company signup policy', () => {
     expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
       mode: 'restricted',
     });
+    expect((await accessPage()).notice).toBeNull();
   });
 
   it('names the login to fix when an unrestricted policy blocks disabling another login', async () => {
