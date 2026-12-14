@@ -131,16 +131,22 @@ export function isSecurityModelId(value: unknown): value is SecurityModelId {
   return SECURITY_MODEL_IDS.some((id) => id === value);
 }
 
-/**
- * IDs an earlier release listed, each mapped to the model that replaced it. Saved policies,
- * project picks and scans claimed before an upgrade keep the old ID, so a platform rolled
- * back to that release still reads them; readers map them with `currentSecurityModelId`.
- */
-const RENAMED_SECURITY_MODEL_IDS = {
-  'openai/gpt-6.1-sol': 'openai/gpt-6.2-sol',
-} as const satisfies Readonly<Record<string, SecurityModelId>>;
+/** A model ID an earlier release listed; scans claimed before the rename still run on it. */
+export type RenamedSecurityModelId = 'openai/gpt-6.1-sol';
 
-function isRenamedSecurityModelId(value: string): value is keyof typeof RENAMED_SECURITY_MODEL_IDS {
+/**
+ * Each renamed ID mapped to the model that replaced it. Saved policies, project picks and
+ * scans claimed before an upgrade keep the old ID, so a platform rolled back to that release
+ * still reads them; readers map them with `currentSecurityModelId`.
+ */
+const RENAMED_SECURITY_MODEL_IDS: Readonly<Record<RenamedSecurityModelId, SecurityModelId>> = {
+  'openai/gpt-6.1-sol': 'openai/gpt-6.2-sol',
+};
+
+export function isRenamedSecurityModelId(value: unknown): value is RenamedSecurityModelId {
+  if (typeof value !== 'string') {
+    return false;
+  }
   return Object.hasOwn(RENAMED_SECURITY_MODEL_IDS, value);
 }
 
@@ -149,9 +155,13 @@ export function currentSecurityModelId(value: unknown): SecurityModelId | null {
   if (isSecurityModelId(value)) {
     return value;
   }
-  return typeof value === 'string' && isRenamedSecurityModelId(value)
-    ? RENAMED_SECURITY_MODEL_IDS[value]
-    : null;
+  return isRenamedSecurityModelId(value) ? RENAMED_SECURITY_MODEL_IDS[value] : null;
+}
+
+/** Every ID a saved row may hold for `id`: the ID itself and the IDs renamed to it. */
+export function securityModelSavedIds(id: SecurityModelId): ReadonlyArray<string> {
+  const renamed = Object.entries(RENAMED_SECURITY_MODEL_IDS).filter(([, to]) => to === id);
+  return [id, ...renamed.map(([from]) => from)];
 }
 
 export function getSecurityModel(id: SecurityModelId): SecurityModel {

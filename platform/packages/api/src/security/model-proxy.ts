@@ -14,12 +14,14 @@
 import {
   currentSecurityModelId,
   getSecurityModel,
+  isRenamedSecurityModelId,
   isSecurityModelPriced,
   SECURITY_PROVIDER_NOTICE_VERSION,
   securityEstimateInputTokens,
   securityModelCostNanoUsd,
 } from '@void/platform/security-models';
 import type {
+  RenamedSecurityModelId,
   SecurityModelHost,
   SecurityModelId,
   SecurityThirdPartyHost,
@@ -283,7 +285,11 @@ const STOP_MESSAGES: Readonly<Record<SecurityProxyStop, string>> = {
 // --- Rules ---
 
 type SecurityModelVerdict =
-  | Readonly<{ ok: true; model: SecurityModelId }>
+  /**
+   * `model` is checked, priced and metered; `sendAs` goes upstream. A scan claimed before
+   * a rename keeps its old model there, at the same list price as its replacement.
+   */
+  | Readonly<{ ok: true; model: SecurityModelId; sendAs: SecurityModelId | RenamedSecurityModelId }>
   | Readonly<{ ok: false; status: number; error: string; message: string }>;
 
 function notAllowed(message: string): SecurityModelVerdict {
@@ -309,7 +315,7 @@ function judgeSecurityModelCall(
       message: 'Security audits are off.',
     };
   }
-  // A scan claimed before a model was renamed runs on the model that replaced it.
+  // A scan claimed before a model was renamed is judged as the model that replaced it.
   const stored = scan.modelUsed;
   const model = currentSecurityModelId(stored);
   if (model === null || stored === null) {
@@ -339,7 +345,7 @@ function judgeSecurityModelCall(
       return { ok: false, status, error, message };
     }
   }
-  return { ok: true, model };
+  return { ok: true, model, sendAs: isRenamedSecurityModelId(stored) ? stored : model };
 }
 
 function toolRefusal(route: ModelApi, tool: unknown, nested: boolean): string | null {
@@ -1065,7 +1071,8 @@ export async function handleSecurityModelRequest(
     body.access_programs = { cyber: 'standard' };
   }
   if (route !== 'chat') {
-    body.model = ownKey ? securityProviderModelName(model) : gatewayModelName(model);
+    const sendAs = verdict.sendAs;
+    body.model = ownKey ? securityProviderModelName(sendAs) : gatewayModelName(sendAs);
   }
   const callOutput = clampCallOutput(route, body, limits.maxOutputTokens - scan.tokensOut);
   if (callOutput === null) {

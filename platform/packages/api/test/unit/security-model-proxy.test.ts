@@ -412,12 +412,14 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
     });
   });
 
-  it('runs a scan claimed before its model was renamed on the replacement', async () => {
+  it('keeps a scan claimed before its model was renamed on its original model', async () => {
     h.scan = scanRow({ modelUsed: 'openai/gpt-6.1-sol' });
     fetchOk();
     // The runner from before the upgrade still names the old model.
     expect((await call('/v1/responses', { model: 'gpt-6.1-sol', input: 'x' })).status).toBe(200);
-    expect(sent().body).toMatchObject({ model: 'gpt-6.2-sol' });
+    // Sent as the original model, metered at its replacement's (same) list price.
+    expect(sent().body).toMatchObject({ model: 'gpt-6.1-sol' });
+    expect(h.settles.at(-1)?.actualNano).toBe(securityModelCostNanoUsd('openai/gpt-6.2-sol', 1, 1));
     expect((await call('/v1/responses', { model: TERRA, input: 'x' })).status).toBe(422);
     h.scan = scanRow({ modelUsed: 'openai/gpt-5-retired' });
     const retired = await call('/v1/responses', { model: 'gpt-5-retired', input: 'x' });

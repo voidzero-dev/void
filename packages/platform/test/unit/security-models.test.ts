@@ -1,6 +1,8 @@
 import { expect, it } from 'vite-plus/test';
 import {
   currentSecurityModelId,
+  isRenamedSecurityModelId,
+  securityModelSavedIds,
   securityEstimateInputTokens,
   securityModelCostNanoUsd,
   securityModelCostUsd,
@@ -35,4 +37,11 @@ it('reads a renamed model ID as the model that replaced it', () => {
   expect(currentSecurityModelId('openai/gpt-5-retired')).toBeNull();
   expect(currentSecurityModelId('toString')).toBeNull();
   expect(currentSecurityModelId(42)).toBeNull();
+  expect(isRenamedSecurityModelId('openai/gpt-6.1-sol')).toBe(true);
+  expect(isRenamedSecurityModelId('openai/gpt-6.2-sol')).toBe(false);
+  expect(securityModelSavedIds('openai/gpt-6.2-sol')).toEqual([
+    'openai/gpt-6.2-sol',
+    'openai/gpt-6.1-sol',
+  ]);
+  expect(securityModelSavedIds('openai/gpt-6.1-terra')).toEqual(['openai/gpt-6.1-terra']);
 });
