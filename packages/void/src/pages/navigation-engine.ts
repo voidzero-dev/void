@@ -309,10 +309,13 @@ const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
  * Claims the one full document load this tab may spend to recover `url`, after a
  * newer build answered or a page or layout module failed to load. Returns false when
  * that load already happened: a cache can keep serving the old document, or the
- * module can keep failing, and loading it again would loop. Also returns false when
- * the claim cannot be recorded, for the same reason.
+ * module can keep failing, and loading it again would loop.
+ *
+ * When storage is blocked or full the claim cannot be recorded. A navigation still
+ * reloads once, since the new document's start-up then refuses the next reload. The
+ * start-up passes `startup` so it refuses, which is what stops the loop.
  */
-function claimDocumentReload(url: string): boolean {
+function claimDocumentReload(url: string, { startup = false } = {}): boolean {
   try {
     // The initial load names the document's URL, a navigation its path.
     const target = new URL(url, window.location.origin);
@@ -332,9 +335,7 @@ function claimDocumentReload(url: string): boolean {
     sessionStorage.setItem(DOCUMENT_RELOAD_KEY, JSON.stringify({ url, at: now }));
     return true;
   } catch {
-    // Storage is blocked or full, so the next document could not tell it already
-    // reloaded. Skip the reload: the boundary or the fallback screen renders instead.
-    return false;
+    return !startup;
   }
 }
 
@@ -1985,7 +1986,7 @@ export async function createPageNavigationEngine<Component>(
     ]);
   } catch (error) {
     // As on a navigation: one new document load, then the nearest boundary or the fallback.
-    if (claimDocumentReload(window.location.href)) {
+    if (claimDocumentReload(window.location.href, { startup: true })) {
       loadDocument(window.location.href);
       return new Promise<never>(() => {});
     }
