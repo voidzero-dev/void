@@ -545,8 +545,8 @@ export async function preparePlatformDatabaseConnection(
       if (position < applied) {
         continue;
       }
-      for (const piece of sql.split('--> statement-breakpoint')) {
-        const statement = piece.trim();
+      for (let statement of sql.split('--> statement-breakpoint')) {
+        statement = statement.trim();
         if (!statement) {
           continue;
         }
