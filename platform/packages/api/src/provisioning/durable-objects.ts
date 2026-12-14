@@ -689,16 +689,29 @@ type SnapshotEnv = Pick<
   'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
 >;
 
+/** The release snapshot. Once `signal` aborts, its read stops and a late body is cancelled. */
 async function readSnapshot(
   env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
+  signal?: AbortSignal,
 ): Promise<Snapshot | undefined> {
-  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
+  const pending = env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
+  let object: R2ObjectBody | null;
+  try {
+    object = await untilAborted(pending, signal);
+  } catch (error) {
+    pending.then((late) => late?.body.cancel()).catch(() => {});
+    throw error;
+  }
   if (!object) {
     return undefined;
   }
-  const credential = JSON.parse(await object.text()) as Credential;
+  const credential = JSON.parse(
+    signal
+      ? new TextDecoder().decode(await readSnapshotAsset(object, signal))
+      : await object.text(),
+  ) as Credential;
   return JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
@@ -707,14 +720,16 @@ async function readSnapshot(
 /**
  * The modules of a release's pack, in pack order, from its version 2
  * snapshot: the upload body wrote the pack from the same module list.
- * Undefined for a release without one; the pack is then not used.
+ * Undefined for a release without one; the pack is then not used. The read
+ * stops once `signal` aborts.
  */
 export async function releasePackEntries(
   env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
+  signal: AbortSignal,
 ): Promise<Array<ReleasePackEntry> | undefined> {
-  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
   if (snapshot?.version !== 2) {
     return undefined;
   }

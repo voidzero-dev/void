@@ -28,7 +28,6 @@ import {
   storeDurableObjectSnapshot,
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
-import { untilAborted } from '../provisioning/durable-snapshot.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
@@ -177,7 +176,7 @@ async function liveReleasePack(
     limitMs,
   );
   try {
-    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {

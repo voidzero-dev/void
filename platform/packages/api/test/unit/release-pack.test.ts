@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { releasePackEntries } from '../../src/provisioning/durable-objects.ts';
 import {
   RELEASE_PACK_IDLE_MS,
   ReleasePackError,
@@ -347,6 +348,79 @@ describe('release pack writes', () => {
     expect(taken).toEqual(['abc', 'def', 'ghi']);
     expect(stored).toEqual({ settled: true, value: true });
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('releasePackEntries', () => {
+  /** A snapshot read whose body gives one chunk and then never another. */
+  function hungSnapshot() {
+    const state = { canceled: [] as Array<unknown> };
+    let late: (object: unknown) => void = () => {};
+    const object = {
+      size: 64,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode('{"v":'));
+        },
+        pull: () => new Promise<void>(() => {}),
+        cancel(reason) {
+          state.canceled.push(reason);
+        },
+      }),
+      text() {
+        return new Response(this.body).text();
+      },
+    };
+    const env = {
+      STATIC_ASSETS_R2: {
+        get: () =>
+          new Promise((resolve) => {
+            late = resolve;
+          }),
+      },
+    } as unknown as Parameters<typeof releasePackEntries>[0];
+    return { env, state, answer: () => late(object) };
+  }
+
+  /** What `promise` settled with after one turn of the event loop, if anything. */
+  async function settledWith(promise: Promise<unknown>) {
+    const state: { value?: unknown } = {};
+    promise.then(
+      (value) => {
+        state.value = { resolved: value };
+      },
+      (error: unknown) => {
+        state.value = { rejected: error };
+      },
+    );
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    return state.value;
+  }
+
+  it('stops reading the snapshot body when the signal aborts', async () => {
+    const { env, state, answer } = hungSnapshot();
+    const controller = new AbortController();
+    const entries = releasePackEntries(env, 'p', 'd', controller.signal);
+    answer();
+    expect(await settledWith(entries)).toBeUndefined();
+    const reason = new Error('timed out');
+    controller.abort(reason);
+    expect(await settledWith(entries)).toEqual({ rejected: reason });
+    expect(state.canceled).toEqual([reason]);
+  });
+
+  it('cancels a snapshot body that arrives after the signal aborted', async () => {
+    const { env, state, answer } = hungSnapshot();
+    const controller = new AbortController();
+    const entries = releasePackEntries(env, 'p', 'd', controller.signal);
+    const reason = new Error('timed out');
+    controller.abort(reason);
+    expect(await settledWith(entries)).toEqual({ rejected: reason });
+    answer();
+    await settledWith(Promise.resolve());
+    expect(state.canceled).toEqual([undefined]);
   });
 });
 
