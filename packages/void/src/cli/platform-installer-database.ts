@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import {
   parsePlatformInstallationManifest,
   recordInstallationStep,
@@ -11,7 +10,6 @@ import type {
   PlatformRuntimeManifest,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
-import { join } from 'pathslash';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
@@ -510,7 +508,7 @@ export async function preparePlatformDatabaseConnection(
   sourcePlatformVersion: string | null,
   hasPriorWorkers: boolean,
 ): Promise<PlatformDatabaseMigrationResult> {
-  verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
+  const verified = verifyPlatformDatabaseArtifacts(runtimeDirectory, database);
   const before = await inspectPlatformDatabaseUpgrade(
     client,
     database,
@@ -541,8 +539,8 @@ export async function preparePlatformDatabaseConnection(
         'platform: PostgreSQL migration history changed while preparing this upgrade.',
       );
     }
-    for (const migration of rechecked.pendingMigrations) {
-      const sql = readFileSync(join(runtimeDirectory, 'drizzle', `${migration.tag}.sql`), 'utf8');
+    const pending = new Set(rechecked.pendingMigrations);
+    for (const { migration, sql } of verified.filter((entry) => pending.has(entry.migration))) {
       for (const statement of sql
         .split('--> statement-breakpoint')
         .map((value) => value.trim())
