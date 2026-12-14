@@ -3,15 +3,18 @@
 
   const nonce = useNonce();
   let added = $state(false);
+  // {@html} writes the CSS raw; Svelte would escape `&` in a text child.
+  const serverCss = '.csp-nonce-page { & > .csp-server-styled { color: rgb(0, 128, 0); } }';
+  const clientCss = '.csp-nonce-page { & > .csp-client-styled { color: rgb(0, 0, 255); } }';
 </script>
 
-<div>
+<div class="csp-nonce-page">
   <h1>CSP Nonce</h1>
-  <svelte:element this="style" {nonce}>{'.csp-server-styled { color: rgb(0, 128, 0); }'}</svelte:element>
+  {@html `<style nonce="${nonce}">${serverCss}</style>`}
   <p class="csp-server-styled">Styled on the server</p>
   <button type="button" onclick={() => (added = true)}>Add a style</button>
   {#if added}
-    <svelte:element this="style" {nonce}>{'.csp-client-styled { color: rgb(0, 0, 255); }'}</svelte:element>
+    {@html `<style nonce="${nonce}">${clientCss}</style>`}
     <p class="csp-client-styled">Styled in the browser</p>
   {/if}
   <Link href="/" data-testid="csp-home">Home</Link>

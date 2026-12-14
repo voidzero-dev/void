@@ -141,10 +141,15 @@ export function registerSharedClientTests({
 
   it('renders under a strict nonce CSP without violations, with useNonce() styles', async () => {
     const page = await newPage();
-    const errors: Array<string> = [];
+    // Errors and warnings both count: a hydration mismatch on the nonce only warns.
+    const problems: Array<string> = [];
     page.on('console', (message) => {
-      if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) {
-        errors.push(message.text());
+      const type = message.type();
+      if (
+        (type === 'error' || type === 'warning') &&
+        !message.text().startsWith('Failed to load resource')
+      ) {
+        problems.push(`${type}: ${message.text()}`);
       }
     });
     await page.addInitScript(() => {
@@ -171,7 +176,7 @@ export function registerSharedClientTests({
       await page.waitForURL(BASE + '/');
       await page.getByText('Welcome').first().waitFor();
       expect(await page.evaluate(() => (window as TestWindow).__cspViolations)).toEqual([]);
-      expect(errors).toEqual([]);
+      expect(problems).toEqual([]);
     } finally {
       await page.context().close();
     }
