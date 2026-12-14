@@ -1,6 +1,8 @@
 /** A fresh error id, shaped like the hex part of a `cf-ray`. */
 export function newPageErrorId(): string {
-  return crypto.randomUUID().replaceAll('-', '').slice(0, 16);
+  // getRandomValues, unlike randomUUID, also works over plain HTTP away from localhost.
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 // A global symbol, so every bundled copy of this module agrees on a request's id.
