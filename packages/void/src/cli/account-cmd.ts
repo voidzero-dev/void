@@ -14,8 +14,8 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
         runAuthLink(root, args.connectionId),
       );
     case 'logout': {
-      const token = getToken(root);
       if (args.everywhere) {
+        const token = getToken(root);
         if (!token) {
           log.error('Not logged in. Run `void account login` first.');
           process.exit(1);

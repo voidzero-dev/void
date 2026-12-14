@@ -1,14 +1,35 @@
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parseAccountArgs } from '../../src/cli/account-args.ts';
 
+const apiUrl = 'https://api.example.test';
 const state = vi.hoisted(() => ({
-  token: 'existing-token' as string | undefined,
-  removeToken: vi.fn(() => true),
+  home: '',
+  passwords: new Map<string, string>(),
   signOutEverywhere: vi.fn(async () => {}),
 }));
-vi.mock('../../src/cli/auth.ts', () => ({
-  getToken: () => state.token,
-  removeToken: state.removeToken,
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => state.home,
+}));
+vi.mock('@napi-rs/keyring', () => ({
+  Entry: class {
+    readonly account: string;
+    constructor(service: string, account: string) {
+      this.account = `${service}:${account}`;
+    }
+    deletePassword() {
+      return state.passwords.delete(this.account);
+    }
+    getPassword() {
+      return state.passwords.get(this.account) ?? null;
+    }
+    setPassword(password: string) {
+      state.passwords.set(this.account, password);
+    }
+  },
 }));
 vi.mock('../../src/cli/client.ts', () => ({
   PlatformClient: class {
@@ -19,12 +40,44 @@ vi.mock('../../src/cli/output.ts', () => ({
   printSuccess: vi.fn(),
   log: { info: vi.fn(), error: vi.fn() },
 }));
-import { runAccountCommand } from '../../src/cli/account-cmd.ts';
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  state.token = 'existing-token';
+  state.home = mkdtempSync(join(tmpdir(), 'void-account-logout-'));
+  state.passwords.clear();
+  delete process.env.VOID_API_URL;
+  delete process.env.VOID_TOKEN;
+  process.env.VOID_PLATFORM_REGISTRY_DIR = join(state.home, 'registry');
+  vi.resetModules();
+  const { savePlatformConnection } = await import('../../src/cli/platform-registry.ts');
+  savePlatformConnection({
+    accountId: null,
+    apiUrl,
+    applicationDomain: 'apps.example.test',
+    displayName: 'Example',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: 'https://proxy.example.test',
+  });
+  const { savePlatformToken } = await import('../../src/cli/auth.ts');
+  savePlatformToken('saved-token', apiUrl);
 });
+
+afterEach(() => {
+  delete process.env.VOID_PLATFORM_REGISTRY_DIR;
+  delete process.env.VOID_TOKEN;
+  rmSync(state.home, { force: true, recursive: true });
+});
+
+async function logout(everywhere: boolean) {
+  const { runAccountCommand } = await import('../../src/cli/account-cmd.ts');
+  await runAccountCommand(state.home, { subcommand: 'logout', everywhere });
+}
+
+async function savedToken() {
+  const { readPlatformToken } = await import('../../src/cli/auth.ts');
+  return readPlatformToken(apiUrl);
+}
 
 describe('void account logout', () => {
   it('parses --everywhere and rejects other arguments', () => {
@@ -37,25 +90,30 @@ describe('void account logout', () => {
   });
 
   it('ends every session on the platform before removing the local token', async () => {
-    await runAccountCommand('/app', { subcommand: 'logout', everywhere: true });
+    state.signOutEverywhere.mockImplementationOnce(async () => {
+      expect(await savedToken()).toBe('saved-token');
+    });
+    await logout(true);
     expect(state.signOutEverywhere).toHaveBeenCalledOnce();
-    expect(state.removeToken).toHaveBeenCalledWith('/app');
-    expect(state.signOutEverywhere.mock.invocationCallOrder[0]).toBeLessThan(
-      state.removeToken.mock.invocationCallOrder[0],
-    );
+    expect(await savedToken()).toBeNull();
   });
 
   it('keeps the local token when the platform cannot sign out everywhere', async () => {
     state.signOutEverywhere.mockRejectedValueOnce(new Error('offline'));
-    await expect(
-      runAccountCommand('/app', { subcommand: 'logout', everywhere: true }),
-    ).rejects.toThrow('offline');
-    expect(state.removeToken).not.toHaveBeenCalled();
+    await expect(logout(true)).rejects.toThrow('offline');
+    expect(await savedToken()).toBe('saved-token');
   });
 
   it('only removes the local token without --everywhere', async () => {
-    await runAccountCommand('/app', { subcommand: 'logout', everywhere: false });
+    await logout(false);
     expect(state.signOutEverywhere).not.toHaveBeenCalled();
-    expect(state.removeToken).toHaveBeenCalledWith('/app');
+    expect(await savedToken()).toBeNull();
+  });
+
+  it('removes the local token when VOID_TOKEN is set without VOID_API_URL', async () => {
+    // The environment token can't be resolved, but plain logout never needs it.
+    process.env.VOID_TOKEN = 'ci-token';
+    await logout(false);
+    expect(await savedToken()).toBeNull();
   });
 });
