@@ -307,7 +307,7 @@ Import these helpers from your framework's adapter (`@void/react`, `@void/vue`, 
 
 On GET links, `data` adds query parameters to the rendered `href`. Primitive values become strings and arrays become repeated keys. Void skips `null` and `undefined` and rejects nested objects. Only GET links accept `prefetch` and `reloadDocument`. Style the current link with [`data-void-active`](../../guide/pages-routing/overview.md#active-links) or `aria-current="page"`, and the pending destination with [`data-void-pending`](../../guide/pages-routing/overview.md#pending-links).
 
-`useForm()` exposes `data`, `pending`, `errors`, `error`, `hasChanges`, `wasSuccessful`, and `recentlySuccessful`. Use `reset`, `setError`, `clearErrors`, and `clearError` to update the form. React and Solid also provide `setData`. Vue and Svelte island forms also provide `submit(url, method)`.
+`useForm()` exposes `data`, `pending`, `errors`, `error`, `hasChanges`, `wasSuccessful`, `recentlySuccessful`, and `result`. Use `reset`, `setError`, `clearErrors`, and `clearError` to update the form. React and Solid also provide `setData`. Vue and Svelte island forms also provide `submit(url, method)`.
 
 ## Shared plugin options
 

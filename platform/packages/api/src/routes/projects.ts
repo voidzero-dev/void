@@ -3604,7 +3604,7 @@ export async function createUserProject(
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
   // in a 64-octet SMTP local-part, and not reserved. The CLI treats this 400 as
   // re-promptable.
-  const nameError = projectNameError(body.slug, 'slug');
+  const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
     return context.json({ error: nameError }, 400);
   }

@@ -43,6 +43,15 @@ Pending invitations remain visible until accepted or revoked. If an invitation c
 
 Removing a collaborator or admin, changing one to reader, or suspending or deleting their account [replaces the project's platform credentials](../../project-collaboration.md#change-or-remove-access), the same as the CLI.
 
+### Reserved Project Names {#reserved-project-names}
+
+A project's slug is also its hostname under the application domain and its mailbox on the shared mail domain, so Void refuses names that people would mistake for the platform or the company. Besides common names such as `api`, `www` and `postmaster`, new projects and email aliases cannot use:
+
+- role names: `ceo`, `finance`, `helpdesk`, `hr`, `it`, `legal`, `payroll` and `people`;
+- the label under the application domain of this installation's API, dashboard, proxy and email gateway hostnames. With the application domain `apps.example.com` and the API at `void.apps.example.com`, no project can be named `void`.
+
+Existing projects keep their names and their mail. To hold any other name, sign in as a platform administrator and create a placeholder project with that slug.
+
 ### AI Logging
 
 Keep prompt and response bodies out of a project's AI Gateway logs while retaining request metadata:

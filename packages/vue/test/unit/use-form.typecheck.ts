@@ -4,7 +4,18 @@ declare module 'void/routes' {
   interface PageActionMap {
     '/__form-test/notes': { actions: { create: { body: { title: string } } } };
     '/__form-test/notes/:id': { body: { title: string }; params: { id: string } };
+    '/__form-test/report': { body: { reason: string }; result: { remaining: number } };
   }
+}
+
+export function checkActionResults(): void {
+  const report = useForm('/__form-test/report', { reason: '' });
+  const remaining: number | undefined = report.result?.remaining;
+  void remaining;
+
+  const notes = useForm('/__form-test/notes?create', { title: '' });
+  const noResult: undefined = notes.result;
+  void noResult;
 }
 
 export function checkFormOptions(): void {

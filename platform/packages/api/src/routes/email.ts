@@ -613,7 +613,7 @@ const app = new Hono<ApiEnv>()
     if (!alias) {
       return context.json({ error: 'alias is required' }, 400);
     }
-    const nameError = projectNameError(alias, 'alias');
+    const nameError = projectNameError(alias, 'alias', context.env);
     if (nameError) {
       return context.json({ error: nameError }, 400);
     }

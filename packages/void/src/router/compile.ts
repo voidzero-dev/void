@@ -115,6 +115,11 @@ export type CompileOptions = {
    * commands.
    */
   devTriggerToken?: string;
+  /**
+   * The Access identity `getAccessIdentity()` returns on the dev server, from
+   * `VOID_DEV_ACCESS_EMAIL`. Only emitted when `dev` is true.
+   */
+  devAccessEmail?: string;
   /** Auth configuration (null = disabled) */
   auth: AuthCompileOptions | null;
   /** `node`/`bun`/`deno` target — omits executionCtx from ALS context */
@@ -276,6 +281,11 @@ export function compileRouteTable(
     lines.push(`const withRuntimeEnv = (_env, fn) => fn();`);
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
+  }
+  if (options.dev === true && options.devAccessEmail) {
+    lines.push(
+      `globalThis[Symbol.for("void.devAccessEmail.v1")] = ${JSON.stringify(options.devAccessEmail)};`,
+    );
   }
 
   if (auth) {

@@ -1,4 +1,5 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { hasAccessIdentityHeaders } from '@void/edge';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
@@ -854,9 +855,10 @@ export function createVoidAuthRuntime(
       requestUrl,
     );
 
-    const credentialed = ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
-      c.req.raw.headers.has(header),
-    );
+    const credentialed =
+      ['cookie', 'authorization', 'cf-access-jwt-assertion'].some((header) =>
+        c.req.raw.headers.has(header),
+      ) || hasAccessIdentityHeaders(c.req.raw.headers);
     appendAuthHeaders(
       c,
       headers,

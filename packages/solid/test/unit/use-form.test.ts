@@ -17,7 +17,7 @@ const useForm = typedUseForm as unknown as (
   url: string,
   defaults: Record<string, unknown>,
   options: { params: Record<string, string> },
-) => { post(): Promise<void>; readonly pending: boolean };
+) => { post(): Promise<void>; readonly pending: boolean; readonly result: unknown };
 
 function renderForm(url: string, params: Record<string, string>) {
   const visits: Array<string> = [];
@@ -53,5 +53,30 @@ describe('useForm params', () => {
     await expect(form.post()).rejects.toThrow(TypeError);
     expect(visits).toEqual([]);
     expect(form.pending).toBe(false);
+  });
+});
+
+describe('useForm action results', () => {
+  it('reports the result of a reload: false action', async () => {
+    const router = {
+      visit: async (_target: string, options: { _onActionResult?: (result: unknown) => void }) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      },
+    } as unknown as VoidRouter;
+    let form!: ReturnType<typeof useForm>;
+    createRoot(() =>
+      createComponent(RouterContext.Provider, {
+        value: router,
+        get children() {
+          form = useForm('/notes?create', {}, { params: {} });
+          return null;
+        },
+      }),
+    );
+
+    await form.post();
+
+    expect(form.result).toEqual({ remaining: 2 });
   });
 });

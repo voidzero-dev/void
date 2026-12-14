@@ -1,5 +1,14 @@
+import {
+  ACCESS_AUDIENCE_HEADER,
+  ACCESS_EMAIL_HEADER,
+  ACCESS_IDENTITY_HEADER_PREFIX,
+  ACCESS_NAME_HEADER,
+  ACCESS_PROJECT_HEADER,
+  ACCESS_SUB_HEADER,
+} from '@void/edge';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { createRemoteJWKSet, customFetch, jwtVerify } from 'jose';
+import type { JWTPayload } from 'jose';
 
 function matchesHostname(pattern: string, hostname: string): boolean {
   const expected = pattern.toLowerCase();
@@ -36,6 +45,71 @@ export function resolveAccessAudience(
   );
 }
 
+/** Who a verified Access token belongs to. A field is null when the token lacks a usable value. */
+export type ProjectAccessIdentity = Readonly<{
+  /** The AUD tag the token was verified for. */
+  audience: string;
+  email: string | null;
+  sub: string | null;
+  name: string | null;
+}>;
+
+/** Printable ASCII without spaces, so it is a valid header value that names one thing. */
+const HEADER_TOKEN = /^[!-~]{1,320}$/;
+
+function headerValue(value: unknown): string | null {
+  return typeof value === 'string' && HEADER_TOKEN.test(value) ? value : null;
+}
+
+/** The token's `name`, or the IdP's `name` among its custom claims, as the SDK reads it. */
+function nameClaim(payload: JWTPayload): string | null {
+  const custom = payload.custom;
+  const value =
+    typeof payload.name === 'string'
+      ? payload.name
+      : typeof custom === 'object' && custom !== null && 'name' in custom
+        ? custom.name
+        : null;
+  const name = typeof value === 'string' ? value.trim() : '';
+  return name.length > 0 && name.length <= 256 ? name : null;
+}
+
+/**
+ * Dispatch owns every `Void-Access-*` header: client copies are deleted on every request, so a
+ * project only sees one that dispatch set. On a request whose Access token verified for this
+ * project's hostname, the identity is passed on with the project it was verified for.
+ */
+export function forwardProjectAccess(
+  headers: Headers,
+  identity: ProjectAccessIdentity | null,
+  projectId: string,
+): void {
+  // Collected first: deleting while iterating Headers skips entries.
+  const forged: Array<string> = [];
+  for (const name of headers.keys()) {
+    if (name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX)) {
+      forged.push(name);
+    }
+  }
+  for (const name of forged) {
+    headers.delete(name);
+  }
+  if (!identity) {
+    return;
+  }
+  headers.set(ACCESS_PROJECT_HEADER, projectId);
+  headers.set(ACCESS_AUDIENCE_HEADER, identity.audience);
+  if (identity.email) {
+    headers.set(ACCESS_EMAIL_HEADER, identity.email);
+  }
+  if (identity.sub) {
+    headers.set(ACCESS_SUB_HEADER, identity.sub);
+  }
+  if (identity.name) {
+    headers.set(ACCESS_NAME_HEADER, encodeURIComponent(identity.name));
+  }
+}
+
 export class ProjectAccessVerifier {
   private readonly keys = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
 
@@ -45,11 +119,11 @@ export class ProjectAccessVerifier {
     hostname: string,
     assertion: string | null,
     routing: ProjectZeroTrustRouting,
-  ): Promise<boolean> {
+  ): Promise<ProjectAccessIdentity | null> {
     try {
       const audience = resolveAccessAudience(hostname, routing);
       if (!audience || !assertion || assertion.length > 32 * 1024) {
-        return false;
+        return null;
       }
       const teamDomain = routing.teamDomain.replace(/\/+$/, '');
       const url = new URL(teamDomain);
@@ -58,7 +132,7 @@ export class ProjectAccessVerifier {
         !url.hostname.endsWith('.cloudflareaccess.com') ||
         url.origin !== teamDomain
       ) {
-        return false;
+        return null;
       }
       let keys = this.keys.get(teamDomain);
       if (!keys) {
@@ -87,13 +161,21 @@ export class ProjectAccessVerifier {
         algorithms: ['RS256'],
         requiredClaims: ['iss', 'aud', 'iat', 'exp', 'type'],
       });
-      return (
-        payload.type === 'app' &&
-        typeof payload.iat === 'number' &&
-        payload.iat <= Date.now() / 1000 + 30
-      );
+      if (
+        payload.type !== 'app' ||
+        typeof payload.iat !== 'number' ||
+        payload.iat > Date.now() / 1000 + 30
+      ) {
+        return null;
+      }
+      return {
+        audience,
+        email: headerValue(payload.email),
+        sub: headerValue(payload.sub),
+        name: nameClaim(payload),
+      };
     } catch {
-      return false;
+      return null;
     }
   }
 }
