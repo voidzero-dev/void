@@ -1,10 +1,9 @@
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
-import { dispatchToWorker, INVALID_REST_KEY, restObjectUrl } from './dispatch.ts';
+import { CLOUDFLARE_API, INVALID_REST_KEY, restObjectUrl } from './cloudflare-rest.ts';
+import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
-
-const CF_API = 'https://api.cloudflare.com/client/v4';
 
 const kv = new Hono<ProxyEnv>();
 
@@ -219,7 +218,7 @@ kv.post('/list', async (context) => {
   const queryString = params.toString() ? `?${params.toString()}` : '';
 
   const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys${queryString}`,
+    `${CLOUDFLARE_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys${queryString}`,
     { headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` } },
   );
 
