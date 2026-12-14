@@ -483,7 +483,7 @@ describe('applyRoutingSuspension', () => {
 });
 
 describe('setProjectsRoutingSuspension', () => {
-  it('uses the authoritative private namespace when an input snapshot omits preview identity', async () => {
+  it('suspends a preview project under its preview route key from the locked row', async () => {
     const { store, kv } = createKvStore({
       'preview:preview-app': JSON.stringify({ projectId: 'proj_a', privatePreview: true }),
     });

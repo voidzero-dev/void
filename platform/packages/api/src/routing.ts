@@ -5,6 +5,7 @@ import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from 
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { domainRouteKey, previewRouteKey } from './routing-records.ts';
 import type { RoutingEntry } from './routing-records.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
@@ -17,17 +18,13 @@ import {
 
 export { computeDispatchLimits } from './routing-limits.ts';
 
-/** Older dispatchers never look in this namespace, so rollback cannot publish previews. */
+export { domainRouteKey, isDomainRouteKey } from './routing-records.ts';
+
 export function projectRouteKey(project: {
   slug: string;
   preview_client_id: string | null;
 }): string {
-  return project.preview_client_id ? 'preview:' + project.slug : project.slug;
-}
-
-/** The routing KV key dispatch serves a custom domain from. */
-export function domainRouteKey(hostname: string): string {
-  return `domain:${hostname}`;
+  return project.preview_client_id ? previewRouteKey(project.slug) : project.slug;
 }
 
 /**

@@ -112,7 +112,12 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { domainRouteKey, projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
+import {
+  domainRouteKey,
+  isDomainRouteKey,
+  projectRouteKey,
+  initializeNewProjectUsagePolicy,
+} from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -1431,7 +1436,7 @@ const app = new Hono<ApiEnv>()
               } else {
                 await context.env.ROUTING.put(
                   key,
-                  key === projectRouteKey(lockedProject) || key.startsWith('domain:')
+                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
                     ? withProjectZeroTrustRouting(undo.value, currentZeroTrust, lockedProject.id)
                     : undo.value,
                 );
