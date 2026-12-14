@@ -10,7 +10,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { deserializePageData } from 'void/pages-server';
 import {
   importLegacyAuthentication,
   stageLoginConfiguration,
@@ -26,6 +25,7 @@ import {
   platformLoginTests,
   users,
 } from '../../src/schema.ts';
+import { adminPageValue } from './admin-page-data.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -97,36 +97,6 @@ async function renderedForms(action: string): Promise<Array<Record<string, strin
 
 async function allowlist(): Promise<unknown> {
   return JSON.parse((await env.ROUTING.get('signup:allowlist')) ?? '[]');
-}
-
-/** Fate snapshots tag every value with its type, such as ['object', [[key, value], ...]]. */
-function decodeSnapshot(node: unknown): unknown {
-  if (!Array.isArray(node) || typeof node[0] !== 'string') {
-    return node;
-  }
-  const [type, value] = node as [string, unknown];
-  if (type === 'object') {
-    return Object.fromEntries(
-      (value as Array<[string, unknown]>).map(([key, entry]) => [key, decodeSnapshot(entry)]),
-    );
-  }
-  return type === 'array' ? (value as Array<unknown>).map(decodeSnapshot) : value;
-}
-
-function findKey(node: unknown, key: string): unknown {
-  if (!node || typeof node !== 'object') {
-    return undefined;
-  }
-  if (!Array.isArray(node) && key in node) {
-    return (node as Record<string, unknown>)[key];
-  }
-  for (const entry of Object.values(node)) {
-    const found = findKey(entry, key);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
 describe('signup restriction toggle', () => {
@@ -360,13 +330,7 @@ describe('company signup policy', () => {
     response ??= await request(page);
     expect(response.status).toBe(200);
     const html = (await response.text()).replaceAll('<!-- -->', '');
-    const data =
-      /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
-    const snapshot = decodeSnapshot(
-      deserializePageData<{ shared: { adminFateSnapshot: { data: unknown } } }>(data![1]).shared
-        .adminFateSnapshot.data,
-    );
-    const methods = findKey(snapshot, 'methods');
+    const methods = adminPageValue(html, 'methods');
     const title = /Company signup through ([^<]+) is off/.exec(html);
     const link = /href="(\/admin\/config\/auth\/connections\/[^"]+)"[^>]*>Add a group</.exec(html);
     return {

@@ -46,6 +46,7 @@ import {
   projects,
   users,
 } from '../../src/schema.ts';
+import { adminFateSnapshot } from './admin-page-data.ts';
 import {
   setupEnv,
   teardownEnv,
@@ -823,12 +824,7 @@ const configuringZeroTrust = {
 };
 
 function pageSnapshot(html: string): string {
-  const match =
-    /<script id="__VOID_PAGE_DATA__" type="application\/json">([\s\S]*?)<\/script>/.exec(html);
-  expect(match).not.toBeNull();
-  const page = deserializePageData<{ shared: { adminFateSnapshot?: unknown } }>(match![1]);
-  expect(page.shared.adminFateSnapshot).toBeDefined();
-  return JSON.stringify(page.shared.adminFateSnapshot);
+  return JSON.stringify(adminFateSnapshot(html));
 }
 
 function checkedValues(html: string, name: string): Array<string> {
