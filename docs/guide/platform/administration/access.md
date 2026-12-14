@@ -249,8 +249,13 @@ The check runs when the person signs in, so sessions they already have keep
 working until they sign in again or the sessions expire. To end them right
 away, sign the user out everywhere with
 [`void platform user sign-out <id>`](../../../reference/cli/platform-users.md) or
-**Sessions** on their page in the admin dashboard. Administrators are not
-checked again. Change an administrator's role in **People** first.
+**Sessions** on their page in the admin dashboard. Signing out leaves the
+project deploy tokens they created working. To cut someone off completely,
+[suspend the account](../../../reference/cli/platform-users.md), which also
+refuses those tokens, or have a project owner revoke each token with
+[`void project token revoke`](../../../reference/cli/project.md).
+Administrators are not checked again. Change an administrator's role in
+**People** first.
 
 ### Session length
 
