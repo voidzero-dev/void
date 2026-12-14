@@ -297,6 +297,7 @@ The platform verifies the Access token for your project before your app runs. Vo
 | `void dev` without it                                          | As on a public project                                                            | On                              |
 
 - Void finds users by email. A user whose token has no name is named after the part of the email before the `@`, and takes the token's name once it has one.
+- If an account with that email already exists, Access signs the person in to it. When the account's email isn't verified, Void first deletes its password and its sessions, because anyone could have signed up with that email. Void's default email and password sign-up doesn't verify emails, so this applies to every account created that way. Social sign-in links stay.
 - On a protected project the app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Server code can still call Better Auth with [`getAuth(c).api`](#calling-better-auth-apis).
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A request without an email, such as one with an Access service token, has no user.
@@ -317,7 +318,7 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-Sessions that Access started continue until they expire or the person signs out. Users that Access created have no password. They can reset it, or sign in with a social provider, which finds them by email under Better Auth's [account linking](https://www.better-auth.com/docs/concepts/users-accounts#account-linking) rules.
+Sessions that Access started continue until they expire or the person signs out. Users that Access created, and users whose password Access removed, have no password. They can set one with a password reset, or sign in with a social provider, which finds them by email under Better Auth's [account linking](https://www.better-auth.com/docs/concepts/users-accounts#account-linking) rules.
 
 If the project becomes protected again, Access decides on the next request: a session for the same email continues, and a session for anyone else ends.
 
@@ -354,7 +355,7 @@ An empty audience disables sign-in and logs an error. In the example, only an un
 
 Put the whole app behind the Access application. A request that reaches it without a token signs the visitor out and deletes their session. That includes a path the application doesn't cover, a Bypass policy, and a service token without an email. A link from another site to such a path can sign your visitors out.
 
-On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
+On each request, Void verifies the signed token that Access adds in the `Cf-Access-Jwt-Assertion` header. It checks the token against your team's signing keys, its issuer, its audience and its expiry. The first time someone visits, Void creates their user from the token's email and name, or signs them in to the existing account with that email. As on a [Void platform](#void-platform), an account whose email isn't verified loses its password and sessions first. After that, `getUser()` and `requireAuth(c)` work as they do with any other sign-in method.
 
 - A session lasts only while the requests carry a valid token for the same person. A request without one ends the session. A token for someone else replaces it.
 - If Access's signing keys can't be fetched, the request is signed out but the session is kept.
