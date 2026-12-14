@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -204,33 +205,53 @@ describe('platform registry', () => {
       expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
     });
 
-    it('lets only one of two racing processes take over the registry lock', () => {
-      const directory = temporaryRegistry();
+    const connection = {
+      accountId: null,
+      apiUrl: 'https://platform.example.com',
+      applicationDomain: null,
+      displayName: 'Example',
+      installationId: null,
+      kind: 'connected',
+      proxyUrl: null,
+    } as const;
+
+    function staleRegistryLock(directory: string): string {
       const lockPath = join(directory, '.registry.lock');
       writeFileSync(lockPath, '');
       const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
       utimesSync(lockPath, hourAgo, hourAgo);
+      return lockPath;
+    }
+
+    it('lets only one of two racing processes take over the registry lock', () => {
+      const directory = temporaryRegistry();
+      const lockPath = staleRegistryLock(directory);
+      const crashed = join(directory, 'crashed.lock');
+      // Another CLI process also finds the lock stale, and takes it over first. It moves the
+      // file aside rather than deleting it, since Windows keeps an open file's name.
       race.afterStat = () => {
-        rmSync(lockPath);
+        renameSync(lockPath, crashed);
         writeFileSync(lockPath, '');
       };
 
-      expect(() =>
-        savePlatformConnection(
-          {
-            accountId: null,
-            apiUrl: 'https://platform.example.com',
-            applicationDomain: null,
-            displayName: 'Example',
-            installationId: null,
-            kind: 'connected',
-            proxyUrl: null,
-          },
-          directory,
-        ),
-      ).toThrow('platform: Another process is updating the platform registry.');
+      expect(() => savePlatformConnection(connection, directory)).toThrow(
+        'platform: Another process is updating the platform registry.',
+      );
+      rmSync(crashed);
       expect(readdirSync(directory)).toEqual(['.registry.lock']);
       expect(listPlatformConnections(directory)).toEqual([]);
+    });
+
+    it('takes over a registry lock left by a crashed process', () => {
+      const directory = temporaryRegistry();
+      staleRegistryLock(directory);
+
+      savePlatformConnection(connection, directory);
+
+      expect(readdirSync(directory)).toEqual(['registry.json']);
+      expect(listPlatformConnections(directory).map(({ apiUrl }) => apiUrl)).toEqual([
+        'https://platform.example.com',
+      ]);
     });
   });
 
