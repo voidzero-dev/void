@@ -180,7 +180,7 @@ NEON_API_KEY=... void db connect --provider neon --name my-app
 void db connect --provider @acme/void-db-provider --region region-id
 ```
 
-The command saves `DATABASE_URL` in `.env`. When authenticated with a linked Void project, it also updates the encrypted deployment URL; pass `--local-only` to skip that sync. For a linked project, the saved login is checked before anything is provisioned, and the URL is saved in `.env` before the platform is updated. If that update fails, run `void db connect` again with the URL from `.env` instead of provisioning another database. `neon` is built in. Other adapters are project dependencies or local modules exporting a `DatabaseProviderAdapter` from `void/database-provider`.
+The command saves `DATABASE_URL` in `.env`. When authenticated with a linked Void project, it also updates the encrypted deployment URL; pass `--local-only` to skip that sync. For a linked project, the saved login is checked before anything is provisioned, and the URL is saved in `.env` before the platform is updated. If that update fails, run `void db set-url` and paste the URL from `.env` instead of provisioning another database. `neon` is built in. Other adapters are project dependencies or local modules exporting a `DatabaseProviderAdapter` from `void/database-provider`.
 
 Provider-created credentials are never printed. For direct Cloudflare deploys, configure the same URL as a protected `DATABASE_URL` in the shell or CI environment that runs deploy.
 
