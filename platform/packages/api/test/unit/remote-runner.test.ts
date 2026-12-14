@@ -27,6 +27,21 @@ it('sends the query and parameters to the expected D1 endpoint', async () => {
   expect(result).toEqual({ results: [{ name: 'one' }], meta: { changes: 1 } });
 });
 
+it('reports an HTML 502 from the edge as an API error with its status', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('<html>502 Bad Gateway</html>', { status: 502 })),
+  );
+  await expect(
+    queryD1(ACCOUNT_ID, API_TOKEN, DATABASE_ID, { sql: 'SELECT 1' }),
+  ).rejects.toMatchObject({
+    name: 'CloudflareApiError',
+    status: 502,
+    message: 'Cloudflare API error: HTTP 502: <html>502 Bad Gateway</html>',
+    request: 'POST /client/v4/accounts/test-account/d1/database/d1-uuid-123/query',
+  });
+});
+
 it('rejects a failed statement even when the response envelope succeeds', async () => {
   vi.stubGlobal(
     'fetch',

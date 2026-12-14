@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 
+declare module 'void/routes' {
+  interface RouteMap {
+    '/api/ai-stream': { POST: { input: Record<never, never>; output: unknown } };
+  }
+}
+
 /** Fake Workers AI binding (`env.AI`) whose gateway URLs include the gateway id and provider. */
 function makeDirectAi(
   opts: { getUrl?: (id: string, provider: string) => Promise<string>; run?: () => unknown } = {},
@@ -18,6 +24,74 @@ function makeDirectAi(
 }
 
 describe('runtime ai', () => {
+  it.each([
+    ['reset', '\n'],
+    ['reset', '\r'],
+    ['limit', '\r\n'],
+  ] as const)(
+    'keeps an interrupted SSE event out of fetchStream on %s (newline %j)',
+    async (kind, newline) => {
+      vi.resetModules();
+      const { envContext } = await import('../../src/runtime/env/raw.ts');
+      const { ai } = await import('../../src/runtime/ai/index.ts');
+      const { UsageLimit } = await import('../../src/runtime/limits/index.ts');
+      const { fetchStream, StreamError } = await import('../../src/runtime/client/fetch-stream.ts');
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      const encoder = new TextEncoder();
+      const { AI } = makeDirectAi({ run: () => readable });
+      const response = await envContext.run({ AI }, () => ai.stream('model', {}));
+      vi.stubGlobal('fetch', async () => response);
+      const stream = fetchStream('/api/ai-stream');
+      const first = stream.next();
+      await writer.write(encoder.encode(`data: {"response":"hello"}${newline}`));
+      await writer.write(encoder.encode(`${newline}data: {"response":"🌍`).slice(0, -1));
+      // A complete event must arrive before the upstream finishes.
+      await expect(first).resolves.toEqual({ done: false, value: 'hello' });
+      await writer.abort(kind === 'limit' ? { status: 429 } : new Error('upstream reset'));
+      await expect(stream.next()).rejects.toBeInstanceOf(
+        kind === 'limit' ? UsageLimit : StreamError,
+      );
+    },
+  );
+
+  it('preserves the original bytes on clean EOF even without a final SSE delimiter', async () => {
+    vi.resetModules();
+    const { envContext } = await import('../../src/runtime/env/raw.ts');
+    const { ai } = await import('../../src/runtime/ai/index.ts');
+    const bytes = new TextEncoder().encode('data: 🌍\r\n\r\ndata: good\n\ndata: tail');
+    const { AI } = makeDirectAi({
+      run: () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const byte of bytes) {
+              controller.enqueue(Uint8Array.of(byte));
+            }
+            controller.close();
+          },
+        }),
+    });
+    const response = await envContext.run({ AI }, () => ai.stream('model', {}));
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  });
+
+  it('fails an oversized partial event without appending a terminal frame to its data', async () => {
+    vi.resetModules();
+    const { envContext } = await import('../../src/runtime/env/raw.ts');
+    const { ai } = await import('../../src/runtime/ai/index.ts');
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const { AI } = makeDirectAi({ run: () => readable });
+    const response = await envContext.run({ AI }, () => ai.stream('model', {}));
+    const reader = response.body!.getReader();
+    const chunk = new TextEncoder().encode(`data: ${'x'.repeat(1024 * 1024)}`);
+    await writer.write(chunk);
+    expect((await reader.read()).value?.length).toBe(chunk.length);
+    const reset = new Error('upstream reset');
+    await writer.abort(reset);
+    await expect(reader.read()).rejects.toBe(reset);
+  });
+
   it.each([
     ['direct', 'application/json'],
     ['http', 'application/json'],

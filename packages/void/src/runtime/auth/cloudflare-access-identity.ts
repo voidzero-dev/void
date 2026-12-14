@@ -1,5 +1,9 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
+import { nonEmptyString, readDispatchAccess } from './dispatch-access.ts';
+import type { AccessIdentity } from './dispatch-access.ts';
+
+export { nonEmptyString };
 
 export type CloudflareAccessIdentity = { email: string; name: string | null };
 
@@ -68,14 +72,6 @@ const UNAVAILABLE: AccessCheck = { status: 'unavailable' };
  * its verified identity here instead, without changes to the app.
  */
 export type AccessIdentitySource = (headers: Headers) => Promise<AccessCheck>;
-
-export function nonEmptyString(value: unknown): string | null {
-  if (typeof value !== 'string') {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
 
 const logged = new Set<string>();
 
@@ -220,6 +216,16 @@ function accessJwtSource(teamDomain: string, audiences: Array<string>): AccessId
   };
 }
 
+/** `cloudflareAccess()`'s view of the dispatch identity, with its own email rules. */
+function dispatchCheck(identity: AccessIdentity | null): AccessCheck {
+  if (!identity) {
+    return MISSING;
+  }
+  return ASCII_EMAIL.test(identity.email)
+    ? { status: 'verified', identity: { email: identity.email.toLowerCase(), name: identity.name } }
+    : INVALID;
+}
+
 /**
  * The identity source for `options`. Throws for an unusable team domain. An
  * empty audience disables sign-in: every request is `invalid`, never
@@ -235,5 +241,17 @@ export function resolveIdentitySource(options: AccessIdentityOptions): AccessIde
     );
     return async () => INVALID;
   }
-  return accessJwtSource(teamDomain, audiences);
+  const jwtSource = accessJwtSource(teamDomain, audiences);
+  // On a host whose Access the platform manages, dispatch has already verified the token for
+  // this project. The audience still has to be one this app accepts. Every other request is
+  // verified here.
+  return async (headers) => {
+    const dispatched = readDispatchAccess(headers);
+    if (dispatched === undefined) {
+      return jwtSource(headers);
+    }
+    return dispatched.audience !== null && audiences.includes(dispatched.audience)
+      ? dispatchCheck(dispatched.identity)
+      : INVALID;
+  };
 }

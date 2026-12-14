@@ -73,6 +73,7 @@ export async function* fetchStream<
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
+  let afterCR = false;
   let event = '';
   const terminal = (data: string) => {
     if (event !== 'void:error' && event !== 'void:limit') {
@@ -101,9 +102,14 @@ export async function* fetchStream<
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true });
-
-      const lines = buffer.split('\n');
+      const text = decoder.decode(value, { stream: true });
+      if (!text) {
+        continue;
+      }
+      // SSE accepts CR, LF and CRLF, including a CRLF split across reads.
+      buffer += afterCR && text.startsWith('\n') ? text.slice(1) : text;
+      afterCR = text.endsWith('\r');
+      const lines = buffer.split(/\r\n?|\n/);
       buffer = lines.pop() ?? ''; // Keep incomplete last line
 
       for (const line of lines) {
@@ -120,8 +126,8 @@ export async function* fetchStream<
           continue;
         }
 
-        if (trimmed.startsWith('data: ')) {
-          const data = trimmed.slice(6);
+        const data = dataValue(trimmed);
+        if (data !== undefined) {
           terminal(data);
           if (data === '[DONE]') {
             return;
@@ -136,8 +142,8 @@ export async function* fetchStream<
 
     // The stream may end without a trailing newline.
     const trimmed = buffer.trim();
-    if (trimmed.startsWith('data: ')) {
-      const data = trimmed.slice(6);
+    const data = dataValue(trimmed);
+    if (data !== undefined) {
       terminal(data);
       const chunk = data === '[DONE]' ? undefined : chunkText(data);
       if (chunk !== undefined) {
@@ -145,8 +151,22 @@ export async function* fetchStream<
       }
     }
   } finally {
+    // Ending before the body is exhausted (`[DONE]`, an error event or a consumer `break`)
+    // must close the request, or the server keeps generating. Start the cancel without
+    // waiting for it: a body shared with an unread `Response.clone()` only settles once
+    // that branch is cancelled too. A cancel failure is cleanup, never the caller's error.
+    reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+/** The value of an SSE `data:` line, without the one optional space the spec allows after the colon. */
+function dataValue(line: string): string | undefined {
+  if (!line.startsWith('data:')) {
+    return undefined;
+  }
+  const value = line.slice(5);
+  return value.startsWith(' ') ? value.slice(1) : value;
 }
 
 /** Workers AI frames carry text in `response`; other JSON with that key (e.g. usage metadata) is skipped. */

@@ -2,7 +2,14 @@ import { describe, expect, test } from 'vite-plus/test';
 import { runPhases } from '../../src/runner/phases.ts';
 import { parseTask } from '../../src/runner/task.ts';
 import type { ScanTask } from '../../src/runner/task.ts';
-import { reportOf, scriptedEngine, submitted, unread } from '../helpers/engine.ts';
+import {
+  leaving,
+  reportOf,
+  scriptedEngine,
+  submitted,
+  unread,
+  wrappedUp,
+} from '../helpers/engine.ts';
 import { confirmed, lead, rejected } from '../helpers/findings.ts';
 
 const BASE = { version: 1, scan_id: 'ss_1', attempt: 1, engine: 'void_loop', model: 'm' };
@@ -42,7 +49,7 @@ describe('runPhases', () => {
       return engine.specs.map((spec) => [spec.phase, spec.maxTurns]);
     };
     expect(await run(TASK)).toEqual([
-      ['hunt', 40],
+      ['hunt', 1000],
       ['verify', 30],
       ['verify', 30],
     ]);
@@ -52,6 +59,62 @@ describe('runPhases', () => {
       ['hunt', 12],
       ['verify', 12],
       ['verify', 12],
+    ]);
+  });
+
+  test('a deploy-diff hunt leaves 40% of the budget for verify; verify sessions have no share', async () => {
+    const engine = scriptedEngine([
+      leaving(submitted([confirmed()]), 0.35),
+      submitted([confirmed()]),
+    ]);
+    const result = await runPhases({ engine, task: TASK, hasMemory: false });
+    // A hunt that reported at its share is not a wrap-up: verify runs and the finding stays.
+    expect(result).toMatchObject({ status: 'succeeded', reason: null });
+    expect(result.findings.map((f) => f.verdict)).toEqual(['confirmed']);
+    expect(engine.specs.map((spec) => [spec.phase, spec.wrapUpAt])).toEqual([
+      ['hunt', 0.4],
+      ['verify', undefined],
+    ]);
+  });
+
+  test('a standard sweep splits the budget above the verify reserve across its focus hunts', async () => {
+    const engine = scriptedEngine([
+      leaving(submitted([]), 0.7),
+      // Did not hear from the proxy: the share it last saw carries on.
+      submitted([]),
+      submitted([]),
+    ]);
+    const task = parseTask({ ...BASE, tier: 'full', profile: 'standard' });
+    await runPhases({ engine, task, hasMemory: false });
+    // No turn share: each focus hunt keeps the session guard, the budget share bounds it.
+    expect(
+      engine.specs.map((spec) => [spec.phase, spec.maxTurns, spec.wrapUpAt, spec.budgetLeft]),
+    ).toEqual([
+      ['hunt', 1000, 0.8, undefined],
+      ['hunt', 1000, 0.6, 0.7],
+      ['hunt', 1000, 0.4, 0.7],
+    ]);
+  });
+
+  test('a focus hunt that starts below its share still runs; only a wrap-up skips the rest', async () => {
+    const engine = scriptedEngine([
+      leaving(submitted([lead({ fingerprint: 'a' })]), 0.5),
+      leaving(submitted([lead({ fingerprint: 'b' })]), 0.45),
+      leaving(submitted([lead({ fingerprint: 'c' })]), 0.41),
+      submitted([lead({ fingerprint: 'a' })]),
+      submitted([lead({ fingerprint: 'b' })]),
+      submitted([lead({ fingerprint: 'c' })]),
+    ]);
+    const task = parseTask({ ...BASE, tier: 'full', profile: 'standard' });
+    const result = await runPhases({ engine, task, hasMemory: false });
+    expect(result).toMatchObject({ status: 'succeeded' });
+    expect(engine.specs.map((spec) => [spec.phase, spec.budgetLeft])).toEqual([
+      ['hunt', undefined],
+      ['hunt', 0.5],
+      ['hunt', 0.45],
+      ['verify', undefined],
+      ['verify', undefined],
+      ['verify', undefined],
     ]);
   });
 
@@ -132,6 +195,70 @@ describe('runPhases', () => {
     });
     expect(refused).toMatchObject({ status: 'refused', refusalCategory: 'cyber', findings: [] });
     expect(refused.sessions.at(-1)).toMatchObject({ outcome: 'refused', detail: 'cyber' });
+  });
+
+  test('after a verify wrap-up no verify session starts; verified confirmed findings are kept', async () => {
+    const hunt = () =>
+      submitted([confirmed({ fingerprint: 'a' }), confirmed({ fingerprint: 'b' }), lead()]);
+    // In verify: the session that heard it finishes, the next one does not start.
+    const engine = scriptedEngine([
+      hunt(),
+      wrappedUp(submitted([confirmed({ fingerprint: 'a' })]), 'calls'),
+    ]);
+    const verify = await runPhases({ engine, task: TASK, hasMemory: false });
+    expect(verify).toMatchObject({ status: 'incomplete', reason: 'call_cap' });
+    expect(verify.findings.map((f) => [f.fingerprint, f.verdict])).toEqual([['a', 'confirmed']]);
+    expect(engine.specs.map((spec) => spec.phase)).toEqual(['hunt', 'verify']);
+    // In the hunt: its candidates are still verified, and the scan names the cap it was near.
+    const inHunt = scriptedEngine([
+      wrappedUp(hunt(), 'spend'),
+      submitted([confirmed({ fingerprint: 'a' })]),
+      submitted([confirmed({ fingerprint: 'b' })]),
+      submitted([]),
+    ]);
+    const capped = await runPhases({ engine: inHunt, task: TASK, hasMemory: false });
+    expect(capped).toMatchObject({ status: 'incomplete', reason: 'token_cap' });
+    expect(capped.findings.map((f) => [f.fingerprint, f.verdict])).toEqual([
+      ['a', 'confirmed'],
+      ['b', 'confirmed'],
+    ]);
+    expect(inHunt.specs.map((spec) => spec.phase)).toEqual(['hunt', 'verify', 'verify', 'verify']);
+    // A wrap-up in a hunt that found nothing left nothing undone.
+    const clean = await runPhases({
+      engine: scriptedEngine([wrappedUp(submitted([rejected()]), 'time')]),
+      task: TASK,
+      hasMemory: false,
+    });
+    expect(clean).toMatchObject({ status: 'succeeded', reason: null });
+  });
+
+  test('a standard sweep starts no focus hunt after a wrap-up and names the cap it was near', async () => {
+    const task = parseTask({ ...BASE, tier: 'full', profile: 'standard' });
+    // The reports handed in are still verified; the scan names the cap it was near.
+    for (const second of [
+      wrappedUp(submitted([lead({ fingerprint: 'b' })]), 'tokens'),
+      // Stopped by its own turn share: the scan names the cap it was near, not the turns.
+      wrappedUp({ kind: 'stopped', reason: 'turns' }, 'spend'),
+    ]) {
+      const engine = scriptedEngine([
+        submitted([confirmed({ fingerprint: 'a' })]),
+        second,
+        submitted([confirmed({ fingerprint: 'a' })]),
+        submitted([]),
+      ]);
+      const result = await runPhases({ engine, task, hasMemory: false });
+      expect(result).toMatchObject({ status: 'incomplete', reason: 'token_cap' });
+      expect(result.findings.map((f) => [f.fingerprint, f.verdict])).toEqual([['a', 'confirmed']]);
+      expect(engine.specs.map((spec) => spec.phase).slice(0, 2)).toEqual(['hunt', 'hunt']);
+      expect(engine.specs.slice(2).every((spec) => spec.phase === 'verify')).toBe(true);
+    }
+    // With no report handed in, a stop after a wrap-up ends the scan as before.
+    const none = await runPhases({
+      engine: scriptedEngine([wrappedUp({ kind: 'stopped', reason: 'turns' }, 'spend')]),
+      task,
+      hasMemory: false,
+    });
+    expect(none).toMatchObject({ status: 'incomplete', reason: 'turn_cap' });
   });
 });
 

@@ -1,19 +1,22 @@
 import type { RuleBlock, StateBlock, Token } from 'markdown-exit';
 import type MarkdownExit from 'markdown-exit';
 import type { Heading } from '../compile.ts';
-import { extractHeadings } from '../metadata.ts';
+import { extractHeadings } from './heading-anchor.ts';
 
 const TOC_RE = /^\[\[toc\]\]$/i;
 const TOC_LEVELS = new Set([2, 3]);
 
-function renderHeaders(headers: ReadonlyArray<Heading>): string {
+function renderHeaders(
+  headers: ReadonlyArray<Heading>,
+  escapeHtml: (text: string) => string,
+): string {
   if (headers.length === 0) {
     return '';
   }
 
   let result = '<ul>';
   for (const h of headers) {
-    result += `<li><a href="#${h.slug}">${h.text}</a></li>`;
+    result += `<li><a href="#${escapeHtml(h.slug)}">${escapeHtml(h.text)}</a></li>`;
   }
   result += '</ul>';
   return result;
@@ -57,6 +60,6 @@ export function tocPlugin(md: MarkdownExit): void {
 
   md.renderer.rules.toc_body = (tokens: Array<Token>) => {
     const headers = extractHeadings(tokens).filter((heading) => TOC_LEVELS.has(heading.depth));
-    return renderHeaders(headers);
+    return renderHeaders(headers, md.utils.escapeHtml);
   };
 }

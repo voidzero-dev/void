@@ -239,7 +239,7 @@ describe('void project security', () => {
     const out = captureOutput();
     await run(root, ['security', 'scan', '--yes']);
     expect(calls.map((c) => c.body)).toEqual([{ dryRun: true }, { dryRun: true }, {}]);
-    expect(out.output()).toContain('✓ Full scan ss_new of dpl_9a1d queued.');
+    expect(out.output()).toContain('✓ Scan ss_new of dpl_9a1d queued.');
   });
 
   it('shows the model choices and names them when a pick is refused', async () => {

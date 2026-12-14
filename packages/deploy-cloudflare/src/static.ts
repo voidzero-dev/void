@@ -3,7 +3,7 @@ import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
-import { dirname, join, relative, resolve } from 'pathslash';
+import { dirname, join, resolve } from 'pathslash';
 import { setJsoncValue } from './config.ts';
 import { workflowExports } from './workflows.ts';
 
@@ -49,6 +49,9 @@ export function renderCloudflareStaticEntry(options: {
  * Worker. Wrangler parses those files independently of `.assetsignore`, so uploading the source
  * directory would apply every rule twice and can reject valid Void fallbacks as redirect loops.
  * `headers` becomes the staged `_headers` for rules Cloudflare applies to asset responses itself.
+ *
+ * The destination is replaced, so the caller must keep the source and the destination apart:
+ * neither may contain the other.
  */
 export function stageCloudflareStaticAssets(options: {
   sourceDirectory: string;
@@ -57,31 +60,16 @@ export function stageCloudflareStaticAssets(options: {
 }): void {
   const sourceDirectory = resolve(options.sourceDirectory);
   const destinationDirectory = resolve(options.destinationDirectory);
-  if (sourceDirectory === destinationDirectory) {
-    throw new Error(
-      'Cloudflare static asset staging requires distinct source and destination directories.',
-    );
-  }
-
   const reserved = new Set([
     join(sourceDirectory, '_headers'),
     join(sourceDirectory, '_redirects'),
   ]);
-  const isInsideDestination = (path: string): boolean => {
-    const fromDestination = relative(destinationDirectory, resolve(path));
-    return (
-      fromDestination === '' || (fromDestination !== '..' && !fromDestination.startsWith('../'))
-    );
-  };
 
   rmSync(destinationDirectory, { recursive: true, force: true });
   mkdirSync(dirname(destinationDirectory), { recursive: true });
   cpSync(sourceDirectory, destinationDirectory, {
     recursive: true,
-    filter(path) {
-      const absolute = resolve(path);
-      return !reserved.has(absolute) && !isInsideDestination(absolute);
-    },
+    filter: (path) => !reserved.has(resolve(path)),
   });
   if (options.headers !== undefined) {
     writeFileSync(join(destinationDirectory, '_headers'), options.headers);

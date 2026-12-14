@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test'
 import {
   addQueueConsumer,
   cfFetch,
+  CloudflareApiError,
   createD1Database,
   createR2Bucket,
   ensureFlagshipApp,
@@ -75,6 +76,33 @@ describe('exact-name lookups', () => {
     expect(String(request.mock.calls[1][0])).toBe(
       `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/queues?name=app-jobs&page=2&per_page=100`,
     );
+  });
+
+  it('treats null totals as missing and keeps paging', async () => {
+    const page = (count: number, offset: number) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: queues(count, (i) => `app-jobs-dlq-${offset + i}`),
+        result_info: { per_page: null, total_pages: null, total_count: null },
+      });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(page(100, 0))
+      .mockResolvedValueOnce(
+        Response.json({
+          success: true,
+          errors: [],
+          result: [{ queue_id: 'id-app-jobs', queue_name: 'app-jobs' }],
+          result_info: { per_page: null, total_pages: null, total_count: null },
+        }),
+      );
+    vi.stubGlobal('fetch', request);
+    await expect(getQueueByName(ACCOUNT, TOKEN, 'app-jobs')).resolves.toEqual({
+      queue_id: 'id-app-jobs',
+      queue_name: 'app-jobs',
+    });
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it('stops after a short page without a total', async () => {
@@ -642,9 +670,83 @@ describe('cfFetch response hook', () => {
     expect(checkResponse).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+  it('reports a plain-text 429 without a hook as an API error with its status', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(plainTextLimit()));
 
-    await expect(cfFetch(url, TOKEN)).rejects.toBeInstanceOf(SyntaxError);
+    await expect(cfFetch(url, TOKEN)).rejects.toMatchObject({
+      name: 'CloudflareApiError',
+      status: 429,
+    });
+  });
+});
+
+describe('Cloudflare response envelopes', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reports an HTML 502 from the edge with its status, request and body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<html>\n<head><title>502 Bad Gateway</title></head></html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error).toMatchObject({
+      status: 502,
+      codes: [],
+      request: `POST /client/v4/accounts/${ACCOUNT}/r2/buckets`,
+    });
+    // The path holds platform IDs and some routes show the message to tenants.
+    expect((error as Error).message).toBe(
+      'Cloudflare API error: HTTP 502: <html> <head><title>502 Bad Gateway</title></head></html>',
+    );
+  });
+
+  it('reports a failed JSON body without an errors list with its status and request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(Response.json({ success: false }, { status: 500 })),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error).toMatchObject({ status: 500, codes: [] });
+    expect((error as Error).message).toBe('Cloudflare API error: HTTP 500: {"success":false}');
+  });
+
+  it('keeps the codes of errors that carry no message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(
+          Response.json(
+            { success: false, errors: [{ code: 10_000 }, { code: 7003, message: 'no route' }] },
+            { status: 403 },
+          ),
+        ),
+    );
+
+    await expect(createR2Bucket(ACCOUNT, TOKEN, 'app-storage')).rejects.toMatchObject({
+      message: 'Cloudflare API error: no route',
+      status: 403,
+      codes: [10_000, 7003],
+      request: `POST /client/v4/accounts/${ACCOUNT}/r2/buckets`,
+    });
+  });
+
+  it('shortens a long body in the error message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('x'.repeat(1000), { status: 503 })),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect((error as Error).message).toMatch(/: x{200}…$/);
   });
 });

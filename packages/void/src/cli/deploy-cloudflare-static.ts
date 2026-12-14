@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
   activateCloudflareVersion,
@@ -13,13 +13,14 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
-import { basename, dirname, join, relative } from 'pathslash';
+import { basename, dirname, join, relative, resolve } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { edgeRulesNeedWorker, VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
 import { convertHeadersConfig } from '../config.ts';
 import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
+import { isPathInside } from '../path-inside.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
@@ -354,6 +355,49 @@ export function planStaticEdgeRouting(options: {
   };
 }
 
+/**
+ * Resolve symlinks and, on case-insensitive filesystems, the on-disk spelling. Folders that don't
+ * exist yet, such as output the build has not written, keep their spelling below the deepest
+ * folder that does.
+ */
+function realPathThroughMissing(path: string): string {
+  const missing: Array<string> = [];
+  let existing = resolve(path);
+  while (!existsSync(existing) && dirname(existing) !== existing) {
+    missing.unshift(basename(existing));
+    existing = dirname(existing);
+  }
+  return join(resolve(realpathSync.native(existing)), ...missing);
+}
+
+/**
+ * Explain why a static output directory can't be deployed, or return null. Staging replaces
+ * folders under `.void/deploy`, so output there would be deleted before it is copied, and output
+ * that contains it would publish Void's local state. A project root would also publish files
+ * such as package.json and .env. Real paths keep symlinks, case-insensitive spellings and aliases
+ * such as /var and /private/var from hiding an overlap.
+ */
+export function findCloudflareStaticOutputProblem(root: string, outputDir: string): string | null {
+  const output = realPathThroughMissing(outputDir);
+  if (output === realPathThroughMissing(root)) {
+    return (
+      `deploy: the static site is the project root "${root}", so deploying it would publish ` +
+      "package.json, .env files and .void as public assets. Move the site's files into a folder " +
+      'such as public/ and deploy with `void deploy --dir public`.'
+    );
+  }
+  const staging = join(root, '.void', 'deploy');
+  const realStaging = realPathThroughMissing(staging);
+  if (isPathInside(realStaging, output) || isPathInside(output, realStaging)) {
+    return (
+      `deploy: static output directory "${outputDir}" overlaps the staging directory ` +
+      `"${staging}", which every deploy replaces. Point --dir or inference.outputDir at the ` +
+      'built static folder, such as dist, outside .void.'
+    );
+  }
+  return null;
+}
+
 export async function runCloudflareStaticDeploy(
   root: string,
   options: RunDeployOptions,
@@ -366,6 +410,12 @@ export async function runCloudflareStaticDeploy(
   reporter: CloudflareChildReporter,
 ): Promise<void> {
   const exit = deps.exit ?? ((code: number): never => process.exit(code));
+  // Before any account call or file write, so a refused layout leaves nothing behind.
+  const outputProblem = findCloudflareStaticOutputProblem(root, preset.outputDir);
+  if (outputProblem) {
+    log.error(outputProblem);
+    return exit(1);
+  }
   const configPath = discoverRootWranglerConfig(root);
   if (options.preview !== undefined) {
     const problem = checkCloudflarePreviewRequest({

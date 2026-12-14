@@ -72,6 +72,14 @@ For `--yes`, also pin `expectedIdentity` with the exact `issuer` and `subject` i
 the file. A successful browser login is still required. Use `--plan` to preview
 the affected administrator and connection before starting recovery.
 
+Recovery refuses a replacement for a method that a company signup rule trusts if
+the replacement drops the restriction the method had, such as the group of an
+OIDC login. If you cannot keep the restriction, close signup in the same step by
+adding
+`"admission": {"mode": "restricted"}` to the file. After recovery, only invited
+or allowlisted people can join until you change the signup rule. Recovery cannot
+open signup.
+
 ## Giving People Access
 
 Open **Settings** in the administrator UI, or run `void platform config auth`,
@@ -118,6 +126,37 @@ individually approved users** to create accounts automatically for people who
 meet your configured company rules while still allowing explicit invitations
 and allowlist grants. Company protection at the platform edge still applies
 before anyone reaches a login page.
+
+A company rule trusts a login method only when that method limits who can sign
+in: Cloudflare Access protection, a Cloudflare Access login, Google restricted to
+your Workspace domains, or an OIDC login with a required group. GitHub,
+unrestricted Google and OIDC without a group cannot qualify. OIDC accepts any
+HTTPS issuer, including public ones where anyone can create an account, so the
+group is what limits it to your company. Use a group that your identity
+provider's administrators control, not one people can join themselves. For
+example, to trust a `company` OIDC login, require its `employees` group:
+
+```sh
+void platform config auth configure company
+void platform config auth enable company
+```
+
+Enter `employees` when asked for allowed groups. Enabling the change asks you to
+sign in once to test it.
+
+Void refuses a company policy that trusts an unrestricted method, unless the
+policy also admits everyone approved by Access protection, whatever login they
+use. If your platform saved such a policy before this check existed, people who
+already have accounts keep signing in through that method. New accounts through
+it are refused unless you invited or allowlisted them, or Access company signup
+admits them. **People → Access** shows a notice naming the method, with a link
+to its settings where you add the group.
+
+Void checks such a policy again only when admission changes: when you save a
+different signup rule, or when a method the rule trusts loses its group or
+Workspace domains. Upgrades, renewing a setup code, recovery and other changes
+keep working. To fix the policy, add a group as shown above, or save a signup
+rule that no longer trusts that method.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
