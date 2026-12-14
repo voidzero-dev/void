@@ -198,7 +198,9 @@ describe('zeroTrust.publicApproval', () => {
       total: 51,
     });
 
-    // The dashboard shows the total and pages through the rest (20 a page).
+    // The dashboard shows the total and pages through the rest (20 a page),
+    // without rerunning the Cloudflare check on every page.
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const admin = await createTestUser(
       env.db,
       'approval-pages',
@@ -208,7 +210,7 @@ describe('zeroTrust.publicApproval', () => {
       'admin',
     );
     const page = await app.fetch(
-      new Request('http://localhost/admin/zero-trust?page=3', {
+      new Request('http://localhost/admin/zero-trust?check=1&page=3', {
         headers: { Cookie: `admin_token=${admin.adminJwt}` },
       }),
       s.platform,
@@ -220,7 +222,6 @@ describe('zeroTrust.publicApproval', () => {
     expect(html).toContain('href="/admin/zero-trust?page=2"');
     expect(html).toContain(`>${later[49]}<`);
     expect(html).not.toContain(`>${later[38]}<`);
-    // 51 requests and a server-rendered page.
   }, 20_000);
 
   it('cancels the request when a platform administrator rejects it', async () => {

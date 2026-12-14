@@ -229,7 +229,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
               <Pagination
                 page={waitingApproval.page}
                 totalPages={waitingApproval.totalPages}
-                baseUrl={path}
+                baseUrl={HOME}
               />
             </AdminCard>
           </section>
