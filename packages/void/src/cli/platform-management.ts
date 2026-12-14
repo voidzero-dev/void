@@ -290,6 +290,12 @@ export function platformLifecycleResumeCommand(
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
+  if ('outbound' in args && args.outbound) {
+    command.push('--outbound', args.outbound);
+  }
+  if ('outboundDeny' in args && args.outboundDeny) {
+    command.push('--outbound-deny', commandArgument(args.outboundDeny.join(',')));
+  }
   if ('storageLocation' in args && args.storageLocation) {
     command.push('--storage-location', args.storageLocation);
   }
@@ -508,6 +514,12 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand === 'upgrade' && args.runtimeLogs !== undefined
         ? { runtimeLogs: args.runtimeLogs }
         : {}),
+      ...(args.subcommand === 'upgrade' && args.outbound !== undefined
+        ? { outbound: args.outbound }
+        : {}),
+      ...(args.subcommand === 'upgrade' && args.outboundDeny !== undefined
+        ? { outboundDeny: args.outboundDeny }
+        : {}),
       dedicatedZone: deployment.application.dedicatedZone,
       displayName: deployment.displayName,
       installationSlug: deployment.installationSlug,
@@ -521,6 +533,7 @@ export async function runInstalledPlatformCommand(
       deploymentExecution: runtime.manifest.deploymentExecution === 1,
       allowRuntimeLogsChange: args.subcommand === 'upgrade',
       allowStorageLocationChange: args.subcommand === 'upgrade',
+      allowNetworkChange: args.subcommand === 'upgrade',
       allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
     };
     const plan = await withPlatformProgress(`Preparing ${args.subcommand} plan`, () =>

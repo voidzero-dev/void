@@ -93,6 +93,10 @@ type PlatformInstallPlanInput = Readonly<{
   installationSlug: string;
   /** `full` clears the setting; omitted keeps the recorded value. */
   runtimeLogs?: 'full' | 'minimal';
+  /** Omitted keeps the recorded outbound network policy. */
+  outbound?: 'on' | 'off';
+  /** Replaces the operator's outbound deny list and turns the policy on. */
+  outboundDeny?: ReadonlyArray<string>;
   storageLocation?: PlatformStorageLocation;
   zoneName: string;
   workersDev?: boolean;
@@ -163,6 +167,8 @@ export async function createPlatformInstallPlan(
     allowRuntimeLogsChange?: boolean;
     /** upgrade only: a changed storage default is not drift. */
     allowStorageLocationChange?: boolean;
+    /** upgrade only: a changed outbound network policy is not drift. */
+    allowNetworkChange?: boolean;
     allowFirstApiHostname?: boolean;
   },
 ): Promise<PlatformInstallPlan> {
@@ -284,6 +290,16 @@ export async function createPlatformInstallPlan(
       : input.runtimeLogs === 'minimal'
         ? 'minimal'
         : undefined;
+  const network =
+    input.outbound === 'off'
+      ? undefined
+      : input.outbound === 'on' || input.outboundDeny !== undefined
+        ? {
+            outbound: {
+              deny: input.outboundDeny ?? existing?.deployment.network?.outbound.deny ?? [],
+            },
+          }
+        : existing?.deployment.network;
   const storageLocationHint =
     input.storageLocation === undefined
       ? existing?.deployment.storageLocationHint
@@ -314,6 +330,7 @@ export async function createPlatformInstallPlan(
     ...(normalizedEmailSenderDomain ? { emailSenderDomain: normalizedEmailSenderDomain } : {}),
     installationSlug,
     resources: existing?.deployment.resources ?? createPlatformResourceNames(installationSlug),
+    ...(network ? { network } : {}),
     ...(runtimeLogs ? { runtimeLogs } : {}),
     ...(storageLocationHint ? { storageLocationHint } : {}),
   });
@@ -394,7 +411,11 @@ export async function createPlatformInstallPlan(
   const comparable = (
     value: Omit<PlatformDeploymentManifest, 'emailSharedZoneId' | 'emailSenderDomain'>,
   ) => {
-    if (!options?.allowRuntimeLogsChange && !options?.allowStorageLocationChange) {
+    if (
+      !options?.allowRuntimeLogsChange &&
+      !options?.allowStorageLocationChange &&
+      !options?.allowNetworkChange
+    ) {
       return JSON.stringify(value);
     }
     const comparableValue = { ...value };
@@ -403,6 +424,9 @@ export async function createPlatformInstallPlan(
     }
     if (options?.allowStorageLocationChange) {
       delete comparableValue.storageLocationHint;
+    }
+    if (options?.allowNetworkChange) {
+      delete comparableValue.network;
     }
     // The schema version follows the optional settings.
     return JSON.stringify({ ...comparableValue, schemaVersion: undefined });
@@ -1600,6 +1624,15 @@ export function formatPlatformInstallPlan(
       : plan.deployment.runtimeLogs
         ? [`${pc.bold('Runtime logs:')} ${plan.deployment.runtimeLogs}`]
         : []),
+    ...(plan.deployment.network || previous?.network
+      ? [
+          `${pc.bold('Outbound policy:')} ${
+            plan.deployment.network
+              ? `On, denying ${plan.deployment.network.outbound.deny.join(', ') || 'only platform hostnames'}`
+              : 'Off'
+          }${previous && !previous.network !== !plan.deployment.network ? ` (was ${previous.network ? 'on' : 'off'})` : ''}`,
+        ]
+      : []),
     ...(plan.deployment.storageLocationHint || previous?.storageLocationHint
       ? [`${pc.bold('New bucket location:')} ${plan.deployment.storageLocationHint ?? 'automatic'}`]
       : []),

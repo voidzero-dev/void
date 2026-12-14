@@ -5467,6 +5467,47 @@ describe('platform installer', () => {
     expect(upgraded.manifest.resources).toHaveLength(16);
   });
 
+  it('deploys the tail Worker first and binds it as the outbound Worker when the policy turns on', async () => {
+    const platform = await installedPlatform();
+    const configs: Array<Record<string, unknown>> = [];
+    const plan = {
+      ...platform.upgradedPlan,
+      deployment: createPlatformDeploymentManifest({
+        ...platform.upgradedPlan.deployment,
+        network: { outbound: { deny: ['intranet.example.com'] } },
+      }),
+    };
+    await installPlatform(plan, platform.secrets, platform.sourceManifest, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: platform.upgradeClient,
+      deployWorker: async (config) => {
+        configs.push(config);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+    const names = platform.deployment.resources;
+    expect(configs.slice(0, 5).map((config) => config.name)).toEqual([
+      names.tailWorker,
+      names.apiWorker,
+      names.proxyWorker,
+      names.emailGatewayWorker,
+      names.dispatchWorker,
+    ]);
+    for (const config of configs.filter((config) => config.name !== names.tailWorker)) {
+      expect(config.dispatch_namespaces).toEqual([
+        expect.objectContaining({ binding: 'DISPATCH', outbound: { service: names.tailWorker } }),
+      ]);
+    }
+    const tail = configs.find((config) => config.name === names.tailWorker)!;
+    expect((tail.vars as Record<string, string>).PLATFORM_OUTBOUND_DENY.split(',')).toContain(
+      'intranet.example.com',
+    );
+  });
+
   describe('public Access applications of retired platform hostnames', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
