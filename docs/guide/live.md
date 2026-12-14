@@ -287,6 +287,8 @@ Retries start at `retryDelay` (default `1000` ms), double up to 30 seconds, and 
 
 Each open tab holds a connection Durable Object, billed for as long as the stream is open. When a tab has been hidden for 60 seconds, the client closes its connection and its subscriptions become `paused`. When the tab is visible again, the client reconnects and resubscribes. Subscriptions go back to `live` with `missed: true` if the topic published while the tab was away. Retries also wait while a tab is hidden.
 
+A topic's Durable Object can restart while no one publishes, and then Void can't tell what a returning tab missed. So after a long absence, expect `missed: true` even on a quiet topic, and keep the reload cheap.
+
 Earlier versions kept hidden tabs connected. If your app relies on background tabs updating, set `releaseHiddenAfter: false` when you upgrade.
 
 To keep background tabs updating, for example to show an unread count in the tab title, turn this off or wait longer:
