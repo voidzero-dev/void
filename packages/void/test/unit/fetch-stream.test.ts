@@ -186,6 +186,13 @@ describe('fetchStream', () => {
   });
 });
 
+it('keeps the terminal event type across a split CRLF', async () => {
+  vi.mocked(ofetch.raw).mockResolvedValue({
+    _data: makeSSEStream(['event: void:error\r', '\ndata: {"message":"Interrupted"}\r\n\r\n']),
+  } as never);
+  await expect(fetchStream('/api/stream').next()).rejects.toThrow('Interrupted');
+});
+
 it('rejects a terminal interruption instead of displaying it as generated text', async () => {
   vi.mocked(ofetch.raw).mockResolvedValue({
     _data: makeSSEStream([
