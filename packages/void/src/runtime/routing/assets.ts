@@ -183,7 +183,8 @@ export function createClientAssetTags(
       }
       const preloads = [script('/@vite/client'), script('/@id/virtual:void/binding-hint')];
       if (nonce) {
-        // Vite's client reads it to add the nonce to the styles it injects.
+        // Vite's client reads it to add the nonce to the styles it injects, and useNonce() to
+        // return it in the browser.
         preloads.unshift(`<meta property="csp-nonce"${attr}>`);
       }
       if (options.kind === 'ssr' && options.reactRefresh) {
@@ -262,9 +263,13 @@ export function createClientAssetTags(
       css: [...css]
         .map((file) => `<link rel="stylesheet" href="/${escapeAttribute(file)}">`)
         .join('\n'),
-      preloads: [...preloads]
-        .map((file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`)
-        .join('\n'),
+      preloads: [
+        // Vite's preload helper and useNonce() read it in the browser.
+        ...(nonce ? [`<meta property="csp-nonce"${attr}>`] : []),
+        ...[...preloads].map(
+          (file) => `<link rel="modulepreload" href="/${escapeAttribute(file)}"${attr}>`,
+        ),
+      ].join('\n'),
       body,
     };
   };
