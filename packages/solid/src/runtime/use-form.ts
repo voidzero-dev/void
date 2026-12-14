@@ -190,9 +190,10 @@ export function useForm(
         return;
       }
 
+      // The result first: an effect tracking the success flags reads it in the same update.
+      setResult(reply.result);
       setWasSuccessful(true);
       setRecentlySuccessful(true);
-      setResult(reply.result);
       if (options?.resetOnSuccess) {
         if (isEqualFormValue(data, submittedData)) {
           setDataStore(reconcile(cloneFormValue(initialDefaults)));

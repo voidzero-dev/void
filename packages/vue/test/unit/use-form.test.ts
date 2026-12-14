@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { VoidRouter } from 'void/pages-client';
-import { createSSRApp, defineComponent, h, nextTick } from 'vue';
+import { createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
@@ -510,6 +510,30 @@ describe('useForm action results', () => {
 
     expect(form.result).toEqual({ remaining: 2 });
     expect(form.wasSuccessful).toBe(true);
+  });
+
+  it('publishes the result before the success flags flip', async () => {
+    const router = {
+      visit: async (_target: string, options: { _onActionResult?: (result: unknown) => void }) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      },
+    } as unknown as VoidRouter;
+    const form = await mountForm({}, undefined, router);
+    const seen: Array<unknown> = [];
+    watch(
+      () => form.wasSuccessful,
+      (success) => {
+        if (success) {
+          seen.push(form.result);
+        }
+      },
+      { flush: 'sync' },
+    );
+
+    await form.post();
+
+    expect(seen).toEqual([{ remaining: 2 }]);
   });
 
   it('leaves the result undefined when the action reloads the page', async () => {

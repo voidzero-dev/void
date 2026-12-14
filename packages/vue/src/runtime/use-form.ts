@@ -151,9 +151,10 @@ export function useForm(
         return;
       }
 
+      // The result first: a sync watcher on the success flags reads it in the same tick.
+      result.value = reply.result;
       wasSuccessful.value = true;
       recentlySuccessful.value = true;
-      result.value = reply.result;
       if (options?.resetOnSuccess) {
         if (isEqualFormValue(data, submittedData)) {
           Object.assign(data, cloneFormValue(initialDefaults));
