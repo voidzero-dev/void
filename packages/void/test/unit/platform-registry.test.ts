@@ -145,6 +145,28 @@ describe('platform registry', () => {
     const owner = (pid: number) =>
       `${JSON.stringify({ host: hostname(), pid, startedAt: new Date().toISOString() })}\n`;
 
+    // Another taker, this test process, holds the guard for removing the lock.
+    function expectHeldGuard(error: unknown): void {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toMatch(
+        new RegExp(
+          `^platform: Another lifecycle operation is active for example in account account_123\\. It is held by pid ${process.pid}\\. If no void process is running, delete .+\\.takeover-[0-9a-f]{16}\\.$`,
+        ),
+      );
+    }
+
+    it('names the holder and the lock file when a lifecycle lock is busy', () => {
+      const directory = temporaryRegistry();
+      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+      expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
+        new Error(
+          `platform: Another lifecycle operation is active for example in account account_123. It is held by pid ${process.pid}. If no void process is running, delete ${join(directory, 'locks', 'account_123-example.lock')}.`,
+        ),
+      );
+      release();
+    });
+
     function lifecycleLockPath(directory: string): string {
       mkdirSync(join(directory, 'locks'), { recursive: true });
       return join(directory, 'locks', 'account_123-example.lock');
@@ -213,11 +235,7 @@ describe('platform registry', () => {
 
       const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
-      expect(other).toEqual(
-        new Error(
-          'platform: Another lifecycle operation is active for example in account account_123.',
-        ),
-      );
+      expectHeldGuard(other);
       expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
       release();
       expect(readdirSync(join(directory, 'locks'))).toEqual([]);
@@ -352,7 +370,7 @@ describe('platform registry', () => {
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
-        expect(other).toEqual(new Error(busy));
+        expectHeldGuard(other);
         expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
         release();
         expect(readdirSync(join(directory, 'locks'))).toEqual([]);
@@ -378,7 +396,7 @@ describe('platform registry', () => {
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
-        expect(other).toEqual(new Error(busy));
+        expectHeldGuard(other);
         expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
         release();
         expect(readdirSync(join(directory, 'locks'))).toEqual([]);

@@ -165,7 +165,7 @@ type LockOwner = Readonly<{ host?: unknown; pid?: unknown }>;
  * Hold `path` by creating it exclusively. A lock whose owner is gone is taken over, and the
  * release removes only the lock this call created. `staleAfterMs` applies to another host's lock.
  */
-function acquireLockFile(path: string, staleAfterMs: number, busy: () => Error): () => void {
+function acquireLockFile(path: string, staleAfterMs: number, busy: string): () => void {
   for (;;) {
     let descriptor: number;
     try {
@@ -176,7 +176,7 @@ function acquireLockFile(path: string, staleAfterMs: number, busy: () => Error):
       }
       const lock = readLockFile(path);
       if (lock && !isLockOwnerGone(lock, staleAfterMs)) {
-        throw busy();
+        throw lockBusyError(busy, path, lock);
       }
       if (lock) {
         takeOverLockFile(path, lock, busy);
@@ -208,18 +208,21 @@ function acquireLockFile(path: string, staleAfterMs: number, busy: () => Error):
 
 /** Identifies the process that holds a lock file, and, through the nonce, the file itself. */
 function lockOwnerContents(): string {
-  return `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString(), nonce: randomBytes(8).toString('hex') })}\n`;
+  return `${JSON.stringify({ host: hostname(), pid: process.pid, nonce: randomBytes(8).toString('hex') })}\n`;
+}
+
+function readLockOwner(contents: string): LockOwner {
+  try {
+    return JSON.parse(contents) as LockOwner;
+  } catch {
+    // Written by an older CLI version.
+    return {};
+  }
 }
 
 /** A same-host owner is gone once its process is; another host's once older than `staleAfterMs`. */
 function isLockOwnerGone({ contents, stats }: LockFile, staleAfterMs: number): boolean {
-  let owner: LockOwner;
-  try {
-    owner = JSON.parse(contents) as LockOwner;
-  } catch {
-    // Written by an older CLI version: judged by age.
-    owner = {};
-  }
+  const owner = readLockOwner(contents);
   if (owner.host === hostname() && typeof owner.pid === 'number') {
     try {
       process.kill(owner.pid, 0);
@@ -229,6 +232,13 @@ function isLockOwnerGone({ contents, stats }: LockFile, staleAfterMs: number): b
     }
   }
   return Date.now() - Number(stats.mtimeMs) > staleAfterMs;
+}
+
+/** A crashed owner's pid can be reused by another process, which keeps the lock busy until it exits. */
+function lockBusyError(message: string, path: string, holder: LockFile): Error {
+  const { pid } = readLockOwner(holder.contents);
+  const heldBy = typeof pid === 'number' ? ` It is held by pid ${pid}.` : '';
+  return new Error(`${message}${heldBy} If no void process is running, delete ${path}.`);
 }
 
 function readLockFile(path: string): LockFile | null {
@@ -260,16 +270,17 @@ function readLockFile(path: string): LockFile | null {
  *
  * Staleness is judged by whether the owner's process is alive, so a stalled process keeps its
  * files. What remains is an owner on another host kept past its lock's age limit, which any
- * staleness rule allows.
+ * staleness rule allows. A crashed owner's pid reused by another process also keeps its file
+ * busy, so the busy error names the file to delete.
  */
-function takeOverLockFile(path: string, stale: LockFile, busy: () => Error): void {
+function takeOverLockFile(path: string, stale: LockFile, busy: string): void {
   const releaseGuard = createLockGuard(path, stale);
   if (!releaseGuard) {
     const guardPath = lockGuardPath(path, stale);
     const guard = readLockFile(guardPath);
     // A taker holds its guard for a few system calls.
     if (guard && !isLockOwnerGone(guard, 10_000)) {
-      throw busy();
+      throw lockBusyError(busy, guardPath, guard);
     }
     if (guard) {
       takeOverLockFile(guardPath, guard, busy);
@@ -336,7 +347,7 @@ function withRegistryLock<T>(directory: string, operation: () => T): T {
   const release = acquireLockFile(
     join(directory, '.registry.lock'),
     10 * 60 * 1000,
-    () => new Error('platform: Another process is updating the platform registry.'),
+    'platform: Another process is updating the platform registry.',
   );
   try {
     return operation();
@@ -362,10 +373,7 @@ export function acquirePlatformLifecycleLock(
   return acquireLockFile(
     join(lockDirectory, `${accountId}-${installationSlug}.lock`),
     2 * 60 * 60 * 1000,
-    () =>
-      new Error(
-        `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
-      ),
+    `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
   );
 }
 
