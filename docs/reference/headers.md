@@ -12,11 +12,18 @@ The prefix of a Void header says who may send it and what Void does with it:
 
 | Prefix         | Who may send it                                       | What Void does                                                                   |
 | -------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `Void-`        | Only Void, after it checks the fact the header states | On the Void platform, deletes every copy a client sends before your code runs    |
-| `X-Void-Auth-` | A caller holding the matching secret                  | Verifies the secret before it acts on the request                                |
+| `Void-`        | Only Void, after it checks the fact the header states | Deletes every copy a client sends before your code runs                          |
+| `X-Void-Auth-` | A caller holding the matching secret                  | Verifies the secret before it acts on the request, and deletes client copies     |
 | `X-Void-`      | Anyone, including Void's own browser code and its CLI | Passes it through unchanged. Void treats it as input, never as proof of anything |
 
 Headers Void didn't name, such as `Purpose`, keep their names and are listed under [Standard Headers](#standard-headers).
+
+### Where Void Deletes Them
+
+- **On a Void platform**, dispatch deletes every `Void-*` and `X-Void-Auth-*` header a client sends, then adds the ones it verified. It also deletes every `Void-*` header your app's response carries before the response leaves the platform.
+- **Anywhere else** (Cloudflare without a Void platform, Node, Bun, Deno, the dev server and build-time prerendering), your Void app deletes the client's `Void-*` and `X-Void-Auth-*` headers itself before your code runs.
+
+A framework app, such as Astro or TanStack Start, deployed to Cloudflare without a Void platform receives these headers unchanged. Void doesn't own its request entry, so don't trust a `Void-*` header there.
 
 ## Headers Your App Can Read
 

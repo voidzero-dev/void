@@ -208,12 +208,20 @@ health, routing or Access. `stripAtVoidEdge(response.headers, 'response')` runs 
 replacing the per-name deletes. Dispatch then sets `Void-Access-*`, `Void-Original-URL` and
 `Void-Preview-URL` as today.
 
-**Runtime.** The Worker entry (`runtime/routing/worker.ts`, the framework wrapper from
-`cli/wrapper.ts` and the Node target) strips on entry and exit unless the Worker has the
-`__VOID_HEADER_BOUNDARY` binding. Only a platform whose dispatch runs `stripAtVoidEdge` deploys
-that binding, so native Cloudflare, dev, Node, build-time prerender and any older platform all
-strip. This generalizes `__VOID_ACCESS_IDENTITY`, which covers only `void-access-`. The runtime
-also deletes any `x-void-auth-*` left after its own readers, so app code never sees a credential.
+**Runtime.** The Void Worker entry (`createWorkerFetch` in `runtime/routing/worker.ts`) and the Node
+target strip requests on entry unless the Worker has the `__VOID_HEADER_BOUNDARY` binding. Only a
+platform whose dispatch runs `stripAtVoidEdge` deploys that binding, so native Cloudflare, dev, Node,
+build-time prerender and any older platform all strip. This generalizes `__VOID_ACCESS_IDENTITY`,
+which covers only `void-access-`. A Worker with only that older binding keeps `Void-Access-*`, which
+its dispatch already strips. The runtime doesn't strip responses: the `Void-*` response headers it
+sets are signals for dispatch, which reads them and then strips every response. In phase 5, the
+runtime also deletes any `x-void-auth-*` left after its own readers, so app code never sees a
+credential.
+
+Framework Workers, such as Astro and TanStack Start, have no Void entry on every request: the wrapper
+from `cli/wrapper.ts` exists only for crons, queues, migrations, readiness or ISR. Behind a
+platform, dispatch strips for them. On native Cloudflare they receive `Void-*` headers unchanged,
+which the public headers page states.
 
 **API, proxy and email gateway.** Each public `fetch` handler calls `stripAtVoidEdge`. Routes that
 only another Void Worker may call, such as `/oauth/preview-serve/:id` and `/internal/*`, move to a
