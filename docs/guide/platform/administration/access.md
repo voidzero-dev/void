@@ -136,15 +136,18 @@ void platform config auth enable company
 Enter `employees` when asked for allowed groups. Enabling the change asks you to
 sign in once to test it.
 
-Void refuses a company policy that trusts an unrestricted method. If your
-platform saved one before this check existed, people who already have accounts
-keep signing in through that method, but Void refuses new accounts through it
-unless you invited or allowlisted them.
-**People → Access** shows a notice naming the method, with a link to add the
-group. Until you fix it, Void also refuses to change protection or to enable or
-disable a login method, except enabling that method once it has a group. Editing
-a method's settings still works. Add a group as shown above, or save a signup
-rule that no longer trusts that method. If the policy trusts two OIDC logins without
+Void refuses a company policy that trusts an unrestricted method, unless the
+policy also admits everyone approved by Access protection, whatever login they
+use. If your platform saved such a policy before this check existed, people who
+already have accounts keep signing in through that method. New accounts through
+it are refused unless you invited or allowlisted them, or Access company signup
+admits them. **People → Access** shows a notice naming the method, with a link
+to its settings where you add the group.
+
+Until you fix it, Void also refuses to change protection or to enable or disable
+a login method, except enabling that method once it has a group. Editing a
+method's settings still works. Add a group as shown above, or save a signup rule
+that no longer trusts that method. If the policy trusts two OIDC logins without
 groups, Void also refuses to enable either with a group until you save a signup
 rule that drops the other.
 
