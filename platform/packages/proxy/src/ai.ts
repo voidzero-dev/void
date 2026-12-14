@@ -11,10 +11,10 @@ const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);
 const VOID_FILE_MARKER = '__voidFile';
-// A provider name, built-in or `custom-*`, is one alphanumeric-and-hyphen
-// segment of the gateway URL. Anything else could point the app's provider
+// A provider name, built-in or `custom-*`, is one word-and-hyphen segment
+// of the gateway URL. Anything else could point the app's provider
 // key at another gateway or endpoint in the installation's account.
-const GATEWAY_PROVIDER = /^[a-z0-9][a-z0-9-]*$/i;
+const GATEWAY_PROVIDER = /^[a-z0-9][\w-]*$/i;
 const PROVIDER_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 type SerializedFileInput = Readonly<{
@@ -83,12 +83,19 @@ const PROVIDER_ROOT = 'https://gateway.invalid/provider/';
  */
 function providerEndpoint(path: string): string | null {
   // An absolute or protocol-relative URL, a backslash or a malformed escape
-  // is not a relative path, wherever it would resolve.
-  if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) || path.includes('\\')) {
+  // is not a relative path, wherever it would resolve. An encoded slash or
+  // backslash would hide a `..` from this check from any gateway that
+  // decodes it before routing; provider APIs use real slashes.
+  const pathname = path.split(/[?#]/, 1)[0] ?? '';
+  if (
+    /^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) ||
+    path.includes('\\') ||
+    /%2f|%5c/i.test(pathname)
+  ) {
     return null;
   }
   try {
-    decodeURIComponent(path.split(/[?#]/, 1)[0] ?? '');
+    decodeURIComponent(pathname);
   } catch {
     return null;
   }
