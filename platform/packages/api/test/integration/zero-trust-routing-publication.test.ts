@@ -260,7 +260,7 @@ describe('authoritative Zero Trust routing publication', () => {
           'untrusted.assertion.value',
           rewritten.zeroTrust as ProjectZeroTrustRouting,
         ),
-      ).resolves.toBe(false);
+      ).resolves.toBeNull();
       expect(fetcher).not.toHaveBeenCalled();
     },
   );
