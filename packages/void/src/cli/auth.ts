@@ -193,7 +193,9 @@ export function savePlatformToken(token: string, origin: string): void {
 export function removeToken(root: string = process.cwd()): boolean {
   const apiUrl = getApiUrl(root);
   const account = platformCredentialAccount(apiUrl);
-  let removed = keyringDelete(account);
+  // Remove a legacy plaintext token before the keychain entry, so a keychain that can't be used
+  // doesn't also keep the file token in use.
+  let removed = false;
   try {
     const config = readConfig();
     let configChanged = false;
@@ -212,7 +214,7 @@ export function removeToken(root: string = process.cwd()): boolean {
     // ignore
   }
 
-  return removed;
+  return keyringDelete(account) || removed;
 }
 
 function base64Url(buffer: Buffer): string {

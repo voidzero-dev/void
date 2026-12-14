@@ -9,7 +9,7 @@ const apiUrl = 'https://platform.example.test';
 const state = vi.hoisted(() => ({
   entries: 0,
   home: '',
-  failure: null as 'read' | 'delete' | null,
+  failure: null as 'read' | 'delete' | 'unavailable' | null,
   passwords: new Map<string, string>(),
 }));
 
@@ -37,7 +37,7 @@ vi.mock('@napi-rs/keyring', () => ({
     }
 
     getPassword() {
-      if (state.failure === 'read') {
+      if (state.failure === 'read' || state.failure === 'unavailable') {
         throw new Error('The user name or passphrase you entered is not correct');
       }
       return state.passwords.get(this.account) ?? null;
@@ -48,7 +48,7 @@ vi.mock('@napi-rs/keyring', () => ({
     }
 
     deletePassword() {
-      if (state.failure === 'delete') {
+      if (state.failure === 'delete' || state.failure === 'unavailable') {
         throw new Error('The user name or passphrase you entered is not correct');
       }
       return state.passwords.delete(this.account);
@@ -194,6 +194,31 @@ describe('void account logout', () => {
     );
     expect(state.passwords.get(account)).toBe('saved-token');
     expect(output()).not.toContain('Not logged in.');
+  });
+});
+
+describe('void account logout without a keychain', () => {
+  it('still removes a legacy config token, then reports the keychain error', async () => {
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(state.home, '.void'));
+    const configPath = join(state.home, '.void', 'config.json');
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        tokens: { [apiUrl]: 'legacy-token', 'https://other.example.test': 'other' },
+      }),
+    );
+    const { run } = await setup();
+    state.failure = 'unavailable';
+
+    await expect(run('logout')).rejects.toThrow(
+      'keychain: The system keychain is locked or unavailable (The user name or passphrase you entered is not correct). Unlock it, or set one up, and try again.',
+    );
+    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+      tokens: { 'https://other.example.test': 'other' },
+    });
+    const { getToken } = await import('../../src/cli/auth.ts');
+    expect(() => getToken(state.home)).toThrow("so your saved login can't be read");
   });
 });
 
