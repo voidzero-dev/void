@@ -40,6 +40,8 @@ import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
 import { getLegacyProjectWorkerName, getProjectDeploymentWorkerName } from '../naming.ts';
 import { requireProjectCapability } from '../project-access.ts';
+import { recordProjectAuditEvent, SYSTEM_ACTOR } from '../project-audit.ts';
+import type { ProjectAuditActor } from '../project-audit.ts';
 import {
   deleteProjectIngress,
   projectIngressCleanup,
@@ -698,6 +700,7 @@ async function cleanupBestEffortResources(
 async function lockAndMarkDeleting(
   db: Db,
   projectId: string,
+  actor: ProjectAuditActor,
   actorUserId?: string,
   expectedOwnerUserId?: string,
 ): Promise<Readonly<{
@@ -811,6 +814,8 @@ async function lockAndMarkDeleting(
         .update(projectsTable)
         .set({ status: 'deleting' })
         .where(eq(projectsTable.id, projectId));
+      // Recorded once, when deletion becomes irreversible; retries add nothing.
+      await recordProjectAuditEvent(tx, { projectId, actor, action: 'project_deleted' });
     }
     // Mark every non-terminal deployment as 'canceling' so the deploy
     // pipeline's `assertDeploymentNotCanceled` checks observe the cancellation
@@ -1021,7 +1026,13 @@ export async function teardownProject(
   context: Context<ApiEnv>,
   projectId: string,
   project: Pick<Project, 'slug' | 'preview_client_id' | 'status'>,
-  options: Readonly<{ actorUserId?: string; expectedOwnerUserId?: string }> = {},
+  options: Readonly<{
+    /** Who deleted the project, for its history. */
+    actor: ProjectAuditActor;
+    /** A user whose project capability is checked again under the project lock. */
+    actorUserId?: string;
+    expectedOwnerUserId?: string;
+  }>,
 ): Promise<{ warnings: ReadonlyArray<string>; ownerChanged?: true }> {
   // Always run lock + mark — idempotent for `status='deleting'` (the helper
   // skips the flip and just (re-)marks any non-terminal deployments + builds).
@@ -1030,6 +1041,7 @@ export async function teardownProject(
   const deletion = await lockAndMarkDeleting(
     context.get('db'),
     projectId,
+    options.actor,
     options.actorUserId,
     options.expectedOwnerUserId,
   );
@@ -1153,7 +1165,8 @@ export async function reapExpiredPreviews(db: Db, env: ApiEnv['Bindings']): Prom
     const context = new Context<ApiEnv>(new Request('https://preview.invalid/'), { env });
     context.set('db', db);
     try {
-      await teardownProject(context, project.id, project);
+      // The preview expired; nobody asked for this deletion.
+      await teardownProject(context, project.id, project, { actor: SYSTEM_ACTOR });
     } catch (error) {
       console.error('[preview] teardown will retry', { projectId: project.id, error });
     }

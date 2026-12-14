@@ -57,6 +57,7 @@ import {
   requireAssignablePlan,
   resolvePlanLimits,
 } from '../plans.ts';
+import { installationAdminActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -1241,7 +1242,9 @@ export async function deleteOperatorProject(context: Context<ApiEnv>, id: string
     return preview('project.delete', target, { resources, domains });
   }
   try {
-    const { warnings } = await teardownProject(context, id, project);
+    const { warnings } = await teardownProject(context, id, project, {
+      actor: installationAdminActor(context.get('user').id),
+    });
     return { action: 'project.delete', target, deleted: true, warnings };
   } catch (error) {
     if (error instanceof ProjectOperationInProgressError) {
@@ -1311,6 +1314,7 @@ export async function deleteOperatorUser(context: Context<ApiEnv>, id: string, d
     for (const project of batch) {
       currentProject = project.id;
       const result = await teardownProject(context, project.id, project, {
+        actor: installationAdminActor(context.get('user').id),
         expectedOwnerUserId: id,
       });
       if (result.ownerChanged) {

@@ -5,6 +5,7 @@ import {
   ProjectNotFoundError,
   projectAccessErrorBody,
 } from '../project-access.ts';
+import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
@@ -27,6 +28,7 @@ app.delete('/:id', async (context) => {
   let warnings: ReadonlyArray<string>;
   try {
     ({ warnings } = await teardownProject(context, projectId, project, {
+      actor: userActor(context.get('user').id, access.role),
       actorUserId: context.get('user').id,
     }));
   } catch (error) {
