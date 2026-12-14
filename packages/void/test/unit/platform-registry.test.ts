@@ -358,6 +358,69 @@ describe('platform registry', () => {
         expect(readdirSync(join(directory, 'locks'))).toEqual([]);
       });
 
+      it('keeps the guard of a taker that stalls inside it', () => {
+        let other: (() => void) | Error | undefined;
+        const { directory, lockPath } = staleLifecycleLock(
+          // This process creates and reads its own guard.
+          () => {},
+          // It has read the stale lock and stalls before removing it. Meanwhile a second process
+          // also finds the lock stale, along with this process's guard, which is now old.
+          () => {
+            const now = Date.now();
+            vi.spyOn(Date, 'now').mockReturnValue(now + 60 * 1000);
+            try {
+              other = acquirePlatformLifecycleLock('account_123', 'example', directory);
+            } catch (error) {
+              other = error as Error;
+            }
+          },
+        );
+
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+        expect(other).toEqual(new Error(busy));
+        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        release();
+        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+      });
+
+      it('leaves a lock to the process taking it over when its owner releases it', () => {
+        const directory = temporaryRegistry();
+        const lockPath = lifecycleLockPath(directory);
+        const releaseOwner = acquirePlatformLifecycleLock('account_123', 'example', directory);
+        let created = false;
+        const kill = process.kill.bind(process);
+        let judged = false;
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (judged) {
+            return kill(pid, signal);
+          }
+          // A second process wrongly judges the owner gone. While it creates its guard and reads
+          // the lock, the owner releases the lock, and a third process tries to create it.
+          judged = true;
+          afterStats(
+            () => {},
+            () => {
+              releaseOwner();
+              try {
+                writeFileSync(lockPath, 'third process\n', { flag: 'wx' });
+                created = true;
+              } catch {
+                // The lock is still there.
+              }
+            },
+          );
+          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        });
+
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+        expect(created).toBe(false);
+        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        release();
+        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+      });
+
       it('releases only its own guard', () => {
         let guardPath = '';
         // After this process creates its guard, another process replaces it.

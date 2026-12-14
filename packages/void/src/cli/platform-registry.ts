@@ -159,17 +159,13 @@ function readRegistry(directory: string): PlatformConnectionRegistry {
 }
 
 type LockFile = Readonly<{ contents: string; stats: BigIntStats }>;
+type LockOwner = Readonly<{ host?: unknown; pid?: unknown }>;
 
 /**
- * Hold `path` by creating it exclusively. A lock that `isStale` judges abandoned is taken over,
- * and the release removes only the lock this call created.
+ * Hold `path` by creating it exclusively. A lock whose owner is gone is taken over, and the
+ * release removes only the lock this call created. `staleAfterMs` applies to another host's lock.
  */
-function acquireLockFile(
-  path: string,
-  contents: string,
-  isStale: (lock: LockFile) => boolean,
-  busy: () => Error,
-): () => void {
+function acquireLockFile(path: string, staleAfterMs: number, busy: () => Error): () => void {
   for (;;) {
     let descriptor: number;
     try {
@@ -179,7 +175,7 @@ function acquireLockFile(
         throw error;
       }
       const lock = readLockFile(path);
-      if (lock && !isStale(lock)) {
+      if (lock && !isLockOwnerGone(lock, staleAfterMs)) {
         throw busy();
       }
       if (lock) {
@@ -187,6 +183,7 @@ function acquireLockFile(
       }
       continue;
     }
+    const contents = lockOwnerContents();
     writeFileSync(descriptor, contents);
     const lock: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
     let released = false;
@@ -196,9 +193,42 @@ function acquireLockFile(
       }
       released = true;
       closeSync(descriptor);
-      removeLockFile(path, lock);
+      // A taker that judged this lock stale holds its guard, and removes the lock itself.
+      const releaseGuard = createLockGuard(path, lock);
+      if (releaseGuard) {
+        try {
+          removeLockFile(path, lock);
+        } finally {
+          releaseGuard();
+        }
+      }
     };
   }
+}
+
+/** Identifies the process that holds a lock file, and, through the nonce, the file itself. */
+function lockOwnerContents(): string {
+  return `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString(), nonce: randomBytes(8).toString('hex') })}\n`;
+}
+
+/** A same-host owner is gone once its process is; another host's once older than `staleAfterMs`. */
+function isLockOwnerGone({ contents, stats }: LockFile, staleAfterMs: number): boolean {
+  let owner: LockOwner;
+  try {
+    owner = JSON.parse(contents) as LockOwner;
+  } catch {
+    // Written by an older CLI version: judged by age.
+    owner = {};
+  }
+  if (owner.host === hostname() && typeof owner.pid === 'number') {
+    try {
+      process.kill(owner.pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  }
+  return Date.now() - Number(stats.mtimeMs) > staleAfterMs;
 }
 
 function readLockFile(path: string): LockFile | null {
@@ -223,29 +253,22 @@ function readLockFile(path: string): LockFile | null {
 }
 
 /**
- * Remove the stale file `stale` at `path`. Takers hold a guard named for that exact file while
- * they check and remove it, so of several processes that judged it stale, only one removes it,
- * and none removes the file that replaced it. Whoever then creates the lock exclusively wins.
- * A guard left by a crashed taker is itself a stale file, removed the same way.
+ * Remove the stale file `stale` at `path`. Removing a lock file, by a taker or by its owner's
+ * release, happens only while holding a guard named for that exact file, so of several processes
+ * only one removes it, and none removes the file that replaced it. Whoever then creates the lock
+ * exclusively wins. A guard whose holder is gone is itself a stale file, removed the same way.
  *
- * One case remains: a process that is still alive but is judged stale. That is either a taker
- * stalled for longer than the 10 second limit inside its guard, or a lock holder past its lock's
- * staleness limit. Its file is taken over, and the stalled process may later remove the file that
- * replaced it. The file system has no compare-and-delete, so this can't be closed with files alone,
- * and the guard window is only a few system calls.
+ * Staleness is judged by whether the owner's process is alive, so a stalled process keeps its
+ * files. What remains is an owner on another host kept past its lock's age limit, which any
+ * staleness rule allows.
  */
 function takeOverLockFile(path: string, stale: LockFile, busy: () => Error): void {
-  const guardPath = `${path}.takeover-${lockFileId(stale)}`;
-  let descriptor: number;
-  try {
-    descriptor = openSync(guardPath, 'wx', 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      throw error;
-    }
+  const releaseGuard = createLockGuard(path, stale);
+  if (!releaseGuard) {
+    const guardPath = lockGuardPath(path, stale);
     const guard = readLockFile(guardPath);
-    // A taker holds its guard for a few system calls. An older guard was left by a crash.
-    if (guard && Date.now() - Number(guard.stats.mtimeMs) < 10_000) {
+    // A taker holds its guard for a few system calls.
+    if (guard && !isLockOwnerGone(guard, 10_000)) {
       throw busy();
     }
     if (guard) {
@@ -253,19 +276,37 @@ function takeOverLockFile(path: string, stale: LockFile, busy: () => Error): voi
     }
     return;
   }
-  const contents = `${process.pid} ${randomBytes(8).toString('hex')}\n`;
-  writeFileSync(descriptor, contents);
-  const guard: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
   try {
     removeLockFile(path, stale);
   } finally {
-    closeSync(descriptor);
-    removeLockFile(guardPath, guard);
+    releaseGuard();
   }
 }
 
-function lockFileId({ contents, stats }: LockFile): string {
-  return createHash('sha256').update(`${stats.ino}\n${contents}`).digest('hex').slice(0, 16);
+/** Exclusively creates the guard for removing `file`, or returns null when another process holds it. */
+function createLockGuard(path: string, file: LockFile): (() => void) | null {
+  const guardPath = lockGuardPath(path, file);
+  let descriptor: number;
+  try {
+    descriptor = openSync(guardPath, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      return null;
+    }
+    throw error;
+  }
+  const contents = lockOwnerContents();
+  writeFileSync(descriptor, contents);
+  const guard: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
+  return () => {
+    closeSync(descriptor);
+    removeLockFile(guardPath, guard);
+  };
+}
+
+function lockGuardPath(path: string, { contents, stats }: LockFile): string {
+  const id = createHash('sha256').update(`${stats.ino}\n${contents}`).digest('hex').slice(0, 16);
+  return `${path}.takeover-${id}`;
 }
 
 /**
@@ -294,8 +335,7 @@ function withRegistryLock<T>(directory: string, operation: () => T): T {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const release = acquireLockFile(
     join(directory, '.registry.lock'),
-    `${process.pid} ${randomBytes(8).toString('hex')}\n`,
-    ({ stats }) => Date.now() - Number(stats.mtimeMs) >= 10 * 60 * 1000,
+    10 * 60 * 1000,
     () => new Error('platform: Another process is updating the platform registry.'),
   );
   try {
@@ -321,34 +361,12 @@ export function acquirePlatformLifecycleLock(
   mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
   return acquireLockFile(
     join(lockDirectory, `${accountId}-${installationSlug}.lock`),
-    `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString() })}\n`,
-    isLifecycleLockStale,
+    2 * 60 * 60 * 1000,
     () =>
       new Error(
         `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
       ),
   );
-}
-
-/** A same-host owner is stale once its process is gone; another host's after two hours. */
-function isLifecycleLockStale({ contents, stats }: LockFile): boolean {
-  const limit = 2 * 60 * 60 * 1000;
-  let owner: { host?: unknown; pid?: unknown; startedAt?: unknown };
-  try {
-    owner = JSON.parse(contents) as typeof owner;
-  } catch {
-    return Date.now() - Number(stats.mtimeMs) > limit;
-  }
-  if (owner.host === hostname() && typeof owner.pid === 'number') {
-    try {
-      process.kill(owner.pid, 0);
-      return false;
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ESRCH';
-    }
-  }
-  const startedAt = typeof owner.startedAt === 'string' ? Date.parse(owner.startedAt) : Number.NaN;
-  return Number.isFinite(startedAt) && Date.now() - startedAt > limit;
 }
 
 export function listPlatformConnections(
