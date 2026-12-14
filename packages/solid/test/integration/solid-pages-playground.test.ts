@@ -25,6 +25,10 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 
 declare global {
   interface Window {
@@ -106,6 +110,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
   writeHeadOverrideFixture(fixture.root, 'solid');
+  writeLiveStatusFixture(fixture.root, 'solid');
   writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
 });
@@ -312,6 +317,7 @@ describe('solid-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Solid' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   defineClientTests(() => DEV_BASE, 'smoke');
   defineSharedIslandTests(

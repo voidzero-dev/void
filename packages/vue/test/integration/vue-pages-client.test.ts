@@ -27,6 +27,10 @@ import {
   defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
+import {
+  registerSharedLiveStatusDevTest,
+  writeLiveStatusFixture,
+} from '../../../../test/pages-live-contract.ts';
 
 declare global {
   interface Window {
@@ -48,6 +52,7 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
   writeHeadOverrideFixture(fixture.root, 'vue');
+  writeLiveStatusFixture(fixture.root, 'vue');
   writeFileSync(
     join(fixture.root, 'pages/query-keys.vue'),
     `<script setup>
@@ -238,6 +243,7 @@ describe('vue-pages client (dev)', () => {
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Vue' });
+  registerSharedLiveStatusDevTest({ getBase: () => DEV_BASE, getBrowser: () => browser });
 
   defineClientTests(() => DEV_BASE, 'smoke');
   defineSharedIslandTests(
