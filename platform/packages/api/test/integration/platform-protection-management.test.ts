@@ -1,7 +1,11 @@
 import { platformProtectionProofMessage } from '@void/platform';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { importLegacyAuthentication, readAuthSettings } from '../../src/auth/configuration.ts';
+import {
+  importLegacyAuthentication,
+  readAuthSettings,
+  stageLoginConfiguration,
+} from '../../src/auth/configuration.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
 import type { AuthenticationActor } from '../../src/auth/management.ts';
 import {
@@ -135,6 +139,43 @@ describe('live platform protection', () => {
     expect(
       await validateHumanSession(env.db, { sub: actor.userId, sid: actor.sessionId, aud: 'api' }),
     ).toBe(false);
+  });
+
+  it('reports why company signup blocks adding protection instead of blaming its removal', async () => {
+    await stageLoginConfiguration(
+      env.db,
+      env,
+      {
+        id: 'company',
+        kind: 'oidc',
+        label: 'Company',
+        clientId: 'client',
+        issuer: 'https://identity.example.com',
+      },
+      'secret',
+      null,
+    );
+    await env.db
+      .update(platformLoginConnections)
+      .set({ enabled: true, active_revision: 1 })
+      .where(eq(platformLoginConnections.id, 'company'));
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', connections: ['company'], access: false } });
+    await expect(
+      updatePlatformProtection(env.db, actor, {
+        revision: (await readAuthSettings(env.db))!.revision,
+        protection,
+        origins,
+        verifiedIdentity: identity,
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_argument',
+      status: 400,
+      message:
+        'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.',
+    });
+    expect((await readAuthSettings(env.db))?.protection).toBeNull();
   });
 
   it('cannot reuse authority for another actor, revision, origin, configuration, or expired verification', async () => {

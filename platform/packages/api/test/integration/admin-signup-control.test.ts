@@ -11,6 +11,8 @@ import {
   operatorEvents,
   platformAuthSettings,
   platformLoginConnections,
+  platformLoginIdentities,
+  platformLoginTests,
   users,
 } from '../../src/schema.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
@@ -311,17 +313,65 @@ describe('company signup policy', () => {
     });
   });
 
-  it('keeps showing an existing unrestricted policy until the next authentication change', async () => {
+  async function saveUnrestrictedPolicy() {
     await enableOidc([]);
     const admission = { mode: 'company' as const, connections: ['company'], access: false };
     await env.db.update(platformAuthSettings).set({ admission });
+    return admission;
+  }
 
-    const response = await request(page);
-    expect(response.status).toBe(200);
+  it('keeps an existing unrestricted policy until an administrator replaces it', async () => {
+    const admission = await saveUnrestrictedPolicy();
+    expect((await request(page)).status).toBe(200);
+
+    expect((await savePolicy()).status).toBe(400);
     expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual(admission);
 
-    const resave = await savePolicy();
-    expect(resave.status).toBe(400);
-    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual(admission);
+    // A policy that no longer trusts the unrestricted login saves normally.
+    const [settings] = await env.db.select().from(platformAuthSettings);
+    const replaced = await request(`${page}/policy`, {
+      revision: String(settings.revision),
+      mode: 'restricted',
+    });
+    expect(replaced.status).toBe(302);
+    expect((await env.db.select().from(platformAuthSettings))[0]?.admission).toEqual({
+      mode: 'restricted',
+    });
+  });
+
+  it('names the login to fix when an unrestricted policy blocks disabling another login', async () => {
+    await saveUnrestrictedPolicy();
+    // Disabling Google requires a freshly verified alternative, here the administrator's GitHub login.
+    const [admin] = await env.db.select().from(users);
+    const [github] = await env.db
+      .select()
+      .from(platformLoginIdentities)
+      .where(eq(platformLoginIdentities.connection_id, 'github'));
+    await env.db.insert(platformLoginTests).values({
+      id: crypto.randomUUID(),
+      user_id: admin.id,
+      connection_id: 'github',
+      revision: 1,
+      issuer: github.issuer,
+      subject: github.subject,
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+    const [google] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'google'));
+
+    const response = await request('/admin/config/auth/connections/google/disable', {
+      revision: String(google.revision),
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain(
+      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.',
+    );
+    const [unchanged] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'google'));
+    expect(unchanged.enabled).toBe(true);
   });
 });

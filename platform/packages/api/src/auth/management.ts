@@ -3,6 +3,11 @@ import {
   parsePlatformAdmissionPolicy,
   validatePlatformAdmissionPolicy,
 } from '@void/platform';
+import type {
+  PlatformAccessProtection,
+  PlatformAdmissionPolicy,
+  PlatformLoginConfiguration,
+} from '@void/platform';
 import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
 import { createOAuthAccount, getUserByOAuthAccount } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -54,21 +59,11 @@ export async function updateAuthenticationAdmission(
         'revision_conflict',
       );
     }
-    let admission;
-    try {
-      admission = parsePlatformAdmissionPolicy(input.admission);
-      validatePlatformAdmissionPolicy(
-        admission,
-        (await readEnabledLoginConnections(transaction)).map((row) => row.configuration),
-        parsePlatformAccessProtection(settings.protection),
-      );
-    } catch (error) {
-      throw new AuthenticationConfigurationError(
-        error instanceof Error ? error.message : 'Invalid signup policy.',
-        'invalid_argument',
-        400,
-      );
-    }
+    const admission = validateAdmission(
+      input.admission,
+      (await readEnabledLoginConnections(transaction)).map((row) => row.configuration),
+      parsePlatformAccessProtection(settings.protection),
+    );
     if (!dryRun) {
       await transaction
         .update(platformAuthSettings)
@@ -76,6 +71,28 @@ export async function updateAuthenticationAdmission(
         .where(eq(platformAuthSettings.singleton, true));
     }
   });
+}
+
+/**
+ * Check a signup policy against the login methods and protection a change would leave. Failures
+ * name what the administrator must fix, so they are invalid input rather than server errors.
+ */
+export function validateAdmission(
+  admission: unknown,
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+  protection: PlatformAccessProtection | null,
+): PlatformAdmissionPolicy {
+  try {
+    const policy = parsePlatformAdmissionPolicy(admission);
+    validatePlatformAdmissionPolicy(policy, connections, protection);
+    return policy;
+  } catch (error) {
+    throw new AuthenticationConfigurationError(
+      error instanceof Error ? error.message : 'Invalid signup policy.',
+      'invalid_argument',
+      400,
+    );
+  }
 }
 
 async function requireActor(db: Db, actor: AuthenticationActor, admin: boolean): Promise<void> {
@@ -353,8 +370,8 @@ export async function enableLoginConnection(
         );
       }
     }
-    validatePlatformAdmissionPolicy(
-      parsePlatformAdmissionPolicy(settings.admission),
+    validateAdmission(
+      settings.admission,
       [...alternative.map((row) => row.configuration), revision.configuration],
       parsePlatformAccessProtection(settings.protection),
     );
@@ -411,8 +428,8 @@ export async function disableLoginConnection(
         'alternative_login_required',
       );
     }
-    validatePlatformAdmissionPolicy(
-      parsePlatformAdmissionPolicy(settings.admission),
+    validateAdmission(
+      settings.admission,
       remaining.map((row) => row.configuration),
       parsePlatformAccessProtection(settings.protection),
     );
