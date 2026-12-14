@@ -243,12 +243,11 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
         ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
           (tool) => `mcp__void_scan.${tool}`,
         ),
-        ...[
-          'list_mcp_resources',
-          'list_mcp_resource_templates',
-          'read_mcp_resource',
-          'request_user_input',
-        ].map((tool) => `functions.${tool}`),
+        ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
+          (tool) => `functions.${tool}`,
+        ),
+        // Codex answers it with "not supported in exec mode".
+        'message_user.request_user_input',
       ]);
     },
     RUN_TIMEOUT_MS,
