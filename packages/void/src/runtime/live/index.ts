@@ -156,8 +156,10 @@ let liveDev = false;
 // earlier stream there. Each stream keeps its hooks in its own closure, and the
 // edited module's importers are evaluated again too. A built Worker evaluates each
 // module once, so its entry turns on the check: there a repeat is a second definition.
+// Middleware and WebSocket routes load before the entry turns the check on, so the ids
+// stay recorded until then.
 const definedStreamIds = new Set<string>();
-const repeatedStreamIds = new Set<string>();
+let repeatedStreamId: string | undefined;
 let checkStreamIds = false;
 const DEFAULT_LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
@@ -187,9 +189,8 @@ export function __setLiveDev(dev: boolean): void {
  */
 export function __checkLiveStreamIds(): void {
   checkStreamIds = true;
-  const [repeated] = repeatedStreamIds;
-  if (repeated !== undefined) {
-    throw duplicateStreamIdError(repeated);
+  if (repeatedStreamId !== undefined) {
+    throw duplicateStreamIdError(repeatedStreamId);
   }
 }
 
@@ -204,7 +205,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     if (checkStreamIds) {
       throw duplicateStreamIdError(streamId);
     }
-    repeatedStreamIds.add(streamId);
+    repeatedStreamId ??= streamId;
   }
   definedStreamIds.add(streamId);
 

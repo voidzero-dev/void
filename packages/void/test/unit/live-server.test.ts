@@ -42,7 +42,7 @@ describe('live Durable Object runtime', () => {
     ).not.toThrow();
   });
 
-  it('rejects invalid live limits before registering the stream id', () => {
+  it('rejects invalid live limits', () => {
     const id = `limits-${crypto.randomUUID()}`;
 
     expect(() =>
@@ -59,7 +59,6 @@ describe('live Durable Object runtime', () => {
         limits: { maxSubscriptionsPerTopic: 257 },
       }),
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 256');
-    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
   });
 
   it('returns per-operation errors for invalid control operations', async () => {

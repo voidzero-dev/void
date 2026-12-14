@@ -1377,8 +1377,8 @@ export interface WorkerEntryOptions {
   live?: boolean | { bindingName?: string; className?: string };
   /**
    * Whether the entry is compiled for the Vite dev server. Dev lets void/live
-   * send the real internal error message to the client. Only builds check that
-   * each live stream id is defined once.
+   * send the real internal error message to the client. Built and preview
+   * entries check that each live stream id is defined once.
    */
   dev?: boolean;
   /**
