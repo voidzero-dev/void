@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { connectLiveStream } from '../../src/runtime/live/client.ts';
-import type { ConnectLiveStreamOptions } from '../../src/runtime/live/client.ts';
+import { connectLiveStream, LiveSubscriptionError } from '../../src/runtime/live/client.ts';
+import type {
+  ConnectLiveStreamOptions,
+  LiveSubscriptionStatus,
+} from '../../src/runtime/live/client.ts';
 import { MockEventSource } from '../helpers/mock-event-source.ts';
 
 const originalLocation = (globalThis as { location?: unknown }).location;
@@ -567,6 +570,437 @@ describe('connectLiveStream', () => {
   });
 });
 
+describe('connectLiveStream status, retries and hidden tabs', () => {
+  beforeEach(() => {
+    MockEventSource.instances = [];
+    vi.stubGlobal('location', { href: 'https://void.test/page' });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    (globalThis as { location?: unknown }).location = originalLocation;
+  });
+
+  it('reports connecting, then live, and resolves when the server accepts', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(statuses).toEqual([{ state: 'connecting' }]);
+    await emitOpen();
+    await pending;
+
+    expect(statuses).toEqual([{ state: 'connecting' }, { state: 'live', missed: false }]);
+  });
+
+  it('rejects with LiveSubscriptionError when the server refuses', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      refuseAll(init, 'FORBIDDEN', 'Forbidden'),
+    );
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:private',
+      onStatus: (status) => statuses.push(status),
+    });
+    await emitOpen();
+
+    const error = await pending.catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(LiveSubscriptionError);
+    expect(error).toMatchObject({ code: 'FORBIDDEN', retryable: false, message: 'Forbidden' });
+    expect(statuses.at(-1)).toEqual({ state: 'refused', error });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a full topic with backoff and resolves once it is accepted', async () => {
+    vi.useFakeTimers();
+    let full = 2;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      full-- > 0 ? refuseAll(init, 'TOPIC_FULL', 'Topic is full') : ackAll(init),
+    );
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    let settled = false;
+
+    const pending = live
+      .subscribe({ id: 'card', topic: 'post:12', onStatus: (status) => statuses.push(status) })
+      .finally(() => {
+        settled = true;
+      });
+    await emitOpen();
+    await flushMicrotasks(20);
+
+    const retrying = statuses.at(-1);
+    expect(retrying).toMatchObject({
+      state: 'retrying',
+      error: { code: 'TOPIC_FULL', retryable: true },
+    });
+    const firstDelay = (retrying as { retryAt: number }).retryAt - Date.now();
+    expect(firstDelay).toBeGreaterThanOrEqual(800);
+    expect(firstDelay).toBeLessThanOrEqual(1200);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(firstDelay);
+    const second = statuses.at(-1) as { state: string; retryAt: number };
+    expect(second.state).toBe('retrying');
+    // The delay doubles.
+    expect(second.retryAt - Date.now()).toBeGreaterThanOrEqual(1600);
+
+    await vi.advanceTimersByTimeAsync(2400);
+    await pending;
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits at least a quarter second between retries when retryDelay is 0', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      refuseAll(init, 'INTERNAL_ERROR', 'Boom'),
+    );
+    const live = openLive(fetchMock, { retryDelay: 0 });
+
+    void live.subscribe({ id: 'card', topic: 'post:12' }).catch(() => {});
+    await emitOpen();
+    await vi.advanceTimersByTimeAsync(199);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    live.close();
+  });
+
+  it('treats a failed control request as a lost connection and retries it', async () => {
+    vi.useFakeTimers();
+    let fail = true;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (fail) {
+        fail = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return ackAll(init);
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 100 });
+
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    await emitOpen();
+    await flushMicrotasks(20);
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'retrying',
+      error: { code: 'CONNECTION_CLOSED', message: 'Failed to fetch' },
+    });
+
+    await vi.advanceTimersByTimeAsync(400);
+    await pending;
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
+  });
+
+  it('stops retrying and rejects with the abort reason when the signal aborts', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      controlBody(init).operations[0].kind === 'subscribe'
+        ? refuseAll(init, 'TOPIC_FULL', 'Topic is full')
+        : ackAll(init),
+    );
+    const controller = new AbortController();
+    const live = openLive(fetchMock, { retryDelay: 100 });
+
+    const pending = live.subscribe({ id: 'card', topic: 'post:12', signal: controller.signal });
+    const source = await emitOpen();
+    await flushMicrotasks(20);
+    controller.abort(new Error('unmounted'));
+
+    await expect(pending).rejects.toThrow('unmounted');
+    await vi.advanceTimersByTimeAsync(60_000);
+    const kinds = fetchMock.mock.calls.map(([, init]) => controlBody(init).operations[0].kind);
+    expect(kinds).toEqual(['subscribe', 'unsubscribe']);
+    expect(source.closed).toBe(true);
+  });
+
+  it('rejects at once for a signal that has already aborted', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const live = openLive(fetchMock);
+
+    await expect(
+      live.subscribe({ id: 'card', topic: 'post:12', signal: AbortSignal.abort('gone') }),
+    ).rejects.toBe('gone');
+    expect(MockEventSource.instances).toHaveLength(0);
+  });
+
+  it('reports a revoked subscription as refused and drops its events', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const onEvent = vi.fn();
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock);
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'team:1',
+      onEvent,
+      onStatus: (status) => statuses.push(status),
+    });
+    const source = await emitOpen();
+    await pending;
+
+    source.emit(
+      'revoked',
+      JSON.stringify({ subscriptionId: 'card', topic: 'team:1', code: 'REVOKED' }),
+    );
+    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'team:1', data: 1 }));
+
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'refused',
+      error: { code: 'REVOKED', retryable: false },
+    });
+    expect(onEvent).not.toHaveBeenCalled();
+    await flushMicrotasks();
+    expect(source.closed).toBe(true);
+  });
+
+  it('resumes from the last cursor after a reconnect and reports missed events', async () => {
+    vi.useFakeTimers();
+    let missed = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const response = ackAll(init, { cursor: 'abc:1', missed });
+      return response;
+    });
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    const first = await emitOpen();
+    await pending;
+    first.emit(
+      'message',
+      JSON.stringify({ subscriptionId: 'card', topic: 'post:12', cursor: 'abc:4', data: 1 }),
+    );
+
+    missed = true;
+    first.emit('error', new Event('error'));
+    expect(statuses.at(-1)).toMatchObject({
+      state: 'retrying',
+      error: { code: 'CONNECTION_CLOSED' },
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(20);
+
+    expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations).toEqual([
+      { kind: 'subscribe', id: 'card', topic: 'post:12', resume: 'abc:4' },
+    ]);
+    expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
+  });
+
+  it('does not resubscribe a subscription whose unsubscribe finished during a reconnect', async () => {
+    vi.useFakeTimers();
+    let releaseUnsubscribe: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (controlBody(init).operations.some((op) => op.kind === 'unsubscribe')) {
+        await new Promise<void>((resolve) => {
+          releaseUnsubscribe = resolve;
+        });
+      }
+      return ackAll(init);
+    });
+    const live = openLive(fetchMock, { retryDelay: 25, keepOpen: true });
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    const first = await emitOpen();
+    const unsubscribe = await pending;
+
+    const unsubscribed = unsubscribe();
+    await flushMicrotasks(20);
+    first.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(25);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(20);
+    releaseUnsubscribe?.();
+    await unsubscribed;
+    await flushMicrotasks(20);
+
+    const subscribes = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.filter((op) => op.kind === 'subscribe'),
+    );
+    expect(subscribes).toHaveLength(1);
+  });
+
+  describe('hidden tabs', () => {
+    let page: FakeDocument;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      page = new FakeDocument();
+      vi.stubGlobal('document', page);
+    });
+
+    it('releases the connection after a minute hidden and resumes when visible', async () => {
+      let missed = false;
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+        ackAll(init, { cursor: 'abc:1', missed }),
+      );
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const live = openLive(fetchMock);
+      const pending = live.subscribe({
+        id: 'card',
+        topic: 'post:12',
+        onStatus: (status) => statuses.push(status),
+      });
+      const first = await emitOpen();
+      await pending;
+
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(first.closed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.closed).toBe(true);
+      expect(statuses.at(-1)).toEqual({ state: 'paused' });
+
+      missed = true;
+      page.setVisibility('visible');
+      expect(statuses.at(-1)).toEqual({ state: 'connecting' });
+      await flushMicrotasks();
+      expect(MockEventSource.instances).toHaveLength(2);
+      MockEventSource.instances[1].emit('open', new Event('open'));
+      await flushMicrotasks(20);
+
+      expect(controlBody(fetchMock.mock.calls.at(-1)?.[1]).operations).toEqual([
+        { kind: 'subscribe', id: 'card', topic: 'post:12', resume: 'abc:1' },
+      ]);
+      expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
+    });
+
+    it('keeps the connection when the tab is visible again within the grace period', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const live = openLive(fetchMock);
+      const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+      const source = await emitOpen();
+      await pending;
+
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(30_000);
+      page.setVisibility('visible');
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(source.closed).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('pauses retries while hidden and retries when visible', async () => {
+      let full = true;
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+        full ? refuseAll(init, 'TOPIC_FULL', 'Topic is full') : ackAll(init),
+      );
+      const live = openLive(fetchMock, { retryDelay: 100 });
+      const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+      await emitOpen();
+      await flushMicrotasks(20);
+
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      full = false;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+
+      page.setVisibility('visible');
+      await pending;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('starts a subscription made while released as paused', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const live = openLive(fetchMock, { keepOpen: true });
+      const first = live.subscribe({ id: 'a', topic: 'post:1' });
+      await emitOpen();
+      await first;
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      const pending = live.subscribe({
+        id: 'b',
+        topic: 'post:2',
+        onStatus: (status) => statuses.push(status),
+      });
+      expect(statuses).toEqual([{ state: 'paused' }]);
+
+      page.setVisibility('visible');
+      await flushMicrotasks();
+      MockEventSource.instances[1].emit('open', new Event('open'));
+      await pending;
+      expect(statuses.at(-1)).toEqual({ state: 'live', missed: false });
+    });
+
+    it('keeps the connection while hidden with releaseHiddenAfter: false', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const live = openLive(fetchMock, { releaseHiddenAfter: false });
+      const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+      const source = await emitOpen();
+      await pending;
+
+      page.setVisibility('hidden');
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+
+      expect(source.closed).toBe(false);
+      expect(page.listeners.size).toBe(0);
+    });
+
+    it('stops listening for visibility changes when closed', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const live = openLive(fetchMock);
+      expect(page.listeners.size).toBe(1);
+      live.close();
+      expect(page.listeners.size).toBe(0);
+    });
+  });
+});
+
+/** The parts of `document` the client uses to follow page visibility. */
+class FakeDocument {
+  visibilityState: DocumentVisibilityState = 'visible';
+  readonly listeners = new Set<() => void>();
+
+  addEventListener(_type: 'visibilitychange', listener: () => void): void {
+    this.listeners.add(listener);
+  }
+
+  removeEventListener(_type: 'visibilitychange', listener: () => void): void {
+    this.listeners.delete(listener);
+  }
+
+  setVisibility(state: DocumentVisibilityState): void {
+    this.visibilityState = state;
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+function refuseAll(init: RequestInit | undefined, code: string, message: string): Response {
+  const body = controlBody(init);
+  return Response.json({
+    accepted: true,
+    connectionId: body.connectionId,
+    results: body.operations.map((op) => ({
+      ok: false,
+      kind: op.kind,
+      id: op.id,
+      error: { code, message },
+    })),
+  });
+}
+
 type ControlBody = {
   connectionId: string;
   operations: Array<{ kind: string; id: string; topic?: string }>;
@@ -577,7 +1011,10 @@ function controlBody(init: RequestInit | undefined): ControlBody {
 }
 
 /** Answers a control request by accepting every operation in it. */
-function ackAll(init: RequestInit | undefined): Response {
+function ackAll(
+  init: RequestInit | undefined,
+  extra: { cursor?: string; missed?: boolean } = {},
+): Response {
   const body = controlBody(init);
   return Response.json({
     accepted: true,
@@ -587,6 +1024,7 @@ function ackAll(init: RequestInit | undefined): Response {
       kind: op.kind,
       id: op.id,
       topic: op.topic,
+      ...(op.kind === 'subscribe' && extra),
     })),
   });
 }
