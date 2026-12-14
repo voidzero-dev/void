@@ -941,7 +941,7 @@ export async function listOpenRequestSlugs(db: DbOrTx): Promise<Array<string>> {
 
 /** Requests only a platform administrator can move on (`zeroTrust.publicApproval: admin`), oldest first. */
 export async function listPublicRequestsWaitingApproval(db: DbOrTx) {
-  return db
+  const rows = await db
     .select({
       projectId: securityPublicRequests.project_id,
       slug: projects.slug,
@@ -952,6 +952,7 @@ export async function listPublicRequestsWaitingApproval(db: DbOrTx) {
     .where(eq(securityPublicRequests.state, 'waiting_approval'))
     .orderBy(securityPublicRequests.created_at)
     .limit(50);
+  return rows.map((row) => ({ ...row, requestedAt: isoStamp(row.requestedAt) }));
 }
 
 /** A cutover or rollback moved the live deployment: the open request follows it. */

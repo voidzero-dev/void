@@ -134,7 +134,13 @@ describe('zeroTrust.publicApproval', () => {
 
     const listed = await operator(s, '/zero-trust');
     expect(await listed.json()).toMatchObject({
-      waitingApproval: [{ projectId: s.project.id, slug: s.project.slug }],
+      waitingApproval: [
+        {
+          projectId: s.project.id,
+          slug: s.project.slug,
+          requestedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+        },
+      ],
     });
 
     const approved = await operator(s, `/zero-trust/projects/${s.project.id}`, {
