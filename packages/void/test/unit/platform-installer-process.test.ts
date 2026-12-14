@@ -31,13 +31,13 @@ async function upstream(
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}/client/v4`;
 }
 
-type Outcome = Readonly<{ status?: number; body: string; error?: string }>;
+type CreateResponseOutcome = Readonly<{ status?: number; body: string; error?: string }>;
 
 /** Send Wrangler's guarded create and report how the response ended. */
 function create(
   apiBaseUrl: string,
   send: (outgoing: ClientRequest) => void = (outgoing) => outgoing.end('script'),
-): Promise<Outcome> {
+): Promise<CreateResponseOutcome> {
   return new Promise((resolve) => {
     const url = `${apiBaseUrl}/accounts/account/workers/scripts/worker?excludeScript=true`;
     let status: number | undefined;
@@ -61,7 +61,7 @@ describe('conditional Worker create proxy', () => {
       incoming.on('end', () => incoming.socket.destroy());
     });
 
-    let outcome: Outcome | undefined;
+    let outcome: CreateResponseOutcome | undefined;
     const refusal = await withConditionalPlatformWorkerCreate(
       'account',
       'worker',
@@ -164,7 +164,7 @@ describe('conditional Worker create proxy', () => {
       incoming.on('error', (error) => upstreamEvents.emit('aborted', error.message));
     });
 
-    let outcome: Outcome | undefined;
+    let outcome: CreateResponseOutcome | undefined;
     const refusal = await withConditionalPlatformWorkerCreate(
       'account',
       'worker',

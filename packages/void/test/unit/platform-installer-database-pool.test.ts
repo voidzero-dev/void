@@ -14,8 +14,14 @@ import {
 // run the real pg client against a minimal server that speaks just enough of
 // the wire protocol to authenticate and answer simple queries.
 
-type Answer = Readonly<{ column: string; type: 'bool' | 'text'; value: string | null }> | 'empty';
-type Behavior = (sql: string, socket: Socket, queryIndex: number) => Answer | 'drop';
+type PostgresAnswer =
+  | Readonly<{ column: string; type: 'bool' | 'text'; value: string | null }>
+  | 'empty';
+type PostgresServerBehavior = (
+  sql: string,
+  socket: Socket,
+  queryIndex: number,
+) => PostgresAnswer | 'drop';
 
 const servers: Array<Server> = [];
 
@@ -48,7 +54,7 @@ const int32 = (value: number) => {
 const cstring = (value: string) => Buffer.from(`${value}\0`, 'utf8');
 const ready = () => message('Z', Buffer.from('I', 'latin1'));
 
-function answer(result: Answer, sql: string): Buffer {
+function answer(result: PostgresAnswer, sql: string): Buffer {
   if (result === 'empty') {
     return Buffer.concat([message('C', cstring(sql.trim().split(/\s/)[0])), ready()]);
   }
@@ -76,7 +82,7 @@ function answer(result: Answer, sql: string): Buffer {
 }
 
 /** Start a server and return a database URL for it. Each connection gets its own query count. */
-async function postgres(behavior: Behavior): Promise<string> {
+async function postgres(behavior: PostgresServerBehavior): Promise<string> {
   const server = createServer((socket) => {
     let buffered = Buffer.alloc(0);
     let started = false;

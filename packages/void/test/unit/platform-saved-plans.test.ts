@@ -155,17 +155,17 @@ describe('saved platform install choices', () => {
       }
       throw new Error('expected invalid JSON');
     };
-    type Corruption = [
+    type PlanCorruption = [
       name: string,
       corrupt: (path: string) => void,
       reason: (path: string) => string,
     ];
-    const unreadable: Corruption = [
+    const unreadable: PlanCorruption = [
       'an unreadable',
       (path) => chmodSync(path, 0o000),
       (path) => `EACCES: permission denied, open '${path}'`,
     ];
-    const corruptions: Array<Corruption> = [
+    const corruptions: Array<PlanCorruption> = [
       [
         'mismatched',
         (path) => {
