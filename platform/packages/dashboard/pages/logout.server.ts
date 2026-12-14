@@ -1,7 +1,7 @@
-import { deleteCookie } from 'hono/cookie';
 import { defineHandler } from 'void';
+import { clearSessionToken } from '../lib/session-cookie.ts';
 
 export const loader = defineHandler((context) => {
-  deleteCookie(context, 'void_token', { path: '/' });
+  clearSessionToken(context);
   return context.redirect('/login');
 });

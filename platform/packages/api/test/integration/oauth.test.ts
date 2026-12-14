@@ -1039,12 +1039,21 @@ describe('registered OAuth applications', () => {
     expect(target.searchParams.has('token')).toBe(false);
     const signedIn = await app.fetch(new Request(target, { headers: { Cookie: proof } }), env, ctx);
     expect(signedIn.status).toBe(302);
-    expect(signedIn.headers.get('Set-Cookie')).toContain('void_oauth_user=');
-    expect(signedIn.headers.get('Set-Cookie')).toContain('HttpOnly');
+    const session = signedIn.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith('__Host-void_oauth_user='));
+    for (const attribute of ['Path=/;', 'HttpOnly', 'Secure']) {
+      expect(session).toContain(attribute);
+    }
     const consent = await request('/oauth/authorize?request=' + requestId, {
       headers: { Cookie: proof + '; ' + cookies(signedIn) },
     });
     expect(await consent.text()).toContain('Connect application');
+    // A cookie saved under the old name before the upgrade is still read.
+    const legacy = await request('/oauth/authorize?request=' + requestId, {
+      headers: { Cookie: `${proof}; ${session!.split(';')[0].replace('__Host-', '')}` },
+    });
+    expect(await legacy.text()).toContain('Connect application');
   });
   it('returns only identity and rejects the grant on account and administrator APIs', async () => {
     const { token } = await connect();

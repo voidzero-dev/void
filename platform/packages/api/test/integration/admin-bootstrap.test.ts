@@ -96,11 +96,11 @@ describe('first administrator dashboard login', () => {
     expect(await env.db.select().from(projects)).toHaveLength(0);
     const cookie = response.headers
       .getSetCookie()
-      .find((value) => value.startsWith('admin_token='))!;
+      .find((value) => value.startsWith('__Host-admin_token='))!;
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Secure');
     expect(cookie).toContain('SameSite=Lax');
-    const token = cookie.split(';', 1)[0].slice('admin_token='.length);
+    const token = cookie.split(';', 1)[0].slice('__Host-admin_token='.length);
     expect(await verifyJwt(token, env.JWT_SECRET, 'admin')).toMatchObject({
       sub: owner.id,
       aud: 'admin',

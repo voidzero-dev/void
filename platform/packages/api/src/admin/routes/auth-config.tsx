@@ -1,10 +1,10 @@
 import { Hono } from 'hono';
-import { deleteCookie } from 'hono/cookie';
 import { requireUncachedAuthenticationDatabase } from '../../auth/bootstrap.ts';
 import {
   AuthenticationConfigurationError,
   importLegacyAuthentication,
 } from '../../auth/configuration.ts';
+import { clearSessionCookie } from '../../auth/cookies.ts';
 import { createLoginTestLaunch } from '../../auth/login.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
@@ -52,7 +52,7 @@ app.post('/initialize', async (context) =>
   executeAuditedMutation(context, operatorAuditIntent('config/auth/initialize'), async () => {
     requireUncachedAuthenticationDatabase(context.env);
     await importLegacyAuthentication(context.get('db'), context.env);
-    deleteCookie(context, 'admin_token', { path: '/' });
+    clearSessionCookie(context, 'admin_token');
     return { response: context.redirect('/admin/login'), succeeded: true };
   }),
 );

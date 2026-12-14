@@ -11,6 +11,7 @@ import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { readAuthSettings, readEnabledLoginConnections } from '../auth/configuration.ts';
+import { readSessionCookie, writeSessionCookie } from '../auth/cookies.ts';
 import { signJwt, verifyJwt } from '../auth/jwt.ts';
 import type { OAuthRequestData, OAuthSession, OAuthScope } from '../auth/oauth-types.ts';
 import {
@@ -40,7 +41,6 @@ const app = new Hono<ApiEnv>();
 const FLOW_SECONDS = 300;
 const TOKEN_SECONDS = 3600;
 const browserCookie = 'void_oauth_browser';
-const userCookie = 'void_oauth_user';
 const until = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 const h = escapeBrowserHtml;
 export function oauthMetadata(context: Context<ApiEnv>) {
@@ -75,7 +75,7 @@ function cookieOptions(context: Context<ApiEnv>, maxAge: number) {
   };
 }
 async function userSession(context: Context<ApiEnv>): Promise<OAuthSession | null> {
-  const token = getCookie(context, userCookie);
+  const token = readSessionCookie(context, 'void_oauth_user');
   const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'api') : null;
   if (
     !token ||
@@ -392,7 +392,7 @@ app.get('/login', async (context) => {
       context.env.JWT_SECRET,
       { ttlSeconds: TOKEN_SECONDS },
     );
-    setCookie(context, userCookie, token, cookieOptions(context, TOKEN_SECONDS));
+    writeSessionCookie(context, 'void_oauth_user', token, TOKEN_SECONDS);
     return context.redirect('/oauth/authorize?request=' + request.id);
   }
   return context.redirect(target.href);
@@ -419,11 +419,11 @@ app.get('/login/callback', async (context) => {
   ) {
     throw new OAuthError('access_denied', 'Sign-in expired.', 401);
   }
-  setCookie(
+  writeSessionCookie(
     context,
-    userCookie,
+    'void_oauth_user',
     token,
-    cookieOptions(context, Math.min(TOKEN_SECONDS, payload.exp - Math.floor(Date.now() / 1000))),
+    Math.min(TOKEN_SECONDS, payload.exp - Math.floor(Date.now() / 1000)),
   );
   const { loginVerifier: _verifier, ...data } = request.data;
   await context

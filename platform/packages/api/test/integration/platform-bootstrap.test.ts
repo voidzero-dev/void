@@ -973,7 +973,7 @@ describe('provider-independent first administrator setup', () => {
     const adminCookie = confirmations
       .find((response) => response.status === 302)!
       .headers.getSetCookie()
-      .find((cookie) => cookie.startsWith('admin_token='))!
+      .find((cookie) => cookie.startsWith('__Host-admin_token='))!
       .split(';')[0];
     expect(
       (

@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
 import { pendingAuthenticationSetup } from '../../auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from '../../auth/configuration.ts';
+import { clearSessionCookie, readSessionCookie, writeSessionCookie } from '../../auth/cookies.ts';
 import { getGitHubAuthorizeUrl, exchangeCodeForToken, getGitHubUser } from '../../auth/github.ts';
 import {
   getGoogleAuthorizeUrl,
@@ -282,19 +283,13 @@ export async function handleAdminOAuthCallback(context: Context<ApiEnv>): Promis
     context.env.JWT_SECRET,
   );
 
-  setCookie(context, 'admin_token', jwt, {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'Lax',
-    path: '/',
-    maxAge: 30 * 24 * 60 * 60,
-  });
+  writeSessionCookie(context, 'admin_token', jwt, 30 * 24 * 60 * 60);
 
   return context.redirect('/admin/');
 }
 
 app.get('/logout', async (context) => {
-  const token = getCookie(context, 'admin_token');
+  const token = readSessionCookie(context, 'admin_token');
   const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'admin') : null;
   if (payload?.sid) {
     // Clear the browser cookie even if the session revocation write fails.
@@ -304,7 +299,7 @@ app.get('/logout', async (context) => {
       aud: 'admin',
     }).catch((error: unknown) => console.error('Failed to revoke admin session', error));
   }
-  deleteCookie(context, 'admin_token', { path: '/' });
+  clearSessionCookie(context, 'admin_token');
   return context.redirect('/admin/login');
 });
 

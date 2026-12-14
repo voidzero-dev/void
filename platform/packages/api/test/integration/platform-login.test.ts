@@ -1057,6 +1057,42 @@ describe('configured platform login routes', () => {
     }
   });
 
+  it('moves the admin session to a __Host- cookie while existing cookies keep working', async () => {
+    const dashboard = (cookie: string) =>
+      app.fetch(new Request(`${origin}/admin/`, { headers: { Cookie: cookie } }), env);
+    // A session saved under the old name before the upgrade still opens the dashboard.
+    expect(browserAdminCookie).toMatch(/^admin_token=/);
+    expect((await dashboard(browserAdminCookie)).status).toBe(200);
+
+    expect((await callback(await start())).status).toBe(302);
+    await env.db.update(users).set({ role: 'admin' }).where(eq(users.email, oidcEmail!));
+    const signedIn = await callback(await startAdmin(), 'text/html');
+    const cookies = signedIn.headers.getSetCookie();
+    const session = cookies.find((cookie) => cookie.startsWith('__Host-admin_token='));
+    expect(session).toBeDefined();
+    for (const attribute of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) {
+      expect(session).toContain(attribute);
+    }
+    expect(session).not.toContain('Domain=');
+    expect(cookies).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^admin_token=;.*Max-Age=0/)]),
+    );
+    const cookie = session!.split(';')[0];
+    expect((await dashboard(cookie)).status).toBe(200);
+
+    const logout = await app.fetch(
+      new Request(`${origin}/admin/logout`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    expect(logout.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^__Host-admin_token=;.*Max-Age=0/),
+        expect.stringMatching(/^admin_token=;.*Max-Age=0/),
+      ]),
+    );
+    expect((await dashboard(cookie)).status).toBe(302);
+  });
+
   it('explains why an existing ordinary account cannot sign in to the admin dashboard', async () => {
     expect((await callback(await start())).status).toBe(302);
     const response = await callback(await startAdmin(), 'text/html');

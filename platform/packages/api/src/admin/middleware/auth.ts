@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
-import { getCookie } from 'hono/cookie';
+import { readSessionCookie } from '../../auth/cookies.ts';
 import { verifyJwt } from '../../auth/jwt.ts';
 import { validateHumanSession } from '../../auth/sessions.ts';
 import { getUser, getFirstAdmin } from '../../db.ts';
@@ -37,7 +37,7 @@ export const adminAuthMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
     }
   }
 
-  const token = getCookie(context, 'admin_token');
+  const token = readSessionCookie(context, 'admin_token');
   if (!token) {
     return context.redirect('/admin/login');
   }
