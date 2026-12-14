@@ -2,7 +2,12 @@ import { globSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
-import { VOID_HEADER_SPECS } from '../../src/void-headers.ts';
+import {
+  stripAtVoidEdge,
+  stripRequestAtVoidEdge,
+  VOID_HEADER_SPECS,
+  VoidHeader,
+} from '../../src/void-headers.ts';
 import type { VoidHeaderSpec } from '../../src/void-headers.ts';
 
 /**
@@ -77,7 +82,11 @@ function isHeaderPosition(node: AstNode, parents: ReadonlyArray<AstNode>): boole
  */
 function scan(file: string, production: boolean): Array<Violation> {
   const text = readFileSync(join(root, file), 'utf8');
-  if (!/x-void|void-|x-isr-cache|x-health-check|x-agent-token/i.test(text)) {
+  // Parsing is most of this test's time, so skip files that can't hold a violation.
+  const candidate = production
+    ? /x-void|void-|x-isr-cache|x-health-check|x-agent-token/i
+    : /[xX]-[vV][oO][iI][dD]|Void-[A-Z]/;
+  if (!candidate.test(text)) {
     return [];
   }
   const { program } = parseSync(file, text, { lang: file.endsWith('x') ? 'tsx' : 'ts' });
@@ -171,6 +180,7 @@ describe('Void header registry', () => {
     expect(all.filter((name, index) => all.indexOf(name) !== index)).toEqual([]);
   });
 
+  // Parses every production and test source in the repository, hence the longer timeout.
   it('is the only place Void spells a reserved header name', () => {
     const baseline = new Set<string>(
       (JSON.parse(readFileSync(join(root, baselineFile), 'utf8')) as { files: Array<string> })
@@ -190,7 +200,7 @@ describe('Void header registry', () => {
     ).toEqual([]);
     // The baseline only shrinks: a migrated file must leave it.
     expect([...baseline].filter((file) => !offending.has(file))).toEqual([]);
-  });
+  }, 30_000);
 
   it('lists every public header that already has its final name on the reference page', () => {
     const page = readFileSync(join(root, 'docs/reference/headers.md'), 'utf8');
@@ -204,5 +214,54 @@ describe('Void header registry', () => {
       (match) => match[1],
     );
     expect(named.filter((name) => !registered.has(name.toLowerCase()))).toEqual([]);
+  });
+});
+
+describe('stripAtVoidEdge', () => {
+  it('deletes every Void- header, every asserted name and, on requests, every credential prefix', () => {
+    const headers = new Headers({
+      'void-anything': '1',
+      [VoidHeader.OriginalUrl.name]: 'https://evil.test/',
+      [VoidHeader.SandboxPort.name]: '22',
+      [VoidHeader.SetupAuth.name]: 'sig',
+      [VoidHeader.Pages.name]: '1',
+      [VoidHeader.Internal.name]: 'token',
+      accept: 'text/html',
+    });
+    expect(stripAtVoidEdge(headers, 'request')).toBe(true);
+    // Protocol headers pass, and credentials outside the prefix wait for their rename.
+    expect([...headers.keys()].sort()).toEqual(
+      ['accept', VoidHeader.Internal.name, VoidHeader.Pages.name]
+        .map((n) => n.toLowerCase())
+        .sort(),
+    );
+    expect(stripAtVoidEdge(headers, 'request')).toBe(false);
+  });
+
+  it('strips response headers by their own direction', () => {
+    const headers = new Headers({
+      'void-anything': '1',
+      [VoidHeader.NoMatch.name]: '1',
+      [VoidHeader.SharedCachePolicy.name]: 'v1',
+      [VoidHeader.SetupAuth.name]: 'kept: not a response header',
+      [VoidHeader.PagesBuild.name]: 'b1',
+    });
+    stripAtVoidEdge(headers, 'response');
+    expect([...headers.keys()].sort()).toEqual(
+      [VoidHeader.SetupAuth.name, VoidHeader.PagesBuild.name].map((n) => n.toLowerCase()).sort(),
+    );
+  });
+
+  it('returns the same request when there is nothing to strip', () => {
+    const clean = new Request('https://app.test/', { headers: { accept: 'text/html' } });
+    expect(stripRequestAtVoidEdge(clean)).toBe(clean);
+    const forged = new Request('https://app.test/', {
+      method: 'POST',
+      body: 'x',
+      headers: { 'void-a': '1' },
+    });
+    const stripped = stripRequestAtVoidEdge(forged);
+    expect(stripped.headers.has('void-a')).toBe(false);
+    expect(stripped.method).toBe('POST');
   });
 });

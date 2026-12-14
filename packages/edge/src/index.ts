@@ -27,6 +27,10 @@ export {
 } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
+  HEADER_BOUNDARY_BINDING,
+  isVoidEdgeHeader,
+  stripAtVoidEdge,
+  stripRequestAtVoidEdge,
   VOID_HEADER_SPECS,
   VoidHeader,
   type VoidHeaderDirection,

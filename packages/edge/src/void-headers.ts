@@ -507,3 +507,69 @@ export const VoidHeader = {
 
 /** Every registered header. The annotation also checks each entry against its level's prefix. */
 export const VOID_HEADER_SPECS: ReadonlyArray<VoidHeaderSpec> = Object.values(VoidHeader);
+
+/**
+ * A plain-text deploy binding. Only a platform whose dispatch runs `stripAtVoidEdge` deploys it, so
+ * a Worker without it strips `Void-*` headers itself when a request arrives.
+ */
+export const HEADER_BOUNDARY_BINDING = '__VOID_HEADER_BOUNDARY';
+
+const ASSERTED_PREFIX = 'void-';
+const CREDENTIAL_PREFIX = 'x-void-auth-';
+
+function specNames(spec: VoidHeaderSpec): Array<string> {
+  return [spec.name, ...(spec.next ? [spec.next] : []), ...(spec.legacy ?? [])].map((name) =>
+    name.toLowerCase(),
+  );
+}
+
+function assertedNames(direction: 'request' | 'response'): ReadonlySet<string> {
+  return new Set(
+    VOID_HEADER_SPECS.flatMap((spec) =>
+      spec.level === 'asserted' && (spec.direction === direction || spec.direction === 'both')
+        ? specNames(spec)
+        : [],
+    ),
+  );
+}
+
+const ASSERTED_REQUEST_NAMES = assertedNames('request');
+const ASSERTED_RESPONSE_NAMES = assertedNames('response');
+
+/**
+ * Whether a Void edge deletes this header from a request entering Void (`'request'`) or a response
+ * leaving it (`'response'`): every `Void-*` header, every name an asserted header has had and, on
+ * requests, every `X-Void-Auth-*` header.
+ */
+export function isVoidEdgeHeader(name: string, direction: 'request' | 'response'): boolean {
+  const lower = name.toLowerCase();
+  if (lower.startsWith(ASSERTED_PREFIX)) {
+    return true;
+  }
+  if (direction === 'request') {
+    return lower.startsWith(CREDENTIAL_PREFIX) || ASSERTED_REQUEST_NAMES.has(lower);
+  }
+  return ASSERTED_RESPONSE_NAMES.has(lower);
+}
+
+/**
+ * Deletes every header a client or app could use to forge something a Void hop asserts. Mutates
+ * `headers`, which must be writable. Returns whether it deleted anything.
+ */
+export function stripAtVoidEdge(headers: Headers, direction: 'request' | 'response'): boolean {
+  // Collected first: deleting while iterating Headers skips entries.
+  const names = [...headers.keys()].filter((name) => isVoidEdgeHeader(name, direction));
+  for (const name of names) {
+    headers.delete(name);
+  }
+  return names.length > 0;
+}
+
+/**
+ * `stripAtVoidEdge` for an incoming request, whose headers are immutable. Returns the same request
+ * when it carries nothing to strip.
+ */
+export function stripRequestAtVoidEdge(request: Request): Request {
+  const headers = new Headers(request.headers);
+  return stripAtVoidEdge(headers, 'request') ? new Request(request, { headers }) : request;
+}
