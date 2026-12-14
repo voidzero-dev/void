@@ -665,6 +665,9 @@ export async function createPageNavigationEngine<Component>(
   let _committedDeferredRegistry: DeferredRegistry | null = null;
   let _htmlDeferredRegistry: DeferredRegistry | null = null;
   let _currentFetchUrl = window.location.pathname + window.location.search;
+  // The URL the page on screen is visible at. A shallow visit moves it without changing the
+  // URL the page data came from.
+  let _currentUrl = _currentFetchUrl;
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
@@ -1272,6 +1275,7 @@ export async function createPageNavigationEngine<Component>(
       scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
     }
     _currentFetchUrl = effectiveFetchUrl;
+    _currentUrl = effectiveFetchUrl;
     scrollRestoration.commit();
     addRenderedKey();
     restoreScroll(options._scrollPosition, hash);
@@ -1998,6 +2002,7 @@ export async function createPageNavigationEngine<Component>(
       _committedSession = commitTarget.session;
       _defaultHead = result.pageData.defaultHead ?? result.pageData.head;
       _currentFetchUrl = commitTarget.fetchUrl;
+      _currentUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
       // The page on screen owns its entry now, so the entries shallow visits wrote for the
       // page before it no longer render without a fetch.
@@ -2092,12 +2097,15 @@ export async function createPageNavigationEngine<Component>(
       // A back/forward visit renders nothing when the entry belongs to the page on screen,
       // including the query variants shallow visits wrote for it. The key decides even when
       // another entry carries the same URL.
-      const poppedKey = options._popstate ? scrollRestoration.currentKey : null;
+      // A pop moves the bar before the page for it commits, so its key comes from the traversal.
+      // A programmatic back/forward visit has no traversal and keeps the rendered entry.
+      const poppedKey = options._popstate
+        ? (scrollRestoration.incomingKey ?? scrollRestoration.currentKey)
+        : null;
       // A plain hash anchor gets a fresh entry key from the browser, while the entry its page
       // data came from keeps matching by URL.
       const samePageEntry =
-        (poppedKey !== null && _renderedKeys.has(poppedKey)) ||
-        effectiveFetchUrl === _currentFetchUrl;
+        (poppedKey !== null && _renderedKeys.has(poppedKey)) || effectiveFetchUrl === _currentUrl;
       const samePageBaseUrl = options._popstate ? samePageEntry : effectiveFetchUrl === currentPath;
 
       if (options.shallow) {
@@ -2118,6 +2126,7 @@ export async function createPageNavigationEngine<Component>(
         } else {
           try {
             scrollRestoration.writeHistory(effectiveFetchUrl + hash, !!options.replace);
+            _currentUrl = effectiveFetchUrl;
             scrollRestoration.commit();
             addRenderedKey();
             wroteUrl = effectiveFetchUrl + hash;

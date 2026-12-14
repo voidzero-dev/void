@@ -10,6 +10,8 @@ type ScrollRestoration = {
   readonly ready: boolean;
   /** The scroll key of the history entry the page on screen occupies, once one is written. */
   readonly currentKey: string | null;
+  /** The entry the browser moved to on the last pop, until the page for it commits. */
+  readonly incomingKey: string | null;
   start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
@@ -64,6 +66,7 @@ function currentUrl(): string {
 export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
+  let incomingKey: string | null = null;
   let renderedUrl = currentUrl();
   let ready = false;
 
@@ -110,6 +113,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return renderedKey;
     },
 
+    get incomingKey() {
+      return incomingKey;
+    },
+
     start(): RestoredScroll {
       renderedKey = readKey(history.state);
       const returning = renderedKey !== null;
@@ -145,6 +152,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
     },
 
     commit(): void {
+      incomingKey = null;
       renderedKey = readKey(history.state) ?? renderedKey;
       renderedUrl = currentUrl();
       ready = true;
@@ -162,8 +170,8 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
         key = newKey();
         history.replaceState({ ...state, __voidScrollKey: key }, '');
       }
-      // The browser has moved to this entry, so its key is the page on screen's now.
-      renderedKey = key;
+      // Positions stay with the rendered entry until the page for this one commits.
+      incomingKey = key;
       if (newFragment) {
         return null;
       }

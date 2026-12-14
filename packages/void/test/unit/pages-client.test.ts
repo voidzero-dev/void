@@ -3434,6 +3434,37 @@ describe('createVoidRouter', () => {
       expect(router.query.get('panel')).toBe('settings');
     });
 
+    it('renders a plain hash link after a shallow visit without fetching', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?panel=a';
+      const fetchMock = vi.fn(() => Promise.resolve(pageJson({ component: 'home', props: {} })));
+      vi.stubGlobal('fetch', fetchMock);
+      const { router, start, commitInitialRender } = await createTestRouter();
+      start();
+      commitInitialRender();
+      const popstate = vi
+        .mocked(window.addEventListener)
+        .mock.calls.find(([type]) => String(type) === 'popstate')?.[1] as unknown as (event: {
+        state: unknown;
+      }) => void;
+      expect(popstate).toBeTypeOf('function');
+
+      await router.visit('?panel=b', { shallow: true });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // A plain fragment link copies the entry's state and moves the bar without the router.
+      window.location.search = '?panel=b';
+      window.location.hash = '#help';
+      popstate({ state: { __voidScrollKey: 'fragment' } });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(router.url.pathname + router.url.search + router.url.hash).toBe('/page?panel=b#help');
+    });
+
     it('renders a shallow entry on Back and fetches a same-URL entry it never wrote', async () => {
       stubClientGlobals();
       window.location.pathname = '/page';
