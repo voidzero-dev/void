@@ -25,6 +25,7 @@ import {
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import { authContext } from './index.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
+import { withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
 import {
   SHARED_CACHE_HEADERS,
@@ -739,7 +740,7 @@ export function createVoidAuthRuntime(
     };
 
     const resolved = bindVoidAuthRequest(
-      resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
+      withPlatformAccess(resolveUserConfig(runtime.userConfig, defaults, request, env, dialect)),
       { request, dev: runtime.dev === true },
     );
     assertSocialProviderSettings(resolved, runtime.providers);
