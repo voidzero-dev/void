@@ -405,9 +405,15 @@ export function compileRouteTable(
   // and before auth and user middleware, so their c.redirect() drops it too and
   // they can ask `c.isPageRequest()`.
   if (pages) {
+    const pagePatterns = options.trailingSlash
+      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
+      : 'undefined';
+    // The marker and the Pages fallback read the same routing, so
+    // c.isPageRequest() expects the not-found page exactly where it renders.
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${Boolean(createBoundaryManifest(scan.pages).root)} }));`,
+      `const __pagesFallbackRouting = { routing: __routingRuntime, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} };`,
+      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${createBoundaryManifest(scan.pages).root ? '__pagesFallbackRouting' : 'false'} }));`,
     );
   }
 
@@ -621,11 +627,8 @@ export function compileRouteTable(
         (boundary) => boundary.kind === 'not-found' && !boundary.directory,
       ))
   ) {
-    const pagePatterns = options.trailingSlash
-      ? `[${scan.pages.pages.map((page) => patternToRegex(page.pattern)).join(', ')}]`
-      : 'undefined';
     registerNotFound(
-      `__createPagesFallback({ ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}routing: __routingRuntime, errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)}, fallbackRules: ${fallbackRulesJson}, trailingSlash: ${options.trailingSlash === true}, pagePatterns: ${pagePatterns} })`,
+      `__createPagesFallback({ ...__pagesFallbackRouting, ${createBoundaryManifest(scan.pages).root ? 'pageNotFound: __voidRootNotFound, ' : ''}errors: __errorRenderer, assetsDir: ${JSON.stringify(options.assetsDir)} })`,
     );
   }
 

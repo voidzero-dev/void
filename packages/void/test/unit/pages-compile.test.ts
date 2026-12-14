@@ -95,6 +95,40 @@ describe('Pages metadata wiring', () => {
       expect(marker).toBeLessThan(code.indexOf('app.use(middleware0);'));
     },
   );
+  it("gives the marker the fallback's routing when the app has a root not-found page", () => {
+    const code = compileRouteTable(
+      makeScan({
+        pages: [page],
+        layouts: [],
+        namedLayouts: [],
+        boundaries: [
+          {
+            kind: 'not-found',
+            directory: '',
+            componentId: '_not-found',
+            filePath: '_not-found.tsx',
+          },
+        ],
+      }),
+      '/routes',
+      '/middleware',
+      '/crons',
+      '/queues',
+      null,
+      { ...testOptions, trailingSlash: true },
+      pagesOptions,
+    );
+    expect(code).toContain(
+      'app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: __pagesFallbackRouting }));',
+    );
+    // The fallback that renders the not-found page decides from the same routing.
+    expect(code).toContain(
+      '__createPagesFallback({ ...__pagesFallbackRouting, pageNotFound: __voidRootNotFound, ',
+    );
+    expect(code).toMatch(
+      /const __pagesFallbackRouting = \{ routing: __routingRuntime, fallbackRules: [^,]+, trailingSlash: true, pagePatterns: \[/,
+    );
+  });
   it('marks page render options as dev only in dev builds', () => {
     expect(compile()).toContain('renderOptions: {"renderMode":"server","dev":true} }');
     const prod = compile({ ...testOptions, dev: false });

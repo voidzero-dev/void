@@ -170,7 +170,8 @@ export function createPageErrorHandler(
  *
  * - `c.isPageRequest()`, and with it `c.isClientNavigation()` and
  *   `c.isPrefetch()`: whether a page's loader or action answers, or, when no
- *   route matches, the root not-found page (`notFoundPage`).
+ *   route matches, the root not-found page. `notFoundPage` is the Pages
+ *   fallback's routing in an app with one, so both decide alike.
  * - The action key, which it marks only when a page with named actions is the
  *   route that answers, not when a broad page pattern also matches, so a
  *   c.redirect() in later middleware leaves the key out too.
@@ -180,8 +181,9 @@ export function createPageErrorHandler(
  */
 export function createPageRouteMarker(
   matchedRoutes: MatchedRoutes,
-  options: { notFoundPage: boolean },
+  options: { notFoundPage: false | PagesFallbackRouting },
 ): MiddlewareHandler {
+  const { notFoundPage } = options;
   return async (c, next) => {
     // Routes after this one. Later middleware sits further along the matched routes.
     const from = c.req.routeIndex + 1;
@@ -197,7 +199,7 @@ export function createPageRouteMarker(
         const handler = answering();
         page = handler
           ? pageHandlers.has(handler)
-          : options.notFoundPage && answersWithNotFoundPage(c);
+          : notFoundPage !== false && answersWithNotFoundPage(c, notFoundPage);
       }
       return page;
     });
@@ -330,16 +332,33 @@ const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
 const isFilePath = (path: string) =>
   path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
 
+/** What the Pages fallback consults before it renders the not-found page. */
+export type PagesFallbackRouting = {
+  routing: RoutingRuntime;
+  fallbackRules?: Array<RoutingRule>;
+  trailingSlash?: boolean;
+  /** Page patterns, which redirect to a trailing slash when `trailingSlash` is set. */
+  pagePatterns?: Array<RegExp>;
+};
+
+/** Whether the fallback redirects `path` to add or drop its trailing slash. */
+function redirectsForTrailingSlash(path: string, trailingSlash: boolean | undefined): boolean {
+  return path !== '/' && (trailingSlash ? !path.endsWith('/') : path.endsWith('/'));
+}
+
 /**
- * Whether the fallback answers a request no route matched with the root
- * not-found page, unless a static file or a fallback rule answers it first.
+ * Whether the Pages fallback answers a request no route matched with the root
+ * not-found page. It decides as the fallback does, except that it can't see a
+ * static file at the URL, which the fallback serves first.
  */
-function answersWithNotFoundPage(c: Context): boolean {
+function answersWithNotFoundPage(c: Context, fallback: PagesFallbackRouting): boolean {
   const { method, path } = c.req;
   return (
     (method === 'GET' || method === 'HEAD') &&
     !isApiPath(path) &&
     !isFilePath(path) &&
+    !redirectsForTrailingSlash(path, fallback.trailingSlash) &&
+    !(fallback.fallbackRules && fallback.routing.answersWithFallback(c, fallback.fallbackRules)) &&
     isPageDocumentRequest(c)
   );
 }
@@ -389,15 +408,13 @@ async function cacheStaticAsset(
   );
 }
 
-export function createPagesFallback(options: {
-  pageNotFound?: (c: Context) => Promise<Response>;
-  trailingSlash?: boolean;
-  pagePatterns?: Array<RegExp>;
-  routing: RoutingRuntime;
-  errors: ErrorRenderer;
-  fallbackRules?: Array<RoutingRule>;
-  assetsDir?: string;
-}): (c: Context) => Promise<Response> {
+export function createPagesFallback(
+  options: PagesFallbackRouting & {
+    pageNotFound?: (c: Context) => Promise<Response>;
+    errors: ErrorRenderer;
+    assetsDir?: string;
+  },
+): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
   return async (c) => {
     // The loader's own boundary owns this 404; skip root rendering and asset fallbacks.
@@ -464,7 +481,7 @@ export function createPagesFallback(options: {
     if (filePath) {
       return options.errors.serveCustomPage(c, 404, 'Not Found');
     }
-    if (path !== '/' && (options.trailingSlash ? !path.endsWith('/') : path.endsWith('/'))) {
+    if (redirectsForTrailingSlash(path, options.trailingSlash)) {
       const url = new URL(c.req.url);
       url.pathname = options.trailingSlash ? `${path}/` : path.slice(0, -1);
       return Response.redirect(url.href, 301);

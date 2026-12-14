@@ -8,6 +8,7 @@ import { routeUrl } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { defer } from '../../src/pages/defer.ts';
 import { ValidationError } from '../../src/pages/protocol.ts';
+import { PAGES_PRERENDER_HEADER } from '../../src/pages/request-kind.ts';
 import { decodePageData, serializePageData } from '../../src/pages/serialize.ts';
 import { _validateEnvOnce, defineEnv, env } from '../../src/runtime/env/public.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
@@ -25,6 +26,7 @@ import {
 import type {
   RoutingContext,
   RoutingHeaderRule,
+  RoutingRule,
   RoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
 import {
@@ -1502,6 +1504,8 @@ describe('typed Pages and SSR execution', () => {
     // then app middleware ahead of the page, server and not-found routes.
     function createKindApp({
       notFoundPage = true,
+      trailingSlash = false,
+      fallbackRules = undefined as Array<RoutingRule> | undefined,
       loaderReadsKind = true,
       middleware = (c: Context, at: string, probes: Array<KindProbe>) => {
         probes.push({
@@ -1516,7 +1520,18 @@ describe('typed Pages and SSR execution', () => {
       const routing = createRoutingRuntime(app, { nodeTarget: true });
       const probes: Array<KindProbe> = [];
       app.use(routing.contextMiddleware);
-      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage }));
+      // As a compiled app does: the marker and the fallback share this routing.
+      const fallbackRouting = {
+        routing,
+        fallbackRules,
+        trailingSlash,
+        pagePatterns: trailingSlash ? [/^\/page\/$/] : undefined,
+      };
+      app.use(
+        createPageRouteMarker(matchedRoutes, {
+          notFoundPage: notFoundPage ? fallbackRouting : false,
+        }),
+      );
       app.use(async (c, next) => {
         middleware(c, 'before', probes);
         await next();
@@ -1567,7 +1582,7 @@ describe('typed Pages and SSR execution', () => {
       );
       app.notFound(
         createPagesFallback({
-          routing,
+          ...fallbackRouting,
           errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
           pageNotFound: async (c) => c.html('<p>Not found</p>', 404),
         }),
@@ -1645,6 +1660,80 @@ describe('typed Pages and SSR execution', () => {
       const { app, probes } = createKindApp({ notFoundPage });
       await app.fetch(new Request('https://app.test' + path, { headers: { Accept: 'text/html' } }));
       expect(at(probes, 'before')).toEqual({ at: 'before', page, nav: false, pre: false });
+    });
+
+    it.each([
+      ['drops a trailing slash', '/missing/', false, 301, false],
+      ['adds a trailing slash', '/missing', true, 301, false],
+      ['renders the not-found page with the slash', '/missing/', true, 404, true],
+    ])('answers as the fallback does when it %s', async (_, path, trailingSlash, status, page) => {
+      const { app, probes } = createKindApp({ trailingSlash });
+      const response = await app.fetch(
+        new Request('https://app.test' + path, { headers: { Accept: 'text/html' } }),
+      );
+      expect(response.status).toBe(status);
+      expect(at(probes, 'before')).toEqual({ at: 'before', page, nav: false, pre: false });
+    });
+
+    it('answers false for an unmatched URL that a fallback rule rewrites or redirects', async () => {
+      const { app, probes } = createKindApp({
+        fallbackRules: [
+          { source: '/old/*', destination: '/api/items', status: 200 },
+          { source: '/moved', destination: '/elsewhere', status: 301 },
+        ],
+      });
+      const html = { headers: { Accept: 'text/html' } };
+      const rewritten = await app.fetch(new Request('https://app.test/old/a', html));
+      expect(await rewritten.json()).toEqual([]);
+      const moved = await app.fetch(new Request('https://app.test/moved', html));
+      expect(moved.status).toBe(301);
+      const none = { page: false, nav: false, pre: false };
+      expect(probes.filter((probe) => probe.at === 'before')).toEqual([
+        { at: 'before', ...none },
+        { at: 'before', ...none },
+        { at: 'before', ...none },
+      ]);
+    });
+
+    it('answers for the page a fallback rule rewrites to', async () => {
+      const { app, probes } = createKindApp({
+        fallbackRules: [{ source: '/legacy', destination: '/page', status: 200 }],
+      });
+      const response = await app.fetch(
+        new Request('https://app.test/legacy', { headers: { Accept: 'text/html' } }),
+      );
+      expect(response.status).toBe(200);
+      const page = { page: true, nav: false, pre: false };
+      expect(probes.filter((probe) => probe.at === 'before')).toEqual([
+        { at: 'before', page: false, nav: false, pre: false },
+        { at: 'before', ...page },
+      ]);
+    });
+
+    it('answers the prerender runner as it would a document load and a navigation', async () => {
+      const { app, probes } = createKindApp();
+      const fetch = worker({ app });
+      const runner = { __VOID_PRERENDER: '1' };
+      // The page's HTML file, then its page data file, as the runner fetches them.
+      await fetch(new Request('http://localhost/page'), runner, context);
+      await fetch(
+        new Request('http://localhost/page', {
+          headers: { Accept: 'application/json', [PAGES_PRERENDER_HEADER]: 'true', ...pageData },
+        }),
+        runner,
+        context,
+      );
+      const document = { page: true, nav: false, pre: false };
+      // The file serves prefetches too, so it never answers as one.
+      const navigation = { page: true, nav: true, pre: false };
+      expect(probes).toEqual([
+        { at: 'before', ...document },
+        { at: 'loader', ...document },
+        { at: 'after', ...document },
+        { at: 'before', ...navigation },
+        { at: 'loader', ...navigation },
+        { at: 'after', ...navigation },
+      ]);
     });
 
     it('keeps a full page load out of navigations once middleware asks how it was requested', async () => {
