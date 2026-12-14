@@ -12,11 +12,19 @@ definePagesCspContract({
   pagesPlugin,
   islandsPlugin: (pagesDir) => islandsPlugin(pagesDir),
   vitePlugins: () => [react()],
-  // The deferred prop suspends, so React streams the boundary's client render script.
+  frameworkScript: "window.__later = 1",
+  // The deferred prop suspends, so React streams the boundary and its client render script.
   page: `import { Suspense, use } from 'react';
 import { useNonce } from '@void/react';
+// It reads the nonce after resuming, so the request store must survive React's suspension.
 function Later({ later }: { later: Promise<string> }) {
-  return <p>{use(later)}</p>;
+  const text = use(later);
+  return (
+    <>
+      <p>{text}</p>
+      <script nonce={useNonce()}>{"window.__later = 1"}</script>
+    </>
+  );
 }
 export default function Home({ title, later }: { title: string; later: Promise<string> }) {
   return (

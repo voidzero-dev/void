@@ -4,7 +4,9 @@ import type { MiddlewareHandler } from 'hono';
 import { NONCE, secureHeaders } from 'hono/secure-headers';
 import { assert, expect } from 'vite-plus/test';
 import { defer } from '../../src/pages/defer.ts';
+import { setPageNonce } from '../../src/pages/nonce.ts';
 import { defineMiddleware } from '../../src/runtime/handler/index.ts';
+import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createClientAssetTags } from '../../src/runtime/routing/assets.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingRuntime } from '../../src/runtime/routing/index.ts';
@@ -52,6 +54,17 @@ export function createCspApp(source: CspSource = 'secureHeaders'): {
       : customCsp(source === 'custom-scripts-only'),
   );
   return { app, routing };
+}
+
+/**
+ * Runs `render` as the page protocol does: inside a request, with the page's nonce in the
+ * request store, where `useNonce()` reads it on the server.
+ */
+export function renderInPageRequest<T>(nonce: string, render: () => Promise<T>): Promise<T> {
+  return openRequest(() => {
+    setPageNonce(nonce);
+    return render();
+  }, true);
 }
 
 export function cspNonce(response: Response): string {
