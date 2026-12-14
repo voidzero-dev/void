@@ -110,9 +110,10 @@ describe('compile', () => {
     expect(toc).not.toContain('<script>');
   });
 
-  it('escapes GitHub alert titles', async () => {
-    const result = await compile('> [!NOTE] Tips & <tricks>\n> Body');
-    expect(result.html).toContain('<p class="custom-block-title">Tips &amp; &lt;tricks&gt;</p>');
-    expect(result.html).not.toContain('<tricks>');
+  it('renders GitHub alert titles as inline Markdown', async () => {
+    const result = await compile('> [!NOTE] Use `<b>` & \\<i> &amp; **more**\n> Body');
+    expect(result.html).toContain(
+      '<p class="custom-block-title">Use <code>&lt;b&gt;</code> &amp; &lt;i&gt; &amp; <strong>more</strong></p>',
+    );
   });
 });
