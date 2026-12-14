@@ -381,7 +381,9 @@ async function renderPageHtml(
   getAssetTags: GetAssetTags,
 ): Promise<{ html: PageRenderResult; assetTags: AssetTags }> {
   const nonce = requestNonce(c);
-  setPageNonce(nonce);
+  if (nonce) {
+    setPageNonce(nonce);
+  }
   const assetTags = prepareAssetTags(
     await getAssetTags(c.req.raw, c.env, componentId, nonce),
     nonce,

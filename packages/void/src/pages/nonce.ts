@@ -9,7 +9,7 @@ export function requestNonce(c: Context): string | undefined {
   return c.get('secureHeadersNonce');
 }
 
-type PageNonceStore = PageNonceSlot & { set(nonce: string | undefined): void };
+type PageNonceStore = PageNonceSlot & { set(nonce: string): void };
 
 const shared = globalThis as { [PAGE_NONCE_SYMBOL]?: PageNonceStore };
 shared[PAGE_NONCE_SYMBOL] ??= (() => {
@@ -19,9 +19,9 @@ shared[PAGE_NONCE_SYMBOL] ??= (() => {
 const pageNonceStore: PageNonceStore = shared[PAGE_NONCE_SYMBOL];
 
 /**
- * Record the nonce the page renders with, for `useNonce()` on the server. Rewrites and
- * fallbacks share the request, so the last page rendered wins, which is the one sent.
+ * Record the nonce the page renders with, for `useNonce()` on the server. A request has one
+ * nonce, which rewrites and fallbacks keep, so every page it renders records the same value.
  */
-export function setPageNonce(nonce: string | undefined): void {
+export function setPageNonce(nonce: string): void {
   pageNonceStore.set(nonce);
 }

@@ -48,6 +48,8 @@ export function createCspApp(source: CspSource = 'secureHeaders'): {
   const app = new Hono();
   const routing = createRoutingRuntime(app, { nodeTarget: true });
   app.use(routing.contextMiddleware);
+  // It opens the request, as in a generated app, where useNonce() reads the page's nonce.
+  app.use(routing.requestMiddleware);
   app.use(
     source === 'secureHeaders'
       ? secureHeaders({ contentSecurityPolicy: STRICT_CSP })
