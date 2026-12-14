@@ -78,7 +78,7 @@ To have a scan check the live deployment as well, turn on [scan before a project
 void platform security public-gate on
 ```
 
-The project then stays protected until a scan of its live deployment finds nothing urgent. An owner can bypass a scan with a reason, but never past an open urgent finding, and every bypass is recorded and sent to platform administrators.
+The project then stays protected until a scan of its live deployment finds nothing urgent. An owner can bypass a scan with a reason, but never past an open urgent finding, and every bypass is recorded and sent to platform administrators. With `--public-approval admin`, only platform administrators can bypass, or resolve an urgent finding as false positive or accepted risk or lower its severity. Owners can still mark a finding fixed, and the next clean scan confirms it.
 
 ## Give Each Account a Budget {#bounded-plan}
 
