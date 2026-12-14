@@ -855,6 +855,7 @@ export async function clearTables(db: Db): Promise<void> {
     schema.platformLoginConnections,
     schema.platformAuthSettings,
     platformSettings,
+    schema.heldProjectNames,
   ];
   await db.execute(sql`do $$ begin
     ${sql.join(
