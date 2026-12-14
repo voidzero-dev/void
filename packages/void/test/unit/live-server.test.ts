@@ -417,6 +417,81 @@ describe('live Durable Object runtime', () => {
     await reader.cancel();
   });
 
+  it('reconnects when unregistering the previous connection topics fails', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          return Promise.reject(new Error('topic unavailable'));
+        }
+      },
+    });
+    const {
+      connection,
+      message,
+      reader: firstReader,
+    } = await connectAndSubscribe(harness, 'connection-reconnect-1', [
+      { kind: 'subscribe', id: 'post-card', topic: 'post:12' },
+    ]);
+
+    const second = await connection.fetch(jsonRequest('/connect', message));
+    const reader = second.body!.getReader();
+    expect(second.status).toBe(200);
+    expect(await readFrame(reader)).toBe(': connected');
+
+    await firstReader.cancel().catch(() => {});
+    await reader.cancel();
+  });
+
+  it('acknowledges an unsubscribe when unregistering its topic row fails', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          return Promise.reject(new Error('topic unavailable'));
+        }
+      },
+    });
+    const { connection, message, reader } = await connectAndSubscribe(
+      harness,
+      'connection-unsubscribe-1',
+      [
+        { kind: 'subscribe', id: 'post-card', topic: 'post:12' },
+        { kind: 'subscribe', id: 'comments', topic: 'comment:2323' },
+      ],
+    );
+
+    const response = await connection.fetch(
+      jsonRequest('/control', {
+        ...message,
+        operations: [
+          { kind: 'unsubscribe', id: 'post-card' },
+          { kind: 'unsubscribe', id: 'comments' },
+        ],
+      }),
+    );
+
+    expect(await response.json()).toEqual({
+      accepted: true,
+      connectionId: 'connection-unsubscribe-1',
+      results: [
+        { ok: true, kind: 'unsubscribe', id: 'post-card' },
+        { ok: true, kind: 'unsubscribe', id: 'comments' },
+      ],
+    });
+    // The stale topic row is pruned on the next publish instead of delivering.
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(1);
+    await harness.publish('app', 'post:12', { title: 'Ignored' });
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(0);
+    await reader.cancel();
+  });
+
   it('delivers multiple topics over one connection and unsubscribes individually', async () => {
     const harness = createHarness();
     const { connection, message, reader } = await connectAndSubscribe(

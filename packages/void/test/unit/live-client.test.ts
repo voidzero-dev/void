@@ -361,6 +361,39 @@ describe('connectLiveStream', () => {
     expect(String(fetchMock.mock.calls[2][1]?.body)).toContain('"topic":"post:14"');
   });
 
+  it('retries an unsubscribe that the server did not acknowledge', async () => {
+    let failUnsubscribe = true;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (failUnsubscribe && controlBody(init).operations[0]?.kind === 'unsubscribe') {
+        failUnsubscribe = false;
+        throw new TypeError('Failed to fetch');
+      }
+      return ackAll(init);
+    });
+    const handler = vi.fn();
+    const live = openLive(fetchMock);
+    const subscribe = live.subscribe({ id: 'card', topic: 'post:12', onEvent: handler });
+    const source = await emitOpen();
+    const unsubscribe = await subscribe;
+
+    await expect(unsubscribe()).rejects.toThrow('Failed to fetch');
+    // The server still has the subscription, so the client keeps routing its events.
+    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
+    expect(handler.mock.calls).toEqual([[{ subscriptionId: 'card', topic: 'post:12', data: 1 }]]);
+    expect(source.closed).toBe(false);
+
+    await unsubscribe();
+
+    expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
+      [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
+      [{ kind: 'unsubscribe', id: 'card' }],
+      [{ kind: 'unsubscribe', id: 'card' }],
+    ]);
+    expect(source.closed).toBe(true);
+    source.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 2 }));
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+
   it('reconnects and resubscribes active subscriptions with lastEventId', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
