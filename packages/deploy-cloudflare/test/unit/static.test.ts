@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -7,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   parseRootWranglerConfig,
@@ -257,4 +258,44 @@ describe('Cloudflare static deployment', () => {
     );
     expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
   });
+
+  // macOS and Windows temp folders are usually case-insensitive; Linux CI's aren't, and there
+  // `Assets` and `assets` are different folders that can't overlap.
+  it.skipIf(!isCaseInsensitive(tmpdir()))(
+    'refuses a source inside a differently cased staging directory without deleting it',
+    () => {
+      const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+      const sourceDirectory = join(root, '.void/deploy/cloudflare/Assets/public');
+      const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+      mkdirSync(sourceDirectory, { recursive: true });
+      writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
+
+      expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
+        /is inside the staging directory/,
+      );
+      expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    },
+  );
+
+  it('replaces a symlinked staging directory without following it into the source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    const linked = join(root, 'linked');
+    const sourceDirectory = join(linked, 'public');
+    mkdirSync(sourceDirectory, { recursive: true });
+    writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    mkdirSync(join(root, '.void/deploy/cloudflare'), { recursive: true });
+    symlinkSync(linked, destinationDirectory, 'junction');
+
+    stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory });
+
+    expect(lstatSync(destinationDirectory).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+  });
 });
+
+function isCaseInsensitive(directory: string): boolean {
+  const probe = mkdtempSync(join(directory, 'void-case-probe-'));
+  return existsSync(join(directory, basename(probe).toUpperCase()));
+}

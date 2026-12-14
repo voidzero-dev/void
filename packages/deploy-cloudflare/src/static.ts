@@ -1,6 +1,7 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -73,11 +74,17 @@ export function stageCloudflareStaticAssets(options: {
 
   // Staging replaces the destination, so a source at or below it would be deleted before it is
   // copied. Compare real paths so symlinks and case-insensitive spellings can't hide the overlap.
+  // `rmSync` removes a symlinked destination without following it, so only the link's own
+  // location is at risk then; otherwise resolve the destination itself when it exists.
   mkdirSync(dirname(destinationDirectory), { recursive: true });
-  const realDestination = join(
-    resolve(realpathSync.native(dirname(destinationDirectory))),
-    basename(destinationDirectory),
-  );
+  const destinationEntry = lstatSync(destinationDirectory, { throwIfNoEntry: false });
+  const realDestination =
+    destinationEntry && !destinationEntry.isSymbolicLink()
+      ? resolve(realpathSync.native(destinationDirectory))
+      : join(
+          resolve(realpathSync.native(dirname(destinationDirectory))),
+          basename(destinationDirectory),
+        );
   if (isInside(realDestination, resolve(realpathSync.native(sourceDirectory)))) {
     throw new Error(
       `deploy: static output directory "${sourceDirectory}" is inside the staging directory ` +
