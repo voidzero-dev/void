@@ -85,7 +85,7 @@ void platform zero-trust requests --page 2
 - **Approve** makes the project public. From the CLI, run `void platform zero-trust project-public <project-id>`.
 - **Reject** cancels the request and keeps the project protected. From the CLI, run `void platform zero-trust project-protect <project-id>`.
 
-Making a project public yourself, from its project page or with `project-public`, needs no request. With [scan before public](#scan-before-public) also on, a request waits for a clean scan and your approval, in either order.
+Making a project public yourself, from its project page or with `project-public`, needs no request. With [scan before public](#scan-before-public) also on, a request waits for a clean scan and your approval, in either order. Only installation administrators can then bypass the scan, resolve an urgent finding as false-positive or accepted-risk, or lower its severity. Project owners and administrators can still resolve a finding as fixed, because the fix must pass a scan before the project goes public.
 
 Installations created before this setting keep `project`, so project owners and administrators make projects public themselves. To require approval, check **Only platform administrators can make a project public** under **Configure** on the **Zero Trust** page, or configure again with `--public-approval admin`. If you turn approval off, requests still waiting are canceled within an hour and their projects stay protected; their owners can ask again. Public-only configurations make every project public, so they cannot require approval.
 
