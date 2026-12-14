@@ -1,8 +1,6 @@
 import { isProjectId } from '@voidcloud/api/id';
-import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { readProjectAiLoggingMode } from './ai-logging.ts';
-import { DEFAULT_GATEWAY_ID, gatewayOptions } from './ai.ts';
+import { projectGatewayOptions } from './ai.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { isUsageBlocked } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
@@ -41,19 +39,13 @@ async function admitWorkersAi(env: Env, projectId: unknown): Promise<string> {
   return projectId;
 }
 
-/** Gateway options that tag the call with the project, as `/ai/run` does. */
-async function projectGatewayOptions(env: Env, projectId: string, options: unknown) {
-  const logging = await readProjectAiLoggingMode(env, projectId);
-  if (!logging.ok) {
-    throw new Error(logging.refusal.message);
+/** Gateway options that tag the call with the project, shared with `/ai/run`. */
+async function projectOptions(env: Env, projectId: string, options: unknown) {
+  const gateway = await projectGatewayOptions(env, projectId, options);
+  if (!gateway.ok) {
+    throw new Error(gateway.refusal.message);
   }
-  return gatewayOptions(
-    options,
-    projectId,
-    await deriveAiUsageTag(env.JWT_SECRET, projectId),
-    env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
-    logging.mode,
-  );
+  return gateway.options;
 }
 
 /**
@@ -70,7 +62,7 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
       throw new TypeError('Workers AI run() needs a model name.');
     }
     return this.env.AI.run(model, inputs, {
-      ...(await projectGatewayOptions(this.env, projectId, options)),
+      ...(await projectOptions(this.env, projectId, options)),
     });
   }
 
@@ -83,7 +75,7 @@ export class WorkersAi extends WorkerEntrypoint<Env, WorkersAiProps> {
   // oxlint-disable-next-line quality/no-unknown-returns -- Workers AI owns the format-conversion response.
   async toMarkdown(files: unknown, options?: unknown): Promise<unknown> {
     const projectId = await admitWorkersAi(this.env, this.ctx.props?.projectId);
-    return this.env.AI.toMarkdown(files, await projectGatewayOptions(this.env, projectId, options));
+    return this.env.AI.toMarkdown(files, await projectOptions(this.env, projectId, options));
   }
 
   /** Gateway calls would use the platform's gateway outside the project's usage tag. */

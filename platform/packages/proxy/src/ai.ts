@@ -2,11 +2,18 @@ import { isRecord } from '@void/deploy-core';
 import type { AiLoggingMode } from '@void/platform/ai-logging';
 import { deriveAiUsageTag } from '@voidcloud/api/proxy-token';
 import { Hono } from 'hono';
-import { applyAiLoggingHeaders, bindingAiLogging, readAiLoggingMode } from './ai-logging.ts';
+import {
+  aiLoggingRefusalResponse,
+  applyAiLoggingHeaders,
+  bindingAiLogging,
+  readAiLoggingMode,
+  readProjectAiLoggingMode,
+} from './ai-logging.ts';
+import type { AiLoggingRefusal } from './ai-logging.ts';
 import { asRecord, asString } from './body.ts';
 import type { ProxyEnv } from './types.ts';
 
-export const DEFAULT_GATEWAY_ID = 'void';
+const DEFAULT_GATEWAY_ID = 'void';
 const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);
@@ -245,8 +252,37 @@ interface GatewayOptions {
   sessionOptions?: Record<string, unknown>;
 }
 
+/**
+ * Gateway options for a project's AI binding call: the project's logging setting, the platform
+ * gateway and the project's usage tag. `/ai/run`, `/ai/toMarkdown` and the `WorkersAi` binding
+ * share it, so `void/ai` and an app's own binding meter and log the same way.
+ */
+export async function projectGatewayOptions(
+  env: Pick<ProxyEnv['Bindings'], 'ROUTING' | 'JWT_SECRET' | 'AI_GATEWAY_ID'>,
+  projectId: string,
+  value: unknown,
+): Promise<
+  | Readonly<{ ok: true; options: GatewayOptions }>
+  | Readonly<{ ok: false; refusal: AiLoggingRefusal }>
+> {
+  const logging = await readProjectAiLoggingMode(env, projectId);
+  if (!logging.ok) {
+    return logging;
+  }
+  return {
+    ok: true,
+    options: gatewayOptions(
+      value,
+      projectId,
+      await deriveAiUsageTag(env.JWT_SECRET, projectId),
+      env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
+      logging.mode,
+    ),
+  };
+}
+
 /** Options for an AI binding call that goes through the project-tagged platform gateway. */
-export function gatewayOptions(
+function gatewayOptions(
   value: unknown,
   projectId: string,
   usageTag: string,
@@ -466,17 +502,11 @@ ai.post('/run', async (context) => {
     return context.json({ error: 'model required' }, 400);
   }
 
-  const logging = await readAiLoggingMode(context);
-  if (!logging.ok) {
-    return logging.response;
+  const gateway = await projectGatewayOptions(context.env, projectId, body.options);
+  if (!gateway.ok) {
+    return aiLoggingRefusalResponse(context, gateway.refusal);
   }
-  const options = gatewayOptions(
-    body.options,
-    projectId,
-    await deriveAiUsageTag(context.env.JWT_SECRET, projectId),
-    context.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
-    logging.mode,
-  );
+  const { options } = gateway;
 
   try {
     const result = await context.env.AI.run(model, body.inputs, {
@@ -589,17 +619,11 @@ ai.post('/models', async (context) => {
 ai.post('/toMarkdown', async (context) => {
   const body = context.get('body');
   const projectId = context.get('projectId');
-  const logging = await readAiLoggingMode(context);
-  if (!logging.ok) {
-    return logging.response;
+  const gateway = await projectGatewayOptions(context.env, projectId, body.options);
+  if (!gateway.ok) {
+    return aiLoggingRefusalResponse(context, gateway.refusal);
   }
-  const options = gatewayOptions(
-    body.options,
-    projectId,
-    await deriveAiUsageTag(context.env.JWT_SECRET, projectId),
-    context.env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
-    logging.mode,
-  );
+  const { options } = gateway;
   try {
     const result = await context.env.AI.toMarkdown(body.inputs, options);
     return context.json(result);

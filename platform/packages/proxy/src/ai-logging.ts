@@ -71,18 +71,19 @@ export async function readProjectAiLoggingMode(
 /** `readProjectAiLoggingMode` for a proxy route, answering a refusal with a 503. */
 export async function readAiLoggingMode(context: Context<ProxyEnv>): Promise<AiLoggingRead> {
   const read = await readProjectAiLoggingMode(context.env, context.get('projectId'));
-  if (read.ok) {
-    return read;
-  }
-  const { refusal } = read;
-  return {
-    ok: false,
-    response: context.json(
-      refusal,
-      503,
-      refusal.error === 'ai_logging_policy_unavailable' ? { 'Retry-After': '5' } : undefined,
-    ),
-  };
+  return read.ok ? read : { ok: false, response: aiLoggingRefusalResponse(context, read.refusal) };
+}
+
+/** The 503 a proxy route answers when the project's AI logging setting can't be used. */
+export function aiLoggingRefusalResponse(
+  context: Context<ProxyEnv>,
+  refusal: AiLoggingRefusal,
+): Response {
+  return context.json(
+    refusal,
+    503,
+    refusal.error === 'ai_logging_policy_unavailable' ? { 'Retry-After': '5' } : undefined,
+  );
 }
 
 type LoggingControls = Readonly<{ collectLog: boolean; payload: boolean }>;
