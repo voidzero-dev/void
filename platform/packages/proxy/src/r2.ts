@@ -7,6 +7,74 @@ import type { ProxyEnv } from './types.ts';
 
 const r2 = new Hono<ProxyEnv>();
 
+// R2 transport fragments can be only a few KiB. Group finite downloads before
+// the stream guard so each delivered block costs one live access check.
+const blockSize = 1024 * 1024;
+
+export function r2DownloadBlocks(body: ReadableStream<unknown>, headers: Headers) {
+  const length = Number(headers.get('content-length'));
+  if (!(length > 0) && !headers.has('etag') && !headers.has('x-void-r2-object')) {
+    return body;
+  }
+  const size = Number.isSafeInteger(length) && length > 0 ? Math.min(blockSize, length) : blockSize;
+  const reader = body.getReader();
+  async function readBytes() {
+    const { done, value } = await reader.read();
+    if (done) {
+      return;
+    }
+    if (!(value instanceof Uint8Array)) {
+      throw new TypeError('Expected R2 response bytes');
+    }
+    return value;
+  }
+  let remainder: Uint8Array | undefined;
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const first = remainder ?? (await readBytes());
+        if (cancelled) {
+          return;
+        }
+        if (!first) {
+          controller.close();
+          return;
+        }
+        remainder = first.length > size ? first.subarray(size) : undefined;
+        if (first.length >= size) {
+          controller.enqueue(first.subarray(0, size));
+          return;
+        }
+        const buffer = new Uint8Array(size);
+        buffer.set(first);
+        let used = first.length;
+        while (used < size) {
+          const value = await readBytes();
+          if (cancelled) {
+            return;
+          }
+          if (!value) {
+            break;
+          }
+          const count = Math.min(size - used, value.length);
+          buffer.set(value.subarray(0, count), used);
+          used += count;
+          if (count < value.length) {
+            remainder = value.subarray(count);
+          }
+        }
+        controller.enqueue(buffer.subarray(0, used));
+      },
+      cancel(reason) {
+        cancelled = true;
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 function cfHeaders(token: string) {
   return { Authorization: `Bearer ${token}` };
 }
