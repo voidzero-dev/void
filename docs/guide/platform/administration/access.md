@@ -72,6 +72,13 @@ For `--yes`, also pin `expectedIdentity` with the exact `issuer` and `subject` i
 the file. A successful browser login is still required. Use `--plan` to preview
 the affected administrator and connection before starting recovery.
 
+Recovery refuses a login method that a company signup rule trusts but that
+cannot qualify for it, such as OIDC without a group. If you cannot add a
+restriction to the method, close signup in the same step by adding
+`"admission": {"mode": "restricted"}` to the file. After recovery, only invited
+or allowlisted people can join until you change the signup rule. Recovery cannot
+open signup.
+
 ## Giving People Access
 
 Open **Settings** in the administrator UI, or run `void platform config auth`,
@@ -144,12 +151,10 @@ it are refused unless you invited or allowlisted them, or Access company signup
 admits them. **People → Access** shows a notice naming the method, with a link
 to its settings where you add the group.
 
-Until you fix it, Void also refuses to change protection or to enable or disable
-a login method, except enabling that method once it has a group. Editing a
-method's settings still works. Add a group as shown above, or save a signup rule
-that no longer trusts that method. If the policy trusts two OIDC logins without
-groups, Void also refuses to enable either with a group until you save a signup
-rule that drops the other.
+Upgrades and other settings changes keep working. Void checks the rule when you
+save a signup rule and when you enable or recover a method the rule trusts, so
+enabling that method again without a group is refused. Add a group as shown
+above, or save a signup rule that no longer trusts that method.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
