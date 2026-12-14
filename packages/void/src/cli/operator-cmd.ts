@@ -21,6 +21,7 @@ import { OperatorClient, OperatorClientError } from './operator-client.ts';
 import { dim, printSuccess, sanitizeTerminalText } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
+import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 const MAX_RUNTIME_FOLLOW_ROWS = 10_000;
 export const BUILD_LOG_DRAIN_TIMEOUT_MS: number = 2 * 60_000;
@@ -38,6 +39,15 @@ function printable(value: unknown): string {
     return sanitizeTerminalText(JSON.stringify(value));
   }
   return String(value);
+}
+
+/**
+ * Print build or runtime log text the way `void build logs` and `void logs` do:
+ * colors, tabs and newlines are kept and other terminal controls are removed.
+ * Structured values are fields, so they keep `printable`.
+ */
+function printableLogText(value: unknown): string {
+  return typeof value === 'string' ? sanitizeTerminalLogText(value) : printable(value);
 }
 
 function table(rows: Array<unknown>, indent: string): Array<string> {
@@ -227,7 +237,7 @@ function outputLogs(
       if (entry && typeof entry === 'object') {
         const line = entry as Record<string, unknown>;
         console.log(
-          `${line.ts ? `[${printable(line.ts)}] ` : ''}${printable(line.line ?? line.text ?? entry)}`,
+          `${line.ts ? `[${printable(line.ts)}] ` : ''}${printableLogText(line.line ?? line.text ?? entry)}`,
         );
       } else {
         console.log(printable(entry));
@@ -262,7 +272,7 @@ function outputLogs(
             if (minimal && Array.isArray(record.message) && record.message.length === 0) {
               console.log(`  ${level.trimEnd()}`);
             } else {
-              console.log(`  ${level}${printable(record.message ?? log)}`);
+              console.log(`  ${level}${printableLogText(record.message ?? log)}`);
             }
           } else {
             console.log(`  ${printable(log)}`);
@@ -277,7 +287,7 @@ function outputLogs(
               console.log(`  ${printable(record.name)}`);
             } else {
               const name = record.name ? `${printable(record.name)}: ` : '';
-              console.log(`  ${name}${printable(record.message ?? exception)}`);
+              console.log(`  ${name}${printableLogText(record.message ?? exception)}`);
             }
           } else {
             console.log(`  ${printable(exception)}`);
