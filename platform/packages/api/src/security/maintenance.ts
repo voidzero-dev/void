@@ -17,7 +17,7 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { deriveSecurityScanTag } from '../proxy-token.ts';
 import { queueSecurityDigest, queueSecurityStreakNotifications } from './alerts.ts';
-import { pokeSecurityScanScheduler, securityScheduler } from './enqueue.ts';
+import { pokeSecurityScanScheduler, securityBestEffort, securityScheduler } from './enqueue.ts';
 import { queueExposureCatchUpScans } from './exposure.ts';
 import { queueSecurityFallbackScans } from './fallback.ts';
 import { fillSecurityGatewayCosts, queryAiGatewayTagCost } from './gateway-cost.ts';
@@ -142,8 +142,12 @@ export async function runSecurityMaintenance(
     const scans = await reapExpiredSecurityScans(db, now);
     for (const scan of scans) {
       // The container's own hard cap stops it too; this is sooner and frees the ledger.
-      await deps.controller.cancel(scan.scanId, scan.attempt).catch(() => {});
-      await deps.forget(scan.scanId, scan.attempt).catch(() => {});
+      await securityBestEffort('controller cancel', scan.scanId, () =>
+        deps.controller.cancel(scan.scanId, scan.attempt),
+      );
+      await securityBestEffort('ledger forget', scan.scanId, () =>
+        deps.forget(scan.scanId, scan.attempt),
+      );
     }
     return scans.length;
   });
