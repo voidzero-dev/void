@@ -191,8 +191,11 @@ Proposal:
 - **New operator setting**: `void platform config auth session --lifetime <duration>` writes the
   existing column. New installations default to 7 days; existing ones keep their stored 30 days.
 - **Code fix**: "Sign out everywhere" for users, and the same action per user for administrators.
-- **Code fix**: an operator session needs a login from the last 15 minutes; otherwise the CLI and
-  dashboard ask the administrator to sign in again.
+- **Dropped**: requiring a recent login for operator sessions. Interactive
+  `void platform auth login` already signs in fresh, and the dashboard never creates operator
+  sessions. The rule would only block `void platform auth token --token-stdin`, the documented
+  and only headless path for administrator automation, which the daily staging security smoke
+  also uses. Deploy pipelines should hold project deploy tokens, not an administrator's session.
 - **Done in #1238**: company admission requires an OIDC login to have a required group, with no
   issuer deny list, and the Access page names a saved group-less login. #1238 covers only new
   accounts. Existing accounts that sign in through
@@ -275,7 +278,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 10  | `domains.verifiedZones`                                                | New operator setting  |
 | 11  | Admission re-check at login, except group-less OIDC logins (#1272)     | Code fix              |
 | 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
-| 13  | Recent login for operator sessions                                     | Code fix              |
+| 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)           | Dropped               |
 | 14  | Outbound Worker and deny list                                          | New operator setting  |
 | 15  | `__Host-` cookies and installer warning                                | Code fix              |
 | 16  | Header stripping; `project_audit_events`                               | Code fix              |
@@ -308,3 +311,5 @@ Accepted as recommended:
 6. The admission re-check revokes the sessions of accounts no longer admitted. Existing accounts
    on a group-less OIDC login trusted by a saved company policy stay admitted until an
    administrator fixes the policy, with the Access page notice shown meanwhile.
+
+Approved by @sebmck: skip phase 13 and keep the --token-stdin CI recipe.
