@@ -50,7 +50,7 @@ import {
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
-import type { ReleasePackEntry } from './release-pack.ts';
+import type { PackFallback, ReleasePackEntry, ReleasePackProgress } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -852,6 +852,17 @@ export async function copyDurableSnapshotModules(
   return { copied, errors };
 }
 
+/** What a host replay logs once the host runs its release. */
+type HostReplayTiming = {
+  modules: number;
+  moduleBytes: number;
+  uploadMs: number;
+  assetHashes: number;
+  assetMs: number;
+  /** Where the replay read its modules: the pack, or why it fell back to the store. */
+  pack?: 'read' | 'failed' | PackFallback;
+};
+
 async function restoreObject(
   env: Env,
   projectId: string,
@@ -860,7 +871,13 @@ async function restoreObject(
   deadline?: number,
 ): Promise<void> {
   const startedAt = Date.now();
-  const timing = { modules: 0, moduleBytes: 0, uploadMs: 0, assetHashes: 0, assetMs: 0 };
+  const timing: HostReplayTiming = {
+    modules: 0,
+    moduleBytes: 0,
+    uploadMs: 0,
+    assetHashes: 0,
+    assetMs: 0,
+  };
   const current = await readBindings(env, resource.cf_id);
   if (!current) {
     throw new Error('Custom Durable Object Worker is missing.');
@@ -1015,28 +1032,37 @@ async function restoreObject(
     );
     // One read of the release pack instead of one per module (design doc 0098).
     const packKey = releasePackKey(projectId, deploymentId);
-    const progress = { reading: false };
+    const progress: ReleasePackProgress = { reading: false };
     const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
-    const replayDeadline = workerUploadDeadline(deadline);
     const uploadStartedAt = Date.now();
     timing.modules = modules.length + 1;
     timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
     try {
       await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
-        deadline: replayDeadline,
+        deadline: workerUploadDeadline(deadline),
         pack: progress,
       });
+      timing.pack = progress.fallback ?? 'read';
     } catch (error) {
       if (!(error instanceof ReleasePackError)) {
         throw error;
       }
       // The body stopped before its closing boundary, so Cloudflare saved
-      // nothing and the asset token is unused. Replay from the store.
+      // nothing and the asset token is unused. Replay from the store, with
+      // the time a first attempt gets: the pack attempt may have used most of
+      // its own.
+      console.warn('[durable-objects] release pack failed; replaying from the store', {
+        worker: resource.cf_id,
+        deploymentId,
+        corrupt: error.corrupt,
+        err: error.message,
+      });
       if (error.corrupt) {
         await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
       }
+      timing.pack = 'failed';
       await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline, {
-        deadline: replayDeadline,
+        deadline: workerUploadDeadline(deadline),
       });
     }
     timing.uploadMs = Date.now() - uploadStartedAt;
