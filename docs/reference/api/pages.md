@@ -16,7 +16,22 @@ All four adapters export `PageError` and `ErrorPageProps` for [`_not-found` and 
 import type { ErrorPageProps, PageError } from 'void/pages';
 ```
 
-`PageError` has a numeric `status` and a string `message`. `ErrorPageProps` contains `{ error: PageError }`.
+`ErrorPageProps` contains `{ error: PageError }`:
+
+```ts
+type PageError = Readonly<{
+  status: number;
+  /** Safe to show. Unexpected failures say "Internal Server Error" in production. */
+  message: string;
+  /** The reference for this failure: the request's `cf-ray` on Cloudflare, or a random id. */
+  id: string;
+  origin: 'server' | 'browser';
+  /** Development only. */
+  stack?: string;
+}>;
+```
+
+Errors that a page's error component catches in the browser are passed to `reportError()` with the same id as `pageErrorId`. See [Error reports](../../guide/pages-routing/errors.md#error-reports).
 
 ## Navigation destinations {#navigation-destinations}
 
