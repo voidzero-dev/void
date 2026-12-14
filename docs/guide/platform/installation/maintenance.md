@@ -59,8 +59,8 @@ creates one public Access application for each blocked platform hostname: the
 API, the proxy, and the email gateway when email is enabled. Each application
 covers only that hostname and has a single Bypass policy for Everyone. Void's own
 sign-in and tokens still protect these hostnames. Void skips a hostname that
-already has an Access application, and `void platform uninstall` removes the
-applications it created.
+already has an Access application on it (a bookmark or SaaS app doesn't count), and
+`void platform uninstall` removes the applications it created.
 
 Void creates these applications with the app-access token. The token needs
 **Access: Apps and Policies Edit** and **Access: Organizations, Identity
@@ -74,6 +74,15 @@ stops before making changes when Default-Deny would block that hostname. Set
 `VOID_PLATFORM_APP_ACCESS_TOKEN` and rerun the upgrade so Void creates the
 application. Or create a self-hosted Access application for the hostname with an
 **Action → Bypass**, **Include → Everyone** policy, then rerun.
+
+The upgrade that moves a platform hostname keeps the old hostname's public
+application, because clients use the old hostname until the switch. The next
+upgrade removes it, after checking that it still covers only that hostname with its
+single Bypass policy. Removing it needs `VOID_PLATFORM_APP_ACCESS_TOKEN` or the
+app-access management token Void stores. Without either, the upgrade continues
+and names the applications to remove; set the variable and rerun the upgrade to
+remove them. If someone changed the application, every upgrade that can remove
+it stops until you delete it or restore it.
 
 Platforms with Access protection use the company Access application instead, so
 Void adds no Bypass applications for them. Cloudflare allows one Access

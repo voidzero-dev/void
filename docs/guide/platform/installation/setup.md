@@ -226,7 +226,10 @@ For setup in the installation account, the initial management-token link include
 these permissions. Void checks Access reads before provisioning and reuses that
 management token during Access setup, so you do not need a second API token.
 For applications in another account, provide a token scoped to that identity
-account when asked. Scripts can supply an explicit override through
+account when asked. Void saves a token you enter only after Access setup
+succeeds with it. When Cloudflare rejects the saved token while Void checks Access
+reads, Void asks for a new one.
+Scripts can supply an explicit override through
 `VOID_PLATFORM_ACCESS_SETUP_TOKEN`. The platform's runtime token does not need
 Access management permissions. See Cloudflare's
 [Access API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/)
@@ -255,7 +258,10 @@ account hosting Void.
 Scripts use `mode: "existing"`, optional `accountId`, and `loginApplicationId`
 and/or `protectionApplicationId`. For login, set `loginClientSecretEnv`. For
 protection, supply `serviceToken` with `id`, `clientIdEnv`, and `clientSecretEnv`
-for a token already admitted by the application. The selected policies must
+for a token already admitted by the application. Interactive setup asks for the
+token instead and saves it only after setup succeeds. If Cloudflare reports the
+saved token disabled, expired, or issued to another client, the next run asks
+for a new one. The selected policies must
 cover both printed API and proxy origins. Connecting existing resources needs
 read access to their applications, policies, organization, identity providers,
 groups, and service tokens; Void leaves their policies unchanged.

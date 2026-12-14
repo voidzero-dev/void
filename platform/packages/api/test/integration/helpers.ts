@@ -988,6 +988,33 @@ export async function createTestProject(
   return { id, slug: s };
 }
 
+/** A preview project (as an OAuth client publishes one), routed under `preview:<slug>`. */
+export async function createTestPreviewProject(
+  db: Db,
+  userId: string,
+  slug: string,
+): Promise<{ id: string; slug: string }> {
+  const clientId = `client_${slug}`;
+  await db.insert(schema.oauthClients).values({
+    id: clientId,
+    name: 'Preview client',
+    operator: 'test',
+    redirect_uris: [],
+    scopes: [],
+    secret_hash: 'unused',
+  });
+  const project = await createTestProject(db, userId, slug);
+  await db
+    .update(projects)
+    .set({
+      preview_client_id: clientId,
+      preview_workspace_id: 'workspace-1',
+      preview_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    })
+    .where(eq(projects.id, project.id));
+  return project;
+}
+
 export async function createTestBuild(
   db: Db,
   args: {
