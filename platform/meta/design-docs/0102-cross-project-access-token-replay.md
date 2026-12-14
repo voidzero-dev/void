@@ -128,7 +128,8 @@ On a protected route, after verification, dispatch:
   `Cf-Access-Token` and the `CF_Authorization` cookie (dropping `Cookie` if nothing is left);
 - sets `Void-Access-Email` and `Void-Access-Sub` from the verified token, when they are
   printable ASCII, `Void-Access-Name` (percent-encoded) when the token carries a name, and
-  `Void-Access-Project` with the project ID it verified the token for.
+  `Void-Access-Project` with the project ID it verified the token for, and
+  `Void-Access-Audience` with the AUD it verified.
 
 On every route it deletes client-sent `Void-Access-*` headers, so a public project never sees a
 forged identity. `Cf-Access-Authenticated-User-Email` passes through: it is not a credential, and
@@ -136,7 +137,10 @@ apps already treat it as unsigned.
 
 The `void` SDK adds `getAccessIdentity(request)`, which reads those headers and returns
 `null` unless `Void-Access-Project` matches the Worker's `__PROJECT_ID`. `cloudflareAccess()`
-signs visitors in from them on the platform. On the dev server, `VOID_DEV_ACCESS_EMAIL` supplies
+signs visitors in from them, but only on requests that carry `Void-Access-Project`, and only
+when the verified AUD is in its `audience` list. Dispatch sets that header on every request to a
+host whose Access it manages and on no other, so a project whose owner runs their own Access
+application on a custom domain keeps the plugin's own token check there. On the dev server, `VOID_DEV_ACCESS_EMAIL` supplies
 the identity; the dev routing module sets it, so production builds never contain it. Void's managed Access applications also set
 `http_only_cookie_attribute: true`. Without that, a project's client-side JavaScript could still
 read the cookie.

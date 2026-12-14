@@ -609,6 +609,7 @@ describe('a production build behind Void platform dispatch', () => {
       'void-access-sub': 'person-id',
       'void-access-name': encodeURIComponent('Person Example'),
       'void-access-project': 'project-a',
+      'void-access-audience': AUDIENCE,
     };
     root = createApp({ platform: true });
     run(root, cli, ['db', 'push']);
@@ -653,21 +654,32 @@ describe('a production build behind Void platform dispatch', () => {
     expect(await response.json()).toBeNull();
   });
 
-  it('cloudflareAccess() signs the visitor in from that identity, not from a token', async () => {
+  it('cloudflareAccess() signs the visitor in from that identity', async () => {
     const jar = new CookieJar();
     const signedIn = await fetch(`${server.base}/me`, { headers: dispatched });
     jar.apply(signedIn);
     expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
     expect(jar.sessionToken()).toBeDefined();
+  });
 
-    // Dispatch sets the identity whenever it forwards a verified token, so a token alone proves
-    // nothing here.
-    const tokenOnly = await fetch(`${server.base}/me`, {
-      headers: { cookie: jar.header(), 'cf-access-jwt-assertion': await sign() },
+  it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {
+    const response = await fetch(`${server.base}/me`, {
+      headers: { ...dispatched, 'void-access-audience': 'shared-aud' },
     });
-    jar.apply(tokenOnly);
-    expect(await tokenOnly.json()).toEqual({ email: null, name: null });
-    expect(jar.sessionToken()).toBeUndefined();
+    expect(await response.json()).toEqual({ email: null, name: null });
+  });
+
+  it('cloudflareAccess() keeps verifying the token on a domain whose Access the owner manages', async () => {
+    // A redeployed project with its own Access application on a custom domain. Dispatch doesn't
+    // manage Access for that host, so it forwards the token and sets no identity headers.
+    const headers = { 'cf-access-jwt-assertion': await sign() };
+    const jar = new CookieJar();
+    const signedIn = await fetch(`${server.base}/me`, { headers });
+    jar.apply(signedIn);
+    expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
+    expect(jar.sessionToken()).toBeDefined();
+    const identity = await fetch(`${server.base}/identity`, { headers });
+    expect(await identity.json()).toBeNull();
   });
 });
 

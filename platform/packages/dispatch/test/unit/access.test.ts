@@ -104,7 +104,7 @@ describe('project Access verification', () => {
 
     await expect(
       verifier.verify(hostname, await assertion('workers-dev-aud'), routing),
-    ).resolves.toEqual({ email: null, sub: 'employee', name: null });
+    ).resolves.toEqual({ audience: 'workers-dev-aud', email: null, sub: 'employee', name: null });
     await expect(verifier.verify(hostname, await assertion(), routing)).resolves.toBeNull();
   });
 
@@ -114,11 +114,13 @@ describe('project Access verification', () => {
     const token = await assertion();
 
     await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toEqual({
+      audience: 'wildcard-aud',
       email: null,
       sub: 'employee',
       name: null,
     });
     await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toEqual({
+      audience: 'wildcard-aud',
       email: null,
       sub: 'employee',
       name: null,
@@ -164,7 +166,7 @@ describe('project Access verification', () => {
 
     await expect(
       verifier.verify('project.apps.example.com', await assertion(), routing),
-    ).resolves.toEqual({ email: null, sub: 'employee', name: null });
+    ).resolves.toEqual({ audience: 'wildcard-aud', email: null, sub: 'employee', name: null });
     expect(requests).toEqual([`${teamDomain}/cdn-cgi/access/certs`]);
   });
 

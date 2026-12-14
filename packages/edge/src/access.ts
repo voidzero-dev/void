@@ -14,8 +14,13 @@ export const ACCESS_EMAIL_HEADER = 'Void-Access-Email';
 export const ACCESS_SUB_HEADER = 'Void-Access-Sub';
 /** The `name` claim, percent-encoded, when the verified token carries one. */
 export const ACCESS_NAME_HEADER = 'Void-Access-Name';
-/** The ID of the project whose hostname the token was verified for. */
+/**
+ * The ID of the project whose hostname the token was verified for. Dispatch sets it on every
+ * request to a host whose Access application the platform manages, and on no other request.
+ */
 export const ACCESS_PROJECT_HEADER = 'Void-Access-Project';
+/** The AUD tag of the platform's Access application that the token was verified for. */
+export const ACCESS_AUDIENCE_HEADER = 'Void-Access-Audience';
 
 /**
  * Platform binding on Workers deployed behind a dispatch that owns the headers above. Without it

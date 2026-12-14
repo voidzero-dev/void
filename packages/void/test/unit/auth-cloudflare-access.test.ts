@@ -229,6 +229,7 @@ describe('behind Void platform dispatch', () => {
     'void-access-sub': 'person-id',
     'void-access-name': encodeURIComponent('Person Émile'),
     'void-access-project': 'project-a',
+    'void-access-audience': AUD,
   });
   const identity = (env: Record<string, unknown>, headers: HeadersInit = dispatched) =>
     envContext.run(env, () => getAccessIdentity(new Request('https://app.test/', { headers })));
@@ -271,6 +272,19 @@ describe('behind Void platform dispatch', () => {
     });
   });
 
+  it('getAccessIdentity() returns null on a host whose Access the platform does not manage', () => {
+    const headers = new Headers(dispatched);
+    headers.delete('void-access-project');
+    expect(identity(platformEnv, headers)).toBeNull();
+  });
+
+  it('cloudflareAccess() refuses an identity verified for an audience the app does not accept', async () => {
+    const source = resolveIdentitySource({ teamDomain: TEAM, audience: 'other-aud' });
+    expect(await envContext.run(platformEnv, () => source(dispatched))).toEqual({
+      status: 'invalid',
+    });
+  });
+
   it('cloudflareAccess() still verifies the token itself elsewhere', async () => {
     const source = resolveIdentitySource({ teamDomain: TEAM, audience: AUD });
     // Dispatch headers alone prove nothing without the platform binding.
@@ -293,9 +307,15 @@ describe('getAccessIdentity() on the dev server', () => {
 
   it('never replaces the platform identity', () => {
     dev[DEV_ACCESS_EMAIL] = 'dev@example.com';
-    const identity = envContext.run({ __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'p' }, () =>
-      getAccessIdentity(new Request('https://app.test/')),
-    );
-    expect(identity).toBeNull();
+    const platform = { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'p' };
+    const request = (headers: Record<string, string>) =>
+      envContext.run(platform, () =>
+        getAccessIdentity(new Request('https://app.test/', { headers })),
+      );
+    expect(
+      request({ 'void-access-project': 'p', 'void-access-email': 'person@example.com' }),
+    ).toEqual({ email: 'person@example.com', name: null, sub: null });
+    // A request dispatch rejected never reaches the app; one without an email has no identity.
+    expect(request({ 'void-access-project': 'p' })).toBeNull();
   });
 });

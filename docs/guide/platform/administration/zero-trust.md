@@ -131,12 +131,13 @@ If a project must accept such requests:
 
 Void verifies the Access token before a protected project's code runs. It then passes the visitor's identity to your app in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.
 
-| Header                | Value                                                               |
-| --------------------- | ------------------------------------------------------------------- |
-| `Void-Access-Email`   | The email address from the visitor's token                          |
-| `Void-Access-Sub`     | The visitor's Access user ID (`sub` claim)                          |
-| `Void-Access-Name`    | The `name` from the token, percent-encoded. Absent when it has none |
-| `Void-Access-Project` | The ID of the project Void verified the token for                   |
+| Header                 | Value                                                               |
+| ---------------------- | ------------------------------------------------------------------- |
+| `Void-Access-Email`    | The email address from the visitor's token                          |
+| `Void-Access-Sub`      | The visitor's Access user ID (`sub` claim)                          |
+| `Void-Access-Name`     | The `name` from the token, percent-encoded. Absent when it has none |
+| `Void-Access-Project`  | The ID of the project Void verified the token for                   |
+| `Void-Access-Audience` | The AUD tag of the Void-managed application that verified it        |
 
 Read them with `getAccessIdentity()`. It returns the visitor's `email`, `sub` and `name`, without a further request:
 
@@ -154,7 +155,7 @@ export const GET = defineHandler((c) => {
 ```
 
 - `name` is `null` when the token has no name. `sub` is `null` when it has no `sub`.
-- `getAccessIdentity()` returns `null` when the request isn't behind Access: on a public project, outside a Void platform, and in code deployed before the platform set these headers. Treat `null` as signed out, and redeploy projects after upgrading the platform.
+- `getAccessIdentity()` returns `null` when the request isn't behind Access: on a public project, on a custom domain with an Access application you manage yourself, outside a Void platform, and in code deployed before the platform set these headers. Treat `null` as signed out, and redeploy projects after upgrading the platform.
 - The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
 - On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it.
 

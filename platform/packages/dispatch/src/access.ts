@@ -1,4 +1,5 @@
 import {
+  ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
   ACCESS_IDENTITY_HEADER_PREFIX,
   ACCESS_NAME_HEADER,
@@ -46,6 +47,8 @@ export function resolveAccessAudience(
 
 /** Who a verified Access token belongs to. A field is null when the token lacks a usable value. */
 export type ProjectAccessIdentity = Readonly<{
+  /** The AUD tag the token was verified for. */
+  audience: string;
   email: string | null;
   sub: string | null;
   name: string | null;
@@ -95,6 +98,7 @@ export function forwardProjectAccess(
     return;
   }
   headers.set(ACCESS_PROJECT_HEADER, projectId);
+  headers.set(ACCESS_AUDIENCE_HEADER, identity.audience);
   if (identity.email) {
     headers.set(ACCESS_EMAIL_HEADER, identity.email);
   }
@@ -165,6 +169,7 @@ export class ProjectAccessVerifier {
         return null;
       }
       return {
+        audience,
         email: headerValue(payload.email),
         sub: headerValue(payload.sub),
         name: nameClaim(payload),

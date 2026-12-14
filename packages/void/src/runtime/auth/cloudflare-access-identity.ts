@@ -1,4 +1,5 @@
 import {
+  ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
   ACCESS_IDENTITY_BINDING,
   ACCESS_NAME_HEADER,
@@ -255,46 +256,56 @@ function decodeName(value: string | null): string | null {
   }
 }
 
+/** What platform dispatch verified for a request to a host whose Access it manages. */
+type DispatchAccess = { identity: AccessIdentity | null; audience: string | null };
+
 /**
- * The identity from platform dispatch's headers: `undefined` when this Worker isn't behind a
- * dispatch that owns them, `null` when the request carries none for this project.
+ * Platform dispatch's verdict for this request, or `undefined` when dispatch doesn't manage Access
+ * for the request's host: outside the platform, behind an older dispatch, on a public project, or
+ * on a host whose Access application the owner manages themselves.
  *
- * Only a dispatch that deletes client copies of these headers deploys the binding, so a request
- * through any other path can't make them count. The project check keeps an identity verified for
- * another project's hostname from counting here.
+ * Dispatch sets `Void-Access-Project` on every request to a host whose Access it manages, and
+ * rejects such a request when the token doesn't verify. Only a dispatch that deletes client copies
+ * of these headers deploys the binding, so a request through any other path can't make them
+ * count. The project check keeps an identity verified for another project's hostname out.
  */
-function readDispatchIdentity(headers: Headers): AccessIdentity | null | undefined {
+function readDispatchAccess(headers: Headers): DispatchAccess | undefined {
   let env: Record<string, unknown>;
   try {
     env = getRawRuntimeEnv();
   } catch {
     return undefined;
   }
-  if (env[ACCESS_IDENTITY_BINDING] === undefined) {
+  const project = headers.get(ACCESS_PROJECT_HEADER);
+  if (env[ACCESS_IDENTITY_BINDING] === undefined || project === null) {
     return undefined;
   }
+  const audience = nonEmptyString(headers.get(ACCESS_AUDIENCE_HEADER));
   const email = nonEmptyString(headers.get(ACCESS_EMAIL_HEADER));
-  const project = headers.get(ACCESS_PROJECT_HEADER);
   if (!email || typeof env.__PROJECT_ID !== 'string' || project !== env.__PROJECT_ID) {
-    return null;
+    return { identity: null, audience };
   }
   return {
-    email,
-    name: decodeName(headers.get(ACCESS_NAME_HEADER)),
-    sub: nonEmptyString(headers.get(ACCESS_SUB_HEADER)),
+    identity: {
+      email,
+      name: decodeName(headers.get(ACCESS_NAME_HEADER)),
+      sub: nonEmptyString(headers.get(ACCESS_SUB_HEADER)),
+    },
+    audience,
   };
 }
 
 /**
  * Returns the visitor that Cloudflare Access signed in, as verified by Void platform dispatch for
- * this project. Returns `null` when the request carries no such identity: on a public project,
- * outside the Void platform, and for anything else, so callers fail closed. On Void's dev server,
+ * this project. Returns `null` when the request carries no such identity: on a public project, on
+ * a host whose Access application the platform doesn't manage, outside the Void platform, and for
+ * anything else, so callers fail closed. On Void's dev server,
  * `VOID_DEV_ACCESS_EMAIL` supplies the identity instead.
  */
 export function getAccessIdentity(request: Pick<Request, 'headers'>): AccessIdentity | null {
-  const dispatched = readDispatchIdentity(request.headers);
+  const dispatched = readDispatchAccess(request.headers);
   if (dispatched !== undefined) {
-    return dispatched;
+    return dispatched.identity;
   }
   const devEmail = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
   return typeof devEmail === 'string' ? { email: devEmail, name: null, sub: null } : null;
@@ -326,9 +337,16 @@ export function resolveIdentitySource(options: AccessIdentityOptions): AccessIde
     return async () => INVALID;
   }
   const jwtSource = accessJwtSource(teamDomain, audiences);
-  // Behind platform dispatch, it has already verified the token for this project.
+  // On a host whose Access the platform manages, dispatch has already verified the token for
+  // this project. The audience still has to be one this app accepts. Every other request is
+  // verified here.
   return async (headers) => {
-    const dispatched = readDispatchIdentity(headers);
-    return dispatched === undefined ? jwtSource(headers) : dispatchCheck(dispatched);
+    const dispatched = readDispatchAccess(headers);
+    if (dispatched === undefined) {
+      return jwtSource(headers);
+    }
+    return dispatched.audience !== null && audiences.includes(dispatched.audience)
+      ? dispatchCheck(dispatched.identity)
+      : INVALID;
   };
 }
