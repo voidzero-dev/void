@@ -33,7 +33,7 @@ describe('Pages fallback screen', () => {
     const html = pageFallbackMarkup(fallback);
     expect(html).toContain(PAGE_FALLBACK_ATTRIBUTE);
     expect(text(html)).toBe(
-      "500 server This page couldn't load Something went wrong on our side. Try again, or go back home. If it keeps happening, send us the reference. Try again Go home Reference 8a1b2c3d4e5f6789-SJC Copy 2026-12-14 10:32:07 UTC",
+      "This page couldn't load 500 server Something went wrong on our side. Try again, or go back home. If it keeps happening, send us the reference. Try again Go home Reference 8a1b2c3d4e5f6789-SJC Copy 2026-12-14 10:32:07 UTC",
     );
     expect(html).toContain('href="/users?tab=&lt;all&gt;"');
     expect(html).toContain('href="/"');
