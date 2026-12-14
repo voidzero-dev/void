@@ -22,7 +22,7 @@ function project(files: Record<string, string>) {
   return root;
 }
 
-function buildProject(files: Record<string, string>) {
+function buildProject(files: Record<string, string>, env: Record<string, string> = {}) {
   const root = project({
     'package.json': '{"name":"test-app","type":"module"}',
     'vite.config.ts':
@@ -31,7 +31,7 @@ function buildProject(files: Record<string, string>) {
   });
   mkdirSync(join(root, 'node_modules'));
   symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe', env: { ...process.env, ...env } });
   return root;
 }
 
@@ -152,44 +152,48 @@ describe('the built Worker', () => {
   const directories = () => readdirSync(temp).filter((name) => name.startsWith('void-test-app-'));
 
   beforeAll(() => {
-    root = buildProject({
-      'void.config.ts': `export default {
+    root = buildProject(
+      {
+        'void.config.ts': `export default {
         auth: { providers: ['email'] },
         inference: { bindings: { db: 'DATA', storage: true, ai: true } },
         cloudflare: {
           compatibility_date: '2026-03-24',
           kv_namespaces: [{ binding: 'CACHE', id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', remote: true }],
-          vars: { LABEL: 'default' },
+          vars: { LABEL: 'default', NICKNAMES: 'on' },
         },
       };`,
-      'env.ts': `import { boolean, defineEnv, number, string } from 'void/env';
+        'env.ts': `import { boolean, defineEnv, number, string } from 'void/env';
         export default defineEnv({
           TEST_KEY: string(), LIMIT: number().default(1), ENABLED: boolean().default(false),
         });`,
-      'auth.ts': `import { defineAuth } from 'void/auth';
+        'auth.ts': `import { defineAuth } from 'void/auth';
         export default defineAuth(({ defaults, env }) => {
           if (env.LOCAL_ONLY) throw new Error('Unexpected local secret');
-          return defaults;
+          const nickname = { type: 'string', required: false };
+          return env.NICKNAMES === 'on'
+            ? { ...defaults, user: { additionalFields: { nickname } } }
+            : defaults;
         });`,
-      'db/migrations/0001_notes.sql': `CREATE TABLE notes (title TEXT);
+        'db/migrations/0001_notes.sql': `CREATE TABLE notes (title TEXT);
         --> statement-breakpoint
         INSERT INTO notes VALUES ('seed');`,
-      'middleware/trace.ts': `export default async (c, next) => {
+        'middleware/trace.ts': `export default async (c, next) => {
         await next();
         c.header('x-middleware', 'yes');
       };`,
-      'routes/values.ts': `import { env } from 'void/env';
+        'routes/values.ts': `import { env } from 'void/env';
         export const GET = c => ({
           TEST_KEY: env.TEST_KEY, LIMIT: env.LIMIT, ENABLED: env.ENABLED,
           LABEL: c.env.LABEL, local: c.env.LOCAL_ONLY ?? null,
         });
         export const POST = async c => c.text(c.req.header('x-marker') + ':' + await c.req.text());`,
-      'routes/profile.ts': `import { requireAuth } from 'void/auth';
+        'routes/profile.ts': `import { requireAuth } from 'void/auth';
         export const GET = c => ({ email: requireAuth(c).email });`,
-      'routes/external.ts': "export const GET = () => fetch('https://example.test/upstream');",
-      'routes/failure.ts': "export const GET = () => { throw new Error('fixture failure'); };",
-      'routes/ai.ts': "export const GET = async c => await c.env.AI.run('test', {});",
-      'routes/counter.ws.ts': `import { defineRoom } from 'void/ws';
+        'routes/external.ts': "export const GET = () => fetch('https://example.test/upstream');",
+        'routes/failure.ts': "export const GET = () => { throw new Error('fixture failure'); };",
+        'routes/ai.ts': "export const GET = async c => await c.env.AI.run('test', {});",
+        'routes/counter.ws.ts': `import { defineRoom } from 'void/ws';
         import { number, string } from 'valibot';
         async function increment(ctx) {
           const count = ((await ctx.storage.get('count')) ?? 0) + 1;
@@ -201,11 +205,14 @@ describe('the built Worker', () => {
           onConnect: async (ctx) => ctx.connection.send(await increment(ctx)),
           actions: { increment },
         });`,
-      'routes/visits.ts': `import { getRoom } from 'void/ws/server';
+        'routes/visits.ts': `import { getRoom } from 'void/ws/server';
         export const GET = async () => ({ count: await getRoom('/counter').actions.increment() });`,
-      'public/hello.txt': 'Hello from assets',
-      'public/_headers': '/hello.txt\n  X-Test-Asset: hello\n',
-    });
+        'public/hello.txt': 'Hello from assets',
+        'public/_headers': '/hello.txt\n  X-Test-Asset: hello\n',
+      },
+      // The build reads the auth config's env from the shell for its Drizzle schema.
+      { NICKNAMES: 'on' },
+    );
     original = readFileSync(getWorkerConfigPath(root), 'utf8');
     writeFileSync(join(root, '.env'), 'TEST_KEY=dotenv\nLOCAL_ONLY=dotenv\n');
     writeFileSync(join(root, '.dev.vars'), 'TEST_KEY=dev-vars\n');
@@ -290,7 +297,7 @@ describe('the built Worker', () => {
     );
   });
 
-  it('creates a Better Auth session and reapplies both schemas on reset', async () => {
+  it('creates a Better Auth session with a field from declared vars and resets both schemas', async () => {
     await using app = await createTestApp({ root, vars });
     expect((await app.fetch('/profile')).status).toBe(401);
     const signUp = await app.fetch('/api/auth/sign-up/email', {
@@ -300,9 +307,13 @@ describe('the built Worker', () => {
         name: 'Ada',
         email: 'ada@example.com',
         password: 'correct horse battery',
+        // The declared NICKNAMES var adds this field. `vars` doesn't repeat it.
+        nickname: 'Countess',
       }),
     });
     expect(signUp.status, JSON.stringify(app.logs)).toBe(200);
+    const users = (app.env.DATA as D1Database).prepare('SELECT nickname FROM user');
+    expect(await users.first('nickname')).toBe('Countess');
     const cookie = signUp.headers
       .getSetCookie()
       .map((value) => value.split(';')[0])

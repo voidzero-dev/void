@@ -272,10 +272,13 @@ only for outbound HTTP requests.
   that throws when called. Check the binding list against the pinned test server when
   updating it.
 - Apply Void migrations to the app's D1 and resolve the Better Auth schema once per test
-  app. Reset recreates storage, refreshes the URL and bindings and applies migrations
-  again. Skip the restart until a test uses `fetch`, `url` or `env`. Reading `logs` alone
-  leaves a fresh app untouched. Disposal and failed startup both close the server and
-  remove its temporary project.
+  app. The auth config gets the Worker's vars, with explicit `vars` replacing declared
+  ones, so the tables include the fields the Worker adds. A deploy instead applies the
+  schema that the build resolved from its shell, so the two agree when the build sees
+  the same values. Reset recreates storage, refreshes the URL and bindings and applies
+  migrations again. Skip the restart until a test uses `fetch`, `url` or `env`. Reading
+  `logs` alone leaves a fresh app untouched. Disposal and failed startup both close the
+  server and remove its temporary project.
 - Keep the public types independent of the server. Leave auxiliary Workers, custom remote
   fakes, scheduled events, workflow introspection and direct Durable Object storage access
   outside this API. Use `void/email/testing` for inbound email.

@@ -216,12 +216,18 @@ async function prepareWorkers(
   if (stubbed) {
     workers.push({ miniflareConfig: stubWorker });
   }
+  // Declared vars and the explicit ones that replace them, as the Worker reads them.
+  const workerVars = Object.fromEntries(
+    Object.entries(env).flatMap(([name, binding]) =>
+      binding.type === 'text' || binding.type === 'json' ? [[name, binding.value] as const] : [],
+    ),
+  );
 
   // readBuildOutput rejects symlinks anywhere under the version directory.
   cpSync(getWorkerDir(root), getWorkerDir(projectDir), { recursive: true });
   copyFileSync(getRootConfigPath(root), getRootConfigPath(projectDir));
   writeFileSync(getWorkerConfigPath(projectDir), JSON.stringify(worker));
-  return { workers, hyperdriveOverrides };
+  return { workers, hyperdriveOverrides, workerVars };
 }
 
 /** Serve the default Worker from the app's most recent `vp build` with fresh local storage. */
@@ -239,14 +245,6 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   }
   const d1 =
     app.dialect === 'sqlite' && app.needsDatabase ? (app.bindingNames?.d1 ?? 'DB') : undefined;
-  // The auth config sees the explicit vars, as the Worker does, and no local env files.
-  const authSchema =
-    d1 && app.authEnabled
-      ? resolveVoidAuthMigrationSchema(
-          await loadVoidAuthRuntime(root, 'sqlite', app.authConfigPath),
-          vars,
-        )
-      : undefined;
 
   const { createTestServer } = await import('@cloudflare/test-server');
   const server = createTestServer();
@@ -275,7 +273,20 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
     }
   };
   try {
-    const { workers, hyperdriveOverrides } = await prepareWorkers(app, projectDir, vars, d1);
+    const { workers, hyperdriveOverrides, workerVars } = await prepareWorkers(
+      app,
+      projectDir,
+      vars,
+      d1,
+    );
+    // Resolve the auth tables from the vars the Worker's auth config reads, not local env files.
+    const authSchema =
+      d1 && app.authEnabled
+        ? resolveVoidAuthMigrationSchema(
+            await loadVoidAuthRuntime(root, 'sqlite', app.authConfigPath),
+            workerVars,
+          )
+        : undefined;
     await server.update({ workers });
     const listen = async (reset = false) => {
       // Even an explicit dev.connectionString loses to the shell on each startup.
