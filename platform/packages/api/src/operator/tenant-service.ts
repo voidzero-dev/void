@@ -50,7 +50,13 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
-import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
+import {
+  assertProjectLimit,
+  initialPlanDefaultFor,
+  ProjectLimitError,
+  requireAssignablePlan,
+  resolvePlanLimits,
+} from '../plans.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -590,6 +596,15 @@ async function commitOwnershipTransfer(
         { blockers },
       );
     }
+    await assertProjectLimit(tx, newOwner.id).catch((error: unknown) => {
+      throw error instanceof ProjectLimitError
+        ? new OperatorError(
+            409,
+            `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
+            'project_limit',
+          )
+        : error;
+    });
 
     if (openPeriod && openPeriod.owner_user_id !== lockedProject.user_id) {
       throw new OperatorError(

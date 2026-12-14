@@ -103,6 +103,7 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
   concurrentBuilds: 'Concurrent builds',
   buildTimeoutMinutes: 'Build timeout (minutes)',
+  maxProjects: 'Projects per account',
 };
 
 /** The limits the API returned; an older platform omits limits added after it. */

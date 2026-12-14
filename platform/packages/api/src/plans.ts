@@ -1,16 +1,20 @@
 import type { WorkflowDefinition } from '@void/deploy-core';
-import { createDefaultPlanCatalog, parsePlatformPlanCatalog } from '@void/platform/plans';
+import {
+  createDefaultPlanCatalog,
+  missingPlanLimitDefaults,
+  parsePlatformPlanCatalog,
+} from '@void/platform/plans';
 import type {
   BuiltinPlanId,
   PlanLimits,
   PlatformPlanCatalog,
   PlatformPlanDefinition,
 } from '@void/platform/plans';
-import { count, sql } from 'drizzle-orm';
+import { and, count, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { users } from './schema.ts';
+import { projects, users } from './schema.ts';
 import { guardWorkflowStateWrite } from './workflow-lifecycle.ts';
 
 export async function readPlanCatalogWithAccounts(
@@ -100,29 +104,41 @@ export function parseSavedPlanCatalog(
 }
 
 /**
- * Saves the catalog. While Cloudflare Images is off, the Images limit stays out of
- * the saved plans: a runtime from before Images requires exactly its own limit keys
- * and can still be a rollback target. Reads fill the limit back in from the
- * defaults. With Images on, the runtime's `images` flag blocks that rollback.
- * `images` is the installation's `images` capability.
+ * Limits that runtimes an installation can still roll back to don't know. Those
+ * runtimes require exactly their own limit keys, so a plan saves one of these only
+ * when it differs from the value reads fill in, and built-in or untouched plans stay
+ * readable there.
  */
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(['maxProjects']);
+
+/**
+ * The limits a plan saves. While Cloudflare Images is off, the Images limit stays
+ * out too: a runtime from before Images can still be a rollback target. With Images
+ * on, the runtime's `images` flag blocks that rollback. Reads fill omitted limits
+ * back in from the defaults.
+ */
+function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
+  const defaults: Record<string, number> = missingPlanLimitDefaults(plan.id);
+  return Object.fromEntries(
+    Object.entries(plan.limits).filter(
+      ([key, value]) =>
+        !(key === 'imageTransformationsPerMonth' && !images) &&
+        !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+    ),
+  );
+}
+
+/** Saves the catalog. `images` is the installation's `images` capability. */
 export async function writePlanCatalog(
   db: DbOrTx,
   catalog: PlatformPlanCatalog,
   { images }: { images: boolean },
 ): Promise<void> {
   const parsed = parsePlatformPlanCatalog(catalog);
-  const saved = images
-    ? parsed
-    : {
-        ...parsed,
-        plans: parsed.plans.map((plan) => ({
-          ...plan,
-          limits: Object.fromEntries(
-            Object.entries(plan.limits).filter(([key]) => key !== 'imageTransformationsPerMonth'),
-          ),
-        })),
-      };
+  const saved = {
+    ...parsed,
+    plans: parsed.plans.map((plan) => ({ ...plan, limits: savedPlanLimits(plan, images) })),
+  };
   await db.transaction(async (tx) => {
     await guardWorkflowStateWrite(tx);
     await setPlatformSetting(tx, PLAN_CATALOG_SETTING, saved);
@@ -181,4 +197,42 @@ export async function requireAssignablePlan(
     );
   }
   return plan;
+}
+
+/** A new or transferred project would put its owner over the plan's `maxProjects`. */
+export class ProjectLimitError extends Error {
+  constructor(readonly limit: number) {
+    super(`The plan allows ${limit} projects per account.`);
+  }
+}
+
+/**
+ * Refuses another project for `ownerId` at the plan's `maxProjects`. Previews have
+ * their own limit and projects being deleted are on their way out, so neither
+ * counts. Locks the owner so concurrent creates and transfers count each other.
+ * Accounts already above a lowered limit keep their projects.
+ */
+export async function assertProjectLimit(tx: DbOrTx, ownerId: string): Promise<void> {
+  const [owner] = await tx
+    .select({ plan: users.plan })
+    .from(users)
+    .where(eq(users.id, ownerId))
+    .for('update');
+  const { maxProjects } = await resolvePlanLimits(tx, owner.plan);
+  if (maxProjects === 0) {
+    return;
+  }
+  const [owned] = await tx
+    .select({ count: count() })
+    .from(projects)
+    .where(
+      and(
+        eq(projects.user_id, ownerId),
+        isNull(projects.preview_client_id),
+        ne(projects.status, 'deleting'),
+      ),
+    );
+  if (owned.count >= maxProjects) {
+    throw new ProjectLimitError(maxProjects);
+  }
 }

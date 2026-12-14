@@ -25,7 +25,7 @@ describe('installation plan contract', () => {
       'custom',
     ]);
     expect(catalog.plans.map((plan) => plan.limits)).toEqual(Object.values(PLAN_LIMITS));
-    expect(PLAN_LIMITS.standard).toEqual(PLAN_LIMITS.pro);
+    expect(PLAN_LIMITS.standard).toEqual({ ...PLAN_LIMITS.pro, maxProjects: 20 });
     expect(PLAN_LIMITS.free).toEqual({
       requestsPerMonth: 3_000_000,
       cpuMsPerRequest: 10,
@@ -47,6 +47,7 @@ describe('installation plan contract', () => {
       imageTransformationsPerMonth: 1000,
       concurrentBuilds: 1,
       buildTimeoutMinutes: 10,
+      maxProjects: 0,
     });
     expect(catalog.plans.map((plan) => plan.buildInstanceType)).toEqual([
       BUILD_INSTANCE_FREE,
@@ -63,7 +64,8 @@ describe('installation plan contract', () => {
       requestsPerMonth: 0,
       buildTimeoutMinutes: 42,
     });
-    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(17);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(18);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('maxProjects');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('imageTransformationsPerMonth');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowsPerProject');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('workflowSchedulesPerProject');

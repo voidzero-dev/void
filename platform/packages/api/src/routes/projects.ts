@@ -74,7 +74,9 @@ import { getProjectDeploymentWorkerName, getProjectQueueName } from '../naming.t
 import { LOG_ROW_GROUP_BY, runtimeLogsField } from '../observability/log-rows.ts';
 import { hasSqlState } from '../pg-errors.ts';
 import {
+  assertProjectLimit,
   initialPlanDefaultFor,
+  ProjectLimitError,
   resolvePlan,
   resolvePlanLimits,
   workflowScheduleLimitError,
@@ -3634,6 +3636,7 @@ export async function createUserProject(
     const project = await context.get('db').transaction(async (tx) => {
       await lockZeroTrustConfiguration(tx, 'shared');
       await lockNewProjectAiLoggingInputs(tx);
+      await assertProjectLimit(tx, userId);
       const created = await createProject(tx, userId, body.slug);
       // A plan AI logging default applies from the first request. A KV failure
       // rolls the create back, so a retry starts clean.
@@ -3721,6 +3724,14 @@ export async function createUserProject(
       return context.json(
         { error: 'The AI logging setting for the new project could not be applied. Retry.' },
         503,
+      );
+    }
+    if (err instanceof ProjectLimitError) {
+      return context.json(
+        {
+          error: `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
+        },
+        403,
       );
     }
     if (err instanceof ZeroTrustUnavailableError) {
