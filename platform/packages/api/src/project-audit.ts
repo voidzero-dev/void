@@ -19,8 +19,6 @@ export const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
-  'protection_on',
-  'protection_off',
   // Lifecycle
   'project_deleted',
 ] as const;

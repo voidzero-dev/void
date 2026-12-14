@@ -22,13 +22,33 @@ void platform project list --user <user-id>
 void platform project show <project-id>
 ```
 
-Project details include resources, domains, and recent builds and deployments. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
+Project details include resources, domains, and recent builds and deployments. [Project history](#project-history) shows who changed a project. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
 ### Names of Deleted Projects {#deleted-project-names}
 
 A project's slug names its hostname, the OAuth callbacks registered for it, and its mailbox on the shared mail domain. When a project is deleted, Void holds its slug and email alias for 30 days so the next person to claim the name does not receive its traffic or mail. During that time only the former owner or a platform administrator can create a project or set an email alias with that name. Anyone else is told the date the hold ends.
 
 To keep a name from being claimed after the hold ends, sign in as a platform administrator and create a placeholder project with that slug.
+
+### Project History {#project-history}
+
+Void records who changed a project's team, secrets and database URL, and who deleted it. Read the history newest first with the project ID:
+
+```sh
+void platform project events <project-id>
+void platform project events <project-id> --page 2
+```
+
+The history stays after the project is deleted, so you can still find out who deleted it and what changed before. Each event shows the slug the project had at the time and who acted: a user, a platform administrator, or Void itself, such as when previews expire.
+
+| Change                                                          | Recorded                                    |
+| --------------------------------------------------------------- | ------------------------------------------- |
+| Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles |
+| A secret set or deleted                                         | The secret's name                           |
+| The database URL set                                            | That it changed                             |
+| The project deleted                                             | Who deleted it                              |
+
+Secret values and database URLs are never recorded. Changes to [Zero Trust protection](./zero-trust.md) and security review settings are not part of this history.
 
 ### Platform Administrators
 
