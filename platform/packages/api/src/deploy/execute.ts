@@ -19,12 +19,16 @@ import {
   releaseDeploymentCompensation,
   updateProjectType,
   getActiveDeployment,
+  beginDeploymentCompensation,
+  getProjectResources,
+  holdsDeploymentCompensation,
   listProjectSecretNames,
   setActiveDeployment,
   markDeploymentRetained,
   getBuild,
   ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
+import type { Tx } from '../db.ts';
 import {
   assertDeploymentExecutionAuthority,
   deploymentInputModule,
@@ -50,6 +54,7 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
+import { moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { requireProjectRouteCapability } from '../routes/project-access.ts';
@@ -84,6 +89,7 @@ import {
   resolvePersistedDeploymentType,
   databaseTimestampMs,
   CUTOVER_RECOVERY_STALE_MS,
+  hostRestoreDeadline,
   replayDeploymentCutover,
   publishRecentAssetDeployments,
   clearProjectExternalState,
@@ -107,6 +113,20 @@ import type { WorkerInput } from './shared.ts';
 
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
+
+/**
+ * An abandoned cutover this admission claimed to take over: its hosts move to
+ * `target` outside the lock before the next admission transaction promotes
+ * the cutover (`promote`) or compensates it.
+ */
+type AdmissionTakeover = Readonly<{
+  deploymentId: string;
+  /** The compensation claim, checked by `holdsDeploymentCompensation`. */
+  claim: string;
+  promote: boolean;
+  target: Deployment | null;
+  deadline: number;
+}>;
 
 /**
  * JSON-mode (manifest-only) deploy handler — direct-to-R2 asset upload flow.
@@ -817,9 +837,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
   let recoveredDeploymentId: string | null = null;
   let replacedDeploymentId: string | null = null;
+  // A takeover of an abandoned cutover in a project with custom Durable
+  // Objects is claimed in one admission transaction, its hosts move outside
+  // the lock, and the next transaction finishes it.
+  let takeover: AdmissionTakeover | undefined;
   const transactionStartedAt = Date.now();
   try {
-    precheckResult = await context.get('db').transaction(async (tx) => {
+    const admission = async (tx: Tx) => {
       recoveredSecurityScan = null;
       recoveredDeploymentId = null;
       if (
@@ -1036,10 +1060,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           const protectedFresh =
             protectedUpdatedAtMs === null ||
             Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS;
+          // This admission's own claim, taken by an earlier transaction that
+          // then moved the hosts.
+          const ownTakeover =
+            takeover?.deploymentId === protectedDeployment.id &&
+            (await holdsDeploymentCompensation(tx, protectedDeployment.id, takeover.claim))
+              ? takeover
+              : undefined;
           // A compensating deployment moves Durable Object hosts back outside
           // the project lock. Taking over then could publish this deploy while
           // a delayed restore still lands on top of it.
           if (
+            !ownTakeover &&
             protectedFresh &&
             (protectedDeployment.status === 'compensating' ||
               (!protectedBuildInactive && !protectedAssetsMissing))
@@ -1075,10 +1107,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                   lockedProject,
                   committedActive,
                   lockedProject.type,
-                  { restoreCommitted: true },
+                  { restoreCommitted: true, deadline: ownTakeover?.deadline },
                 );
               } else {
-                await clearProjectExternalState(context.env, tx, lockedProject);
+                await clearProjectExternalState(
+                  context.env,
+                  tx,
+                  lockedProject,
+                  ownTakeover?.deadline,
+                );
               }
               // Write the durable marker before the PostgreSQL transition. If
               // COMMIT acknowledgement is lost, the next recovery knows the
@@ -1115,7 +1152,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             return true;
           };
           let replayProtectedDeployment =
-            protectedDeployment.status === 'cutover' &&
+            (ownTakeover ? ownTakeover.promote : protectedDeployment.status === 'cutover') &&
             !protectedBuildInactive &&
             !protectedAssetsMissing;
           if (
@@ -1125,10 +1162,51 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           ) {
             replayProtectedDeployment = false;
           }
+          // Hosts move to the release this takeover settles on outside the
+          // lock first: commit the fence and a fresh compensation claim, which
+          // keeps other deploys out, and come back once they are in place. A
+          // takeover that moved them to the cutover it meant to promote and
+          // then cannot promote it moves them back to the committed release
+          // the same way.
+          const switchToCompensation = ownTakeover?.promote && !replayProtectedDeployment;
+          if (
+            (!ownTakeover || switchToCompensation) &&
+            (await getProjectResources(tx, projectId)).some(
+              (resource) => resource.type === 'durable-object',
+            )
+          ) {
+            const claim =
+              ownTakeover?.claim ??
+              (await beginDeploymentCompensation(tx, protectedDeployment.id, [
+                'cutover',
+                'compensating',
+              ]));
+            if (claim === null) {
+              throw new ConcurrentDeployError(protectedDeployment.id);
+            }
+            return {
+              takeover: {
+                deploymentId: protectedDeployment.id,
+                claim,
+                promote: replayProtectedDeployment,
+                target: replayProtectedDeployment ? protectedDeployment : committedActive,
+                deadline: ownTakeover?.deadline ?? hostRestoreDeadline(Date.now(), undefined),
+              },
+            } as const;
+          }
           if (replayProtectedDeployment) {
             let replayError: unknown;
             try {
-              await replayDeploymentCutover(context.env, tx, lockedProject, protectedDeployment);
+              await replayDeploymentCutover(
+                context.env,
+                tx,
+                lockedProject,
+                protectedDeployment,
+                undefined,
+                {
+                  deadline: ownTakeover?.deadline,
+                },
+              );
               await assertPersistedDeploymentServingAssetsExist(context.env, protectedDeployment);
               await context.env.ROUTING.put(
                 cutoverReadyKey(protectedDeployment.id),
@@ -1139,6 +1217,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             }
             if (replayError === undefined) {
               await promoteProtectedDeployment();
+            } else if (ownTakeover) {
+              // The hosts are on the cutover: move them back outside the lock.
+              logger.warn('precheck', 'cutover_replay_failed', {
+                deploymentId: protectedDeployment.id,
+                err: replayError instanceof Error ? replayError.message : String(replayError),
+              });
+              return {
+                takeover: { ...ownTakeover, promote: false, target: committedActive },
+              } as const;
             } else {
               await compensateRecovery('cutover replay failed and was compensated', replayError);
             }
@@ -1247,7 +1334,38 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         owner: lockedAccess.owner,
         ...(reconciledMarkerKeys.length > 0 && { reconciledMarkerKeys }),
       } as const;
-    });
+    };
+    const admit = () => context.get('db').transaction(admission);
+    let attempt = await admit();
+    while ('takeover' in attempt && attempt.takeover !== undefined) {
+      const claimed = attempt.takeover;
+      takeover = claimed;
+      try {
+        await moveDurableObjectHosts(context.env, context.get('db'), projectId, claimed.target, {
+          deadline: claimed.deadline,
+          owns: async () => {
+            if (
+              !(await holdsDeploymentCompensation(
+                context.get('db'),
+                claimed.deploymentId,
+                claimed.claim,
+              ))
+            ) {
+              throw new Error('The cutover takeover lost its claim.');
+            }
+          },
+        });
+      } catch (error) {
+        // A move that failed or lost its acknowledgement may still have
+        // landed. The replay under the lock reads every host again.
+        logger.warn('precheck', 'durable_object_restore_failed', {
+          deploymentId: claimed.deploymentId,
+          err: error instanceof Error ? error.message : String(error),
+        });
+      }
+      attempt = await admit();
+    }
+    precheckResult = attempt;
   } catch (err) {
     if (err instanceof ProjectAccessDeniedError) {
       return context.json(projectAccessErrorBody(err), 403);
