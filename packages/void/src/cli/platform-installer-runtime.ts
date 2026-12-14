@@ -57,10 +57,16 @@ export function verifyRuntimeArtifacts(
   verifyPlatformDatabaseArtifacts(runtimeDirectory, manifest.database);
 }
 
+type VerifiedMigration = Readonly<{
+  migration: PlatformRuntimeDatabaseManifest['migrations'][number];
+  sql: string;
+}>;
+
+/** Returns each migration with the SQL that was verified, so callers run exactly what was checked. */
 export function verifyPlatformDatabaseArtifacts(
   runtimeDirectory: string,
   database: PlatformRuntimeDatabaseManifest,
-): void {
+): ReadonlyArray<VerifiedMigration> {
   const journalPath = join(runtimeDirectory, 'drizzle', 'meta', '_journal.json');
   let journal: Buffer;
   try {
@@ -76,6 +82,7 @@ export function verifyPlatformDatabaseArtifacts(
       `platform: Runtime database migration journal failed integrity verification: ${journalPath}.`,
     );
   }
+  const migrations: Array<VerifiedMigration> = [];
   for (const migration of database.migrations) {
     const path = join(runtimeDirectory, 'drizzle', `${migration.tag}.sql`);
     let contents: Buffer;
@@ -92,5 +99,7 @@ export function verifyPlatformDatabaseArtifacts(
         `platform: Runtime database migration failed integrity verification: ${path}.`,
       );
     }
+    migrations.push({ migration, sql: contents.toString('utf8') });
   }
+  return migrations;
 }
