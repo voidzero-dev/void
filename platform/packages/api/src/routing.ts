@@ -25,6 +25,18 @@ export function projectRouteKey(project: {
   return project.preview_client_id ? 'preview:' + project.slug : project.slug;
 }
 
+/**
+ * Every routing KV key dispatch serves a project from: its project route and one
+ * `domain:<host>` route per custom domain. Republishing project metadata (owner,
+ * limits, suspension, Zero Trust) must cover all of them.
+ */
+export function projectRouteKeys(
+  project: { slug: string; preview_client_id?: string | null },
+  domains: ReadonlyArray<{ hostname: string }>,
+): Array<string> {
+  return [projectRouteKey(project), ...domains.map((domain) => `domain:${domain.hostname}`)];
+}
+
 export function sandboxBlockKey(userId: string): string {
   return `sandbox-block:${userId}`;
 }
@@ -377,7 +389,6 @@ export async function setProjectsRoutingSuspension(
     id: string;
     slug: string;
     user_id: string;
-    preview_client_id?: string | null;
   }>,
   update: RoutingSuspensionUpdate,
 ): Promise<void> {
@@ -402,14 +413,8 @@ export async function setProjectsRoutingSuspension(
         // could escape the suspension entirely.
         const domainMap = await getDomainsByProjectIds(tx, [project.id]);
         const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-        const domainKeys = (domainMap.get(project.id) ?? []).map(
-          (domain) => `domain:${domain.hostname}`,
-        );
-        const route = projectRouteKey({
-          slug: project.slug,
-          preview_client_id: current.preview_client_id,
-        });
-        await applyRoutingSuspension(routing, [route, ...domainKeys], update, {
+        const keys = projectRouteKeys(current, domainMap.get(project.id) ?? []);
+        await applyRoutingSuspension(routing, keys, update, {
           id: project.id,
           protection,
         });

@@ -4,7 +4,7 @@ import { getUser } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { readPlanCatalog } from '../../src/plans.ts';
-import { domains, users } from '../../src/schema.ts';
+import { domains, oauthClients, projects, users } from '../../src/schema.ts';
 import { getCurrentBillingPeriodStart } from '../../src/tiers.ts';
 import type { CounterState } from '../../src/usage-counter.ts';
 import {
@@ -234,5 +234,50 @@ describe('live plan transitions using the production quota counter', () => {
       billingPeriodStart: period,
     });
     expect((await readPlanCatalog(env.db)).defaultPlanId).toBe('team');
+  });
+});
+
+describe('preview project routes', () => {
+  test('carry plan limits and suspensions under their preview route key', async () => {
+    const owner = await createTestUser(env.db, 'preview-owner');
+    await env.db.insert(oauthClients).values({
+      id: 'client_preview',
+      name: 'Preview client',
+      operator: 'test',
+      redirect_uris: [],
+      scopes: [],
+      secret_hash: 'unused',
+    });
+    const project = await createTestProject(env.db, owner.id, 'preview-plan-limits');
+    await env.db
+      .update(projects)
+      .set({
+        preview_client_id: 'client_preview',
+        preview_workspace_id: 'workspace-1',
+        preview_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      })
+      .where(eq(projects.id, project.id));
+    const routeKey = `preview:${project.slug}`;
+    await env.ROUTING.put(
+      routeKey,
+      JSON.stringify({ projectId: project.id, userId: owner.id, workerName: 'existing-worker' }),
+    );
+
+    await change('/free/set', { limits: { cpuMsPerRequest: 8 } });
+    expect(JSON.parse((await env.ROUTING.get(routeKey))!)).toMatchObject({
+      workerName: 'existing-worker',
+      limits: { cpuMs: 8 },
+    });
+
+    await env.db
+      .update(users)
+      .set({ suspended_reason: 'operator_review' })
+      .where(eq(users.id, owner.id));
+    await change('/free/set', { limits: { cpuMsPerRequest: 9 } });
+    expect(JSON.parse((await env.ROUTING.get(routeKey))!)).toMatchObject({
+      suspended: 'operator_review',
+      limits: { cpuMs: 9 },
+    });
+    expect(await env.ROUTING.get(project.slug)).toBeNull();
   });
 });
