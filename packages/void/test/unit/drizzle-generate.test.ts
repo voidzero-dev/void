@@ -100,7 +100,7 @@ describe('SQLite migration generation', () => {
       ),
     );
     await generateValidatedSqliteMigrations(migrations, generate, noTriggers);
-    const db = await openMigrationValidationDatabase(collectMigrations(migrations));
+    const db = openMigrationValidationDatabase(collectMigrations(migrations));
     try {
       expect(db.prepare('PRAGMA table_info(session)').all()).toEqual(
         expect.arrayContaining([

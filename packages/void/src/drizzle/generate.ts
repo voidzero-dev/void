@@ -103,7 +103,7 @@ export async function generateValidatedSqliteMigrations(
   const history = collectMigrations(migrationsDir);
   let stored: Array<SqliteTriggerDefinition>;
   try {
-    const db = await openMigrationValidationDatabase(history);
+    const db = openMigrationValidationDatabase(history);
     stored = readSqliteTriggers(db);
     db.close();
   } catch (cause) {
@@ -140,7 +140,7 @@ export async function generateValidatedSqliteMigrations(
       );
       changes = plan.changes;
     }
-    const db = await openMigrationValidationDatabase(collectMigrations(migrationsDir));
+    const db = openMigrationValidationDatabase(collectMigrations(migrationsDir));
     try {
       const problems = verifySqliteTriggers({
         before: stored,

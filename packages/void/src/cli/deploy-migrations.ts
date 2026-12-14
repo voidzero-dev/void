@@ -42,7 +42,7 @@ export async function assertMigrationsProduceAuthSchema(
   migrations: Array<{ name: string; sql: string }>,
   required: Array<RequiredAuthTable>,
 ): Promise<void> {
-  const db = await openMigrationValidationDatabase(migrations);
+  const db = openMigrationValidationDatabase(migrations);
   // Foreign keys need the parent table's info too. A table no migration created yields `[]`.
   const tableInfoCache = new Map<string, Array<TableInfoRow>>();
   const tableInfoFor = (table: string): Array<TableInfoRow> => {
