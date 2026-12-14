@@ -752,11 +752,21 @@ describe('Insights freshness and the legacy stale field', () => {
 
   it('marks a degraded or paused scheduler as held back', () => {
     const state = emptyInsightsState();
-    state.degradeStep = 2;
     const capacity = defaultInsightsCapacity(false);
+    // Step 1 only slows the lists, so released CLIs must not print "platform is busy".
+    state.degradeStep = 1;
+    const tickWith = (core: typeof capacity.coreTier) =>
+      ({
+        tiers: { core, d1d4: '1h', d5: '1h', bundleSlots: capacity.bundleSlots },
+      }) as unknown as NonNullable<typeof state.lastTick>;
+    state.lastTick = tickWith(capacity.coreTier);
+    expect(computeInsightsFreshness(state, capacity, null, NOW, 2 * MINUTE_MS).heldBack).toBeNull();
+    state.degradeStep = 2;
+    state.lastTick = tickWith('15m');
+    // CORE now runs every 15 min, so the next run is the 15-min boundary plus the lag.
     expect(computeInsightsFreshness(state, capacity, null, NOW, 2 * MINUTE_MS).heldBack).toEqual({
       reason: 'degraded',
-      until: HOUR + 12 * MINUTE_MS,
+      until: HOUR + 17 * MINUTE_MS,
     });
     state.degradeStep = 0;
     expect(

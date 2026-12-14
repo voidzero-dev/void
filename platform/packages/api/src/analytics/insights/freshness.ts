@@ -106,7 +106,12 @@ export function computeInsightsFreshness(
     heldBack = { reason: 'rate_limited', until: state.pausedUntil };
   } else if (capacity.paused) {
     heldBack = { reason: 'paused', until: nextCoreAt };
-  } else if (state.degradeStep > 0) {
+  } else if (
+    state.degradeStep > 0 &&
+    INSIGHT_TIER_MINUTES[tiers.core] > INSIGHT_TIER_MINUTES[capacity.coreTier]
+  ) {
+    // Only a slower CORE counts: the legacy `stale` field makes released CLIs print
+    // "platform is busy", which must stay true. Slower lists or a wider spread do not.
     heldBack = { reason: 'degraded', until: nextCoreAt };
   }
   if (heldBack && heldBack.until > nextCoreAt) {
