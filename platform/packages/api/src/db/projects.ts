@@ -8,6 +8,7 @@ import {
   gt,
   inArray,
   isNull,
+  lte,
   or,
   sql,
   getTableColumns,
@@ -24,6 +25,7 @@ import {
   projectOwnershipPeriods,
   projectAccessEvents,
   deployments,
+  heldProjectNames,
 } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import type {
@@ -38,7 +40,7 @@ import type {
   User,
 } from '../types.ts';
 import type { TerminatedBuild } from './builds.ts';
-import type { Db } from './client.ts';
+import type { Db, DbOrTx } from './client.ts';
 import { invalidateGitHubConnectionAuthorizedBy } from './github.ts';
 
 // --- Projects ---
@@ -74,6 +76,66 @@ export async function getProjectBySlug(db: Db, slug: string): Promise<Project | 
 export async function getProjectByEmailAlias(db: Db, alias: string): Promise<Project | null> {
   const [row] = await db.select().from(projects).where(eq(projects.email_alias, alias)).limit(1);
   return row ?? null;
+}
+
+/** How long a deleted project's slug and email alias stay held for its former owner. */
+export const HELD_PROJECT_NAME_DAYS = 30;
+
+/**
+ * Hold a deleting project's slug and email alias for its former owner. Runs in the
+ * transaction that deletes the row, so a name is never free and unheld in between.
+ * Preview slugs are reserved for previews already, so they are not held.
+ */
+export async function holdDeletedProjectNames(
+  tx: DbOrTx,
+  project: Pick<Project, 'slug' | 'email_alias' | 'user_id' | 'preview_client_id'>,
+): Promise<void> {
+  // Expired holds have no effect; dropping them here keeps the table to one window.
+  await tx.delete(heldProjectNames).where(lte(heldProjectNames.held_until, sql`now()`));
+  const names = [project.preview_client_id ? null : project.slug, project.email_alias].filter(
+    (name): name is string => name !== null,
+  );
+  if (names.length === 0) {
+    return;
+  }
+  const heldUntil = sql`now() + make_interval(days => ${HELD_PROJECT_NAME_DAYS})`;
+  await tx
+    .insert(heldProjectNames)
+    .values(
+      names.map((name) => ({ name, former_owner_id: project.user_id, held_until: heldUntil })),
+    )
+    .onConflictDoUpdate({
+      target: heldProjectNames.name,
+      set: { former_owner_id: project.user_id, held_until: heldUntil },
+    });
+}
+
+/**
+ * When `name` is held for another user's deleted project, the UTC day the hold ends.
+ * The former owner and platform administrators may claim a held name.
+ */
+export async function projectNameHeldUntil(
+  db: DbOrTx,
+  name: string,
+  claimant: Pick<User, 'id' | 'role'>,
+): Promise<string | null> {
+  if (claimant.role === 'admin') {
+    return null;
+  }
+  const [row] = await db
+    .select({
+      heldUntil: sql<string>`to_char(${heldProjectNames.held_until} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+    })
+    .from(heldProjectNames)
+    .where(
+      and(
+        eq(heldProjectNames.name, name),
+        gt(heldProjectNames.held_until, sql`now()`),
+        ne(heldProjectNames.former_owner_id, claimant.id),
+      ),
+    )
+    .limit(1);
+  return row?.heldUntil ?? null;
 }
 
 export async function getOwnedProjectsByUserId(

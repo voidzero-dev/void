@@ -283,9 +283,14 @@ export async function installPlatform(
       'platform: This runtime cannot replace an installed email gateway Worker. Use a runtime with email protocol version 1.',
     );
   }
-  const workerKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
-    ? ['api', 'proxy', 'emailGateway', 'tail', 'dispatch']
-    : ['api', 'proxy', 'tail', 'dispatch'];
+  const servingKeys: ReadonlyArray<PlatformWorkerKey> = hasEmailGatewayArtifact
+    ? ['api', 'proxy', 'emailGateway', 'dispatch']
+    : ['api', 'proxy', 'dispatch'];
+  // With the outbound network policy on, the others bind the tail Worker as their
+  // outbound Worker, so it goes first and serves the policy before they send it requests.
+  const workerKeys: ReadonlyArray<PlatformWorkerKey> = plan.deployment.network
+    ? ['tail', ...servingKeys]
+    : [...servingKeys.slice(0, -1), 'tail', 'dispatch'];
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
@@ -697,6 +702,7 @@ export async function installPlatform(
       ownershipNonce: state.manifest.ownershipNonce,
       platformVersion: version,
       proxyUrl: state.plan.proxyUrl,
+      workersSubdomain: state.plan.workersSubdomain,
       emailGatewayUrl: platformWorkersDevUrl(
         state.plan,
         state.plan.deployment.resources.emailGatewayWorker,
