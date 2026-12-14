@@ -5,6 +5,7 @@ import type {
   VisitTraffic,
 } from './analytics-api-types.ts';
 import type { CloudflareAnalyticsBody, CloudflareBreakdownBody } from './analytics-cloudflare.ts';
+import { freshnessLine, reportLines } from './analytics-reports.ts';
 import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
@@ -57,6 +58,11 @@ async function runCloudflareAnalytics(
   }
   if (args.projectSlug) {
     throw new Error('project: --project is not used with direct Cloudflare deploys.');
+  }
+  if (args.report !== null) {
+    throw new Error(
+      'project: Insights reports need a Void platform. For a direct Cloudflare deploy, open your zone in the Cloudflare dashboard (Analytics & Logs), or run `void project analytics` without --report for zone page loads.',
+    );
   }
   const { range } = args;
   const { isCloudflareAnalyticsRange, readCloudflareAnalytics, readCloudflareBreakdown } =
@@ -206,6 +212,20 @@ async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Pro
   }
   const { range, host, path, traffic } = args;
   const columns = process.stdout.columns || 80;
+  if (args.report !== null) {
+    const report = await client.getProjectAnalyticsReport(projectId, {
+      range,
+      host,
+      traffic,
+      report: args.report,
+    });
+    if (args.json) {
+      console.log(JSON.stringify(report));
+      return;
+    }
+    console.log(['', ...reportLines(report, { columns }), ''].join('\n'));
+    return;
+  }
   if (args.by.length > 0) {
     const breakdown = await client.getProjectAnalyticsBreakdown(projectId, {
       range,
@@ -251,6 +271,11 @@ export function analyticsLines(
   const columns = Math.max(options.columns, 20);
   const zone = options.source === 'cloudflare';
   const lines = statusLines(body, options.now);
+  // Bodies from the Insights rollups say how fresh they are; the live --path read does not.
+  const freshness = zone ? null : freshnessLine(body, options.now);
+  if (freshness) {
+    lines.push(freshness);
+  }
   if (body.pathsHidden) {
     lines.push(dim('This platform does not record page paths or referrers.'));
   }

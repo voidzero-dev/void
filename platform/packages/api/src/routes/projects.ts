@@ -9,6 +9,8 @@ import {
   lockNewProjectAiLoggingInputs,
   publishProjectAiLogging,
 } from '../ai-logging.ts';
+import { projectListEnd, readInsightsFreshness } from '../analytics/insights/freshness.ts';
+import { readProjectTrafficOverview } from '../analytics/insights/report-data.ts';
 import { apiError, apiErrorSentence } from '../api-error.ts';
 import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
@@ -68,7 +70,6 @@ import {
 } from '../db.ts';
 import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
 import { parseAssetManifest } from '../deploy/serving-assets.ts';
-import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
@@ -150,7 +151,7 @@ import {
 import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
 import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
-import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
+import { getRequestsDataset, queryAnalyticsEngine } from './usage.ts';
 
 /**
  * One user-triggered Analytics Engine read from the shared Cloudflare read
@@ -567,16 +568,14 @@ const app = new Hono<ApiEnv>()
         ? await Promise.all([
             getDomainsByProjectIds(context.get('db'), projectIds),
             getLatestDeploymentsByProjectIds(context.get('db'), projectIds),
-            isDevBypass(context.env)
-              ? Promise.resolve(new Map<string, never>())
-              : queryProjectRequestOverview(
-                  context.env.CF_ACCOUNT_ID,
-                  context.env.CF_API_TOKEN,
-                  getRequestsDataset(context.env),
-                  projectIds,
-                  undefined,
-                  readBudgetFor(context),
-                ),
+            // From the newest Insights 5m rows in Postgres; no Cloudflare call (design doc 0101).
+            readInsightsFreshness(context.env, null, Date.now()).then((freshness) =>
+              readProjectTrafficOverview(
+                context.get('db'),
+                projectIds,
+                projectListEnd(freshness, Date.now()),
+              ),
+            ),
           ])
         : ([new Map<string, never>(), new Map<string, never>(), new Map<string, never>()] as const);
 

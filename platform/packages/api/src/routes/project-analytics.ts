@@ -6,6 +6,9 @@ import { platformProjectHostnames, readPlatformApplication } from '@void/platfor
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { readInsightsBody } from '../analytics/insights/report-read.ts';
+import { INSIGHT_REPORTS, isInsightReport } from '../analytics/insights/report-types.ts';
+import type { InsightReportName } from '../analytics/insights/report-types.ts';
 import {
   EMPTY_VISIT_ROWS,
   VISIT_BREAKDOWN_DEFAULT_LIMIT,
@@ -459,17 +462,53 @@ const projectAnalytics = new Hono<ApiEnv>()
     const access = context.get('projectAccess');
     const projectId = access.project.id;
 
+    const reportParam = context.req.query('report') || null;
+    if (reportParam !== null && !isInsightReport(reportParam)) {
+      return context.json(badParam('report', `Use one of ${INSIGHT_REPORTS.join(', ')}.`), 400);
+    }
+    const report: InsightReportName | null = reportParam;
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
       return filters;
     }
     const { range: rangeParam, traffic: trafficParam, pathsHidden, path } = filters;
+    if (report !== null && path !== null) {
+      return context.json(
+        badParam(
+          'path',
+          'A report covers the whole project. Leave out report to see one page with path, or write a custom report.',
+        ),
+        400,
+      );
+    }
 
     const scope = await readVisitScope(context, access.project);
     if (scope instanceof Response) {
       return scope;
     }
     const { hosts, host: hostParam, setting } = scope;
+
+    // Without a path the overview and every report come from the Insights rollups in
+    // Postgres: no Cloudflare call and no read budget (design doc 0101 D13).
+    if (path === null) {
+      const body = await readInsightsBody({
+        db: context.get('db'),
+        env: context.env,
+        projectId,
+        report,
+        range: rangeParam,
+        traffic: trafficParam,
+        host: hostParam,
+        hosts,
+        pathsHidden,
+        enabled: setting.enabled,
+        settingPending: setting.settingPending,
+        now: Date.now(),
+      });
+      return context.json(body, 200, { 'Cache-Control': 'private, max-age=60' });
+    }
+
+    // With a path: the live per-page report, as before (capped by the user read budget).
 
     const window = visitWindow(VISIT_RANGES[rangeParam], new Date());
     const bodyInput = {

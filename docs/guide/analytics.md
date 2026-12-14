@@ -1,5 +1,5 @@
 ---
-description: 'See which pages people visit, where they come from, and how much traffic comes from bots.'
+description: 'See which pages people visit, where they come from, how much traffic comes from bots, and how your app answers.'
 outline: deep
 ---
 
@@ -14,6 +14,7 @@ void project analytics
 A project hosted on a Void platform starts counting page views when you deploy it. Any project member can see the last seven days in the terminal or on the project's **Analytics** page.
 
 ```text
+Updated 4 min ago · refreshes every 5 min · lists every hour
 Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220
 ▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃▂▁▂▃▅▇▆▅▃
 Top pages    Views   Referrers             Views   Countries  Views
@@ -21,7 +22,7 @@ Top pages    Views   Referrers             Views   Countries  Views
 /blog/hello  1,904   news.ycombinator.com    812   DE         2,010
 ```
 
-Here, `/blog/hello` had about 1,900 views. The referrers alongside it cover the whole project. To find out how many of _that post's_ views came from Hacker News, narrow the report to its path.
+The first line says how old the numbers are. Here, `/blog/hello` had about 1,900 views. The referrers alongside it cover the whole project. To find out how many of _that post's_ views came from Hacker News, narrow the report to its path.
 
 ## Choose what to see
 
@@ -38,6 +39,37 @@ void project analytics --traffic bots
 ```
 
 The totals and trend still include everyone. The **AI & bots** breakdown names recognized crawlers such as GPTBot and Googlebot. A crawler that identifies itself as an ordinary browser can appear under human traffic. [CLI options](/reference/cli/project#void-project-analytics)
+
+## Reports
+
+The overview shows how many people came. Eight reports go deeper. To see which paths failed in the last day, run this command.
+
+```sh
+void project analytics --report errors --range 24h
+```
+
+| Report        | What it shows                                                                         | Refreshes   |
+| ------------- | ------------------------------------------------------------------------------------- | ----------- |
+| `traffic`     | Requests, views, visits and bandwidth over time, with the change from the last range  | every 5 min |
+| `pages`       | Top pages and landing pages                                                           | every hour  |
+| `sources`     | Referrers grouped as AI, search, social, other and direct, with the pages they led to | every hour  |
+| `audience`    | Countries, devices and browsers                                                       | every hour  |
+| `bots`        | Crawlers by name, the files they read, and `llms.txt` and `robots.txt` reads          | every hour  |
+| `errors`      | 5xx and 4xx rates, 404s, and the paths that failed most                               | every 5 min |
+| `performance` | Server response time by request type, and the slowest paths                           | every 5 min |
+| `deploys`     | Requests and errors per production deploy, before and after each cutover              | every 5 min |
+
+The platform builds the reports on a schedule, so reading one never waits on Cloudflare. A self-hosted platform refreshes every 15 minutes by default. When the platform holds the schedule back, the report says so and shows the last update. `--range`, `--host` and `--traffic` work as in the overview. A report covers the whole project, so it does not take `--path`. Use `--json` to read a report from a script and check `generatedAt`, `dataThrough` and `nextUpdateAt`.
+
+Read the labels as follows:
+
+- **By user agent.** Bots and AI are recognized by the `User-Agent` header. A crawler that claims to be a browser counts as human.
+- **Server response time.** Performance measures the time until your app sent the response headers, not the time a visitor waited for the page.
+- **Visits, not visitors.** A visit is a view whose referrer is missing or names another site. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
+- **Estimates.** Counts marked with `≈` come from sampled traffic. Lists keep the top entries and count the rest as one row.
+- **Previews excluded.** Requests to preview deployments are not counted in any report.
+
+Data starts when your platform began building reports. A report says how many spans have no data, for example after an outage.
 
 ## Views per page and user agent
 
@@ -75,15 +107,15 @@ API calls, assets, redirects, errors, `HEAD` requests, uptime monitors, and prev
 
 ## Who can see it
 
-Even a project member with the [reader role](/guide/project-collaboration#roles) can see analytics. Reports refresh at most once a minute. When the platform is busy, Void shows the age of the last available report or tells you when to try again.
+Even a project member with the [reader role](/guide/project-collaboration#roles) can see analytics. The overview and the reports come from stored rollups and refresh on the schedule in the table above. `--path` and `--by` stay live: they read the raw requests each time, refresh at most once a minute, and share the platform's Cloudflare read limit. When the platform is busy, a live read shows the age of the last available answer or tells you when to try again.
 
 ## Turn analytics off
 
-As the owner or a project administrator, run `void project analytics off` to stop collecting views. Run `void project analytics on` to resume. Allow a couple of minutes for the change to take effect. Previously collected views expire after about 90 days.
+As the owner or a project administrator, run `void project analytics off` to stop collecting views. Run `void project analytics on` to resume. Allow a couple of minutes for the change to take effect. Previously collected views expire after about 90 days. With analytics off, the `pages` and `sources` reports are empty and `traffic` shows no views. The other reports still count requests.
 
 ## Platforms that record no paths
 
-If your platform uses [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Request rows keep no path or user agent either.
+If your platform uses [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Reports leave out every path, referrer and file list. Request rows keep no path or user agent either.
 
 ## Direct Cloudflare deploys
 
@@ -93,7 +125,7 @@ If you deploy to your own Cloudflare account, the same command reads Cloudflare'
 void project analytics --host blog.example.com --range 24h
 ```
 
-Look for **Cloudflare zone data, page loads only**. The totals include HTML loads from every Worker on the host and can include browser prefetches. Client-side route changes and referrers are unavailable. Zone analytics are always on, including on Workers Free. Choose `24h`, `7d` or `30d` and use `--by` to group loads by path or user agent.
+Look for **Cloudflare zone data, page loads only**. The totals include HTML loads from every Worker on the host and can include browser prefetches. Client-side route changes and referrers are unavailable. Zone analytics are always on, including on Workers Free. Choose `24h`, `7d` or `30d` and use `--by` to group loads by path or user agent. `--report` needs a Void platform; open your zone in the Cloudflare dashboard for more.
 
 - **Which deploy target?** The CLI uses the project's saved target. Choose Cloudflare during `void init` or save it with `void connect --platform cloudflare`. A one-off `void deploy --platform cloudflare` keeps your previously saved target.
 - **Which hosts?** Use a custom domain or a whole-host route in your Wrangler config, such as `example.com/*` or `https://example.com/*`. A path-specific route, a bare route pattern such as `example.com`, or an HTTP-only route does not qualify. An app served only on `workers.dev` needs a [custom domain](/reference/cli/domains#void-domain-add) to see zone analytics. If a [rollback](/reference/cli/project#void-project-rollback-deployid) restores different routes, run `void deploy` to bring the configured hosts back into sync.

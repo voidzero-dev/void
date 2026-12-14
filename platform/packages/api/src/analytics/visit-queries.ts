@@ -14,6 +14,7 @@
 import type { VisitRange, VisitRangeId } from '@void/edge/visit-analytics';
 import { storedSize } from '../cloudflare-read-budget-store.ts';
 import { analyticsStringLiteral, formatAnalyticsDate } from '../routes/usage.ts';
+import type { InsightsMeta } from './insights/report-types.ts';
 
 export type VisitTraffic = 'human' | 'bots' | 'all';
 
@@ -28,7 +29,7 @@ export function isVisitTraffic(value: string): value is VisitTraffic {
 }
 
 /** Rows in each top list. */
-const VISIT_TOP_LIMIT = 10;
+export const VISIT_TOP_LIMIT = 10;
 /** Named bot labels kept in `bots.labels`; the rest fold into `other`. */
 const VISIT_BOT_LABEL_LIMIT = 6;
 
@@ -245,8 +246,11 @@ export interface VisitBotLabel {
   views: number;
 }
 
-/** `GET /projects/:id/analytics`. */
-export interface ProjectAnalyticsBody {
+/**
+ * `GET /projects/:id/analytics`. Without `path` it is built from the Insights rollups
+ * and also carries the `InsightsMeta` fields; with `path` it is the live read, as before.
+ */
+export interface ProjectAnalyticsBody extends Partial<InsightsMeta> {
   projectId: string;
   range: VisitRangeId;
   from: string;
@@ -290,7 +294,7 @@ export interface ProjectAnalyticsBody {
    * `host: ''` is a direct visit or an unknown referrer. `null` when referrers
    * are not recorded (`pathsHidden`).
    */
-  referrers: Array<{ host: string; views: number }> | null;
+  referrers: Array<{ host: string; views: number; visits?: number }> | null;
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
@@ -328,7 +332,7 @@ function text(value: unknown): string {
 }
 
 /** ISO time without milliseconds, as `2026-11-29T12:00:00Z`. */
-function visitTime(date: Date): string {
+export function visitTime(date: Date): string {
   return `${date.toISOString().slice(0, 19)}Z`;
 }
 

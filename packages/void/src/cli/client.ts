@@ -16,7 +16,9 @@ import type {
   ProjectAnalyticsBreakdownBody,
   ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
+  ProjectAnalyticsReportQuery,
   ProjectAnalyticsSettingsBody,
+  InsightsReportBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
 import { ensurePlatformAccessToken, isCloudflareAccessChallenge } from './cf-access.ts';
@@ -2471,6 +2473,36 @@ export class PlatformClient {
     return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
       permission: 'read',
     });
+  }
+
+  /**
+   * One Insights report (traffic, pages, …); any member with read access may call it. A
+   * platform from before Insights ignores `report` and answers the overview, which has no
+   * `report` field.
+   */
+  async getProjectAnalyticsReport(
+    projectId: string,
+    query: ProjectAnalyticsReportQuery,
+  ): Promise<InsightsReportBody> {
+    const params = new URLSearchParams({
+      range: query.range,
+      traffic: query.traffic,
+      report: query.report,
+    });
+    if (query.host) {
+      params.set('host', query.host);
+    }
+    const body = await this.analytics<Partial<InsightsReportBody>>(
+      `${projectId}/analytics?${params}`,
+      'Failed to read analytics',
+      { permission: 'read' },
+    );
+    if (body.report !== query.report) {
+      throw new Error(
+        'project: This Void platform does not serve Insights reports yet. Ask its administrator to upgrade with `void platform upgrade`.',
+      );
+    }
+    return body as InsightsReportBody;
   }
 
   /** Page views grouped by path, user agent, or both; any member with read access may call it. */

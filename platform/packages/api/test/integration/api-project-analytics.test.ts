@@ -95,6 +95,25 @@ async function getAnalytics(
   );
 }
 
+/** The documented per-page example: `void project analytics --path /blog/hello`. */
+const LIVE_PATH = '/blog/hello';
+
+/**
+ * The live read: the overview with a `path` (design doc 0101 D13). Without one the overview
+ * comes from the Insights rollups. Adds `path=/blog/hello` unless the query names a path.
+ */
+async function getLiveAnalytics(
+  projectId: string,
+  jwt: string,
+  query = '',
+  extraEnv: Record<string, unknown> = {},
+): Promise<Response> {
+  const withPath = query.includes('path=')
+    ? query
+    : `${query ? `${query}&` : '?'}path=${encodeURIComponent(LIVE_PATH)}`;
+  return getAnalytics(projectId, jwt, withPath, extraEnv);
+}
+
 async function putSettings(projectId: string, jwt: string, body: unknown): Promise<Response> {
   return app.fetch(
     new Request(`http://localhost/projects/${projectId}/analytics/settings`, {
@@ -131,7 +150,7 @@ describe('GET /projects/:id/analytics', () => {
     expect(queries).toHaveLength(0);
   });
 
-  it('answers a reader with the full shape', async () => {
+  it('answers a reader with the full shape of the live per-page read', async () => {
     const { reader, project } = await setup();
     await env.db.insert(domains).values({
       id: 'dom_shop',
@@ -157,7 +176,7 @@ describe('GET /projects/:id/analytics', () => {
       blob11: [{ value: 'DE', views: 7 }],
     });
 
-    const res = await getAnalytics(project.id, reader.jwt);
+    const res = await getLiveAnalytics(project.id, reader.jwt);
 
     expect(res.status).toBe(200);
     expect(res.headers.get('Cache-Control')).toBe('private, max-age=60');
@@ -170,7 +189,7 @@ describe('GET /projects/:id/analytics', () => {
       settingPending: false,
       pathsHidden: false,
       hosts: ['shop.void.app', 'shop.example.com'],
-      filter: { host: null, path: null, traffic: 'human' },
+      filter: { host: null, path: LIVE_PATH, traffic: 'human' },
       totals: { views: 11, humanViews: 7, botViews: 4, documentViews: 9, navViews: 2 },
       topPages: [{ path: '/', views: 7 }],
       countries: [{ code: 'DE', views: 7 }],
@@ -190,6 +209,11 @@ describe('GET /projects/:id/analytics', () => {
       expect(sql).toContain('SUM(_sample_interval * double5)');
       expect(sql).toContain('double5 > 0');
       expect(sql).toContain(`blob1 = '${project.id}'`);
+      expect(sql).toContain("AND blob8 = '/blog/hello'");
+    }
+    // The live body carries none of the Insights fields: the same body as before.
+    for (const key of ['generatedAt', 'dataThrough', 'tier', 'gaps', 'nextUpdateAt', 'lists']) {
+      expect(body).not.toHaveProperty(key);
     }
     // Referrers ask for room to drop the project's two hosts.
     expect(queries.find((sql) => sql.includes('blob10 AS value'))).toContain('LIMIT 12');
@@ -266,24 +290,15 @@ describe('GET /projects/:id/analytics', () => {
 
   it('hides paths and referrers in minimal runtime-log mode', async () => {
     const { reader, project } = await setup();
-    // Rows written before the switch to minimal still hold paths and referrers.
-    const queries = mockAnalytics({
-      blob8: [{ value: '/old', views: 2 }],
-      blob10: [{ value: 'news.ycombinator.com', views: 2 }],
-    });
+    const queries = mockAnalytics();
     const minimal = { PLATFORM_RUNTIME_LOGS: 'minimal' };
 
     const res = await getAnalytics(project.id, reader.jwt, '', minimal);
     expect(res.status).toBe(200);
     const body = await res.json<AnalyticsBody>();
     expect(body).toMatchObject({ pathsHidden: true, topPages: null, referrers: null });
-    expect(queries).toHaveLength(4);
-    for (const sql of queries) {
-      expect(sql).not.toContain('blob8');
-      expect(sql).not.toContain('blob10');
-    }
+    expect(queries).toHaveLength(0);
 
-    queries.length = 0;
     const filtered = await getAnalytics(project.id, reader.jwt, '?path=/', minimal);
     expect(filtered.status).toBe(400);
     expect(queries).toHaveLength(0);
@@ -295,7 +310,7 @@ describe('GET /projects/:id/analytics', () => {
     mockCfApi({ analyticsQuery: () => new Response(secret, { status: 500 }) });
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    const res = await getAnalytics(project.id, reader.jwt);
+    const res = await getLiveAnalytics(project.id, reader.jwt);
 
     expect(res.status).toBe(503);
     const text = await res.text();
@@ -314,7 +329,7 @@ describe('GET /projects/:id/analytics', () => {
       .where(eq(projects.id, project.id));
     mockAnalytics({ blob11: [{ value: 'US', views: 3 }] });
 
-    const res = await getAnalytics(project.id, reader.jwt);
+    const res = await getLiveAnalytics(project.id, reader.jwt);
 
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
@@ -392,6 +407,9 @@ function freezeTime(): { advance(ms: number): void } {
 }
 
 describe('GET /projects/:id/analytics cache and read budget', () => {
+  // Only the per-page read (with a path) is live and capped; see insights-read.test.ts.
+  const getAnalytics = getLiveAnalytics;
+
   it('serves a repeat within 60 s from the cache and reads again after it', async () => {
     const { reader, project } = await setup();
     const budget = readBudgetNamespace();
@@ -792,22 +810,6 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const body = await res.json<StaleBody>();
     expect(body.stale).toMatchObject({ reason: 'rate_limited', retryAfterSeconds: 30 });
     expect(queries).toHaveLength(6);
-  });
-
-  it('takes 4 units when paths are hidden', async () => {
-    const { reader, project } = await setup();
-    const budget = readBudgetNamespace();
-    const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
-    mockAnalytics();
-
-    const res = await getAnalytics(project.id, reader.jwt, '', {
-      ...counter,
-      PLATFORM_RUNTIME_LOGS: 'minimal',
-    });
-
-    expect(res.status).toBe(200);
-    const state = budget.storage.get('cf-read-budget-v1') as { slots: Array<Array<number>> };
-    expect(state.slots.reduce((sum, slot) => sum + slot[1], 0)).toBe(4);
   });
 
   describe('one refresh per report', () => {
@@ -1281,8 +1283,8 @@ describe('GET /projects/:id/analytics/breakdown cache and read budget', () => {
     expect(await count(breakdown(project.id, '?by=path&host=shop.void.app'))).toBe(1);
     expect(await count(breakdown(project.id, '?by=path&path=/a'))).toBe(1);
     expect(await count(breakdown(other.id, '?by=path'))).toBe(1);
-    // The overview report has its own entry: 6 queries, not a cached breakdown.
-    expect(await count(() => getAnalytics(project.id, reader.jwt, '', counter))).toBe(6);
+    // The per-page report has its own entry: 6 queries, not a cached breakdown.
+    expect(await count(() => getLiveAnalytics(project.id, reader.jwt, '', counter))).toBe(6);
     expect(await count(breakdown(project.id, '?by=path'))).toBe(0);
   });
 

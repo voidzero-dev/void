@@ -274,6 +274,7 @@ To count views per page or user agent over days instead of listing single reques
 ```
 void project analytics [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics --by <path|ua|path,ua> [--limit <n>] [--range <range>] [--host <host>] [--path <path>] [--traffic <kind>] [--project <name>] [--json]
+void project analytics --report <name> [--range <range>] [--host <host>] [--traffic <kind>] [--project <name>] [--json]
 void project analytics <on|off> [--project <name>] [--json]
 ```
 
@@ -283,20 +284,23 @@ To see where visitors to your pricing page came from this month, run the command
 void project analytics --path /pricing --range 30d
 ```
 
-On a Void platform, the report shows views over time, referrers, countries, devices, browsers, and bot traffic. A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
+On a Void platform, the overview shows views over time, referrers, countries, devices, browsers, and bot traffic. `--report` prints one of eight reports: `traffic`, `pages`, `sources`, `audience`, `bots`, `errors`, `performance` or `deploys`. [Reports](/guide/analytics#reports) A direct Cloudflare project reads page loads from its zone. [What counts as a page view](/guide/analytics#what-counts-as-a-page-view)
 
 | Flag               | Purpose                                                                                                     | Default        |
 | ------------------ | ----------------------------------------------------------------------------------------------------------- | -------------- |
 | `--range <range>`  | Time range: `24h`, `7d`, `30d`, or `90d`.                                                                   | `7d`           |
 | `--host <host>`    | Count only views of one of the project's hosts, such as its custom domain.                                  | all hosts      |
-| `--path <path>`    | Count only views of one page, such as `/pricing`.                                                           | all pages      |
+| `--path <path>`    | Count only views of one page, such as `/pricing`. Not used with `--report`.                                 | all pages      |
 | `--traffic <kind>` | What the top lists count: `human`, `bots`, or `all`. The totals and trend line always show humans and bots. | `human`        |
 | `--by <columns>`   | List views per `path`, per user agent (`ua`), or per pair (`path,ua`) instead of the report.                | report         |
 | `--limit <n>`      | Rows of the `--by` list, from 1 to 1000.                                                                    | `100`          |
+| `--report <name>`  | Print one report instead of the overview. Not used with `--by`.                                             | overview       |
 | `--project <name>` | Read a project other than the linked one.                                                                   | linked project |
 | `--json`           | Print the data as JSON, for scripts.                                                                        | off            |
 
-Counts are estimates and are marked with `≈`. The numbers refresh at most once a minute.
+Counts are estimates and are marked with `≈`. The overview and the reports come from stored rollups; the first line says when they were updated. Request totals, `traffic`, `errors`, `performance` and `deploys` refresh every 5 minutes. Top lists, `pages`, `sources`, `audience` and `bots` refresh every hour. A self-hosted platform refreshes every 15 minutes by default. In JSON output, read `generatedAt`, `dataThrough`, `nextUpdateAt` and `gaps`.
+
+`--path` and `--by` stay live: they read the raw requests each time and refresh at most once a minute.
 
 `--by` lists the most viewed paths, user agents, or pairs, with the same filters as the report. To see which clients read your guide this week, including bots:
 
@@ -308,7 +312,7 @@ void project analytics --by path,ua --path /docs/guide --traffic all
 
 If the CLI reports a truncated list, narrow it with `--path` or `--host`. Results are limited to about 96 KB and can stop before `--limit`. In JSON output, check `truncated`.
 
-On a busy platform the report includes the age of the cached data. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
+On a busy platform a live read (`--path` or `--by`) includes the age of the cached data. When the platform holds back the Insights schedule, the overview and reports also carry `stale`. In a script, read `stale.cachedAt` for the timestamp and wait `stale.retryAfterSeconds` before requesting fresh data. If there is no cached report, the CLI tells you when to retry.
 
 `void project analytics off` stops collecting page views for the project, and `on` starts again. Page views already collected stay until they age out after about 90 days. Any project member can read analytics; the owner and project administrators can turn it on or off.
 
@@ -321,6 +325,7 @@ When the project's saved deploy target is Cloudflare, the command reads your Clo
 | `--range`    | `24h`, `7d`, `30d`, `90d`        | `24h`, `7d`, `30d`                                                      |
 | `--traffic`  | Filters the top lists            | `human` drops only bots Cloudflare verifies; `bots` shows only those    |
 | `--by`       | Views per path and user agent    | Page loads per path and user agent                                      |
+| `--report`   | Eight reports                    | Not available: use the Cloudflare dashboard                             |
 | `on` / `off` | Start or stop collecting         | Not available: zone analytics are always on                             |
 | `--project`  | Read another project             | Not available                                                           |
 | Needs        | A hosted project                 | A custom domain or zone route; a login or token that can read analytics |

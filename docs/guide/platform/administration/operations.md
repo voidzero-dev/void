@@ -67,6 +67,19 @@ Health checks use the services configured for the selected platform. An unhealth
 
 The dashboard’s **System Status** page refreshes health checks every 30 seconds and shows errors beside the affected service.
 
+### Insights
+
+The platform builds each project's [analytics reports](/guide/analytics#reports) on a schedule. A scheduler reads the raw request data from Cloudflare Analytics Engine and stores rollups in the platform database, so reading a report or the project list makes no Cloudflare call.
+
+| Data                                      | Self-hosted default | Kept    |
+| ----------------------------------------- | ------------------- | ------- |
+| Request totals, errors and response times | every 15 min        | 91 days |
+| Top pages, sources, audience and bots     | every hour          | 91 days |
+
+The scheduler has its own Cloudflare read allowance of 150 reads per 5 minutes. It never takes reads from the 300 that live views such as `void project analytics --path` and `void project requests` share. When Cloudflare rate-limits the account or the platform is busy, the scheduler slows down and reports show `stale` with the time of their last update. A missed span is filled in later when it is less than 24 hours old; older missing spans show up as gaps. After a production deploy, the scheduler refreshes that project's reports sooner.
+
+In the user dashboard, the project list's request counts and sparklines come from the same rollups and can be 5 to 15 minutes old. The first upgrade to a runtime with Insights pauses traffic briefly; see [platform maintenance](/guide/platform/installation/maintenance#resume-repair-recover-and-upgrade).
+
 Use `void platform upgrade`, `repair`, `disable`, and `enable` to maintain your platform. See [platform maintenance](/guide/platform/installation/maintenance#resume-repair-recover-and-upgrade).
 
 During an upgrade or rollback, the admin UI shows progress at `/admin/status`. See [Follow upgrade and rollback progress](/guide/platform/installation/maintenance#follow-upgrade-and-rollback-progress).

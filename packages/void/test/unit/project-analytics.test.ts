@@ -3,9 +3,13 @@ import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import type {
+  BotsReportBody,
+  ErrorsReportBody,
+  InsightsMeta,
   ProjectAnalyticsBody,
   ProjectAnalyticsBreakdownBody,
 } from '../../src/cli/analytics-api-types.ts';
+import { reportLines } from '../../src/cli/analytics-reports.ts';
 import { analyticsLines, breakdownLines, formatAge, sparkline } from '../../src/cli/analytics.ts';
 import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
@@ -376,6 +380,7 @@ describe('void project analytics', () => {
     traffic: 'bots',
     by: [],
     limit: 100,
+    report: null,
     json: true,
   };
 
@@ -612,6 +617,227 @@ describe('void project analytics', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(runProjectCommand(root, { ...show, range: '90d' })).rejects.toThrow(
       'not available for direct Cloudflare deploys: Cloudflare keeps 31 days of zone analytics.',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+const NOW = new Date('2026-12-14T10:07:30Z');
+
+const META: InsightsMeta = {
+  generatedAt: '2026-12-14T10:03:10Z',
+  dataThrough: '2026-12-14T10:05:00Z',
+  tier: '5m',
+  estimated: true,
+  gaps: [],
+  nextUpdateAt: '2026-12-14T10:12:00Z',
+  lists: {
+    tier: '1h',
+    dataThrough: '2026-12-14T10:00:00Z',
+    nextUpdateAt: '2026-12-14T11:02:00Z',
+    complete: true,
+    provisional: false,
+  },
+};
+
+function reportBase(report: string) {
+  return {
+    ...META,
+    projectId: 'project_1',
+    report,
+    range: '24h' as const,
+    from: '2026-12-13T11:00:00Z',
+    to: '2026-12-14T10:07:30Z',
+    bucketSeconds: 3600,
+    enabled: true,
+    settingPending: false,
+    pathsHidden: false,
+    hosts: ['shop.void.app'],
+    filter: { host: null, path: null, traffic: 'human' as const },
+  };
+}
+
+function errorsReport(overrides: Partial<ErrorsReportBody> = {}): ErrorsReportBody {
+  return {
+    ...reportBase('errors'),
+    report: 'errors',
+    totals: { requests: 160, s4xx: 6, s404: 4, s5xx: 2, botS4xx: 3, platformFailures: 0 },
+    rate5xx: 2 / 160,
+    rate4xxExcl404: 2 / 160,
+    count404: 4,
+    bot4xxShare: 0.5,
+    series: [],
+    topPaths: {
+      s5xx: [{ path: '/api/x', type: 'api', status: '500', requests: 30, lastSeen: null }],
+      s404: [],
+    },
+    ...overrides,
+  };
+}
+
+describe('Insights output', () => {
+  it('adds an updated line to the overview from the rollups', () => {
+    const lines = analyticsLines(fixture(META), { columns: 120, now: NOW }).map((line) =>
+      stripVTControlCharacters(line),
+    );
+    expect(lines[0]).toBe('Updated 4 min ago · refreshes every 5 min · lists every hour');
+    expect(lines[1]).toBe('Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220');
+  });
+
+  it('says when the first update comes, the oldest data and missing spans', () => {
+    const lines = analyticsLines(
+      fixture({
+        ...META,
+        generatedAt: null,
+        lists: undefined,
+        since: '2026-12-10T00:00:00Z',
+        gaps: [{ from: '2026-12-13T06:00:00Z', to: '2026-12-13T07:00:00Z' }],
+      }),
+      { columns: 120, now: NOW },
+    ).map((line) => stripVTControlCharacters(line));
+    expect(lines[0]).toBe(
+      'Not updated yet; first update by 10:12 UTC · refreshes every 5 min · data since 2026-12-10 · 1 span has no data',
+    );
+  });
+
+  it('prints an errors report with the 404 hint and failing paths', () => {
+    const lines = reportLines(errorsReport(), { columns: 100, now: NOW }).map((line) =>
+      stripVTControlCharacters(line),
+    );
+    expect(lines.slice(0, 4)).toEqual([
+      'Errors (24h, all hosts)',
+      'Updated 4 min ago · refreshes every 5 min · lists every hour',
+      '5xx 1.3%   4xx without 404 1.3%   404 ≈4   Requests ≈160',
+      '404s are mostly bots and scanners: 50% of 4xx answers went to bots.',
+    ]);
+    expect(lines.slice(5, 9)).toEqual([
+      'Failing path (5xx)  Status  Requests',
+      '/api/x              500           30',
+      '',
+      'Not found (404): none',
+    ]);
+  });
+
+  it('strips terminal escape codes from every report cell', () => {
+    const bots: BotsReportBody = {
+      ...reportBase('bots'),
+      report: 'bots',
+      hidden: null,
+      crawlers: [
+        {
+          label: 'Evil\u001b[2JBot',
+          group: 'ai\u0007',
+          requests: 3,
+          views: 1,
+          bytes: 10,
+          lastSeen: null,
+          status: { s2xx: 3, s3xx: 0, s4xx: 0, s5xx: 0 },
+          classes: { page: 3 },
+        },
+      ],
+      groups: [],
+      series: [],
+      files: [
+        {
+          host: 'docs.example.com',
+          label: 'Bad\rBot',
+          path: '/\u001b]0;title\u0007docs',
+          class: 'page',
+          statusClass: '2xx',
+          requests: 3,
+          views: 1,
+          bytes: 10,
+          lastSeen: null,
+        },
+      ],
+      cards: { llms: { requests: 0 }, robots: { requests: 0 } },
+    };
+    const text = reportLines(bots, { columns: 100, now: NOW }).join('\n');
+    // Only the renderer's own color codes may remain; injected ones are gone.
+    expect(text).not.toContain('\u001b[2J');
+    expect(text).not.toContain('\u001b]');
+    expect(text).not.toContain('\u0007');
+    expect(text).not.toContain('\r');
+    const visible = stripVTControlCharacters(text);
+    expect(visible).toContain('EvilBot');
+    expect(visible).toContain('Bots & AI (by user agent) (24h, all hosts)');
+  });
+
+  it('hides path tables in minimal mode', () => {
+    const lines = reportLines(errorsReport({ pathsHidden: true, topPaths: null }), {
+      columns: 100,
+      now: NOW,
+    }).map((line) => stripVTControlCharacters(line));
+    expect(lines).toContain('This platform does not record request paths.');
+    expect(lines.join('\n')).not.toContain('Failing path');
+  });
+});
+
+describe('void project analytics --report', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const args: ProjectAnalyticsArgs = {
+    subcommand: 'analytics',
+    action: 'show',
+    projectSlug: '',
+    range: '24h',
+    host: 'docs.example.com',
+    path: '',
+    traffic: 'all',
+    by: [],
+    limit: 100,
+    report: 'errors',
+    json: false,
+  };
+
+  it('reads one report with the range, host and traffic filters', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const fetchMock = vi.fn(async (_input: unknown) => Response.json(errorsReport()));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
+    const captured = captureOutput();
+    await runProjectCommand(root, args);
+    captured.restore();
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.pathname).toBe('/projects/project_1/analytics');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      range: '24h',
+      traffic: 'all',
+      report: 'errors',
+      host: 'docs.example.com',
+    });
+    expect(stripVTControlCharacters(captured.output())).toContain('Failing path (5xx)');
+  });
+
+  it('prints the raw report with --json', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    const body = errorsReport();
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(body))));
+    const captured = captureOutput();
+    await runProjectCommand(root, { ...args, json: true });
+    captured.restore();
+    expect(JSON.parse(captured.output())).toEqual(body);
+  });
+
+  it('asks for a platform upgrade when the platform answers the overview instead', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    // A platform from before Insights ignores ?report= and answers the overview.
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(fixture()))));
+    await expect(runProjectCommand(root, args)).rejects.toThrow(
+      'This Void platform does not serve Insights reports yet.',
+    );
+  });
+
+  it('points a direct Cloudflare deploy to the Cloudflare dashboard without a request', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(runProjectCommand(root, args)).rejects.toThrow(
+      'Insights reports need a Void platform.',
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });

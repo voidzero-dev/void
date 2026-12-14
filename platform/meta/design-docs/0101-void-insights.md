@@ -328,6 +328,41 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   unchanged body (same SHA-256) is not written, so its `data_through` stays at the day it last
   changed.
 
+## Phase 5 as built
+
+Read path:
+
+```
+GET /projects/:id/analytics
+  ├─ path set ──▶ live AE SQL, 300 user window, same body as before (unchanged)
+  └─ no path ───▶ readInsightsBody: Postgres only, 0 Cloudflare calls
+                    ├─ freshness: DO GET /freshness (30 s isolate cache, 2 s timeout)
+                    ├─ ?report= absent ─▶ overview (ProjectAnalyticsBody + meta)
+                    └─ ?report=<8 names> ─▶ report body (report-types.ts)
+GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, health
+```
+
+- Effective core rows: 1d wins its UTC day (only for day buckets), 1h wins its hour, 5m
+  fills hours without a 1h row. 1d dims rows are spread over smaller buckets in proportion
+  to the core weights; those series are estimates.
+- Freshness comes from the scheduler DO, not Postgres: `generatedAt` = last tick,
+  `dataThrough` = the project's shard watermark, `nextUpdateAt` = next CORE or bundle slot
+  plus the alarm lag. Without the DO (tests, older installs) the meta falls back to the
+  capacity tiers and `generatedAt: null`.
+- `stale` (legacy shape) is set only when the scheduler is held back: a token 429 pause
+  (`retryAfterSeconds`), an administrator pause, or a degrade step above 0.
+- `since` is the oldest stored core bucket of the project, not the row v2 rollout date.
+- Minimal mode is checked at read time on every body: path, referrer and file lists come
+  back empty with `hidden: 'not_recorded'` even if older stored rows still hold them.
+- Analytics off: pages and sources answer `hidden: 'analytics_off'`, traffic sets
+  `viewsHidden`. Request-based reports keep counting (decision f).
+- The CLI sends `?report=` and refuses a body whose `report` differs (older platform).
+  Native Cloudflare targets refuse `--report` before any request; their overview output is
+  unchanged.
+- Not built in v1: hit vs miss latency split, an AI-referrals series, a crawler operator
+  map, and a pre-v2 deploy time split. Change values compare whole hours or UTC days; 90d
+  change is null unless retention covers 181 days.
+
 ## Risks still open
 
 - Shard size and the daily pass at platform scale (check 2), and read-time sampling on busy

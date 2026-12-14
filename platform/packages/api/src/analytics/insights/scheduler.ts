@@ -49,6 +49,7 @@ import {
   stripMinimalInsights,
   writeDimsRecords,
 } from './dims-writer.ts';
+import { computeInsightsFreshness } from './freshness.ts';
 import { buildDims } from './lists.ts';
 import {
   ALARM_LAG_MS,
@@ -1431,6 +1432,20 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         drift: state.drift,
         lastTick: state.lastTick,
       });
+    }
+    if (request.method === 'GET' && url.pathname === '/freshness') {
+      // The read path's meta fields: one shard's watermarks, tiers and next runs.
+      const project = url.searchParams.get('project');
+      const state = await this.state();
+      return Response.json(
+        computeInsightsFreshness(
+          state,
+          await this.capacity(),
+          project !== null && isProjectId(project) ? project : null,
+          Date.now(),
+          insightsAlarmLag(state),
+        ),
+      );
     }
     return new Response('not found', { status: 404 });
   }

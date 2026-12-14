@@ -1,5 +1,9 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
-import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
+import type {
+  AnalyticsBreakdownColumn,
+  InsightReportName,
+  VisitTraffic,
+} from './analytics-api-types.ts';
 import type { CliInput } from './cli-command.ts';
 import { toSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
@@ -39,6 +43,8 @@ export type ProjectAnalyticsArgs =
       by: Array<AnalyticsBreakdownColumn>;
       /** Rows of the `--by` table. */
       limit: number;
+      /** One Insights report instead of the overview; `null` for the overview. */
+      report: InsightReportName | null;
       json: boolean;
     }
   | { subcommand: 'analytics'; action: 'on' | 'off'; projectSlug: string; json: boolean };
@@ -192,6 +198,16 @@ function toAnalyticsArgs(
   if (values.limit !== undefined && values.by === undefined) {
     throw new Error('project: --limit is used only with --by.');
   }
+  if (values.report !== undefined) {
+    if (values.by !== undefined) {
+      throw new Error('project: --report and --by cannot be used together.');
+    }
+    if (path) {
+      throw new Error(
+        'project: --path is not used with --report. Leave out --report to see one page with --path.',
+      );
+    }
+  }
   return {
     subcommand: 'analytics',
     action: 'show',
@@ -205,6 +221,7 @@ function toAnalyticsArgs(
       values.limit === undefined
         ? BREAKDOWN_DEFAULT_LIMIT
         : parseLimit(values.limit, BREAKDOWN_MAX_LIMIT),
+    report: (values.report ?? null) as InsightReportName | null,
     json: base.json,
   };
 }

@@ -1,5 +1,5 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
-import type { VisitTraffic } from '../analytics-api-types.ts';
+import type { InsightReportName, VisitTraffic } from '../analytics-api-types.ts';
 import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 
@@ -375,7 +375,7 @@ const analyticsCommand = refuseRepeatedOptions(
   defineCommand({
     description: 'Show page views, top pages, referrers, and AI & bot traffic',
     summary:
-      'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+      'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. The platform refreshes them on a schedule (every 5 minutes to every hour) and says when; `--path` reads one page live. `--report` shows one Insights report: traffic, pages, sources, audience, bots, errors, performance or deploys. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
     options: {
       range: {
         type: 'string',
@@ -399,6 +399,22 @@ const analyticsCommand = refuseRepeatedOptions(
         choices: ['human', 'bots', 'all'] satisfies ReadonlyArray<VisitTraffic>,
         description: 'Top lists count human|bots|all (default: human); totals show both',
       },
+      report: {
+        type: 'string',
+        value: '<name>',
+        choices: [
+          'traffic',
+          'pages',
+          'sources',
+          'audience',
+          'bots',
+          'errors',
+          'performance',
+          'deploys',
+        ] satisfies ReadonlyArray<InsightReportName>,
+        description:
+          'Show one report: traffic|pages|sources|audience|bots|errors|performance|deploys',
+      },
       by: {
         type: 'string',
         value: '<columns>',
@@ -414,6 +430,10 @@ const analyticsCommand = refuseRepeatedOptions(
     examples: [
       ['void project analytics --range 30d', 'Show the last 30 days'],
       ['void project analytics --traffic bots', 'See which pages AI & bots read'],
+      [
+        'void project analytics --report errors --range 24h',
+        'See 5xx and 404 rates and the failing paths',
+      ],
       ['void project analytics --by path,ua --traffic all', 'See which user agents read each page'],
       ['void project analytics off', 'Stop collecting page views'],
     ],
