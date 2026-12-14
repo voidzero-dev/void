@@ -7,16 +7,22 @@ import {
   platformAccessHostnameMatches,
 } from '@void/platform';
 import type { PlatformAppAccessSetup, PlatformInstallationManifest } from '@void/platform';
+import { getErrorMessage } from './output.ts';
 import {
   PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
   platformAccessPublicApplication,
-  platformAccessCreateRejected,
+  createPlatformAccessResource,
   platformAccessFingerprint,
   platformAccessPublicDestinations,
+  readRecordedPublicApplication,
+  recoverPlatformAccessResource,
   verifyPublicApplication,
 } from './platform-access-provision.ts';
-import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
+import type {
+  PlatformAccessCheckpoint,
+  PlatformAccessResource,
+} from './platform-access-provision.ts';
 import { parsePlatformAccessSetupSpec } from './platform-access-setup.ts';
 import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -80,8 +86,39 @@ export function platformPublicAccessTargets(
   return targets.map((target) => ({
     ...target,
     hostname: target.hostname.toLowerCase(),
-    key: `public-${target.workerKey.replace(/-worker$/, '')}-${createHash('sha256').update(target.hostname.toLowerCase()).digest('hex').slice(0, 12)}`,
+    key: publicAccessKey(target.workerKey, target.hostname),
   }));
+}
+
+function publicAccessKey(
+  workerKey: PlatformPublicAccessTarget['workerKey'],
+  hostname: string,
+): string {
+  return `public-${workerKey.replace(/-worker$/, '')}-${createHash('sha256').update(hostname.toLowerCase()).digest('hex').slice(0, 12)}`;
+}
+
+/**
+ * Public applications Void recorded for hostnames the platform neither plans
+ * nor still serves. A hostname stays in the recorded endpoints until the
+ * upgrade that moves it has switched the Workers over, so it is never retired
+ * while clients may still use it.
+ */
+export function platformRetiredPublicAccess(
+  input: Pick<AccessHealthInput, 'plan' | 'manifest' | 'checkpoint'>,
+): Array<[string, PlatformAccessResource]> {
+  const encoded = input.checkpoint.accessHealthProvisioningJson;
+  if (!encoded) {
+    return [];
+  }
+  const { apiUrl, proxyUrl } = input.manifest.endpoints;
+  const kept = new Set([
+    ...platformPublicAccessTargets(input.plan).map((target) => target.key),
+    ...(apiUrl ? [publicAccessKey('api-worker', new URL(apiUrl).hostname)] : []),
+    ...(proxyUrl ? [publicAccessKey('proxy-worker', new URL(proxyUrl).hostname)] : []),
+  ]);
+  return Object.entries((JSON.parse(encoded) as PlatformAccessCheckpoint).resources ?? {}).filter(
+    ([key]) => key.startsWith('public-') && !kept.has(key),
+  );
 }
 
 /** An application on the whole hostname (not only a path under it) already decides its traffic. */
@@ -234,14 +271,48 @@ async function reconcilePlatformAccessHealthChecks(
   const candidates = platformPublicAccessCandidates(input);
   const healthChecks =
     !!input.plan.deployment.authentication.accessProtection || !!appAccess?.managed;
-  if (!healthChecks && !candidates.targets.length) {
-    return;
-  }
   const accountId = input.plan.account.id;
+  const nonce = createHash('sha256')
+    .update(`void-access-health:${input.manifest.ownershipNonce}`)
+    .digest('hex')
+    .slice(0, 32);
+  const state: PlatformAccessCheckpoint = input.checkpoint.accessHealthProvisioningJson
+    ? (JSON.parse(input.checkpoint.accessHealthProvisioningJson) as PlatformAccessCheckpoint)
+    : { version: 1, accountId, installationId: input.manifest.id, nonce, resources: {} };
+  if (
+    !state ||
+    state.version !== 1 ||
+    state.accountId !== accountId ||
+    input.manifest.account.id !== accountId ||
+    state.installationId !== input.manifest.id ||
+    state.installationId !== input.plan.installationId ||
+    state.nonce !== nonce ||
+    !state.resources ||
+    typeof state.resources !== 'object' ||
+    Array.isArray(state.resources)
+  ) {
+    throw new Error('platform: Access health recovery data belongs to a different installation.');
+  }
+  const save = () => writeCheckpoint?.(JSON.stringify(state));
+  let retired = platformRetiredPublicAccess(input);
   // Maintenance holds no app-management credential; only an explicit one may write.
   const maintenanceToken = !healthChecks
     ? process.env.VOID_PLATFORM_APP_ACCESS_TOKEN || undefined
     : undefined;
+  if (retired.length && !(healthChecks || candidates.installing || maintenanceToken)) {
+    if (writeCheckpoint) {
+      input.notify?.(
+        `Void could not remove its public Access applications for hostnames the platform no longer uses: ${retired.map(([, recorded]) => `${recorded.name} (${recorded.id ?? 'pending'})`).join(', ')}. Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
+      );
+    }
+    retired = [];
+  }
+  if (!writeCheckpoint) {
+    retired = [];
+  }
+  if (!healthChecks && !candidates.targets.length && !retired.length) {
+    return;
+  }
   const spec = !healthChecks
     ? { mode: 'create' as const, accountId }
     : appAccess?.managed
@@ -288,31 +359,9 @@ async function reconcilePlatformAccessHealthChecks(
       platformAccessDefaultDenyApplies(organization ?? null, target.hostname),
     );
   }
-  if (!healthChecks && !publicTargets.length) {
+  if (!healthChecks && !publicTargets.length && !retired.length) {
     return;
   }
-  const nonce = createHash('sha256')
-    .update(`void-access-health:${input.manifest.ownershipNonce}`)
-    .digest('hex')
-    .slice(0, 32);
-  const state: PlatformAccessCheckpoint = input.checkpoint.accessHealthProvisioningJson
-    ? (JSON.parse(input.checkpoint.accessHealthProvisioningJson) as PlatformAccessCheckpoint)
-    : { version: 1, accountId, installationId: input.manifest.id, nonce, resources: {} };
-  if (
-    !state ||
-    state.version !== 1 ||
-    state.accountId !== accountId ||
-    input.manifest.account.id !== accountId ||
-    state.installationId !== input.manifest.id ||
-    state.installationId !== input.plan.installationId ||
-    state.nonce !== nonce ||
-    !state.resources ||
-    typeof state.resources !== 'object' ||
-    Array.isArray(state.resources)
-  ) {
-    throw new Error('platform: Access health recovery data belongs to a different installation.');
-  }
-  const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
   // Hostname applications take precedence over Worker and account Access policies.
   const destinations = inventory.flatMap((app) =>
@@ -465,16 +514,15 @@ async function reconcilePlatformAccessHealthChecks(
       return;
     }
     if (!recorded?.id && recorded?.pending) {
-      const candidates = inventory.filter((app) => app.name === name);
-      if (candidates.length !== 1 || typeof candidates[0]?.id !== 'string') {
-        throw new Error(
-          `platform: Access ${label} creation has an uncertain outcome. Inspect Cloudflare before retrying; no duplicate was created.`,
-        );
-      }
-      recorded.id = candidates[0].id;
-      save();
+      recoverPlatformAccessResource(
+        recorded,
+        inventory,
+        `platform: Access ${label} creation has an uncertain outcome. Inspect Cloudflare before retrying; no duplicate was created.`,
+        save,
+      );
     }
-    if (!recorded?.id) {
+    let id = recorded?.id;
+    if (!id) {
       const missing = target.missing?.();
       if (missing) {
         throw missing;
@@ -492,32 +540,27 @@ async function reconcilePlatformAccessHealthChecks(
       if (!writeCheckpoint) {
         return;
       }
-      recorded = { name, fingerprint, pending: true };
-      state.resources[key] = recorded;
-      save();
-      try {
-        const created = (await access.create('apps', { ...expected, name })) as Record<
-          string,
-          unknown
-        >;
-        if (!created || typeof created.id !== 'string' || !created.id) {
-          throw new Error(`platform: Cloudflare did not return the Access ${label} ID.`);
-        }
-        recorded.id = created.id;
-        save();
-      } catch (error) {
-        if (platformAccessCreateRejected(error)) {
-          recorded.pending = false;
-          save();
-        }
-        throw error;
-      }
+      const created = await createPlatformAccessResource(
+        state,
+        key,
+        { name, fingerprint },
+        save,
+        async () => {
+          const created = (await access.create('apps', { ...expected, name })) as Record<
+            string,
+            unknown
+          > | null;
+          if (!created || typeof created.id !== 'string' || !created.id) {
+            throw new Error(`platform: Cloudflare did not return the Access ${label} ID.`);
+          }
+          return { id: created.id };
+        },
+      );
+      recorded = created;
+      id = created.id;
     }
-    const app = (await access.get(`apps/${encodeURIComponent(recorded.id)}`)) as Record<
-      string,
-      unknown
-    >;
-    if (!app || app.id !== recorded.id || app.name !== recorded.name) {
+    const app = (await access.get(`apps/${encodeURIComponent(id)}`)) as Record<string, unknown>;
+    if (!app || app.id !== id || app.name !== recorded.name) {
       throw new Error(`platform: The Access ${label} changed ownership identity.`);
     }
     await verifyPublicApplication(
@@ -552,7 +595,28 @@ async function reconcilePlatformAccessHealthChecks(
   // run at once: one dispatch health path plus the API, proxy and email gateway.
   // Wait for all of them, so no checkpoint write lands after the caller handles
   // the first failure.
+  // Removed only while it is still exactly what Void created.
+  const retire = async ([key, recorded]: (typeof retired)[number]) => {
+    let id = recorded.id;
+    if (!id) {
+      // An interrupted create for a hostname that is gone: nothing to remove
+      // unless exactly one application carries its recorded name.
+      const matching = inventory.filter((app) => app.name === recorded.name);
+      if (matching.length > 1) {
+        throw new Error(
+          `platform: Several Access applications are named ${recorded.name}. Remove the extra ones, then rerun.`,
+        );
+      }
+      id = matching.length ? String(matching[0].id) : undefined;
+    }
+    if (id && (await readRecordedPublicApplication(access, { ...recorded, id })) !== null) {
+      await access.delete(`apps/${encodeURIComponent(id)}`);
+    }
+    delete state.resources[key];
+    save();
+  };
   const results = await Promise.allSettled([
+    ...retired.map(retire),
     ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) => {
       const hostname = destination.slice(0, -'/health'.length);
       const overrideKey = key + '-override';
@@ -603,8 +667,29 @@ async function reconcilePlatformAccessHealthChecks(
       }),
     ),
   ]);
-  const failure = results.find((result) => result.status === 'rejected');
-  if (failure) {
-    throw failure.reason;
+  // Identical failures, such as one rejected credential, say the same thing once.
+  const failures = [
+    ...new Map(
+      results.flatMap((result) =>
+        result.status === 'rejected' ? [[getErrorMessage(result.reason), result.reason]] : [],
+      ),
+    ).values(),
+  ];
+  // A rejected credential decides the outcome; callers recognize it by type.
+  const rejected = failures.find(
+    (failure): failure is PlatformCloudflareApiError =>
+      failure instanceof PlatformCloudflareApiError && [401, 403].includes(failure.status),
+  );
+  if (rejected) {
+    throw rejected;
+  }
+  if (failures.length > 1) {
+    throw new AggregateError(
+      failures,
+      `platform: Access reconciliation failed:\n${failures.map((failure) => `- ${getErrorMessage(failure).replace(/^platform: /, '')}`).join('\n')}`,
+    );
+  }
+  if (failures.length) {
+    throw failures[0];
   }
 }
