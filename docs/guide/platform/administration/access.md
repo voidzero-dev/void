@@ -124,8 +124,9 @@ in: Cloudflare Access protection, a Cloudflare Access login, Google restricted t
 your Workspace domains, or an OIDC login with a required group. GitHub,
 unrestricted Google and OIDC without a group cannot qualify. OIDC accepts any
 HTTPS issuer, including public ones where anyone can create an account, so the
-group is what limits it to your company. For example, to trust a `company` OIDC
-login, require your identity provider's `employees` group:
+group is what limits it to your company. Use a group that your identity
+provider's administrators control, not one people can join themselves. For
+example, to trust a `company` OIDC login, require its `employees` group:
 
 ```sh
 void platform config auth configure company
@@ -137,9 +138,11 @@ sign in once to test it.
 
 Void refuses a company policy that trusts an unrestricted method. If your
 platform saved one before this check existed, it keeps admitting people. Until
-you fix it, Void refuses to enable or disable login methods or change signup or
-protection, and names the method to fix. Add a group as shown above, or choose
-another signup rule.
+you fix it, Void refuses login method and protection changes other than adding
+that group, and names the method to fix. Add a group as shown above, or save a
+signup rule that no longer trusts that method. If the policy trusts two OIDC
+logins without groups, Void also refuses to enable either with a group until
+you save a signup rule that drops the other.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
