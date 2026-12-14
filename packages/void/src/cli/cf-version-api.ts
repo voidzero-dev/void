@@ -962,6 +962,49 @@ async function uploadAssets(options: {
   return requiredString(completionJwt, 'asset completion token');
 }
 
+type PinnedWorkerSettingTarget =
+  /** Sent in the version upload. */
+  | 'version'
+  /** Published from the version's trigger snapshot after traffic moves. */
+  | 'worker-setting'
+  /** Configures local development only. */
+  | 'local-only'
+  /** No confirmed API publishes it after a version upload, so the upload is refused. */
+  | 'unsupported';
+
+/**
+ * Where each Build Output Worker setting goes on a pinned upload. This is exhaustive over
+ * `@cloudflare/config`'s Worker schema, so a new setting fails type checking when the pinned
+ * dependency is updated instead of being dropped silently.
+ */
+const pinnedWorkerSettingTargets: Record<
+  keyof ParsedBuildOutputWorkerConfig,
+  PinnedWorkerSettingTarget
+> = {
+  name: 'version',
+  compatibilityDate: 'version',
+  compatibilityFlags: 'version',
+  assets: 'version',
+  cache: 'version',
+  env: 'version',
+  exports: 'version',
+  limits: 'version',
+  manifest: 'version',
+  placement: 'version',
+  unsafe: 'version',
+  domains: 'worker-setting',
+  logpush: 'worker-setting',
+  observability: 'worker-setting',
+  previewUrls: 'worker-setting',
+  tailConsumers: 'worker-setting',
+  triggers: 'worker-setting',
+  workersDev: 'worker-setting',
+  access: 'local-only',
+  // Streaming tail consumers and image URL transformations.
+  experimental: 'unsupported',
+  images: 'unsupported',
+};
+
 /** The Workers beta API is the only upload endpoint that accepts a version UUID as an inheritance source. */
 export async function uploadPinnedCloudflareVersion(options: {
   output: CfBuildOutput;
@@ -988,39 +1031,12 @@ export async function uploadPinnedCloudflareVersion(options: {
   ) {
     throw new Error('The verified Cloudflare Worker output changed before upload.');
   }
-  const unsupported = Object.keys(config).filter(
-    (key) =>
-      !new Set([
-        'name',
-        'compatibilityDate',
-        'compatibilityFlags',
-        'assets',
-        'domains',
-        'observability',
-        'workersDev',
-        'previewUrls',
-        'unsafe',
-        'env',
-        'exports',
-        'manifest',
-        'triggers',
-        'limits',
-        'placement',
-        'cache',
-        'tailConsumers',
-        'experimental',
-        // Version uploads cannot set Logpush. Observability and Logpush are published
-        // separately during post-activation trigger synchronization.
-        'logpush',
-      ]).has(key),
-  );
-  const experimental = config.experimental ?? {};
-  if (Object.keys(experimental).some((key) => key !== 'streamingTailConsumers')) {
-    unsupported.push('experimental');
-  }
-  if (unsupported.length) {
+  const unsupported = (
+    Object.keys(pinnedWorkerSettingTargets) as Array<keyof ParsedBuildOutputWorkerConfig>
+  ).find((key) => pinnedWorkerSettingTargets[key] === 'unsupported' && config[key] !== undefined);
+  if (unsupported) {
     throw new Error(
-      `Cloudflare Worker setting ${unsupported[0]} cannot be uploaded with pinned secrets.`,
+      `Cloudflare Worker setting ${unsupported} cannot be uploaded with pinned secrets: Void has no confirmed API that publishes it after a version upload.`,
     );
   }
   const placement = placementFromOutput(config.placement);
@@ -1168,17 +1184,6 @@ export async function uploadPinnedCloudflareVersion(options: {
         ? { limits: { cpu_ms: config.limits.cpuMs, subrequests: config.limits.subrequests } }
         : {}),
       ...(placement ? { placement } : {}),
-      // As cf does, keep the Worker's tail consumers with each version it uploads.
-      ...(config.tailConsumers?.length
-        ? { tail_consumers: config.tailConsumers.map(({ worker }) => ({ service: worker })) }
-        : {}),
-      ...(experimental.streamingTailConsumers?.length
-        ? {
-            streaming_tail_consumers: experimental.streamingTailConsumers.map(({ worker }) => ({
-              service: worker,
-            })),
-          }
-        : {}),
       ...(config.cache
         ? {
             cache_options: {

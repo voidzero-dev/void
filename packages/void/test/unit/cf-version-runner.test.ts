@@ -1064,7 +1064,7 @@ it('fails a pinned upload when prepared _headers cannot be read', async () => {
   }
 });
 
-it('uploads Worker limits, placement, cache and tail consumers with pinned secrets', async () => {
+it('uploads Worker limits, placement and cache with pinned secrets', async () => {
   const prepared = await output({
     secrets: { required: ['AUTH_SECRET'] },
     limits: { cpu_ms: 30_000 },
@@ -1140,7 +1140,6 @@ it('uploads Worker limits, placement, cache and tail consumers with pinned secre
       limits: { cpu_ms: 30_000 },
       placement: { mode: 'smart' },
       cache_options: { enabled: true, cross_version_cache: true },
-      tail_consumers: [{ service: 'tail-worker' }],
       bindings: [
         {
           name: 'AUTH_SECRET',
@@ -1150,12 +1149,13 @@ it('uploads Worker limits, placement, cache and tail consumers with pinned secre
       ],
     });
     expect(uploads[0]).not.toHaveProperty('logpush');
+    expect(uploads[0]).not.toHaveProperty('tail_consumers');
   } finally {
     await prepared.dispose();
   }
 });
 
-it('keeps every Build Output binding and tail consumer when uploading with pinned secrets', async () => {
+it('keeps every Build Output binding when uploading with pinned secrets', async () => {
   const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
   try {
     await pinActiveWorkerSecrets({
@@ -1189,8 +1189,6 @@ it('keeps every Build Output binding and tail consumer when uploading with pinne
         dev: { plugin: { package: 'future-dev', name: 'FutureProduct' } },
       },
     };
-    worker.tailConsumers = [{ worker: 'tail-worker' }];
-    worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
     writeFileSync(workerPath, JSON.stringify(worker));
     const uploads: Array<Record<string, unknown>> = [];
     const server = createServer(async (request, response) => {
@@ -1226,10 +1224,6 @@ it('keeps every Build Output binding and tail consumer when uploading with pinne
       verifyUploader: () => true,
     });
     expect(uploads).toHaveLength(1);
-    expect(uploads[0]).toMatchObject({
-      tail_consumers: [{ service: 'tail-worker' }],
-      streaming_tail_consumers: [{ service: 'streaming-tail-worker' }],
-    });
     expect(uploads[0]?.bindings).toEqual(
       expect.arrayContaining([
         {
@@ -1511,7 +1505,13 @@ it.each(['missing', 'owned', 'foreign', 'malformed', 'unrelated 404'] as const)(
   },
 );
 
-serialIt.each(['unknown export', 'scheduler Container', 'explicit secret collision'] as const)(
+serialIt.each([
+  'streaming tail consumers',
+  'image URL transformations',
+  'unknown export',
+  'scheduler Container',
+  'explicit secret collision',
+] as const)(
   'refuses unsupported pinned output before provider or image mutations: %s',
   async (mode) => {
     const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
@@ -1526,6 +1526,12 @@ serialIt.each(['unknown export', 'scheduler Container', 'explicit secret collisi
       ).toBe(true);
       const workerPath = getWorkerConfigPath(prepared.directory);
       const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+      if (mode === 'streaming tail consumers') {
+        worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
+      }
+      if (mode === 'image URL transformations') {
+        worker.images = { urlTransformations: { enabled: true } };
+      }
       if (mode === 'unknown export') {
         worker.exports = { Job: { type: 'unapproved', name: 'jobs' } };
       }
@@ -1565,11 +1571,15 @@ serialIt.each(['unknown export', 'scheduler Container', 'explicit secret collisi
           runCf,
         }),
       ).rejects.toThrow(
-        mode === 'unknown export'
-          ? 'invalid Worker config'
-          : mode === 'scheduler Container'
-            ? 'Scheduler-managed'
-            : 'invalid explicit value or binding',
+        mode === 'streaming tail consumers'
+          ? 'Cloudflare Worker setting experimental cannot be uploaded with pinned secrets'
+          : mode === 'image URL transformations'
+            ? 'Cloudflare Worker setting images cannot be uploaded with pinned secrets'
+            : mode === 'unknown export'
+              ? 'invalid Worker config'
+              : mode === 'scheduler Container'
+                ? 'Scheduler-managed'
+                : 'invalid explicit value or binding',
       );
       expect(fetch).not.toHaveBeenCalled();
       expect(runCf).not.toHaveBeenCalled();
@@ -2128,12 +2138,13 @@ serialIt.each([
 });
 
 it.each([false, true])(
-  'publishes the intended custom domain before pinned-secret bootstrap readiness (atomic=%s)',
+  'publishes the intended custom domain and Worker settings before pinned-secret bootstrap readiness (atomic=%s)',
   async (atomic) => {
     const current = '11111111-1111-4111-8111-111111111111';
     const next = '22222222-2222-4222-8222-222222222222';
     const domain = 'app.example.com';
     const observability = { enabled: true, logs: { enabled: true }, traces: { enabled: true } };
+    const tailConsumers = [{ service: 'tail-worker' }];
     const triggerConfig = {
       workers_dev: false,
       preview_urls: false,
@@ -2142,9 +2153,11 @@ it.each([false, true])(
       queueConsumers: [],
       workflows: [],
       observability,
+      tailConsumers,
     };
     const prepared = await output({
       observability,
+      tail_consumers: tailConsumers,
       workers_dev: false,
       preview_urls: false,
       routes: triggerConfig.routes,
@@ -2162,9 +2175,20 @@ it.each([false, true])(
         for await (const chunk of request) {
           chunks.push(Buffer.from(chunk));
         }
-        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({ observability });
+        expect(JSON.parse(Buffer.concat(chunks).toString())).toEqual({
+          observability,
+          tail_consumers: tailConsumers,
+        });
         expect(active).toBe(next);
         events.push('settings');
+      }
+      if (request.method === 'POST') {
+        const chunks: Array<Buffer> = [];
+        for await (const chunk of request) {
+          chunks.push(Buffer.from(chunk));
+        }
+        // Tail consumers are a Worker setting; the version upload does not apply them.
+        expect(JSON.parse(Buffer.concat(chunks).toString())).not.toHaveProperty('tail_consumers');
       }
       request.resume();
       response.writeHead(200, { 'Content-Type': 'application/json' });
@@ -2682,10 +2706,21 @@ it.each([
   { label: 'disable', observability: { enabled: false }, rejected: false },
   { label: 'omit', observability: undefined, rejected: false },
   { label: 'reject', observability: { enabled: true }, rejected: true },
+  {
+    label: 'tail consumers',
+    observability: undefined,
+    tailConsumers: [{ service: 'tail-worker' }],
+    rejected: false,
+  },
 ])(
-  'publishes explicit observability with the real cf trigger transport: $label',
-  async ({ observability, rejected }) => {
-    const prepared = await output({ workers_dev: false, preview_urls: false, observability });
+  'publishes explicit Worker settings with the real cf trigger transport: $label',
+  async ({ observability, tailConsumers, rejected }) => {
+    const prepared = await output({
+      workers_dev: false,
+      preview_urls: false,
+      observability,
+      tail_consumers: tailConsumers,
+    });
     const requests: Array<{ method: string; path: string; body: unknown; authorization?: string }> =
       [];
     const apiBaseUrl = await listen(
@@ -2735,12 +2770,15 @@ it.each([
       });
       expect(result, result.stdout + result.stderr).toMatchObject({ status: rejected ? 1 : 0 });
       expect(requests.filter(({ method }) => method === 'PATCH')).toEqual(
-        observability
+        observability || tailConsumers
           ? [
               {
                 method: 'PATCH',
                 path: '/client/v4/accounts/account-id/workers/scripts/void-test/script-settings',
-                body: { observability },
+                body: {
+                  ...(observability ? { observability } : {}),
+                  ...(tailConsumers ? { tail_consumers: tailConsumers } : {}),
+                },
                 authorization: 'Bearer synthetic-token',
               },
             ]
@@ -3591,7 +3629,7 @@ describe('settings credential before activation', () => {
     const message = formatCloudflareActivationError(result as Exclude<typeof result, { ok: true }>);
     expect(message).toContain('production traffic is unchanged');
     expect(message).toContain(
-      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
+      'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use.',
     );
   });
 

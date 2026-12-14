@@ -79,6 +79,11 @@ export type CloudflareTriggerConfig = Readonly<{
   observability?: Readonly<Record<string, unknown>>;
   /** Explicit Worker-wide Logpush setting, published after version activation. */
   logpush?: boolean;
+  /**
+   * Explicit Worker-wide tail consumers (`tail_consumers`), published after version activation.
+   * Version uploads do not apply them. Absent from annotations written before this field existed.
+   */
+  tailConsumers?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   workers_dev: boolean;
   preview_urls: boolean;
   routes: ReadonlyArray<unknown>;
@@ -385,7 +390,7 @@ export function parseCloudflareVersionMessage(
 
 /**
  * Capture shared configuration published after activation: routes, workers.dev / preview flags,
- * crons, queue consumers, workflows, Email Routing addresses, and explicit observability.
+ * crons, queue consumers, workflows, Email Routing addresses, and explicit Worker settings.
  */
 export function readCloudflareTriggerConfig(
   configPath: string,
@@ -398,6 +403,7 @@ export function readCloudflareTriggerConfig(
     ...config,
     observability: source.observability,
     logpush: source.logpush,
+    tail_consumers: source.tail_consumers,
   });
   if (!sourceConfigPath) {
     return result;
@@ -902,6 +908,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
   const workersDev =
     typeof config.workers_dev === 'boolean' ? config.workers_dev : routes.length === 0;
   const addresses = readStringArray(config.addresses);
+  const tailConsumers = readTailConsumers(config.tail_consumers);
   return {
     ...(config.routes === undefined && config.route === undefined ? { preserveRoutes: true } : {}),
     ...(config.workers_dev === undefined ? { preserveWorkersDev: true } : {}),
@@ -909,6 +916,7 @@ function triggerConfigFromWrangler(config: Record<string, unknown>): CloudflareT
     settingsHash: nonVersionedSettingsHash(config),
     ...(isRecord(config.observability) ? { observability: config.observability } : {}),
     ...(typeof config.logpush === 'boolean' ? { logpush: config.logpush } : {}),
+    ...(tailConsumers === undefined ? {} : { tailConsumers }),
     workers_dev: workersDev,
     preview_urls: typeof config.preview_urls === 'boolean' ? config.preview_urls : workersDev,
     routes,
@@ -928,6 +936,14 @@ function desiredTriggerConfigFor(
     return metadata.triggerConfig;
   }
   return configPath ? readCloudflareTriggerConfig(configPath) : triggerConfigFromWrangler({});
+}
+
+/** Tail consumers, each naming its Worker in `service`, or undefined when absent or malformed. */
+function readTailConsumers(value: unknown): CloudflareTriggerConfig['tailConsumers'] {
+  return Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.service === 'string')
+    ? value
+    : undefined;
 }
 
 /** A string array, or undefined when the field is absent or malformed. */
@@ -953,12 +969,14 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
   const addresses = readStringArray(value.addresses);
   const cleanup = value.workflowScheduleCleanup;
   const deferred = readStringArray(value.deferredWorkflowSchedules);
+  const tailConsumers = readTailConsumers(value.tailConsumers);
   if (
     ['preserve', 'preserveRoutes', 'preserveWorkersDev', 'preservePreviewUrls', 'logpush'].some(
       (key) => value[key] !== undefined && typeof value[key] !== 'boolean',
     ) ||
     (value.settingsHash !== undefined && typeof value.settingsHash !== 'string') ||
     (value.observability !== undefined && !isRecord(value.observability)) ||
+    (value.tailConsumers !== undefined && tailConsumers === undefined) ||
     typeof value.workers_dev !== 'boolean' ||
     typeof value.preview_urls !== 'boolean' ||
     !Array.isArray(value.routes) ||
@@ -986,6 +1004,7 @@ function parseTriggerConfig(value: unknown): CloudflareTriggerConfig | null {
     ...(typeof value.settingsHash === 'string' ? { settingsHash: value.settingsHash } : {}),
     ...(isRecord(value.observability) ? { observability: value.observability } : {}),
     ...(typeof value.logpush === 'boolean' ? { logpush: value.logpush } : {}),
+    ...(tailConsumers === undefined ? {} : { tailConsumers }),
     workers_dev: value.workers_dev,
     preview_urls: value.preview_urls,
     routes: value.routes,
@@ -1035,6 +1054,9 @@ function triggerWranglerConfig(
       ? {}
       : { observability: triggerConfig.observability }),
     ...(triggerConfig.logpush === undefined ? {} : { logpush: triggerConfig.logpush }),
+    ...(triggerConfig.tailConsumers === undefined
+      ? {}
+      : { tail_consumers: triggerConfig.tailConsumers }),
     triggers,
     queues,
     workflows,
@@ -1074,6 +1096,7 @@ function resolvePreservedTraffic(
     ...(desired.settingsHash ? { settingsHash: desired.settingsHash } : {}),
     ...(desired.observability === undefined ? {} : { observability: desired.observability }),
     ...(desired.logpush === undefined ? {} : { logpush: desired.logpush }),
+    ...(desired.tailConsumers === undefined ? {} : { tailConsumers: desired.tailConsumers }),
     workers_dev: desired.preserveWorkersDev
       ? (previous?.workers_dev ?? desired.workers_dev)
       : desired.workers_dev,

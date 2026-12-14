@@ -9,6 +9,7 @@ export async function publishCloudflareWorkerSettings(options: {
   workerName: string;
   observability?: unknown;
   logpush?: unknown;
+  tailConsumers?: unknown;
   headers: Record<string, string>;
 }): Promise<void> {
   if (options.observability !== undefined && !isRecord(options.observability)) {
@@ -17,9 +18,17 @@ export async function publishCloudflareWorkerSettings(options: {
   if (options.logpush !== undefined && typeof options.logpush !== 'boolean') {
     throw new Error('The Cloudflare Worker Logpush setting was not readable.');
   }
+  if (
+    options.tailConsumers !== undefined &&
+    (!Array.isArray(options.tailConsumers) ||
+      !options.tailConsumers.every((entry) => isRecord(entry) && typeof entry.service === 'string'))
+  ) {
+    throw new Error('The Cloudflare Worker tail consumers were not readable.');
+  }
   const settings = {
     ...(options.observability === undefined ? {} : { observability: options.observability }),
     ...(options.logpush === undefined ? {} : { logpush: options.logpush }),
+    ...(options.tailConsumers === undefined ? {} : { tail_consumers: options.tailConsumers }),
   };
   if (Object.keys(settings).length === 0) {
     return;

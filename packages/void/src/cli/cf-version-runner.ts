@@ -54,8 +54,8 @@ function credentialFailed(
 }
 
 /**
- * Whether activating a version with this message publishes Worker settings (observability or
- * logpush) after traffic moves. The schema-2 snapshot is what trigger sync replays; a preserved
+ * Whether activating a version with this message publishes Worker settings (observability,
+ * logpush or tail consumers) after traffic moves. The schema-2 snapshot is what trigger sync replays; a preserved
  * snapshot publishes nothing.
  */
 function publishesWorkerSettings(message: string | undefined): boolean {
@@ -65,7 +65,8 @@ function publishesWorkerSettings(message: string | undefined): boolean {
   }
   return (
     metadata.triggerConfig.observability !== undefined ||
-    metadata.triggerConfig.logpush !== undefined
+    metadata.triggerConfig.logpush !== undefined ||
+    metadata.triggerConfig.tailConsumers !== undefined
   );
 }
 
@@ -481,7 +482,7 @@ export function createCfVersionRunner(options: {
   };
   /**
    * Read the settings publisher's credential before upload, so a deploy that cannot publish its
-   * observability or logpush settings stops while production traffic is unchanged.
+   * observability, logpush or tail consumer settings stops while production traffic is unchanged.
    */
   const prepareSettingsCredential = async (
     message: string | undefined,
@@ -497,7 +498,7 @@ export function createCfVersionRunner(options: {
     return credential.ok
       ? null
       : credentialFailed(
-          'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush), so no version was uploaded',
+          'Could not get the Cloudflare session credential for publishing Worker settings (observability, logpush, tail consumers), so no version was uploaded',
           credential.failure,
         );
   };
@@ -907,7 +908,9 @@ export function createCfVersionRunner(options: {
         );
         if (
           isCleanCloudflareExit(deployed) &&
-          (raw.observability !== undefined || raw.logpush !== undefined)
+          (raw.observability !== undefined ||
+            raw.logpush !== undefined ||
+            raw.tail_consumers !== undefined)
         ) {
           const credentials = options.pinnedUpload;
           if (!credentials || !credentials.verifyUploader()) {
@@ -934,6 +937,7 @@ export function createCfVersionRunner(options: {
               workerName,
               observability: raw.observability,
               logpush: raw.logpush,
+              tailConsumers: raw.tail_consumers,
               headers: { Authorization: `Bearer ${token}` },
             });
           } catch (cause) {
