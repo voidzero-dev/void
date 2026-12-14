@@ -8,6 +8,7 @@ import { serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
+  NonceContext,
   ParamsContext,
   RouterContext,
   SharedContext,
@@ -75,6 +76,7 @@ export async function renderReactPage({
     element = React.createElement(layoutComponents[i], null, element);
   }
 
+  element = React.createElement(NonceContext.Provider, { value: assetTags.nonce }, element);
   element = React.createElement(
     RouterContext.Provider,
     {
@@ -110,7 +112,9 @@ export async function renderReactPage({
     // them with $RC after a paint plus ~300ms. By default keep them inline, so only boundaries
     // that are still pending when the shell flushes stream later.
     progressiveChunkSize,
-    nonce: assetTags.nonce,
+    // React stamps the style nonce on the <style precedence> tags it hoists, and keeps a
+    // component's style only when its nonce matches, which useNonce() returns.
+    nonce: assetTags.nonce ? { script: assetTags.nonce, style: assetTags.nonce } : undefined,
     signal: deferredAbort?.signal,
     onError(error) {
       if (error === DEFERRED_SHELL_CANCEL_REASON) {
