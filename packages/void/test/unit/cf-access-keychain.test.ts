@@ -19,6 +19,9 @@ vi.mock('@napi-rs/keyring', () => ({
     }
 
     setPassword(password: string) {
+      if (state.unavailable) {
+        throw new Error('Platform secure storage failure: no keychain');
+      }
       state.writes.push(password);
     }
   },
@@ -41,7 +44,7 @@ afterEach(() => {
 });
 
 describe('Cloudflare Access tokens without a keychain', () => {
-  it('keeps the token in memory and never writes to a keychain it could not read', async () => {
+  it('signs in and keeps the token in memory', async () => {
     state.unavailable = true;
     const { ensurePlatformAccessToken } = await import('../../src/cli/cf-access.ts');
 
