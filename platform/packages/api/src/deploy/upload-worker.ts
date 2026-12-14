@@ -97,8 +97,6 @@ function uploadTimeoutMessage(
       switch (watchdog.stalledOn()) {
         case 'storage':
           return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
-        case 'copy':
-          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
         default:
           return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
       }
@@ -740,12 +738,11 @@ export async function uploadDeploymentWorker(input: {
   const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
-  // until one stores it, unless an attempt stalled on it: the pack is only a
-  // cache, so a retry goes without it.
+  // until one stores it. The pack is only a cache: a write that fails or
+  // stalls drops it without failing the attempt.
   const writesPack = !!manifest.durableObjects?.bindings.length;
   const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
   let packStored = false;
-  let packStalled = false;
   // A redeploy reads the modules it shares with the live release from that
   // release's pack, in one read. The pack is a cache: when it differs or
   // stalls, the attempt runs again without it.
@@ -765,7 +762,7 @@ export async function uploadDeploymentWorker(input: {
     const attemptStart = Date.now();
     // A streamed body is sent once, so each attempt reopens the modules.
     const pack: ReleasePackWriter | undefined =
-      writesPack && !packStored && !packStalled
+      writesPack && !packStored
         ? writeReleasePack(
             context.env.STATIC_ASSETS_R2,
             releasePackKey(projectId, deployment.id),
@@ -901,11 +898,10 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       // A body that ended stored the pack, whatever Cloudflare answered.
-      // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
-      // the body ended, or the deadline.
+      // The body has closed or aborted the copy by now, so the pack takes at
+      // most RELEASE_PACK_IDLE_MS more.
       if (pack) {
-        packStored = await pack.stored(watchdog.signal);
-        packStalled ||= watchdog.stalledOn() === 'copy';
+        packStored = await pack.stored();
       }
       watchdog.dispose();
     }

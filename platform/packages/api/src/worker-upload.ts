@@ -116,8 +116,6 @@ export type UploadProgress = Readonly<{
   sourceWaitMs: number;
   /** Whether the stream is waiting for a source right now. */
   pulling: boolean;
-  /** Whether the stream is waiting for its module copy to take a chunk. */
-  copying: boolean;
   lastProgressAt: number;
   done: boolean;
   doneAt: number | undefined;
@@ -147,9 +145,8 @@ type Source = Readonly<{
 /**
  * A second destination for the module bytes of an upload body, written in
  * step with it. The body waits for each write, so the copy holds about one
- * chunk. A copy that fails gives up on its own: `write` never rejects. A
- * write that does not return counts against the upload's idle limit, and the
- * watchdog reports it as a stall on the copy.
+ * chunk. A copy that fails or stalls gives up on its own, well within the
+ * upload's idle limit: `write` never rejects.
  */
 export type ModuleCopy = Readonly<{
   write(chunk: Uint8Array): Promise<void>;
@@ -320,7 +317,6 @@ function sequence(
   let sourcesStarted = 0;
   let sourceWaitMs = 0;
   let pulling = false;
-  let copyWaiting = false;
   let lastProgressAt = Date.now();
   let doneAt: number | undefined;
 
@@ -390,7 +386,6 @@ function sequence(
       sourcesTotal,
       sourceWaitMs,
       pulling,
-      copying: copyWaiting,
       lastProgressAt,
       done: doneAt !== undefined,
       doneAt,
@@ -412,13 +407,7 @@ function sequence(
                 enqueue(controller, value);
                 fill();
                 if (copying && copy) {
-                  // Bounded by the upload's idle limit, like a storage read.
-                  copyWaiting = true;
-                  try {
-                    await copy.write(value);
-                  } finally {
-                    copyWaiting = false;
-                  }
+                  await copy.write(value);
                 }
                 return;
               }
@@ -540,8 +529,8 @@ export function workerUploadBody(
   };
 }
 
-/** What an idle upload was waiting on: a storage read, its module copy, or Cloudflare. */
-export type UploadStall = 'storage' | 'copy' | 'cloudflare';
+/** What an idle upload was waiting on: a storage read or Cloudflare. */
+export type UploadStall = 'storage' | 'cloudflare';
 
 /** Which limit ended an upload: no progress, no answer, or the overall deadline. */
 export type UploadTimeout = 'idle' | 'response' | 'deadline';
@@ -590,7 +579,7 @@ export function uploadWatchdog(
     }
     fired = kind;
     if (kind === 'idle') {
-      stalledOn = state.copying ? 'copy' : state.pulling ? 'storage' : 'cloudflare';
+      stalledOn = state.pulling ? 'storage' : 'cloudflare';
     }
     controller.abort(new DOMException(`The upload reached its ${kind} limit.`, 'TimeoutError'));
   };
