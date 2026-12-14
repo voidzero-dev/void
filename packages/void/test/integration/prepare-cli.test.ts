@@ -231,7 +231,10 @@ describe('void prepare (subprocess)', () => {
       expect(existsSync(join(outDir, file)), file).toBe(true);
     }
     for (const targets of Object.values(tsconfig.compilerOptions?.paths ?? {})) {
-      for (const target of targets.filter((path) => path.startsWith('./'))) {
+      for (const target of targets) {
+        if (!target.startsWith('./')) {
+          continue;
+        }
         expect(existsSync(join(outDir, target)), target).toBe(true);
       }
     }

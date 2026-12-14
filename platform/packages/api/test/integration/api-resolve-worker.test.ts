@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus
 import { setActiveDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { deriveProxyInternalAuth } from '../../src/proxy-token.ts';
-import { projects } from '../../src/schema.ts';
+import { deployments, projects } from '../../src/schema.ts';
 import {
   clearTables,
   createTestDeployment,
@@ -52,6 +52,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${newer.id}`,
       deploymentId: newer.id,
       proxyTokenGen: 0,
+      limits: { cpuMs: 10, subRequests: 50 },
     });
 
     await setActiveDeployment(env.db, project.id, rollbackTarget.id);
@@ -61,6 +62,53 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${rollbackTarget.id}`,
       deploymentId: rollbackTarget.id,
       proxyTokenGen: 0,
+      limits: { cpuMs: 10, subRequests: 50 },
+    });
+  });
+
+  it('returns the dispatch limits a routing entry would carry', async () => {
+    const user = await createTestUser(env.db, 'resolve-worker-limits', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, user.id, 'limits-app');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+
+    const planDefault = await resolveWorker(project.id);
+    expect(planDefault.status).toBe(200);
+    expect(await planDefault.json()).toEqual({
+      workerName: `user-${project.slug}-${deployment.id}`,
+      deploymentId: deployment.id,
+      proxyTokenGen: 0,
+      limits: { cpuMs: 50, subRequests: 1000 },
+    });
+
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ limits: { cpuMs: 200 } }) })
+      .where(eq(deployments.id, deployment.id));
+    const override = await resolveWorker(project.id);
+    expect(await override.json()).toEqual({
+      workerName: `user-${project.slug}-${deployment.id}`,
+      deploymentId: deployment.id,
+      proxyTokenGen: 0,
+      limits: { cpuMs: 200, subRequests: 1000 },
+    });
+  });
+
+  it('clamps a manifest CPU override to the owner plan ceiling', async () => {
+    const user = await createTestUser(env.db, 'resolve-worker-clamp');
+    const project = await createTestProject(env.db, user.id, 'clamp-app');
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ manifest: JSON.stringify({ limits: { cpuMs: 200 } }) })
+      .where(eq(deployments.id, deployment.id));
+
+    const response = await resolveWorker(project.id);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workerName: `user-${project.slug}-${deployment.id}`,
+      deploymentId: deployment.id,
+      proxyTokenGen: 0,
+      limits: { cpuMs: 10, subRequests: 50 },
     });
   });
 
