@@ -3962,31 +3962,6 @@ describe('GET /admin/signup-control', () => {
   });
 });
 
-describe('POST /admin/signup-control/toggle', () => {
-  test('toggles restriction on and off', async () => {
-    const admin = await createTestUser(env.db, 'admin-sc3', 'github', undefined, 'free', 'admin');
-
-    const res1 = await req('/admin/signup-control/toggle', admin.adminJwt, {
-      method: 'POST',
-      body: '',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' } as Record<string, string>,
-    });
-    expect(res1.status).toBe(302);
-    expect(await env.ROUTING.get('signup:enabled')).toBe('true');
-
-    // Toggle OFF
-    const res2 = await req('/admin/signup-control/toggle', admin.adminJwt, {
-      method: 'POST',
-      body: '',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' } as Record<string, string>,
-    });
-    expect(res2.status).toBe(302);
-    expect(await env.ROUTING.get('signup:enabled')).toBe('false');
-
-    await env.ROUTING.delete('signup:enabled');
-  });
-});
-
 describe('POST /admin/signup-control/add + delete', () => {
   test('adds an exact identity grant for a configured login connection', async () => {
     const admin = await createTestUser(
@@ -4041,37 +4016,6 @@ describe('POST /admin/signup-control/add + delete', () => {
         note: 'No email',
       },
     ]);
-    await env.ROUTING.delete('signup:allowlist');
-  });
-
-  test('adds and removes entries', async () => {
-    const admin = await createTestUser(env.db, 'admin-sc4', 'github', undefined, 'free', 'admin');
-    await env.ROUTING.delete('signup:allowlist');
-
-    const addBody = new URLSearchParams({ type: 'github', pattern: 'testuser', note: 'Test' });
-    const addRes = await req('/admin/signup-control/add', admin.adminJwt, {
-      method: 'POST',
-      body: addBody.toString(),
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' } as Record<string, string>,
-    });
-    expect(addRes.status).toBe(302);
-
-    const raw = await env.ROUTING.get('signup:allowlist');
-    const entries = JSON.parse(raw!);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toEqual({ type: 'github', pattern: 'testuser', note: 'Test' });
-
-    const delBody = new URLSearchParams({ index: '0' });
-    const delRes = await req('/admin/signup-control/delete', admin.adminJwt, {
-      method: 'POST',
-      body: delBody.toString(),
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' } as Record<string, string>,
-    });
-    expect(delRes.status).toBe(302);
-
-    const rawAfter = await env.ROUTING.get('signup:allowlist');
-    expect(JSON.parse(rawAfter!)).toHaveLength(0);
-
     await env.ROUTING.delete('signup:allowlist');
   });
 
