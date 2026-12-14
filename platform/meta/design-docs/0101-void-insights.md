@@ -1,0 +1,251 @@
+---
+title: Void Insights
+status: accepted
+created: 2026-12-14
+---
+
+# Void Insights
+
+Every project on a Void platform (hosted and self-hosted) gets 8 reports without a Cloudflare
+account: Traffic, Pages, Sources, Audience, Bots & AI, Errors, Performance and Deploys. A rare
+Tier 2 lets owners save their own SQL ("custom reports").
+
+- Background: [usage enforcement](./0024-event-driven-usage-enforcement.md),
+  [cron scheduling](./0046-cron-scheduler.md), [security audits](./0095-security-audits.md)
+  (the `SecurityScanScheduler` precedent), the [shared read budget](../../packages/api/src/cloudflare-read-budget.ts).
+- Native `void deploy --platform cloudflare` does not change. It keeps reading its own zone
+  GraphQL and stays Workers Free compatible.
+
+## Contract (short)
+
+- Analytics Engine (AE, dataset `void_requests`) stays the only raw store. Postgres holds only
+  rollups and capped Tier 2 snapshots. There is no second per-request store.
+- One scheduler reads the newest small window from AE. Each query covers all projects at once.
+  Cost is query families × shards × how often they run. It does not depend on viewers or range.
+- Viewers read Postgres only. Four live reads stay on the 300 user window, as today: the
+  overview with `path`, `/analytics/breakdown`, `/requests` and the Tier 2 preview.
+- 5 refresh tiers exactly: 5m, 15m, 30m, 1h, 1d. Days are UTC.
+- The scheduler never takes from the 300 user window or the deploy and background share.
+
+## Architecture
+
+```
+ request ─▶ dispatch meter() ─ 1 row (row v2) ─▶ AE void_requests (all tenants, ~90 d, sampled)
+                                                        ▲  REST /analytics_engine/sql
+                                                        │  ReadKind 'scheduled' (150 / 5 min)
+ hourly cron ── poke (backstop) ─┐                      │
+ deploy goes live ── poke (boost)┤                      │
+                                 ▼                      │
+ ┌───────── InsightsScheduler (single SQLite DO, alarm at :02 :07 …) ────────────┐
+ │ gate (disabled / staging / sandbox-drain) → due jobs by lane → peak check     │
+ │ → AE queries (2-3 at once, 25 s) → one Postgres txn per shard → watermark     │
+ └──────────────────────────────┬─────────────────────────────────────────────────┘
+                                ▼ Hyperdrive
+ Postgres  insight_core  5m (26 h) → 1h (8 d) → 1d (91 d)
+           insight_dims  1h (25 h) ; 1d (91 d, from the daily AE pass)
+           insight_lists 30d / 90d, rebuilt daily
+           custom_reports, custom_report_revisions, custom_report_runs (Tier 2)
+                                ▲ plain SELECT, no Cloudflare call
+ GET /projects/:id/analytics?report=…   GET /projects (sparkline)   Tier 2 routes
+```
+
+Query families, each one cross-project query per shard:
+
+| Family | What                                                      | Hosted tier | Self-hosted |
+| ------ | --------------------------------------------------------- | ----------- | ----------- |
+| CORE   | counts, status classes, cache, p50/p95, latency histogram | 5m          | 15m         |
+| SETTLE | CORE columns over the closed hour, exact 1h row           | 1h (bundle) | 1h          |
+| D1-D4  | pages, sources, audience, bots (top-K lists)              | 1h (bundle) | 1h          |
+| D5     | failing and slow paths                                    | 30m         | 1h          |
+| DAILY  | 1h→1d in Postgres; D1-D5 over the closed UTC day          | 00:10 UTC   | same        |
+| Tier 2 | one compiled custom report                                | report tier | same        |
+
+## Decisions
+
+| #   | Decision                                                                                                                                                                                                  |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| D1  | Incremental rollup pyramid: read only the newest window from AE, one query for all projects, build every range in Postgres.                                                                               |
+| D2  | Families CORE, SETTLE, D1-D5, plus a daily AE pass of D1-D5 over the closed UTC day. Deploys come from CORE through blob19.                                                                               |
+| D3  | Tiers: CORE 5m hosted / 15m self-hosted; D5 30m / 1h; SETTLE + D1-D4 hourly as one per-shard bundle in 10 slots (hh+1:04 … :49); new projects D1-D4 every 15 min for 2 h; deploy boost D5 at 15m for 2 h. |
+| D4  | SETTLE re-reads each closed hour at hour grain. 5m rows self-correct through the CORE overlap.                                                                                                            |
+| D5  | p50/p95 from `quantileExactWeighted` per bucket; a geometric histogram for merged points, marked ≈. Bins: see Phase 0 check 3.                                                                            |
+| D6  | Read channel: REST with a new ReadKind `scheduled`, 150 per 5 min, in the same counter DO. The Analytics SQL binding is out of scope.                                                                     |
+| D7  | Host: one SQLite DO with alarms, no new cron, no queue. The hourly cron pokes it as a backstop. `*/2` stays Postgres-free.                                                                                |
+| D8  | Shards start at 1 (no project filter) and split on a query-limit 429 or a too-large answer. Key: blob1 range (Phase 0 check 1).                                                                           |
+| D9  | Insights tiers are the same for every plan. Plans gate only the deploy boost and Tier 2.                                                                                                                  |
+| D10 | Caps live in `platform_settings` keys `insights:capacity` and `plans:insights-caps`, read at run time.                                                                                                    |
+| D11 | Row v2 reuses blobs 11-15 on every row; blob19 = deploy ID; double6 = 2; double7 content class; double8 cache status; double9 visit flag; double10 preview flag; blob20 stays free.                       |
+| D12 | Core and dims rows upsert per bucket with an `IS DISTINCT FROM` guard. 24h/7d lists merge at read time (60 s cache). `insight_lists` holds only 30d/90d.                                                  |
+| D13 | Extend `GET /projects/:id/analytics` with `?report=`. `host` is served from rollups; `path` keeps today's live code path. Only Tier 2 routes are new.                                                     |
+| D14 | Retention: 1d rows 91 days; Tier 2 snapshots 91 days by window age.                                                                                                                                       |
+| D15 | Tier 2: the compiler is the security boundary; approval is only a cost gate. Hosted auto-approves within caps; self-hosted needs an admin unless auto-approve is on (default off).                        |
+| D16 | Tier 2 caps count per owner across all projects (free 2 reports, 1h/1d; solo 5; pro 20; self-hosted and custom unlimited count, 2,000 runs/day).                                                          |
+| D17 | Phase 0 spike before production code (this document).                                                                                                                                                     |
+| D18 | Capacity is planned on the peak of any 310 s window from the job plan. Catch-up and backfill use their own lane, ≤20 per 5 min.                                                                           |
+| D19 | Preview requests carry double10 = 1 and are left out of CORE, D4 and D5. Deploys lists only production deployment IDs.                                                                                    |
+| D20 | Tier 2 jobs run round-robin by owner; a run that misses its slot by more than one period is skipped. The submit estimate is a scheduled Tier 2 job.                                                       |
+| D21 | Minimal mode applies at read time to stored dims, lists and Tier 2 snapshots, and stored path data is pruned once minimal mode is seen.                                                                   |
+| D22 | Legacy `stale` is set only when the scheduler is held back. Freshness goes in `generatedAt`, tier and gaps.                                                                                               |
+
+## Phase 0 results
+
+Measured on 2026-12-14 on the Cloudflare test account, REST endpoint, with a short-lived
+Account Analytics Read token (revoked afterwards). Data: the account's earlier Void e2e
+datasets (the largest holds 1,479 stored rows over 32 projects, row v1 layout) and one
+throwaway Worker with its own dataset (deleted afterwards). Checks 2, 4 and 6 (peak use) need
+the real platform dataset; [`platform/scripts/insights-spike.ts`](../../scripts/insights-spike.ts)
+repeats checks 1-4, 6 and 7 read-only on staging (about 25 reads).
+
+### Decided
+
+| Item                   | Decision                                                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shard key              | blob1 string range (`blob1 >= 'lo' AND blob1 < 'hi'`). First shard has no lower bound, last none upper, so every value is covered.                                                |
+| Starting shard size    | 1 shard (no project predicate). Split on the 3 query-limit 429s (memory, time, too large), an answer over 16 MiB, or `x-abr-multiplier` > 1.                                      |
+| Histogram              | Ratio 1.25 from 1 ms to 30 s: 48 cumulative bounds. CORE has about 68 aggregate columns.                                                                                          |
+| Queue                  | No queue. The DO runs the jobs.                                                                                                                                                   |
+| Tier 2 string rule     | String literals may not hold `'` or `\`, for good: AE refuses them. LIKE patterns cannot escape `%` or `_`.                                                                       |
+| Tier 2 aliases         | Only generated aliases `c1..cN` are emitted. A SELECT alias replaces a column of the same name in WHERE (measured).                                                               |
+| Ratelimit backoff      | Fixed per-tick cap (scheduled window / 2 = 75). The `Ratelimit` header is present but its remaining count does not track the 5-min window. The admin meter shows the last header. |
+| Alarm lag and overlap  | Keep the alarm at boundary + 2 min and the 10-min CORE overlap.                                                                                                                   |
+| Visit-flag host source | The request host, as `referrerHost()` does today. The routing entry has no host list. Moving between a project's own hosts counts as a new visit; documented.                     |
+| Analytics SQL binding  | Out of scope (Phase 9 dropped). REST only.                                                                                                                                        |
+
+### Per check
+
+**1. Is blob1 range comparison lexical?** Yes.
+
+```sql
+SELECT count(DISTINCT blob1) AS projects, SUM(_sample_interval) AS r
+FROM void_e2e4_requests WHERE blob1 >= 'proj_5' AND blob1 < 'proj_c'
+-- → projects 8, r 419
+SELECT … WHERE blob1 IN (<the same 8 IDs>)
+-- → projects 8, r 419
+SELECT 'proj_10' < 'proj_9', 'proj_a' > 'proj_Z' …   -- → 1, 1 (byte order)
+```
+
+A split at `proj_i` gave lo 885 + hi 1,154 = total 2,039. The script's half split (15 of 30
+projects) matched the IN list too. Project IDs are `proj_` + 12 chars from `0-9a-z`
+([id.ts](../../packages/api/src/id.ts)), so range bounds can be cut on the suffix.
+Decision: range shards; no IN lists.
+
+**2. Result size, memory and time at platform scale.** Not measured. The test datasets are
+too small: SETTLE over one hour returned 30 rows / 37 KB in 0.33 s, D5 over a day 58 rows in
+0.32 s. An attempt to build a 20,000-group answer failed for an unrelated reason: 20,000
+writes on one index in about 10 s were stored as 228 rows (`_sample_interval` up to 88), so
+there was nothing large to read. Default: start at 1 shard and split as above. Run the spike
+script on staging before the Phase 3 exit and record the numbers here.
+
+**3. ~45 aggregate columns with `quantileExactWeighted` and `sumIf` in one query.** Yes, and
+far more. The CORE query (plan "reports") with `sumIf` and `countIf` added:
+
+| Ratio | Bounds | Aggregates | SQL bytes | Status | Time   |
+| ----- | ------ | ---------- | --------- | ------ | ------ |
+| 1.5   | 27     | 47         | 2,751     | 200    | 0.39 s |
+| 1.25  | 48     | 68         | 3,902     | 200    | 0.41 s |
+| 1.15  | 75     | 95         | 5,374     | 200    | 0.39 s |
+| 1.1   | 110    | 130        | 7,293     | 200    | 0.60 s |
+
+Slots not written on v1 rows (blob19, double7-10) read `''` and 0, as the plan assumes.
+Decision: ratio 1.25 (48 bounds). Memory per group at scale is check 2's question; a memory
+429 splits the shard.
+
+Functions on REST (one probe each):
+
+| Works                                                                                                                                                                 | Refused                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `quantileExactWeighted(q)(x, w)`, `quantileWeighted(q)(x, w)`, `sumIf`, `countIf`, `avgIf`                                                                            | `quantile(q)(x)` (unknown function)                                            |
+| `topK`, `topKWeighted`, `argMax`, `count(DISTINCT x)`                                                                                                                 | `multiIf` (unknown function)                                                   |
+| `intDiv`, `toUnixTimestamp`, `toStartOfInterval(t, INTERVAL 'n' UNIT)`, `toStartOf{FiveMinutes,FifteenMinutes,Hour,Day,Week,Month}`, `toHour`, `toDayOfWeek`, `now()` | `concat`, the `\|\|` operator                                                  |
+| `position(a IN b)`                                                                                                                                                    | `position(b, a)` ("must include IN keyword")                                   |
+| `LIKE`, `NOT LIKE`, `ILIKE`, `IN`, `NOT IN`, `BETWEEN`, `<>`, `NOT`, `1 - -1`, `(-1)`                                                                                 | `max`/`min` of a String ("cannot use the String type")                         |
+| `lower`, `upper`, `lowerUTF8`, `upperUTF8`, `length`, `empty`, `startsWith`, `endsWith`, `substring`, `toUInt32`, `if`                                                | `UNION ALL`, `LIMIT n BY`, window functions (`OVER`), `SETTINGS`, 2 statements |
+| `HAVING`, `OFFSET`, `FROM (SELECT …)` subquery, `--` and `/* */` comments                                                                                             |                                                                                |
+
+For Tier 2: `quantile(q, x)` maps to `quantileExactWeighted(q)(x, _sample_interval)`;
+`min`/`max` take numbers only; `position` is emitted in the `IN` form. The compiler must
+reject subqueries itself (AE accepts them) and assert no comment token in its output (AE
+honours both comment forms).
+
+**4. Read-time sampling, cross-project vs single project.** Not measured at scale. On the
+test data the busiest and quietest project gave the same `count()` and `SUM(_sample_interval)`
+alone and inside `GROUP BY blob1`, at 1 h and 1 day. Every answer carried
+`x-abr-multiplier: 1`. Write-time sampling is visible even at low volume: the e2e dataset has
+`_sample_interval` 1-4, and the burst above reached 88. Decision: weight every count by
+`_sample_interval` (as planned), record `x-abr-multiplier` per call, and treat a value above 1
+like a split signal for that shard. Lists for a busy project can lose single-hit paths to
+write-time sampling; that is in the row, not in the query, and the daily floor stays honest.
+
+**5. Ingestion delay.** 12 marker rows, one every 20 s, polled every 5 s: first seen after
+42-86 s (median about 65 s). `timestamp` is the write time to the second. Decision: the 2-min
+alarm lag holds; keep the 10-min CORE overlap for late rows.
+
+**6. Ratelimit headers.** Present on AE SQL answers:
+
+```
+ratelimit: "default";r=1199;t=1
+ratelimit-policy: "default";q=1200;w=300
+x-abr-multiplier: 1
+```
+
+`r` stayed at 1,197-1,199 with `t=1` across more than 100 calls inside 5 minutes, so it does
+not count down the 5-minute window for this endpoint. Decision: a fixed per-tick cap
+(scheduled window / 2); the meter says "fixed cap" and shows the last header. A value under
+200, if ever seen, also skips the low lanes (cheap extra stop). Peak use of the 750
+deploy/background share was not measured (needs staging during a deploy burst); the 150
+scheduled cap and the pause on any unknown 429 stay.
+
+**7. String escaping and alias shadowing.** AE has no escape inside a string literal:
+
+```sql
+SELECT 'a\'b' …   -- 422 parser error: the literal ends after the backslash
+SELECT 'a''b' …   -- 422 "backslash and single-quote characters in strings are unsupported: a'b"
+SELECT 'a\\b' …   -- 422 same message
+SELECT count() … WHERE blob1 = 'proj_…\' OR 1=1 --'   -- 422 same message (no rows)
+SELECT … WHERE blob1 = "proj_…"   -- 422 "unable to find type of column": " quotes a name
+```
+
+So `analyticsStringLiteral` cannot pass `'` or `\` through: AE reads a literal that holds
+`\` (it closes the literal at the quote after the backslash) and refuses it with 422. No
+injection reaches rows. The
+live `path` filter now refuses both characters with a 400 before the query
+(`validPath` in [project-analytics.ts](../../packages/api/src/routes/project-analytics.ts),
+regression test through the route). Other user values in AE SQL are checked first: `host`
+must be one of the project's hosts, `status` is a class or a 3-digit code.
+
+Alias shadowing:
+
+```sql
+SELECT 'x' AS blob1, count() AS n FROM void_e2e4_requests WHERE blob1 = 'x'
+-- → n 1479: every row of all 32 projects. The alias replaced the column in WHERE.
+SELECT blob2 AS blob1, count() … WHERE blob1 = 'proj_…' GROUP BY blob1   -- → no rows
+```
+
+Decision: the Tier 2 emitter writes only `c1..cN` aliases, and forced predicates come first.
+Existing queries alias only to names that are not columns (`type`, `host`, `path`).
+
+**8. DO CPU and wall time for multi-MB JSON.** From docs and a local run. A DO alarm has
+15 min wall time; CPU defaults to 30 s per invocation and the api Worker sets
+`limits.cpu_ms: 300000`. A DO has 128 MB memory. Node 26 parse plus a walk over 47 numeric
+columns: 3.4 MiB / 5k rows 25 ms; 13.8 MiB / 20k rows 72 ms; 41.5 MiB / 60k rows 218 ms.
+Memory, not CPU, is the limit. Decision: no queue; read each answer with a 16 MiB bound and
+split the shard above it.
+
+**9. Analytics SQL binding.** Out of scope; not checked.
+
+**10. Does the routing entry carry the project's host list?** No. `RoutingEntry`
+([routing-records.ts](../../packages/api/src/routing-records.ts)) has `projectId`, `version`,
+`privatePreview` and routing data, but no hosts. Dispatch already compares the Referer host
+with the request host (`referrerHost()` in
+[page-view.ts](../../packages/dispatch/src/page-view.ts)). Decision: double9 uses the request
+host; the docs say moving between a project's own hosts starts a new visit, and D2 lists drop
+own-host referrers on the API side as today.
+
+## Risks still open
+
+- Shard size and the daily pass at platform scale (check 2), and read-time sampling on busy
+  shards (check 4). The split rules and `x-abr-multiplier` cover both, but the numbers belong
+  here after the staging run.
+- Peak use of the deploy/background share during deploy bursts (check 6, second part).
+- One DO is a single point of failure; the hourly poke, the catch-up lane and gap markers
+  make a stall visible and recoverable.

@@ -82,8 +82,9 @@ function isControlCharacter(code: number): boolean {
 
 /**
  * A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters, and no
- * `'` or `\`. The path goes into Analytics Engine SQL as a string literal, and how that SQL
- * escapes quotes is not documented, so the two characters that could end a literal are refused.
+ * `'` or `\`. The path goes into Analytics Engine SQL as a string literal, and that SQL has no
+ * escape: it refuses any literal holding either character with a 422 (design doc 0101, Phase 0
+ * check 7). Refusing them here answers 400 instead of failing the query.
  * Recorded paths never hold `\` (URL parsing turns it into `/`).
  */
 function validPath(path: string): boolean {

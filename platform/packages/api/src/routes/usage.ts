@@ -412,7 +412,12 @@ async function getAccountUsageProjectWindows(
   );
 }
 
-/** Quote a value as an Analytics Engine SQL string literal, escaping `\` and `'`. */
+/**
+ * Quote a value as an Analytics Engine SQL string literal. AE SQL has no escape: it refuses
+ * any literal holding `'` or `\` with a 422 (design doc 0101, Phase 0 check 7). With the escaping
+ * below, AE reads a literal that holds `\`, so such a value can only fail the query.
+ * Callers refuse both characters in user input first.
+ */
 function analyticsStringLiteral(value: string): string {
   return `'${value.replaceAll('\\', String.raw`\\`).replaceAll("'", String.raw`\'`)}'`;
 }
