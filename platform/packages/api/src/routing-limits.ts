@@ -48,3 +48,16 @@ export function computeDispatchLimits(
     ...(subRequests ? { subRequests } : {}),
   };
 }
+
+/**
+ * A tenant Worker from the dispatch namespace, run under `limits` from
+ * {@link computeDispatchLimits}. Every platform call into tenant code goes
+ * through this, so no path runs a project without its plan's limits.
+ */
+export function getLimitedUserWorker(
+  dispatch: DispatchNamespace,
+  workerName: string,
+  limits: ReturnType<typeof computeDispatchLimits> | undefined,
+): Fetcher {
+  return limits ? dispatch.get(workerName, {}, { limits }) : dispatch.get(workerName);
+}

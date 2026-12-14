@@ -37,6 +37,7 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
+import { getLimitedUserWorker } from '../routing-limits.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
@@ -335,7 +336,11 @@ export async function publishWorkerDeployment(input: {
       },
       prewarm: async ({ pathname, ttl }, signal) => {
         const url = `https://${slugHost}${pathname}`;
-        const userWorker = context.env.DISPATCH.get(workerName);
+        const userWorker = getLimitedUserWorker(
+          context.env.DISPATCH,
+          workerName,
+          computeDispatchLimits(input.planLimits, manifest.limits),
+        );
         const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts

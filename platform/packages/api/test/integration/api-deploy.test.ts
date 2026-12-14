@@ -6198,6 +6198,65 @@ describe('Deploy with prerendering', () => {
     expect(await store.has(`${base}/__index__`)).toBe(true);
     expect(await store.has(`${base}/slow`)).toBe(false);
   });
+});
+
+describe('Deploy-time calls into the new Worker', () => {
+  it("run under the plan's CPU and subrequest limits", async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'deploy-call-limits');
+    mockCfApi({ createD1: () => cfSuccess({ uuid: 'd1-limits', name: 'test-db' }) });
+    const calls: Array<{ path: string; limits: unknown }> = [];
+    env.DISPATCH = {
+      get: (_name: string, _args?: unknown, options?: { limits?: unknown }) => ({
+        fetch: async (request: Request) => {
+          const path = new URL(request.url).pathname;
+          calls.push({ path, limits: options?.limits });
+          if (path === '/__void/ready') {
+            return Response.json({ ready: true });
+          }
+          if (path === '/__void/migrate/capabilities') {
+            return sqliteMigrationCapabilities();
+          }
+          if (path === '/__void/migrate/app') {
+            return Response.json({
+              ok: true,
+              migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
+            });
+          }
+          return new Response('<html>page</html>', { headers: { 'content-type': 'text/html' } });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        manifest: {
+          version: 3,
+          bindings: { d1: ['DB'] },
+          migrations: SQLITE_MIGRATIONS,
+          revalidate: 60,
+          prerender: ['/'],
+        },
+      }),
+      env,
+    );
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({ event: 'done' });
+
+    expect(calls.map((call) => call.path)).toEqual(
+      expect.arrayContaining([
+        '/__void/ready',
+        '/__void/migrate/capabilities',
+        '/__void/migrate/app',
+        '/',
+      ]),
+    );
+    // The default plan's limits, as the routing entry carries them.
+    const routing = (await env.ROUTING.get(project.slug, 'json')) as { limits: unknown };
+    expect(routing.limits).toEqual({ cpuMs: 10, subRequests: 50 });
+    for (const call of calls) {
+      expect(call).toEqual({ path: call.path, limits: routing.limits });
+    }
+  });
 
   it('rejects a deploy that prerenders more ISR pages than the limit', async () => {
     const user = await createTestUser(env.db);
