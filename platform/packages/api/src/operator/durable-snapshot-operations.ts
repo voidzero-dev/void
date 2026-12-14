@@ -37,7 +37,7 @@ export const MATERIALIZE_BUDGET_MS = 240_000;
  * still restore it (design doc 0097). Each call stops starting work after
  * `budgetMs`: pass `nextCursor` back until `complete`. The cursor names the
  * first release the next call reads, which may be one this call only partly
- * copied. A dry run reports what each release lacks.
+ * copied or whose copies failed. A dry run reports what each release lacks.
  */
 export async function materializeDurableSnapshots(
   db: Db,
@@ -112,6 +112,12 @@ export async function materializeDurableSnapshots(
           project: release.projectId,
           error: error instanceof Error ? error.message : String(error),
         });
+        // A release that cannot be planned lacks its snapshot or a source, and
+        // stays that way. A copy that failed after its retries may work on the
+        // next call, which starts here.
+        if (!('error' in entry)) {
+          resumeAt ??= release.id;
+        }
         continue;
       }
       const done = entry.plan.pending.filter((copy) => result?.copied.has(copy)).length;
