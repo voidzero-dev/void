@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { transformWithOxc } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { releasePackEntries } from '../../src/provisioning/durable-objects.ts';
 import {
@@ -544,5 +548,100 @@ describe('base packs', () => {
         module('a'),
       ]),
     ).toEqual([0, -1, 1, -1]);
+  });
+});
+
+describe('release pack writes in workerd', () => {
+  /** Runs `body` as a Worker's fetch handler beside the real writer and an R2 bucket. */
+  async function inWorkerd(body: string) {
+    const root = resolve(import.meta.dirname, '../../src');
+    // The writer's module has a parameter property, which type stripping alone cannot remove.
+    const sources = await Promise.all(
+      ['worker-upload.ts', 'provisioning/release-pack.ts'].map(async (name) => ({
+        type: 'ESModule' as const,
+        path: resolve(root, name),
+        contents: (await transformWithOxc(readFileSync(resolve(root, name), 'utf8'), name)).code,
+      })),
+    );
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        compatibilityDate: '2026-02-12',
+        compatibilityFlags: ['nodejs_compat'],
+        r2Buckets: ['PACKS'],
+        modulesRoot: root,
+        modules: [
+          {
+            type: 'ESModule',
+            path: resolve(root, 'test.mjs'),
+            contents: `import { writeReleasePack } from './provisioning/release-pack.ts';
+export default { async fetch(request, env) { ${body} } };`,
+          },
+          ...sources,
+        ],
+      }),
+    );
+    try {
+      return await (await runtime.dispatchFetch('http://localhost/')).json();
+    } finally {
+      await runtime.dispose();
+    }
+  }
+
+  it('stores a pack whose body ended, through a fixed-length PUT', async () => {
+    expect(
+      await inWorkerd(`
+        const pack = writeReleasePack(env.PACKS, 'pack', 6);
+        await pack.write(new TextEncoder().encode('abc'));
+        await pack.write(new TextEncoder().encode('def'));
+        pack.close();
+        const stored = await pack.stored();
+        return Response.json({ stored, text: await (await env.PACKS.get('pack'))?.text() });
+      `),
+    ).toEqual({ stored: true, text: 'abcdef' });
+  });
+
+  it('stores nothing and ends the PUT when the body aborts mid-pack', async () => {
+    expect(
+      await inWorkerd(`
+        const ended = Promise.withResolvers();
+        const bucket = { put: (...args) => env.PACKS.put(...args).finally(() => ended.resolve()) };
+        const pack = writeReleasePack(bucket, 'pack', 6);
+        await pack.write(new TextEncoder().encode('abc'));
+        pack.abort(new Error('body stopped'));
+        const stored = await pack.stored();
+        const putEnded = await Promise.race([
+          ended.promise.then(() => true),
+          scheduler.wait(5000).then(() => false),
+        ]);
+        return Response.json({ stored, putEnded, object: await env.PACKS.head('pack') });
+      `),
+    ).toEqual({ stored: false, putEnded: true, object: null });
+  });
+
+  it('ends a write the PUT never reads once the body aborts', async () => {
+    expect(
+      await inWorkerd(`
+        // Takes the fixed-length body and never reads it, so writes stall once its buffer fills.
+        const length = 16 * 1024 * 1024;
+        const pack = writeReleasePack({ put: () => new Promise(() => {}) }, 'pack', length);
+        const chunk = new Uint8Array(64 * 1024);
+        let stalled;
+        for (let written = 0; written < length && !stalled; written += chunk.byteLength) {
+          const write = pack.write(chunk);
+          const taken = await Promise.race([
+            write.then(() => true),
+            scheduler.wait(10).then(() => false),
+          ]);
+          if (!taken) stalled = write;
+        }
+        if (!stalled) return Response.json({ stalled: false });
+        pack.abort(new Error('body stopped'));
+        const ended = await Promise.race([
+          stalled.then(() => true),
+          scheduler.wait(5000).then(() => false),
+        ]);
+        return Response.json({ stalled: true, ended, stored: await pack.stored() });
+      `),
+    ).toEqual({ stalled: true, ended: true, stored: false });
   });
 });
