@@ -61,6 +61,8 @@ On native Cloudflare deployments, `sandbox.fetch()` also supports WebSocket upgr
 
 `getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), and string `labels`. Internet access and labels take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
 
+A Void platform can turn off Sandbox internet access with its [outbound network policy](./platform/administration/operations.md#outbound-sandboxes). On such a platform, calls to a Sandbox started with `enableInternet: true` reject with `SandboxUnavailableError`. Start it without `enableInternet`. If the platform turned the policy on after your last deploy, your Sandboxes are refused until you redeploy, and `void project status` says so.
+
 For code that runs on both deployment targets, use `getSandbox()`. Direct access through `c.env.SANDBOX` is available only on local and native Cloudflare deployments.
 
 ## Usage limits
