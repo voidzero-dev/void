@@ -123,6 +123,21 @@ describe('signup grant removal', () => {
     { type: 'email', pattern: 'third@example.com', note: 'Contractor' },
   ];
 
+  it('adds a grant from the form and removes it from the row the page renders', async () => {
+    const added = await request(`${page}/add`, {
+      type: 'github',
+      pattern: 'testuser',
+      note: 'Test',
+    });
+    expect(added.status).toBe(302);
+    expect(await allowlist()).toEqual([{ type: 'github', pattern: 'testuser', note: 'Test' }]);
+
+    const forms = await renderedForms(`${page}/delete`);
+    expect(forms).toEqual([{ type: 'github', pattern: 'testuser' }]);
+    expect((await request(`${page}/delete`, forms[0])).status).toBe(302);
+    expect(await allowlist()).toEqual([]);
+  });
+
   it('removes the grant the administrator saw after another admin removed an earlier one', async () => {
     await env.ROUTING.put('signup:allowlist', JSON.stringify(grants));
     const forms = await renderedForms(`${page}/delete`);
