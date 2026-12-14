@@ -458,6 +458,18 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
       },
     });
     expect(traffic.series.at(-2)?.byType).toEqual({ ssr: { requests: 100, bytes: 1000 } });
+    // Production deploys inside the range, oldest first, for the dashboard chart markers.
+    expect(traffic.markers).toEqual([
+      { id: 'dpl_old', deployedAt: '2026-12-13T20:00:00Z' },
+      { id: 'dpl_new', deployedAt: '2026-12-14T08:30:00Z' },
+    ]);
+    // 24h lists are merged at read time, never the daily build.
+    expect((await report('pages')).lists?.prebuilt).toBe(false);
+    // The overview body carries no markers; only report bodies read deploys.
+    const overview = await json<Record<string, unknown>>(
+      await get(project.id, owner.jwt, '?range=24h'),
+    );
+    expect(overview.markers).toBeUndefined();
 
     const errors = await report('errors');
     expect(errors).toMatchObject({ count404: 4, rate5xx: 2 / 160, bot4xxShare: 0.5 });

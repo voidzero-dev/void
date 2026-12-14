@@ -1038,3 +1038,26 @@ body {
 .void-admin-security-form {
   align-items: flex-start;
 }
+
+.void-admin-insights-list {
+  margin: 0;
+  padding-left: var(--spacing-4);
+}
+.void-admin-insights-sql {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: var(--spacing-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-inner);
+  background: var(--color-background-surface);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-supporting-size);
+}
+.void-admin-insights-review {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: var(--spacing-4);
+  align-items: start;
+}

@@ -17,6 +17,7 @@ import { BuildTable } from './BuildTable.tsx';
 import { DeploymentTable } from './DeploymentTable.tsx';
 import { formatAiLoggingStatus, formatDateTime } from './format.ts';
 import { Layout } from './Layout.tsx';
+import { ProjectInsightsSection } from './ProjectInsightsSection.tsx';
 import { ProjectOwnerTransferSection } from './ProjectOwnerTransferSection.tsx';
 import { ProjectSecuritySection } from './ProjectSecuritySection.tsx';
 import { ProjectTeamSection } from './ProjectTeamSection.tsx';
@@ -42,6 +43,7 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
     builds,
     zeroTrust,
     security,
+    insights,
     aiLogging,
     cfAccountId,
     deployUrl,
@@ -195,6 +197,8 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
           />
         )
       )}
+
+      <ProjectInsightsSection insights={insights} tz={tz} />
 
       <ProjectTeamSection
         projectId={project.id}

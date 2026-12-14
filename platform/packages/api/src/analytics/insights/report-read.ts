@@ -45,6 +45,7 @@ import {
   effectiveDimsRows,
   readCoreRows,
   readDimsBuckets,
+  readDeployMarkers,
   readOldestCoreBucket,
   readProductionDeploys,
 } from './report-data.ts';
@@ -60,6 +61,7 @@ import type {
   ErrorsReportBody,
   FailingPathEntry,
   InsightReportName,
+  InsightsDeployMarker,
   InsightsHidden,
   InsightsListMeta,
   InsightsMeta,
@@ -424,6 +426,7 @@ function listMeta(
     nextUpdateAt: iso(nextOf(freshness, kind)),
     complete: present.every((result) => result.hidden || result.body.complete),
     provisional: present.some((result) => result.provisional),
+    prebuilt: present.length > 0 && present.every((result) => result.source === 'prebuilt'),
   };
 }
 
@@ -473,6 +476,8 @@ type Loaded = Readonly<{
   window: VisitWindow;
   freshness: Freshness;
   since: number | null;
+  /** Production deploys inside the range (report bodies only). */
+  markers: ReadonlyArray<InsightsDeployMarker>;
 }>;
 
 function list(loaded: Loaded, name: InsightListName): Promise<InsightListResult> {
@@ -506,6 +511,7 @@ function base(loaded: Loaded): Omit<InsightsReportBase, keyof InsightsMeta> {
     pathsHidden: input.pathsHidden,
     hosts: [...input.hosts],
     filter: { host: input.host, path: null, traffic: input.traffic },
+    markers: [...loaded.markers],
   };
 }
 
@@ -1669,10 +1675,13 @@ export async function readInsightsBody(
   input: InsightsReadInput,
 ): Promise<ProjectAnalyticsBody | InsightsReportBody> {
   const window = visitWindow(VISIT_RANGES[input.range], new Date(input.now));
-  const [freshness, since] = await Promise.all([
+  const [freshness, since, markers] = await Promise.all([
     loadFreshness(input),
     readOldestCoreBucket(input.db, input.projectId),
+    input.report === null
+      ? Promise.resolve([])
+      : readDeployMarkers(input.db, input.projectId, window.from, window.to),
   ]);
-  const loaded: Loaded = { input, window, freshness, since };
+  const loaded: Loaded = { input, window, freshness, since, markers };
   return input.report === null ? overviewBody(loaded) : REPORT_BUILDERS[input.report](loaded);
 }

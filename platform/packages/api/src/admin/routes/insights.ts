@@ -1,6 +1,8 @@
 /**
- * Admin actions for Void Insights (design doc 0101 "Phase 8 as built"):
+ * Admin pages and actions for Void Insights (design doc 0101 "Phase 8 as built"):
  *
+ *   GET  /admin/insights                                         scheduler status, meter, capacity form
+ *   GET  /admin/insights/reports                                 Tier 2 queue and running reports
  *   POST /admin/insights/reports/:rid/revisions/:revId/approve   tier, window, rowCap
  *   POST /admin/insights/reports/:rid/revisions/:revId/reject    note
  *   POST /admin/insights/reports/:rid/pause | resume
@@ -9,9 +11,9 @@
  *
  * Approve and reject carry the revision ID the administrator reviewed; when
  * it is no longer the report's pending revision the action answers 409.
- * Every action is audited and goes back to the page it came from. The pages
- * themselves read their data through the private Fate endpoint
- * (`admin/insights-data.ts`).
+ * Every action is audited and goes back to the page it came from (pause and
+ * resume post `back=project` from a project page). The pages read their data
+ * through the private Fate endpoint (`admin/insights-data.ts`).
  */
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -49,6 +51,7 @@ import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audi
 import { OperatorError } from '../../operator/common.ts';
 import { setPlatformSetting } from '../../platform-settings.ts';
 import { customReports, projects } from '../../schema.ts';
+import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 
 export const INSIGHTS_HOME = '/admin/insights';
@@ -90,7 +93,7 @@ function audited(
   context: AdminContext,
   action: string,
   body: Record<string, unknown>,
-  redirect: string,
+  redirect: string | (() => string),
   run: () => Promise<void>,
 ) {
   return executeAuditedMutation(context, operatorAuditIntent(action, body), async () => {
@@ -99,7 +102,8 @@ function audited(
     } catch (error) {
       rethrow(error);
     }
-    return { response: context.redirect(redirect), succeeded: true };
+    const location = typeof redirect === 'string' ? redirect : redirect();
+    return { response: context.redirect(location), succeeded: true };
   });
 }
 
@@ -138,6 +142,17 @@ app.use('*', async (context, next) => {
   await next();
   context.res.headers.set('Cache-Control', 'no-store');
 });
+
+for (const path of ['/', '/reports']) {
+  app.get(path, (context) => renderFateListPage(context, 'insights'));
+}
+
+/** Pause and resume go back to the project page they were posted from, else to the queue. */
+function pauseReturn(form: Form, report: CustomReportRow): string {
+  return text(form, 'back') === 'project'
+    ? `/admin/projects/${encodeURIComponent(report.project_id)}#insights`
+    : INSIGHTS_REPORTS;
+}
 
 app.post('/reports/:rid/revisions/:revId/approve', async (context) => {
   const reportId = context.req.param('rid');
@@ -203,31 +218,49 @@ app.post('/reports/:rid/revisions/:revId/reject', async (context) => {
 
 app.post('/reports/:rid/pause', async (context) => {
   const reportId = context.req.param('rid');
+  const form = (await context.req.parseBody()) as Form;
   const db = context.get('db');
-  return audited(context, `insights/reports/${reportId}/pause`, {}, INSIGHTS_REPORTS, async () => {
-    const { report } = await reportWithOwner(db, reportId);
-    await pauseReport(db, report, 'admin');
-  });
+  let back = INSIGHTS_REPORTS;
+  return audited(
+    context,
+    `insights/reports/${reportId}/pause`,
+    {},
+    () => back,
+    async () => {
+      const { report } = await reportWithOwner(db, reportId);
+      back = pauseReturn(form, report);
+      await pauseReport(db, report, 'admin');
+    },
+  );
 });
 
 app.post('/reports/:rid/resume', async (context) => {
   const reportId = context.req.param('rid');
+  const form = (await context.req.parseBody()) as Form;
   const db = context.get('db');
-  return audited(context, `insights/reports/${reportId}/resume`, {}, INSIGHTS_REPORTS, async () => {
-    const { report, ownerId } = await reportWithOwner(db, reportId);
-    await resumeReport(db, {
-      report,
-      asAdmin: true,
-      now: Date.now(),
-      admission: async () =>
-        admitReport(context.env, db, {
-          reportId: report.id,
-          ownerId,
-          tier: report.tier as InsightTier,
-        }),
-    });
-    await pokeTier2(context.env);
-  });
+  let back = INSIGHTS_REPORTS;
+  return audited(
+    context,
+    `insights/reports/${reportId}/resume`,
+    {},
+    () => back,
+    async () => {
+      const { report, ownerId } = await reportWithOwner(db, reportId);
+      back = pauseReturn(form, report);
+      await resumeReport(db, {
+        report,
+        asAdmin: true,
+        now: Date.now(),
+        admission: async () =>
+          admitReport(context.env, db, {
+            reportId: report.id,
+            ownerId,
+            tier: report.tier as InsightTier,
+          }),
+      });
+      await pokeTier2(context.env);
+    },
+  );
 });
 
 /** Number fields of 'insights:capacity' the settings form posts, with their ranges. */
@@ -306,7 +339,11 @@ app.post('/caps', async (context) => {
     runsPerDay: wholeNumber(form, 'runsPerDay', 0, 1_000_000),
     previewsPerHour: wholeNumber(form, 'previewsPerHour', 0, 10_000),
     submitsPerHour: wholeNumber(form, 'submitsPerHour', 0, 10_000),
-    boost: form.boost === undefined ? fallback.boost : text(form, 'boost') === 'yes',
+    // The Plans form posts boostField with its checkbox, which sends nothing when unticked.
+    boost:
+      text(form, 'boostField') === 'yes' || form.boost !== undefined
+        ? text(form, 'boost') === 'yes'
+        : fallback.boost,
   };
   return audited(
     context,

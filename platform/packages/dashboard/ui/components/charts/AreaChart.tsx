@@ -1,7 +1,8 @@
 // Views over time as two stacked areas: AI & bots along the bottom, people on
 // top, so the top edge is every view. Inline SVG; each bucket has a hover
 // target with a native tooltip, and the numbers are also in a table.
-import { ChartLegend, NumbersTable } from './ChartParts.tsx';
+import { ChartLegend, MarkerLines, MarkerList, NumbersTable } from './ChartParts.tsx';
+import type { ChartMarker } from './ChartParts.tsx';
 import { formatCount, formatFull } from './format.ts';
 import { areaPath, linePath, niceTicks, pointX, round2, scaleLinear } from './scale.ts';
 
@@ -22,6 +23,8 @@ export type AreaChartProps = Readonly<{
   /** The remainder (total minus part), such as "Human". */
   restName: string;
   emptyText: string;
+  /** Deploys inside the range, by bucket. */
+  markers?: ReadonlyArray<ChartMarker>;
 }>;
 
 /** One sentence that says what the chart shows, for screen readers. */
@@ -120,7 +123,14 @@ export default function AreaChart(props: AreaChartProps) {
             </title>
           </rect>
         ))}
+        <MarkerLines
+          markers={props.markers ?? []}
+          x={(index) => xs[index] ?? left}
+          top={PAD.top}
+          bottom={bottom}
+        />
       </svg>
+      <MarkerList markers={props.markers ?? []} />
       <ChartLegend
         items={[
           {

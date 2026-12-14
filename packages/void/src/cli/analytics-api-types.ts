@@ -34,6 +34,8 @@ export type InsightsMeta = {
     nextUpdateAt: string | null;
     complete: boolean;
     provisional: boolean;
+    /** 30d/90d lists from the daily build; older platforms leave it out. */
+    prebuilt?: boolean;
   };
 };
 
@@ -124,6 +126,8 @@ export type InsightsReportBase = InsightsMeta & {
   hosts: Array<string>;
   filter: { host: string | null; path: null; traffic: VisitTraffic };
   stale?: Stale;
+  /** Production deploys that went live inside the range; older platforms leave it out. */
+  markers?: Array<{ id: string; deployedAt: string }>;
 };
 
 /** Why a list is `null`: minimal runtime logs, or the analytics switch is off. */

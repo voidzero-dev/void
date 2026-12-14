@@ -41,6 +41,7 @@ import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
 import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
+import { loadPlanInsightsCaps } from '../insights-data.ts';
 import { loadPublicGateOn } from '../security-data.ts';
 
 type AdminContext = Context<ApiEnv>;
@@ -541,11 +542,17 @@ export async function loadPlansPage(context: AdminContext, path: string) {
   if (selectedPlanId && !data.catalog.plans.some((plan) => plan.id === selectedPlanId)) {
     throw new OperatorError(404, 'Plan not found.');
   }
+  const insightsCaps = await loadPlanInsightsCaps(
+    context.get('db'),
+    context.env,
+    data.catalog.plans.map((plan) => plan.id),
+  );
   return {
     id: path,
     ...data,
     aiLogging,
     securityCaps,
+    insightsCaps,
     securityAudits,
     editableLimits,
     selectedPlanId,

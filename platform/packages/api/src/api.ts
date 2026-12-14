@@ -57,6 +57,24 @@ export type {
   ProjectAnalyticsSettingsBody,
 } from './analytics/visit-queries.ts';
 
+/** `GET /projects/:id/analytics?report=<name>`: the eight Insights reports. */
+export type {
+  AudienceReportBody,
+  BotsReportBody,
+  DeploysReportBody,
+  ErrorsReportBody,
+  InsightReportName,
+  InsightsDeployMarker,
+  InsightsListMeta,
+  InsightsMeta,
+  InsightsReportBody,
+  PagesReportBody,
+  PerformanceReportBody,
+  SourcesReportBody,
+  TrafficReportBody,
+} from './analytics/insights/report-types.ts';
+export type { InsightTier } from './analytics/insights/capacity.ts';
+
 /** Tier 2 custom reports (`/projects/:id/reports`). */
 export type {
   CustomReportCheckBody,
@@ -65,6 +83,7 @@ export type {
   CustomReportRevisionBody,
   CustomReportRunBody,
   CustomReportRunSummary,
+  CustomReportSqlError,
   CustomReportSummary,
   CustomReportUsage,
 } from './analytics/custom-reports/views.ts';

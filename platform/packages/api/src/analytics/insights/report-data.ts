@@ -12,6 +12,7 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { InsightCoreGrain } from '../schema.ts';
+import { visitTime } from '../visit-queries.ts';
 import type { VisitWindow } from '../visit-queries.ts';
 import { CORE_MEASURES } from './core-query.ts';
 import type { CoreMeasure } from './core-query.ts';
@@ -317,6 +318,29 @@ export async function readProductionDeploys(
             commit: typeof row.commit === 'string' && row.commit !== '' ? row.commit : null,
           },
         ];
+  });
+}
+
+/** Production deploys that went live in `[from, to)`, oldest first, for chart markers. */
+export async function readDeployMarkers(
+  db: DbOrTx,
+  projectId: string,
+  from: Date,
+  to: Date,
+  limit = 50,
+): Promise<Array<{ id: string; deployedAt: string }>> {
+  const result = await db.execute<{ id: string; deployed_at: unknown }>(sql`
+    SELECT id, deployed_at FROM (
+      SELECT id, deployed_at FROM deployments
+      WHERE project_id = ${projectId} AND deployed_at >= ${from.toISOString()}
+        AND deployed_at < ${to.toISOString()}
+      ORDER BY deployed_at DESC, id DESC
+      LIMIT ${limit}
+    ) newest
+    ORDER BY deployed_at, id`);
+  return result.rows.flatMap((row) => {
+    const at = utcTimestamp(row.deployed_at);
+    return at === null ? [] : [{ id: row.id, deployedAt: visitTime(new Date(at)) }];
   });
 }
 

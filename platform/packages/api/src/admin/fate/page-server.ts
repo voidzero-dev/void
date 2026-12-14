@@ -3,6 +3,7 @@ import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkz
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
+import { loadInsightsAdminPage as loadInsightsPage, loadProjectInsights } from '../insights-data.ts';
 import {
   loadProjectGate,
   loadProjectSecurity,
@@ -35,6 +36,7 @@ const plansDataView = dataView<PlansRecord>('AdminPlans')({
   accounts: true,
   aiLogging: true,
   securityCaps: true,
+  insightsCaps: true,
   securityAudits: true,
   editableLimits: true,
   selectedPlanId: true,
@@ -60,6 +62,7 @@ type EmailSettingsRecord = Awaited<ReturnType<typeof loadEmailSettingsPage>>;
 type EmailProjectRecord = Awaited<ReturnType<typeof loadEmailProjectPage>>;
 type ZeroTrustRecord = Awaited<ReturnType<typeof loadZeroTrustPage>>;
 type SecurityRecord = Awaited<ReturnType<typeof loadSecurityPage>>;
+type InsightsRecord = Awaited<ReturnType<typeof loadInsightsPage>>;
 
 const usersPageDataView = dataView<UsersPageRecord>('AdminUsersPage')({
   id: true,
@@ -116,6 +119,10 @@ const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProjectDetail'
   security: resolver({
     resolve: (page: ProjectDetailRecord, ctx: AdminContext) =>
       loadProjectSecurity(ctx, page.project),
+  }),
+  insights: resolver({
+    resolve: (page: ProjectDetailRecord, ctx: AdminContext) =>
+      loadProjectInsights(ctx.get('db'), page.project),
   }),
   aiLogging: true,
   cfAccountId: true,
@@ -226,6 +233,18 @@ const securityDataView = dataView<SecurityRecord>('AdminSecurity')({
   scans: true,
   requests: true,
 });
+const insightsDataView = dataView<InsightsRecord>('AdminInsights')({
+  id: true,
+  section: true,
+  selfHosted: true,
+  now: true,
+  tz: true,
+  bound: true,
+  status: true,
+  capacity: true,
+  queue: true,
+  active: true,
+});
 const zeroTrustDataView = dataView<ZeroTrustRecord>('AdminZeroTrust')({
   id: true,
   publicGate: true,
@@ -266,6 +285,7 @@ export type AdminEmailSettings = Entity<typeof emailSettingsDataView, 'AdminEmai
 export type AdminEmailProject = Entity<typeof emailProjectDataView, 'AdminEmailProject'>;
 export type AdminZeroTrust = Entity<typeof zeroTrustDataView, 'AdminZeroTrust'>;
 export type AdminSecurity = Entity<typeof securityDataView, 'AdminSecurity'>;
+export type AdminInsights = Entity<typeof insightsDataView, 'AdminInsights'>;
 
 const usersSource: SourceDefinition<UsersPageRecord> = { id: 'id', view: usersPageDataView };
 const projectsSource: SourceDefinition<ProjectsPageRecord> = {
@@ -314,6 +334,7 @@ const emailProjectSource: SourceDefinition<EmailProjectRecord> = {
 };
 const zeroTrustSource: SourceDefinition<ZeroTrustRecord> = { id: 'id', view: zeroTrustDataView };
 const securitySource: SourceDefinition<SecurityRecord> = { id: 'id', view: securityDataView };
+const insightsSource: SourceDefinition<InsightsRecord> = { id: 'id', view: insightsDataView };
 
 export const pageSourceByType = new Map<string, SourceDefinition>([
   ['AdminPlans', plansSource],
@@ -334,6 +355,7 @@ export const pageSourceByType = new Map<string, SourceDefinition>([
   ['AdminEmailProject', emailProjectSource],
   ['AdminZeroTrust', zeroTrustSource],
   ['AdminSecurity', securitySource],
+  ['AdminInsights', insightsSource],
 ]);
 
 export const pageRegistry: SourceRegistry<AdminContext> = new Map();
@@ -381,6 +403,7 @@ registerPage(emailSettingsSource, loadEmailSettingsPage);
 registerPage(emailProjectSource, loadEmailProjectPage);
 registerPage(zeroTrustSource, loadZeroTrustPage);
 registerPage(securitySource, loadSecurityPage);
+registerPage(insightsSource, loadInsightsPage);
 
 function pagePath(input: { args?: Record<string, unknown> }) {
   const path = input.args?.path;
@@ -409,6 +432,7 @@ export const PageRoot = {
   emailProject: emailProjectDataView,
   zeroTrust: zeroTrustDataView,
   security: securityDataView,
+  insights: insightsDataView,
 };
 
 function pageQuery(source: SourceDefinition) {
@@ -443,4 +467,5 @@ export const pageQueries = {
   emailProject: pageQuery(emailProjectSource),
   zeroTrust: pageQuery(zeroTrustSource),
   security: pageQuery(securitySource),
+  insights: pageQuery(insightsSource),
 };

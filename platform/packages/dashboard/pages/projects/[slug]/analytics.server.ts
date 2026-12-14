@@ -1,14 +1,16 @@
-// The project analytics page. It reads page views through the API's
-// `GET /projects/:id/analytics` with the user's session and changes the
+// The project Insights page: eight report tabs. Each tab reads one report through the
+// API's `GET /projects/:id/analytics?report=<name>` with the user's session (the API
+// serves it from its rollups, with no Cloudflare read) and changes the
 // per-project switch through `PUT /projects/:id/analytics/settings`, so every
 // rule is the API's. The switch redirects with `?done=`, or shows the page
 // again with the API's reason.
 import type { Context } from 'hono';
 import { defineHandler, defineHead } from 'void';
-import { analyticsPath, readFilters } from '../../../lib/analytics.ts';
+import { DEFAULT_FILTERS, analyticsHref, readFilters } from '../../../lib/analytics.ts';
 import type { AnalyticsFilters } from '../../../lib/analytics.ts';
 import { apiClient, fetchApi, getApiErrorMessage, readApiJson } from '../../../lib/api.ts';
-import type { ProjectAnalyticsBody } from '../../../lib/api.ts';
+import type { InsightsReportBody } from '../../../lib/api.ts';
+import { freshnessLine } from '../../../lib/insights.ts';
 import { dashboardRequestOrigin } from '../../../lib/origin.ts';
 import { findProject, isProjectId } from '../../../lib/projects.ts';
 import type { ProjectRef } from '../../../lib/projects.ts';
@@ -27,13 +29,17 @@ export type Props = Readonly<{
   slug: string;
   project: ProjectRef | null;
   filters: AnalyticsFilters;
-  analytics: ProjectAnalyticsBody | null;
+  report: InsightsReportBody | null;
+  /** "Updated 4 min ago · every 5 min", worked out on the server so it does not shift on hydration. */
+  freshness: string | null;
   notices: ReadonlyArray<AnalyticsNotice>;
 }>;
 
 const UNAVAILABLE = 'The service is temporarily unavailable. Try again shortly.';
 const ANALYTICS_UNAVAILABLE = 'Analytics is unavailable right now. Try again shortly.';
 const UNKNOWN_HOST = 'That host is not one of this project’s hosts, so all hosts are shown.';
+const OLD_PLATFORM =
+  'This platform does not serve Insights reports yet. Ask its administrator to upgrade it.';
 
 /** `?done=` keys the settings redirect sets, and the line the page shows for each. */
 interface AnalyticsDoneCopy {
@@ -45,7 +51,7 @@ export const ANALYTICS_DONE_COPY: AnalyticsDoneCopy = {
 };
 
 export const head = defineHead<Props>((_context, props) => ({
-  title: `${props.slug} · Analytics`,
+  title: `${props.slug} · Insights`,
 }));
 
 function analytics(context: Context) {
@@ -53,7 +59,7 @@ function analytics(context: Context) {
 }
 
 type AnalyticsRead =
-  | Readonly<{ body: ProjectAnalyticsBody }>
+  | Readonly<{ body: InsightsReportBody }>
   | Readonly<{ unknownHost: true }>
   | Readonly<{ error: string }>;
 
@@ -91,10 +97,7 @@ export function formatAge(cachedAt: string, now: number): string {
 }
 
 /** The line shown above numbers the API served from its last copy while the platform is busy. */
-export function staleNotice(
-  stale: NonNullable<ProjectAnalyticsBody['stale']>,
-  now: number,
-): string {
+export function staleNotice(stale: NonNullable<InsightsReportBody['stale']>, now: number): string {
   return `Showing analytics from ${formatAge(stale.cachedAt, now)}. The platform is busy, so fresh numbers will load in ${aboutMinutes(stale.retryAfterSeconds)}.`;
 }
 
@@ -104,6 +107,7 @@ async function readAnalytics(
   filters: AnalyticsFilters,
 ): Promise<AnalyticsRead> {
   const url = analytics(context).$url({ param: { id: projectId } });
+  url.searchParams.set('report', filters.report);
   url.searchParams.set('range', filters.range);
   url.searchParams.set('traffic', filters.traffic);
   if (filters.host !== null) {
@@ -118,8 +122,12 @@ async function readAnalytics(
     return { error: ANALYTICS_UNAVAILABLE };
   }
   if (response.ok) {
-    const body = await readApiJson<ProjectAnalyticsBody>(response);
-    return body ? { body } : { error: ANALYTICS_UNAVAILABLE };
+    const body = await readApiJson<InsightsReportBody>(response);
+    if (!body) {
+      return { error: ANALYTICS_UNAVAILABLE };
+    }
+    // An older platform ignores `report` and answers with the overview.
+    return body.report === filters.report ? { body } : { error: OLD_PLATFORM };
   }
   if (
     response.status === 400 &&
@@ -142,6 +150,7 @@ async function readAnalytics(
 export const loader = defineHandler<Props>(async (context) => {
   const slug = context.req.param('slug') ?? '';
   let filters = readFilters({
+    report: context.req.query('report'),
     range: context.req.query('range'),
     host: context.req.query('host'),
     traffic: context.req.query('traffic'),
@@ -161,7 +170,7 @@ export const loader = defineHandler<Props>(async (context) => {
   try {
     const project = await findProject(context, slug);
     if (!project) {
-      return { slug, project: null, filters, analytics: null, notices };
+      return { slug, project: null, filters, report: null, freshness: null, notices };
     }
     let read = await readAnalytics(context, project.id, filters);
     if ('unknownHost' in read) {
@@ -175,14 +184,22 @@ export const loader = defineHandler<Props>(async (context) => {
       if (read.body.stale) {
         notices.push({ kind: 'info', text: staleNotice(read.body.stale, Date.now()) });
       }
-      return { slug, project, filters, analytics: read.body, notices };
+      return {
+        slug,
+        project,
+        filters,
+        report: read.body,
+        freshness: freshnessLine(read.body, Date.now()),
+        notices,
+      };
     }
     const error = 'error' in read ? read.error : ANALYTICS_UNAVAILABLE;
     return {
       slug,
       project,
       filters,
-      analytics: null,
+      report: null,
+      freshness: null,
       notices: [...notices, { kind: 'error', text: error }],
     };
   } catch (error) {
@@ -190,7 +207,8 @@ export const loader = defineHandler<Props>(async (context) => {
       slug,
       project: null,
       filters,
-      analytics: null,
+      report: null,
+      freshness: null,
       notices: [
         ...notices,
         {
@@ -245,6 +263,12 @@ export const actions = {
       });
       return;
     }
-    return context.redirect(`${analyticsPath(slug)}?done=${enabled ? 'on' : 'off'}`, 303);
+    // Back to the tab the form was on.
+    const tab = analyticsHref(slug, {
+      ...DEFAULT_FILTERS,
+      report: readFilters({ report: field(body, 'report') }).report,
+    });
+    const done = `done=${enabled ? 'on' : 'off'}`;
+    return context.redirect(`${tab}${tab.includes('?') ? '&' : '?'}${done}`, 303);
   }),
 };

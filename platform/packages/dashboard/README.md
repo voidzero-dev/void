@@ -14,16 +14,18 @@ mode app. The administrator UI is served by the API Worker.
 
 ## Pages
 
-| Route                       | Purpose                                                                      |
-| --------------------------- | ---------------------------------------------------------------------------- |
-| `/login`                    | Currently enabled platform login methods                                     |
-| `/auth/callback`            | Exchanges the login response for a token                                     |
-| `/`                         | Minimal authenticated confirmation page                                      |
-| `/account`                  | Links another login method to the account                                    |
-| `/projects`                 | The signed-in user's projects                                                |
-| `/projects/:slug/security`  | Findings, scans, and the resolve, comment, model, budget and bypass forms    |
-| `/projects/:slug/analytics` | Page views over time, the AI and bot split, top lists, and the on/off switch |
-| `/logout`                   | Clears cookie, redirects to login                                            |
+| Route                            | Purpose                                                                                    |
+| -------------------------------- | ------------------------------------------------------------------------------------------ |
+| `/login`                         | Currently enabled platform login methods                                                   |
+| `/auth/callback`                 | Exchanges the login response for a token                                                   |
+| `/`                              | Minimal authenticated confirmation page                                                    |
+| `/account`                       | Links another login method to the account                                                  |
+| `/projects`                      | The signed-in user's projects                                                              |
+| `/projects/:slug/security`       | Findings, scans, and the resolve, comment, model, budget and bypass forms                  |
+| `/projects/:slug/analytics`      | Insights: eight report tabs (`?report=`), deploy markers, freshness, and the on/off switch |
+| `/projects/:slug/reports`        | Custom reports: list, editor with check and preview, submit, runs and downloads            |
+| `/projects/:slug/reports/export` | CSV or JSON download of one custom report run (attachment, no-store)                       |
+| `/logout`                        | Clears cookie, redirects to login                                                          |
 
 ## Local Development
 
@@ -110,10 +112,13 @@ coverage for the dashboard origin as described in the installation guide.
 lib/
   api.ts                    # Typed authentication API fetch helpers
   projects.ts               # Project lookup by slug for the project pages
-  analytics.ts              # Analytics page filters and links
+  analytics.ts              # Insights tabs, filters and links
+  insights.ts               # Freshness, empty-state and number text for the Insights tabs
+  reports.ts                # Custom report links, states and labels
 ui/
   components/               # Dashboard header, footer and project tabs
-  components/charts/        # Inline SVG charts and bar lists (no chart library)
+  components/charts/        # Inline SVG charts, bar lists and deploy markers (no chart library)
+  components/insights/      # The eight Insights report views and their tiles, lists and tables
   styles/                   # Design tokens, reset, and shell styles
   assets/                   # Void logos and bundled social icons
   fonts/                    # APK Protocol, KH Teka Mono, and Inter
@@ -135,8 +140,12 @@ pages/
     index.server.ts         # GET /projects
     [slug]/security.tsx     # Project security page and forms
     [slug]/security.server.ts # Security reads and named actions through the typed API client
-    [slug]/analytics.tsx    # Project visit analytics page
-    [slug]/analytics.server.ts # Analytics read and the on/off switch action
+    [slug]/analytics.tsx    # Project Insights page and its report tabs
+    [slug]/analytics.server.ts # Report read, freshness line and the on/off switch action
+    [slug]/reports.tsx      # Custom reports list, editor, result and runs
+    [slug]/reports.server.ts # Custom report reads and named actions (check, create, save, preview, submit, pause, resume, delete)
+routes/
+  projects/[slug]/reports/export.ts # Download proxy for one run as CSV or JSON
   auth/
     callback.tsx
     callback.server.ts      # OAuth callback token/code exchange

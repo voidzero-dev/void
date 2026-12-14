@@ -34,7 +34,15 @@ export type InsightsListMeta = {
   complete: boolean;
   /** Some hour is a provisional pass (a new project or a partial hour). */
   provisional: boolean;
+  /**
+   * Every list came from the daily build of 30d/90d lists. `false` for 24h and 7d (merged at
+   * read time), and for 30d/90d before the first daily build.
+   */
+  prebuilt: boolean;
 };
+
+/** A production deploy that went live inside the range, for chart markers. */
+export type InsightsDeployMarker = { id: string; deployedAt: string };
 
 /**
  * Fields every Insights body carries. `generatedAt` is the scheduler's last run and
@@ -77,6 +85,8 @@ export type InsightsReportBase = InsightsMeta & {
   hosts: Array<string>;
   filter: { host: string | null; path: null; traffic: InsightsTraffic };
   stale?: InsightsStale;
+  /** Production deploys that went live inside the range, oldest first (at most 50). */
+  markers: Array<InsightsDeployMarker>;
 };
 
 /** Why a list is `null`: minimal runtime logs, or the analytics switch is off. */

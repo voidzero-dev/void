@@ -27,6 +27,7 @@ import {
   projectDetailRequest,
   projectsPageRequest,
   securityRequest,
+  insightsRequest,
   signupRequest,
   userDetailRequest,
   usersPageRequest,
@@ -75,6 +76,7 @@ export async function renderFateListPage(
     | 'authEdit'
     | 'email'
     | 'security'
+    | 'insights'
     | 'zeroTrust',
 ): Promise<Response> {
   const title = {
@@ -91,6 +93,7 @@ export async function renderFateListPage(
     authEdit: 'Edit login method',
     email: 'Email',
     security: 'Security',
+    insights: 'Insights',
     zeroTrust: 'Zero Trust',
   }[page];
   const { pathname, search } = new URL(context.req.url);
@@ -128,6 +131,8 @@ export async function renderFateListPage(
       await client.request(authEditRequest(path));
     } else if (page === 'security') {
       await client.request(securityRequest(path));
+    } else if (page === 'insights') {
+      await client.request(insightsRequest(path));
     } else if (page === 'zeroTrust') {
       await client.request(zeroTrustRequest(path));
     } else {

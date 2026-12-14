@@ -242,10 +242,30 @@ export function apiClient(context: Context): Client {
 /** `GET /projects` items. */
 export type ProjectListItem = InferResponseType<Client['projects']['$get'], 200>[number];
 export type {
+  AudienceReportBody,
+  BotsReportBody,
+  CustomReportCheckBody,
+  CustomReportDetailBody,
+  CustomReportListBody,
+  CustomReportRevisionBody,
+  CustomReportRunBody,
+  CustomReportRunSummary,
+  CustomReportSqlError,
+  CustomReportSummary,
+  CustomReportUsage,
+  DeploysReportBody,
+  ErrorsReportBody,
+  InsightReportName,
+  InsightTier,
+  InsightsReportBody,
+  PagesReportBody,
+  PerformanceReportBody,
   ProjectAnalyticsBody,
   ProjectSecurityBody,
   ProjectSecurityFindingsBody,
   ProjectSecurityScansBody,
+  SourcesReportBody,
+  TrafficReportBody,
 } from '@voidcloud/api/api';
 
 export async function getCurrentUser(context: Context): Promise<API<'me'> | null> {

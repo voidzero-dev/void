@@ -11,6 +11,7 @@ import { SharedContext, useNavigation, useRouter } from '@void/react';
 import {
   FolderKanban,
   Activity,
+  ChartLine,
   LayoutDashboard,
   LockKeyhole,
   LogOut,
@@ -202,6 +203,12 @@ export function Layout({
                 }
               />
             )}
+            <SideNavItem
+              label="Insights"
+              icon={ChartLine}
+              href="/admin/insights"
+              isSelected={path.startsWith('/admin/insights')}
+            />
             <SideNavItem
               label="Zero Trust"
               icon={ShieldLock}

@@ -365,8 +365,8 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
 
 ## Phase 8 as built (API, scheduler, CLI)
 
-Tier 2 custom reports. The dashboard pages (project Reports tab, admin queue page and the
-plans form) are the next step; the admin POST routes and the Fate readers they need exist.
+Tier 2 custom reports. The dashboard pages are described in "Phase 6 and the Phase 8 UI as
+built" below.
 
 ```
 create/edit ─▶ draft ─submit─▶ estimating ─(Tier 2 lane: 1 count+SUM(_sample_interval) read)─▶
@@ -418,6 +418,56 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
 - CLI: `void project reports list|show|create|edit|check|preview|submit|pause|resume|
   delete|export`, by report name. Every platform string goes through cleanLine/cleanBlock;
   `export` writes the file as sent to `--out` or a pipe and cleans it on a terminal.
+
+## Phase 6 and the Phase 8 UI as built
+
+```
+user dashboard /projects/:slug/analytics?report=<tab>     (one page, one loader)
+  loader ─▶ GET /projects/:id/analytics?report=…  ─▶ report body + markers + lists.prebuilt
+         ─▶ freshness line computed on the server (no hydration drift)
+  tabs: Traffic · Pages · Sources · Audience · Bots & AI · Errors · Performance · Deploys
+user dashboard /projects/:slug/reports[?report=&run=]     named actions: check, create, save,
+  preview, submit, pause, resume, delete      export: /projects/:slug/reports/export (proxy)
+admin /admin/insights          ─▶ Fate `insights` ─▶ DO GET /status (2 s timeout) + saved capacity
+admin /admin/insights/reports  ─▶ Fate `insights` ─▶ readTier2Queue + readActiveCustomReports
+admin /admin/config/plans      ─▶ `insightsCaps` per plan  ─▶ POST /admin/insights/caps
+admin /admin/projects/:id      ─▶ `insights` (data through, rows, reports, owner usage)
+```
+
+- The tab lives in `?report=`, not in `/analytics/<tab>` sub-paths: one page and loader,
+  the no-JS GET filter form keeps working, and it matches the API parameter. The host and
+  count filters show only on the tabs that take them; a hidden field carries their value.
+- Two API fields were added for the UI. Every report body (not the overview) has
+  `markers`: production deploys inside the range, newest 50, oldest first, read from
+  `deployments` in the same Postgres round. `lists.prebuilt` is true only when every list
+  came from the daily 30d/90d build, so 30d/90d show "merged from the days stored so far"
+  before the first build. The CLI type mirror has both as optional fields.
+- Deploy markers are dashed lines on the time charts at the bucket that holds the deploy,
+  with the deploy ID and time in a `<title>` and a text list under the chart.
+- Empty states use the schedule: "first update at HH:MM UTC" from `nextUpdateAt` /
+  `lists.nextUpdateAt`. Analytics off hides Pages, Sources and the view counts in Traffic
+  (decision f); minimal mode hides the path, referrer and file lists with "not recorded".
+- Errors headline: 5xx rate, 4xx rate excluding 404, and 404s on their own tile with the
+  share of 4xx from bots ("mostly bots and scanners").
+- Reports tab: list with state badges, editor with Check (compile) and Preview (shows the
+  previews left), submit, pause, resume, delete with a confirm box, the latest result with
+  truncated/estimated flags, run history, and CSV/JSON downloads through a dashboard route
+  that forwards the API attachment with `nosniff` and `no-store`.
+- Admin `/admin/insights`: last tick, lag of each watermark, next runs and alarm lag (the
+  DO `/status` now also returns `freshness` and `alarmLagMs`), tiers in use, shards and
+  bundle slots, splits in the last tick, degrade step with its named steps, drift, gaps,
+  backlog, Tier 2 counts, pause state. The meter is an Astryx ProgressBar: Insights plus
+  Tier 2 calls of the last 310 s against `scheduledWindow`, with marks at the planned peak
+  and the soft cap, a per-lane table of the last tick, and the Ratelimit remaining value or
+  "No Ratelimit headers; fixed cap of window/2 calls per tick". The capacity form posts to
+  `/admin/insights/settings`. A runtime without the binding shows the saved settings and
+  the upgrade command; a slow scheduler shows a warning.
+- Admin queue: each pending revision with its ID, SQL, compiled SQL, estimate and owner
+  usage, an approve form (tier, window, row cap) and a reject form (note). Approved reports
+  list load, last run, next run and state with pause/resume. Pause and resume on a project
+  page post `back=project` and return to `/admin/projects/:id#insights`.
+- The Plans caps form always posts `boostField=yes`, so unticking "deploy boost" saves
+  `false` (an unticked checkbox sends nothing).
 
 ## Risks still open
 

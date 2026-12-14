@@ -57,3 +57,45 @@ export function NumbersTable({
     </details>
   );
 }
+
+/** A deploy (or another event) drawn as a vertical line at the bucket it falls in. */
+export type ChartMarker = Readonly<{ key: string; index: number; label: string }>;
+
+/** The marker lines inside a chart's SVG; `x` is the position of bucket `index`. */
+export function MarkerLines({
+  markers,
+  x,
+  top,
+  bottom,
+}: {
+  markers: ReadonlyArray<ChartMarker>;
+  x: (index: number) => number;
+  top: number;
+  bottom: number;
+}) {
+  return (
+    <g className="chart-markers" aria-hidden>
+      {markers.map((marker) => {
+        const at = Math.round(x(marker.index) * 100) / 100;
+        return (
+          <line key={marker.key} className="chart-marker" x1={at} x2={at} y1={top} y2={bottom}>
+            <title>{marker.label}</title>
+          </line>
+        );
+      })}
+    </g>
+  );
+}
+
+/** The markers as text under the chart, so they are not shown only as lines. */
+export function MarkerList({ markers }: { markers: ReadonlyArray<ChartMarker> }) {
+  if (markers.length === 0) {
+    return null;
+  }
+  return (
+    <p className="chart-marker-list">
+      <span className="chart-marker-swatch" aria-hidden />
+      {markers.map((marker) => marker.label).join(' · ')}
+    </p>
+  );
+}

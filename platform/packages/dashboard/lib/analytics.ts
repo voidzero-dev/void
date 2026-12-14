@@ -1,12 +1,46 @@
-// Analytics page filters, shared by the page and its server module: what the
+// Insights page filters, shared by the page and its server module: what the
 // query string may hold, and the link for a set of filters.
 import { VISIT_RANGES, isVisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
-import type { ProjectAnalyticsBody } from './api.ts';
+import type { InsightReportName, ProjectAnalyticsBody } from './api.ts';
 
 export type VisitTraffic = ProjectAnalyticsBody['filter']['traffic'];
 
+/** The Insights tabs, in page order; the first is the default. */
+export const REPORT_TABS: ReadonlyArray<Readonly<{ id: InsightReportName; label: string }>> = [
+  { id: 'traffic', label: 'Traffic' },
+  { id: 'pages', label: 'Pages' },
+  { id: 'sources', label: 'Sources' },
+  { id: 'audience', label: 'Audience' },
+  { id: 'bots', label: 'Bots & AI' },
+  { id: 'errors', label: 'Errors' },
+  { id: 'performance', label: 'Performance' },
+  { id: 'deploys', label: 'Deploys' },
+];
+
+/** Tabs whose lists can be cut to one host. */
+export const HOST_REPORTS: ReadonlySet<InsightReportName> = new Set([
+  'traffic',
+  'pages',
+  'sources',
+  'audience',
+  'bots',
+]);
+
+/** Tabs whose lists follow the humans / bots / everyone choice. */
+export const TRAFFIC_REPORTS: ReadonlySet<InsightReportName> = new Set([
+  'pages',
+  'audience',
+  'errors',
+]);
+
+function isReportTab(value: string): value is InsightReportName {
+  return REPORT_TABS.some((tab) => tab.id === value);
+}
+
 export type AnalyticsFilters = Readonly<{
+  /** The Insights tab. */
+  report: InsightReportName;
   range: VisitRangeId;
   /** One of the project's hosts; `null` for all of them. */
   host: string | null;
@@ -14,7 +48,12 @@ export type AnalyticsFilters = Readonly<{
   traffic: VisitTraffic;
 }>;
 
-const DEFAULT_FILTERS: AnalyticsFilters = { range: '7d', host: null, traffic: 'human' };
+export const DEFAULT_FILTERS: AnalyticsFilters = {
+  report: 'traffic',
+  range: '7d',
+  host: null,
+  traffic: 'human',
+};
 
 /** The ranges the page links to, shortest first. */
 export const RANGE_IDS = Object.keys(VISIT_RANGES) as Array<VisitRangeId>;
@@ -55,10 +94,12 @@ function isHostname(value: string): boolean {
  * a host that is at least a hostname.
  */
 export function readFilters(query: Readonly<Record<string, string | undefined>>): AnalyticsFilters {
+  const report = query.report ?? '';
   const range = query.range ?? '';
   const traffic = query.traffic ?? '';
   const host = (query.host ?? '').toLowerCase();
   return {
+    report: isReportTab(report) ? report : DEFAULT_FILTERS.report,
     range: isVisitRangeId(range) ? range : DEFAULT_FILTERS.range,
     host: isHostname(host) ? host : null,
     traffic: isVisitTraffic(traffic) ? traffic : DEFAULT_FILTERS.traffic,
@@ -72,6 +113,9 @@ export function analyticsPath(slug: string): string {
 /** The page URL with these filters; defaults are left out. */
 export function analyticsHref(slug: string, filters: AnalyticsFilters): string {
   const params = new URLSearchParams();
+  if (filters.report !== DEFAULT_FILTERS.report) {
+    params.set('report', filters.report);
+  }
   if (filters.range !== DEFAULT_FILTERS.range) {
     params.set('range', filters.range);
   }

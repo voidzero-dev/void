@@ -431,6 +431,98 @@
     font-size: 1rem;
   }
 
+  .analytics-tile .analytics-tile-detail {
+    margin: 0;
+    color: var(--color-text-2);
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+
+  /* Insights tabs and tables (pages/projects/[slug]/analytics.tsx, reports.tsx) */
+  .insights-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+
+  .insights-tabs a {
+    padding: 0.375rem 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    color: var(--color-text-2);
+    text-decoration: none;
+  }
+
+  .insights-tabs a[aria-current='page'] {
+    border-color: var(--color-text-1);
+    color: var(--color-text-1);
+    font-weight: 600;
+  }
+
+  .insights-freshness {
+    color: var(--color-text-2);
+    font-size: 0.875rem;
+  }
+
+  .insights-table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .insights-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .insights-table caption {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .insights-table :is(th, td) {
+    padding: 0.375rem 0.5rem;
+    border-bottom: 1px solid var(--color-border);
+    text-align: start;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+
+  .insights-table th {
+    color: var(--color-text-2);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .insights-table .insights-num {
+    text-align: end;
+    white-space: nowrap;
+  }
+
+  .insights-editor {
+    min-height: 12rem;
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+  }
+
+  .insights-badge {
+    display: inline-block;
+    padding: 0.125rem 0.5rem;
+    border: 1px solid var(--color-border);
+    border-radius: 999px;
+    font-size: 0.75rem;
+  }
+
+  .insights-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
   /* Inline SVG charts (ui/components/charts) */
   .chart {
     display: grid;
@@ -486,6 +578,26 @@
 
   .chart-hit {
     fill: transparent;
+  }
+
+  .chart-marker {
+    stroke: var(--color-text-2);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 3;
+  }
+
+  .chart-marker-list {
+    display: flex;
+    gap: 0.375rem;
+    align-items: center;
+    margin: 0;
+    color: var(--color-text-2);
+    font-size: 0.75rem;
+  }
+
+  .chart-marker-swatch {
+    width: 0.75rem;
+    border-top: 1.5px dashed var(--color-text-2);
   }
 
   .chart-hit:hover {

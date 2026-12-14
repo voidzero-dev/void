@@ -11,7 +11,7 @@ Say you just published a post and want to see where readers came from. Open a te
 void project analytics
 ```
 
-A project hosted on a Void platform starts counting page views when you deploy it. Any project member can see the last seven days in the terminal or on the project's **Analytics** page.
+A project hosted on a Void platform starts counting page views when you deploy it. Any project member can see the last seven days in the terminal or on the project's **Insights** page in the dashboard.
 
 ```text
 Updated 4 min ago · refreshes every 5 min · lists every hour
@@ -58,6 +58,8 @@ void project analytics --report errors --range 24h
 | `errors`      | 5xx and 4xx rates, 404s, and the paths that failed most                               | every 5 min |
 | `performance` | Server response time by request type, and the slowest paths                           | every 5 min |
 | `deploys`     | Requests and errors per production deploy, before and after each cutover              | every 5 min |
+
+In the dashboard, each report is a tab on the **Insights** page. Time charts mark each production deploy with a dashed line, and a new project shows when its first update is due. The **Errors** tab keeps 404s apart from the 4xx rate, because most 404s come from bots and scanners.
 
 The platform builds the reports on a schedule, so reading one never waits on Cloudflare. A self-hosted platform refreshes every 15 minutes by default. When the platform holds the schedule back, the report says so and shows the last update. `--range`, `--host` and `--traffic` work as in the overview. A report covers the whole project, so it does not take `--path`. Use `--json` to read a report from a script and check `generatedAt`, `dataThrough` and `nextUpdateAt`.
 
@@ -135,6 +137,8 @@ A report is one `SELECT` from the `requests` table, with `WHERE`, `GROUP BY`, `H
 | `is_visit`, `deploy`, `is_preview`                   | The visit flag, the deploy that answered, preview requests (left out unless you read `is_preview`) |
 
 Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min`, `max` and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
+
+The dashboard's **Reports** tab does the same: write the query, check and preview it, submit it, then read the latest result and download it as CSV or JSON.
 
 Your plan sets how many reports may run across all your projects, how often, and how many previews and submits you get each hour. `void project reports` lists your reports with these limits. A report that fails 5 runs in a row pauses; run `void project reports resume <name>` after fixing it. Results are kept for 91 days. Editing a report saves a new draft. The approved version keeps running until you submit the new one. [CLI options](/reference/cli/project#void-project-reports)
 

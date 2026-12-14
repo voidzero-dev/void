@@ -1486,9 +1486,14 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       return Response.json(decision);
     }
     if (request.method === 'GET' && url.pathname === '/status') {
+      // The admin status page (/admin/insights): counts, the last tick and the watermarks.
       const state = await this.state();
+      const capacity = await this.capacity();
+      const alarmLagMs = insightsAlarmLag(state);
       return Response.json({
-        capacity: await this.capacity(),
+        capacity,
+        alarmLagMs,
+        freshness: computeInsightsFreshness(state, capacity, null, Date.now(), alarmLagMs),
         shards: state.shards.length,
         degradeStep: state.degradeStep,
         newProjects: state.newProjects.length,
