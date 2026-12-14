@@ -4,7 +4,8 @@ import { afterEach, expect, it, vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import type { StartScanRequest } from '../../src/security-scanner-controller-runtime.ts';
 import type { SecurityReserveResult } from '../../src/security/budget.ts';
-import { resolveSecurityScanModel } from '../../src/security/models.ts';
+import { resolveSecurityScanModel, securityPickProblem } from '../../src/security/models.ts';
+import { securityProjectModelView } from '../../src/security/project-view.ts';
 import type {
   SecurityClaimOutcome,
   SecurityScanCandidate,
@@ -160,6 +161,28 @@ it('keeps code on @cf until the project accepts the notice', () => {
     entitlement: { ...onPolicy().entitlement!, hosts: { openai: true, anthropic: false } },
   });
   expect(resolveSecurityScanModel(noHost, { model: null, noticeVersion: 1 })?.used).toBe(FLASH);
+});
+
+// A project that saved a renamed model runs on the model that replaced it.
+it('runs a pick saved under a renamed model ID on its replacement', () => {
+  const notice = { acceptedByUserId: 'u', acceptedAt: '2026-11-01T00:00:00Z', version: 1 };
+  const policy = onPolicy({ thirdPartyNotice: notice });
+  const project = { model: 'openai/gpt-6.1-sol', noticeVersion: 1 };
+  const resolved = resolveSecurityScanModel(policy, project);
+  expect(resolved).toEqual({
+    requested: 'openai/gpt-6.2-sol',
+    used: 'openai/gpt-6.2-sol',
+    engine: 'codex_sdk',
+  });
+  expect(securityPickProblem(policy, project, resolved!.used)).toBeNull();
+  expect(securityProjectModelView(policy, project)).toMatchObject({
+    id: 'openai/gpt-6.2-sol',
+    source: 'project',
+    pickProblem: null,
+  });
+  // A block saved under the old ID still applies.
+  const blocked = onPolicy({ thirdPartyNotice: notice, blockedModels: ['openai/gpt-6.2-sol'] });
+  expect(securityPickProblem(blocked, project, CF)).toBe('blocked');
 });
 
 /** The real controller client over a stub gate that answers each path with `respond`. */

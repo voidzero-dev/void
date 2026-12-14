@@ -1,5 +1,5 @@
 // Build step for the Engine C image: turn Codex's bundled model data into our own
-// model_catalog_json with only gpt-6.1-terra / gpt-6.1-sol and no way to run commands
+// model_catalog_json with only gpt-6.1-terra / gpt-6.2-sol and no way to run commands
 // or edit files: shell off, apply_patch off, direct tool mode, no experimental tools,
 // no node REPL, no search tool. Usage: node make-catalog.mjs <bundled.json> <out.json>
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 const [, , source, target] = process.argv;
 /** @type {{ models: Array<{ slug: string }> }} */
 const bundled = JSON.parse(readFileSync(source, 'utf8'));
-const keep = ['gpt-6.1-terra', 'gpt-6.1-sol'];
+const keep = ['gpt-6.1-terra', 'gpt-6.2-sol'];
 const models = bundled.models
   .filter((model) => keep.includes(model.slug))
   .map((model) => ({
