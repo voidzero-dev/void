@@ -1,4 +1,4 @@
-import { parsePlatformAdmissionPolicy } from '@void/platform';
+import { establishesCompanyMembership, parsePlatformAdmissionPolicy } from '@void/platform';
 import { and, eq } from 'drizzle-orm';
 import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -149,11 +149,13 @@ export async function resolvePlatformLogin(
         );
       }
       const admission = parsePlatformAdmissionPolicy(settings.admission);
+      const trusted = admission.mode === 'company' && admission.connections.includes(connection.id);
+      // A policy saved before the membership rule may trust a login that no longer qualifies.
+      const companyLogin = trusted && establishesCompanyMembership(revision.configuration);
       const allowed =
         admission.mode === 'public' ||
         (admission.mode === 'company' &&
-          (admission.connections.includes(connection.id) ||
-            (admission.access && !!settings.protection && !!companyIdentity))) ||
+          (companyLogin || (admission.access && !!settings.protection && !!companyIdentity))) ||
         ((admission.mode === 'restricted' || admission.mode === 'company') &&
           isSignupAllowed(
             connection.kind,
@@ -165,7 +167,9 @@ export async function resolvePlatformLogin(
           ));
       if (!allowed) {
         throw new AuthenticationConfigurationError(
-          'This identity is not approved to join the platform.',
+          trusted
+            ? `Company signup through ${revision.configuration.label} needs a required group. An administrator can add one from the Access page.`
+            : 'This identity is not approved to join the platform.',
           'signup_restricted',
           403,
         );
