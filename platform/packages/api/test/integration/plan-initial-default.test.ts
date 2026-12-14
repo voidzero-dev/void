@@ -71,6 +71,7 @@ describe('initial plan for self-hosted installations', () => {
     expect(catalog.plans.find((plan) => plan.id === 'standard')?.limits).toEqual({
       ...catalog.plans.find((plan) => plan.id === 'pro')?.limits,
       maxProjects: 20,
+      resourcesPerProject: 20,
     });
   });
 

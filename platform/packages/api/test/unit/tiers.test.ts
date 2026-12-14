@@ -14,9 +14,6 @@ describe('PLAN_LIMITS', () => {
     expect(free.cpuMsPerRequest).toBe(10);
     expect(free.subRequestsPerInvocation).toBe(50);
     expect(free.deploysPerDay).toBe(100);
-    expect(free.d1StorageBytes).toBe(1024 * 1024 * 1024);
-    expect(free.r2StorageBytes).toBe(5 * 1024 * 1024 * 1024);
-    expect(free.kvStorageBytes).toBe(1024 * 1024 * 1024);
   });
 
   it('custom tier has all limits set to 0 (unlimited)', () => {
@@ -26,13 +23,10 @@ describe('PLAN_LIMITS', () => {
     }
   });
 
-  it('sponsored tier has unlimited requests, deploys, and storage', () => {
+  it('sponsored tier has unlimited requests and deploys', () => {
     const sponsored = PLAN_LIMITS.sponsored;
     expect(sponsored.requestsPerMonth).toBe(0);
     expect(sponsored.deploysPerDay).toBe(0);
-    expect(sponsored.d1StorageBytes).toBe(0);
-    expect(sponsored.r2StorageBytes).toBe(0);
-    expect(sponsored.kvStorageBytes).toBe(0);
   });
 
   it('paid tiers have higher limits than free', () => {

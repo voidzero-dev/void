@@ -1,8 +1,10 @@
-import type { WorkflowDefinition } from '@void/deploy-core';
+import { createDeployResourcePlan } from '@void/deploy-core';
+import type { DeployManifest, WorkflowDefinition } from '@void/deploy-core';
 import {
   createDefaultPlanCatalog,
   missingPlanLimitDefaults,
   parsePlatformPlanCatalog,
+  REMOVED_PLAN_LIMITS,
 } from '@void/platform/plans';
 import type {
   BuiltinPlanId,
@@ -10,11 +12,11 @@ import type {
   PlatformPlanCatalog,
   PlatformPlanDefinition,
 } from '@void/platform/plans';
-import { and, count, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { OperatorError } from './operator/common.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { projects, users } from './schema.ts';
+import { projects, resources, users } from './schema.ts';
 import { guardWorkflowStateWrite } from './workflow-lifecycle.ts';
 
 export async function readPlanCatalogWithAccounts(
@@ -109,23 +111,30 @@ export function parseSavedPlanCatalog(
  * when it differs from the value reads fill in, and built-in or untouched plans stay
  * readable there.
  */
-const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(['maxProjects']);
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
+  'maxProjects',
+  'resourcesPerProject',
+]);
 
 /**
  * The limits a plan saves. While Cloudflare Images is off, the Images limit stays
  * out too: a runtime from before Images can still be a rollback target. With Images
  * on, the runtime's `images` flag blocks that rollback. Reads fill omitted limits
- * back in from the defaults.
+ * back in from the defaults. The removed storage limits are saved as 0 because
+ * those runtimes require them; nothing reads them.
  */
 function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
   const defaults: Record<string, number> = missingPlanLimitDefaults(plan.id);
-  return Object.fromEntries(
-    Object.entries(plan.limits).filter(
-      ([key, value]) =>
-        !(key === 'imageTransformationsPerMonth' && !images) &&
-        !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+  return {
+    ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
+    ...Object.fromEntries(
+      Object.entries(plan.limits).filter(
+        ([key, value]) =>
+          !(key === 'imageTransformationsPerMonth' && !images) &&
+          !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+      ),
     ),
-  );
+  };
 }
 
 /** Saves the catalog. `images` is the installation's `images` capability. */
@@ -235,4 +244,48 @@ export async function assertProjectLimit(tx: DbOrTx, ownerId: string): Promise<v
   if (owned.count >= maxProjects) {
     throw new ProjectLimitError(maxProjects);
   }
+}
+
+const LIMITED_RESOURCE_TYPES = ['d1', 'kv', 'r2', 'queue'] as const;
+
+/**
+ * Refuses a deployment that would provision D1, KV, R2 or Queue resources past
+ * the plan's `resourcesPerProject`. Resources stay with a project until it is
+ * deleted, so every `resources` row counts. A project already above a lowered
+ * limit keeps deploying while it adds none.
+ */
+export async function resourceLimitError(
+  tx: DbOrTx,
+  projectId: string,
+  manifest: DeployManifest,
+  limits: PlanLimits,
+): Promise<string | null> {
+  const limit = limits.resourcesPerProject;
+  if (limit === 0) {
+    return null;
+  }
+  const rows = await tx
+    .select({ type: resources.type, name: resources.binding_name })
+    .from(resources)
+    .where(
+      and(
+        eq(resources.project_id, projectId),
+        inArray(resources.type, [...LIMITED_RESOURCE_TYPES]),
+      ),
+    );
+  const existing = new Set(rows.map((row) => `${row.type}:${row.name}`));
+  const added = new Set<string>();
+  for (const resource of createDeployResourcePlan(manifest).resources) {
+    if (resource.type === 'hyperdrive' || resource.type === 'flagship') {
+      continue;
+    }
+    // Provisioning keys a queue's row by its queue name, not its binding.
+    const key = `${resource.type}:${resource.type === 'queue' ? resource.resourceName : resource.bindingName}`;
+    if (!existing.has(key)) {
+      added.add(key);
+    }
+  }
+  return added.size > 0 && existing.size + added.size > limit
+    ? `This deployment adds ${added.size} D1, KV, R2 or Queue resources to the ${existing.size} the project has. Your plan allows ${limit} per project.`
+    : null;
 }

@@ -1,0 +1,126 @@
+import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import {
+  PLAN_CATALOG_SETTING,
+  readPlanCatalog,
+  resourceLimitError,
+  writePlanCatalog,
+} from '../../src/plans.ts';
+import { getPlatformSetting, setPlatformSetting } from '../../src/platform-settings.ts';
+import { resources } from '../../src/schema.ts';
+import {
+  clearTables,
+  createTestProject,
+  createTestUser,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+
+let env: TestEnv;
+
+beforeAll(async () => {
+  env = await setupEnv();
+});
+
+beforeEach(async () => {
+  await clearTables(env.db);
+});
+
+afterAll(async () => {
+  await teardownEnv();
+});
+
+const STORAGE = {
+  d1StorageBytes: 1024 ** 3,
+  r2StorageBytes: 5 * 1024 ** 3,
+  kvStorageBytes: 1024 ** 3,
+};
+
+/** A catalog as runtimes before `resourcesPerProject` saved it: storage limits, no new limit. */
+function catalogSavedWithStorageLimits() {
+  const catalog = createDefaultPlanCatalog('free');
+  const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+  return {
+    ...catalog,
+    plans: [...catalog.plans, { ...pro, id: 'team', name: 'Team' }].map((plan) => {
+      const { resourcesPerProject: _, ...limits } = plan.limits;
+      return { ...plan, limits: { ...limits, ...STORAGE } };
+    }),
+  };
+}
+
+describe('resourcesPerProject and the removed storage limits', () => {
+  it('upgrades a saved catalog with storage limits without limiting existing plans', async () => {
+    await setPlatformSetting(env.db, PLAN_CATALOG_SETTING, catalogSavedWithStorageLimits());
+    const catalog = await readPlanCatalog(env.db);
+    expect(
+      Object.fromEntries(catalog.plans.map((plan) => [plan.id, plan.limits.resourcesPerProject])),
+    ).toEqual({ free: 0, solo: 0, pro: 0, standard: 20, sponsored: 0, custom: 0, team: 0 });
+    expect(PLAN_LIMITS.standard.resourcesPerProject).toBe(20);
+    for (const plan of catalog.plans) {
+      expect(plan.limits).not.toHaveProperty('d1StorageBytes');
+    }
+  });
+
+  it('saves what earlier runtimes require: storage limits as 0 and the new limit only when set', async () => {
+    const catalog = createDefaultPlanCatalog('free');
+    const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+    await writePlanCatalog(
+      env.db,
+      {
+        ...catalog,
+        plans: [
+          ...catalog.plans,
+          { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, resourcesPerProject: 5 } },
+        ],
+      },
+      { images: true },
+    );
+    const saved = (await getPlatformSetting(env.db, PLAN_CATALOG_SETTING)) as {
+      plans: Array<{ id: string; limits: Record<string, number> }>;
+    };
+    for (const plan of saved.plans) {
+      expect(plan.limits).toMatchObject({
+        d1StorageBytes: 0,
+        r2StorageBytes: 0,
+        kvStorageBytes: 0,
+      });
+    }
+    expect(
+      Object.fromEntries(saved.plans.map((plan) => [plan.id, plan.limits.resourcesPerProject])),
+    ).toEqual({
+      free: undefined,
+      solo: undefined,
+      pro: undefined,
+      standard: undefined,
+      sponsored: undefined,
+      custom: undefined,
+      team: 5,
+    });
+    const team = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'team');
+    expect(team?.limits.resourcesPerProject).toBe(5);
+  });
+
+  it('matches a queue by its queue name, as provisioning does', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'queue-app');
+    await env.db.insert(resources).values({
+      id: 'res_queue',
+      project_id: project.id,
+      type: 'queue',
+      cf_id: 'queue-uuid',
+      binding_name: 'jobs',
+    });
+    const limits = { ...PLAN_LIMITS.standard, resourcesPerProject: 1 };
+    const manifest = (queue: string) => ({
+      version: 3 as const,
+      bindings: {},
+      queues: [{ name: queue, bindingName: 'JOBS' }],
+    });
+    expect(await resourceLimitError(env.db, project.id, manifest('jobs'), limits)).toBeNull();
+    expect(await resourceLimitError(env.db, project.id, manifest('emails'), limits)).toBe(
+      'This deployment adds 1 D1, KV, R2 or Queue resources to the 1 the project has. Your plan allows 1 per project.',
+    );
+  });
+});
