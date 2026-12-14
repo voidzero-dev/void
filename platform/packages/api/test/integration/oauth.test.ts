@@ -599,6 +599,7 @@ describe('registered OAuth applications', () => {
         'X-Void-Preview-URL': preview.url + '/hello',
         Authorization: 'Bearer do-not-forward',
         'CF-Access-Client-Secret': 'private',
+        'X-Void-Pages': '1',
       },
     });
     expect(response.status).toBe(200);
@@ -607,6 +608,9 @@ describe('registered OAuth applications', () => {
     expect([...forwarded!.headers.keys()]).not.toContain('cookie');
     expect([...forwarded!.headers.keys()]).not.toContain('authorization');
     expect([...forwarded!.headers.keys()]).not.toContain('cf-access-client-secret');
+    // Dispatch's assertion stops here; Pages navigation reaches the preview as in production.
+    expect(forwarded!.headers.has('X-Void-Preview-URL')).toBe(false);
+    expect(forwarded!.headers.get('X-Void-Pages')).toBe('1');
     expect(response.headers.has('Set-Cookie')).toBe(false);
     expect(response.headers.get('Cache-Control')).toContain('no-store');
     expect(response.headers.has('X-Frame-Options')).toBe(false);
