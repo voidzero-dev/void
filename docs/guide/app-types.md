@@ -29,7 +29,7 @@ Keep your framework’s routing and rendering. Add `voidPlugin()` for resource b
 
 ## Pre-built Static Sites
 
-Deploy a directory of static files with `void deploy --dir <path>`.
+Deploy a directory of static files with `void deploy --dir <path>`. Point it at the build output, such as `dist`, or at a folder such as `public/` that holds only the site’s files. On Cloudflare, `void deploy` refuses the project root, which would publish `package.json` and `.env` files, and any folder inside or containing `.void`.
 
 **SPAs** (client-side single-page apps) serve `index.html` with a 200 status for paths that match no file, so client-side routing works out of the box. On a Void platform, missing files under the hashed assets folder (`/assets/`) return 404 instead. Detected when `vite` is a dependency and no backend files exist.
 
