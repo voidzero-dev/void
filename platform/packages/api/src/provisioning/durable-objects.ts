@@ -11,7 +11,7 @@ import {
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
-import { R2_CONCURRENCY, readR2Bytes, uploadPool } from '../concurrency.ts';
+import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -34,6 +34,7 @@ import {
   consumeStream,
   listR2Objects,
   r2WorkerModule,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,

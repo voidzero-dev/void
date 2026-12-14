@@ -12,7 +12,6 @@ import {
 } from '../assets.ts';
 import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
-import { readR2Bytes } from '../concurrency.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -56,6 +55,7 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,

@@ -243,6 +243,44 @@ export async function streamSha256(
   return hash.digest('hex');
 }
 
+/**
+ * The bytes of the R2 object at `key`, or null when it is missing. R2 calls
+ * take no signal, so once `signal` aborts the read stops here: a body being
+ * read is cancelled, and one that arrives later is cancelled unread.
+ */
+export async function readR2Bytes(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  signal: AbortSignal,
+): Promise<Uint8Array | null> {
+  signal.throwIfAborted();
+  const pending = bucket.get(key);
+  let stop = noop;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  let object: R2ObjectBody | null;
+  try {
+    object = await Promise.race([pending, aborted]);
+  } catch (error) {
+    pending.then((late) => late?.body.cancel()).catch(noop);
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+  if (!object) {
+    return null;
+  }
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  return bytes;
+}
+
 /** Cancel the upstream reader directly so a stalled read releases its connection in workerd. */
 export async function consumeStream(
   stream: ReadableStream<Uint8Array>,
