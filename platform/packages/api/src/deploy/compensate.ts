@@ -394,7 +394,7 @@ export async function recoverFailedDeployment(input: {
         ),
       );
     let failedInRestore = false;
-    if (needsProtectedClaim && claim !== null) {
+    if (claim !== null) {
       const compensationClaim = claim;
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
