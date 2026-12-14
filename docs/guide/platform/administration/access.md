@@ -119,6 +119,28 @@ meet your configured company rules while still allowing explicit invitations
 and allowlist grants. Company protection at the platform edge still applies
 before anyone reaches a login page.
 
+A company rule trusts a login method only when that method limits who can sign
+in: Cloudflare Access protection, a Cloudflare Access login, Google restricted to
+your Workspace domains, or an OIDC login with a required group. GitHub,
+unrestricted Google and OIDC without a group cannot qualify. OIDC accepts any
+HTTPS issuer, including public ones where anyone can create an account, so the
+group is what limits it to your company. For example, to trust a `company` OIDC
+login, require your identity provider's `employees` group:
+
+```sh
+void platform config auth configure company
+void platform config auth enable company
+```
+
+Enter `employees` when asked for allowed groups. Enabling the change asks you to
+sign in once to test it.
+
+Void refuses a company policy that trusts an unrestricted method. If your
+platform saved one before this check existed, it keeps admitting people. Until
+you fix it, Void refuses to enable or disable login methods or change signup or
+protection, and names the method to fix. Add a group as shown above, or choose
+another signup rule.
+
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
 ```sh
