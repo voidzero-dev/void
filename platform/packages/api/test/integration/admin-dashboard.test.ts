@@ -2754,6 +2754,7 @@ describe('GET /admin/projects/:id', () => {
       page.setDefaultTimeout(5000);
       const errors: Array<string> = [];
       page.on('pageerror', (error) => errors.push(error.message));
+      const redirects: Array<string> = [];
       await context.route('**/*', async (route) => {
         const incoming = route.request();
         const url = new URL(incoming.url());
@@ -2774,9 +2775,18 @@ describe('GET /admin/projects/:id', () => {
           }),
           { ...env, DEV_AUTH_BYPASS: 'true' },
         );
+        const headers = Object.fromEntries(response.headers);
+        // Chromium follows a fulfilled redirect without routing it, to a server
+        // that does not exist, and swaps in an error page a moment later. Record
+        // where the form sent the browser and end the navigation on the form's URL.
+        if (response.status >= 300 && response.status < 400) {
+          redirects.push(`${response.status} ${headers.location}`);
+          delete headers.location;
+          return route.fulfill({ status: 200, headers, body: '<h1>Local redirect handoff</h1>' });
+        }
         await route.fulfill({
           status: response.status,
-          headers: Object.fromEntries(response.headers),
+          headers,
           body: (Buffer as BufferConstructor).from(await response.arrayBuffer()),
         });
       });
@@ -2804,13 +2814,14 @@ describe('GET /admin/projects/:id', () => {
       await teamBox.locator('button:focus', { hasText: 'pick-teammate' }).waitFor();
       expect(await teamBox.locator('input[name="userId"]').inputValue()).toBe(teammate.id);
       expect(await addMember.isEnabled()).toBe(true);
-      await addMember.click();
-      await page.waitForURL(`http://localhost/admin/projects/${project.id}**`);
-      await expect
-        .poll(async () =>
-          (await env.db.select().from(projectMembers)).map((member) => member.user_id),
-        )
-        .toContain(teammate.id);
+      await Promise.all([
+        page.waitForURL(`http://localhost/admin/projects/${project.id}/team/add`),
+        addMember.click(),
+      ]);
+      expect(redirects).toEqual([`302 /admin/projects/${project.id}#team`]);
+      expect((await env.db.select().from(projectMembers)).map((member) => member.user_id)).toEqual([
+        teammate.id,
+      ]);
 
       const userPage = await context.newPage();
       userPage.setDefaultTimeout(5000);
@@ -2822,17 +2833,13 @@ describe('GET /admin/projects/:id', () => {
       await userPage.getByRole('option', { name: 'Administrator', exact: true }).click();
       expect(await roleForm.locator('input[name="role"]').inputValue()).toBe('admin');
       await Promise.all([
-        userPage.waitForResponse(
-          (response) =>
-            response.url().endsWith(`/users/${teammate.id}/role`) && response.status() === 303,
-        ),
+        userPage.waitForURL(`http://localhost/admin/users/${teammate.id}/role`),
         roleForm.getByRole('button', { name: 'Save role' }).click(),
       ]);
-      await expect
-        .poll(
-          async () => (await env.db.select().from(users).where(eq(users.id, teammate.id)))[0]?.role,
-        )
-        .toBe('admin');
+      expect(redirects.at(-1)).toBe(`303 /admin/users/${teammate.id}`);
+      expect((await env.db.select().from(users).where(eq(users.id, teammate.id)))[0]?.role).toBe(
+        'admin',
+      );
       expect(errors).toEqual([]);
       await context.close();
     } finally {
