@@ -399,7 +399,7 @@ async function readModules(
     },
     signal,
   );
-  const sidecar = original && (await readOriginalSources(r2, original, charge));
+  const sidecar = original && (await readOriginalSources(r2, original, charge, signal));
   if (sidecar && copyTo !== null) {
     signal?.throwIfAborted();
     await r2.put(securityScanOriginalSourcesKey(copyTo), sidecar.text);
@@ -421,8 +421,9 @@ async function readOriginalSources(
   r2: R2Bucket,
   source: OriginalSourcesSource,
   charge: (bytes: number) => void,
+  signal: AbortSignal | undefined,
 ): Promise<{ text: string; sha256: string } | null> {
-  const object = await r2.get(source.key);
+  const object = await getR2Object(r2, source.key, signal);
   if (!object) {
     if (source.sha256 !== null) {
       throw new SecurityInputMissing('the original sources file is missing');
@@ -435,7 +436,7 @@ async function readOriginalSources(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, undefined);
+  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, signal);
   charge(bytes.length - object.size);
   const sha256 = sha256Hex(bytes);
   if (source.sha256 !== null && sha256 !== source.sha256) {
