@@ -11,6 +11,7 @@ Configure the installation-wide Cloudflare Access policy and project overrides:
 
 ```sh
 void platform zero-trust status [--check]
+void platform zero-trust requests [--page <n>] [--limit <n>]
 printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --identity-providers <id[,id...]> \
   --policies <id[,id...]> \
@@ -50,7 +51,8 @@ is accepted only on standard input. Zero Trust uses the Cloudflare account that
 hosts the platform. Omit `--protect-new-projects` to make new projects public
 by default. `--public-approval admin` lets only installation administrators make
 a protected project public; a project owner or administrator opens a request
-instead. `status` lists the requests waiting for approval: approve one with
+instead. `status` counts the requests waiting for approval, and `requests` lists them a
+page at a time, oldest first (`--limit` defaults to 20, up to 100). Approve one with
 `project-public` or reject it with `project-protect`. Omit `--public-approval` to
 keep the saved choice; the first configuration uses `admin`. See
 [Approve Public Projects](../../guide/platform/administration/zero-trust.md#approve-public-projects). `--existing-projects` is required when you enable Zero Trust and

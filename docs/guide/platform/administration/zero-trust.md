@@ -53,7 +53,7 @@ void platform zero-trust status
 void platform zero-trust status --check
 ```
 
-`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and the public requests waiting for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish, such as `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
+`status` shows the saved settings, the current operation, how many projects are protected, public, or waiting, and how many public requests wait for your approval. `--check` also compares the settings with Cloudflare Access and recommends settings for an installation where anyone can publish, such as `--public-approval admin`. In the administrator UI, use **Check with Cloudflare**.
 
 ## Project Overrides
 
@@ -76,7 +76,11 @@ Deploys and rollbacks wait until a project's protection change is finished. If o
 
 With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
 
-Requests waiting for you are listed under **Public requests** on the **Zero Trust** page and in `void platform zero-trust status`:
+Requests waiting for you are listed under **Public requests** on the **Zero Trust** page, oldest first, 20 to a page. From the CLI, list them with `void platform zero-trust requests`, adding `--page` and `--limit` (up to 100) to see the rest:
+
+```sh
+void platform zero-trust requests --page 2
+```
 
 - **Approve** makes the project public. From the CLI, run `void platform zero-trust project-public <project-id>`.
 - **Reject** cancels the request and keeps the project protected. From the CLI, run `void platform zero-trust project-protect <project-id>`.
