@@ -383,7 +383,7 @@ A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platf
 - Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
-Keys such as `analytics_engine_datasets`, `services`, or `vars` work only with `void deploy --platform cloudflare`. Use [`worker.vars`](#worker) for variables on both. A platform deploy skips keys that only say where a direct deploy goes, such as `account_id` and `routes`, and prints the platform's equivalent.
+Keys such as `analytics_engine_datasets`, `services`, or `vars` work only with `void deploy --platform cloudflare`. Use [`worker.vars`](#worker) for variables on both. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
 
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 

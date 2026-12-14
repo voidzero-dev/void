@@ -4,7 +4,7 @@ description: 'Which cloudflare keys in void.config.ts work on a Void platform, a
 
 # Cloudflare Keys on a Void Platform
 
-`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that only say where a direct deploy goes, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
+`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that don't change what your code receives, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
 
 ## When a Deploy Stops
 
@@ -30,19 +30,42 @@ Move cloudflare.vars to worker.vars to use them on both.
 See https://void.cloud/reference/cloudflare-platform-support for each key.
 ```
 
-Move `vars` to [`worker.vars`](./config.md#worker), which works on both. `analytics_engine_datasets` works only on direct Cloudflare deploys, so deploy with `--platform cloudflare` or remove it.
+Move `vars` to [`worker.vars`](./config.md#worker), which works on both. `analytics_engine_datasets` works only on direct Cloudflare deploys. Deploy with `--platform cloudflare`, remove it, or [set it only for direct deploys](#deploying-to-both).
 
-::: info Upgrading
-Earlier releases deployed with a warning and dropped these keys, so code reading their bindings failed at runtime. Deploys that printed "Void platform deploys ignore …" now stop until you move or remove those keys. Configs written by `void migrate` often declare `DB` and `KV` bindings. If the app doesn't use one, remove its entry. If it does, set [`inference.bindings`](./config.md#inference-bindings) so the platform provides it.
-:::
+The deploy doesn't stop for entries Void wrote for local development that the app no longer uses. These are `DB`, `KV`, `STORAGE`, `HYPERDRIVE`, `BROWSER` and `IMAGES` bindings or the names in [`inference.bindings`](./config.md#inference-bindings), Durable Objects added by Void's WebSocket and live migrations, and `__VOID_*` variables. `void deploy` skips them and prints a note naming them.
+
+## Deploying to Both
+
+A key set to `undefined` is skipped, so a config can set a key only for direct deploys. Void doesn't tell `void.config.ts` where it's deploying, so use your own variable:
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+const direct = process.env.DEPLOY_TARGET === 'cloudflare';
+
+export default defineConfig({
+  cloudflare: {
+    analytics_engine_datasets: direct
+      ? [{ binding: 'EVENTS', dataset: 'my_app_events' }]
+      : undefined,
+  },
+});
+```
+
+```sh
+DEPLOY_TARGET=cloudflare void deploy --platform cloudflare
+```
+
+On a platform the binding is undefined, so check for `env.EVENTS` before using it.
 
 ## Statuses
 
 - **Supported**: the deploy accepts the setting. The notes say when it has no effect on a platform.
 - **Proxied**: the platform binds the name to its own proxy, which meters usage and keeps projects apart.
 - **Per project**: the platform provides one resource of this kind for your project, under the name Void infers. Other entries stop the deploy once the app is packaged.
-- **Native only**: ignored on platforms. These keys only say where a direct deploy goes, so the app can keep them for `--platform cloudflare`. `void deploy` prints the platform's equivalent, such as `void domain add` for `routes`.
-- **Refused**: `void deploy` stops before building.
+- **Native only**: ignored on platforms. These keys don't change what your code receives, so the app can keep them for `--platform cloudflare`. `void deploy` prints the platform's equivalent, such as `void domain add` for `routes`.
+- **Refused**: `void deploy` stops before building. For keys Void's build sets on every target, such as `build`, the error says direct deploys ignore them too.
 
 A key not listed here is refused.
 
@@ -64,10 +87,10 @@ A key not listed here is refused.
 | `analytics`                    | Refused            |                                                                                                                    |
 | `analytics_engine_datasets`    | Refused            |                                                                                                                    |
 | `artifacts`                    | Refused            |                                                                                                                    |
-| `assets`                       | Refused            | The platform serves your build output. Configure serving with [`routing`](./config.md#routing).                    |
+| `assets`                       | Native only        | The platform serves assets itself. Configure serving with `routing` in void.config.ts.                             |
 | `base_dir`                     | Refused            |                                                                                                                    |
 | `browser`                      | Proxied            | Bound to the platform’s Browser Run proxy. See [Image generation](../guide/image-generation.md).                   |
-| `build`                        | Refused            |                                                                                                                    |
+| `build`                        | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `cache`                        | Refused            |                                                                                                                    |
 | `cloudchamber`                 | Refused            |                                                                                                                    |
 | `compatibility_date`           | Supported          |                                                                                                                    |
@@ -90,8 +113,8 @@ A key not listed here is refused.
 | `flagship`                     | Refused            | Use [`void/flags`](../guide/flags.md).                                                                             |
 | `hyperdrive`                   | Per project        | Only `HYPERDRIVE`, for [PostgreSQL and MySQL apps](../guide/database.md).                                          |
 | `images`                       | Proxied            | Bound to the platform’s Images proxy. See [Images](../guide/images.md#void-platform).                              |
-| `jsx_factory`                  | Refused            |                                                                                                                    |
-| `jsx_fragment`                 | Refused            |                                                                                                                    |
+| `jsx_factory`                  | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
+| `jsx_fragment`                 | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `k2`                           | Refused            |                                                                                                                    |
 | `keep_names`                   | Refused            |                                                                                                                    |
 | `keep_vars`                    | Refused            |                                                                                                                    |
@@ -105,8 +128,8 @@ A key not listed here is refused.
 | `minify`                       | Refused            |                                                                                                                    |
 | `mtls_certificates`            | Refused            |                                                                                                                    |
 | `name`                         | Supported          |                                                                                                                    |
-| `no_bundle`                    | Refused            |                                                                                                                    |
-| `observability`                | Refused            |                                                                                                                    |
+| `no_bundle`                    | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
+| `observability`                | Native only        | The platform keeps every project's logs. Read them with `void project logs`.                                       |
 | `oidc_tokens`                  | Refused            |                                                                                                                    |
 | `otlp`                         | Refused            |                                                                                                                    |
 | `pages_build_output_dir`       | Refused            |                                                                                                                    |
@@ -115,14 +138,14 @@ A key not listed here is refused.
 | `preserve_file_names`          | Refused            |                                                                                                                    |
 | `preview_urls`                 | Native only        | The platform gives every project its own URL.                                                                      |
 | `previews`                     | Refused            |                                                                                                                    |
-| `python_modules`               | Refused            |                                                                                                                    |
+| `python_modules`               | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `queues`                       | Refused            | Define consumers in [`queues/`](../guide/queues.md).                                                               |
 | `r2_buckets`                   | Per project        | Only the R2 binding Void infers: `STORAGE`, or the name in [`inference.bindings`](./config.md#inference-bindings). |
 | `ratelimits`                   | Refused            |                                                                                                                    |
 | `realtimekit`                  | Refused            |                                                                                                                    |
 | `route`                        | Native only        | Add domains with `void domain add`.                                                                                |
 | `routes`                       | Native only        | Add domains with `void domain add`.                                                                                |
-| `rules`                        | Refused            |                                                                                                                    |
+| `rules`                        | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `secrets`                      | Refused            | Use [`void secrets`](./cli/secrets.md).                                                                            |
 | `secrets_store_secrets`        | Refused            |                                                                                                                    |
 | `send_email`                   | Refused            | Use [`void/email`](../guide/email.md).                                                                             |
@@ -137,8 +160,8 @@ A key not listed here is refused.
 | `tsconfig`                     | Refused            |                                                                                                                    |
 | `unsafe`                       | Refused            |                                                                                                                    |
 | `unsafe_hello_world`           | Refused            |                                                                                                                    |
-| `upload_source_maps`           | Refused            |                                                                                                                    |
-| `vars`                         | Refused            | Use [`worker.vars`](./config.md#worker).                                                                           |
+| `upload_source_maps`           | Native only        |                                                                                                                    |
+| `vars`                         | Refused            | Use [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.  |
 | `vectorize`                    | Refused            |                                                                                                                    |
 | `version_metadata`             | Refused            |                                                                                                                    |
 | `vpc_networks`                 | Refused            |                                                                                                                    |

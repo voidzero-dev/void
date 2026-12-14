@@ -5,7 +5,7 @@
  * - `proxied`: the platform binds the name to its own proxy, which meters and isolates each project.
  * - `per-project`: the platform provides one resource of this kind per project, under the name
  *   Void infers. Other entries are refused.
- * - `native-only`: the key only says where a direct deploy goes, so a platform deploy skips it.
+ * - `native-only`: the key doesn't change what the app's code receives, so a platform deploy skips it.
  *   The note names the platform's equivalent and `void deploy` prints it.
  * - `refused`: `void deploy` to a platform stops before building. The key works on
  *   `void deploy --platform cloudflare`.
@@ -22,9 +22,23 @@ export type ManagedCloudflareKeyStatus =
 
 export type ManagedCloudflareKeySupport = {
   readonly status: ManagedCloudflareKeyStatus;
-  /** Markdown for the docs page, relative to `docs/reference/`. */
+  /**
+   * Markdown for the docs page, relative to `docs/reference/`. A `native-only` note is also printed
+   * by `void deploy`, so it stays plain text.
+   */
   readonly note?: string;
+  /**
+   * Void's build sets or drops the key on every target, so a direct deploy ignores it too, and
+   * the refusal must not send the user to `--platform cloudflare`.
+   */
+  readonly voidBuildOwns?: true;
 };
+
+const VOID_BUILD_OWNS = {
+  status: 'refused',
+  note: 'Void builds the Worker itself, so this has no effect on any deploy.',
+  voidBuildOwns: true,
+} as const;
 
 const SUPPORT = {
   $schema: { status: 'supported', note: 'Editor tooling only.' },
@@ -45,15 +59,15 @@ const SUPPORT = {
   analytics_engine_datasets: { status: 'refused' },
   artifacts: { status: 'refused' },
   assets: {
-    status: 'refused',
-    note: 'The platform serves your build output. Configure serving with [`routing`](./config.md#routing).',
+    status: 'native-only',
+    note: 'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: { status: 'refused' },
   browser: {
     status: 'proxied',
     note: 'Bound to the platform’s Browser Run proxy. See [Image generation](../guide/image-generation.md).',
   },
-  build: { status: 'refused' },
+  build: VOID_BUILD_OWNS,
   cache: { status: 'refused' },
   cloudchamber: { status: 'refused' },
   compatibility_date: { status: 'supported' },
@@ -94,8 +108,8 @@ const SUPPORT = {
     status: 'proxied',
     note: 'Bound to the platform’s Images proxy. See [Images](../guide/images.md#void-platform).',
   },
-  jsx_factory: { status: 'refused' },
-  jsx_fragment: { status: 'refused' },
+  jsx_factory: VOID_BUILD_OWNS,
+  jsx_fragment: VOID_BUILD_OWNS,
   k2: { status: 'refused' },
   keep_names: { status: 'refused' },
   keep_vars: { status: 'refused' },
@@ -118,8 +132,12 @@ const SUPPORT = {
   minify: { status: 'refused' },
   mtls_certificates: { status: 'refused' },
   name: { status: 'supported' },
-  no_bundle: { status: 'refused' },
-  observability: { status: 'refused' },
+  no_bundle: VOID_BUILD_OWNS,
+  // create-cloudflare scaffolds observability and upload_source_maps into most Wrangler configs.
+  observability: {
+    status: 'native-only',
+    note: "The platform keeps every project's logs. Read them with `void project logs`.",
+  },
   oidc_tokens: { status: 'refused' },
   otlp: { status: 'refused' },
   pages_build_output_dir: { status: 'refused' },
@@ -128,7 +146,7 @@ const SUPPORT = {
   preserve_file_names: { status: 'refused' },
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   previews: { status: 'refused' },
-  python_modules: { status: 'refused' },
+  python_modules: VOID_BUILD_OWNS,
   queues: {
     status: 'refused',
     note: 'Define consumers in [`queues/`](../guide/queues.md).',
@@ -141,7 +159,7 @@ const SUPPORT = {
   realtimekit: { status: 'refused' },
   route: { status: 'native-only', note: 'Add domains with `void domain add`.' },
   routes: { status: 'native-only', note: 'Add domains with `void domain add`.' },
-  rules: { status: 'refused' },
+  rules: VOID_BUILD_OWNS,
   secrets: {
     status: 'refused',
     note: 'Use [`void secrets`](./cli/secrets.md).',
@@ -165,10 +183,10 @@ const SUPPORT = {
   tsconfig: { status: 'refused' },
   unsafe: { status: 'refused' },
   unsafe_hello_world: { status: 'refused' },
-  upload_source_maps: { status: 'refused' },
+  upload_source_maps: { status: 'native-only' },
   vars: {
     status: 'refused',
-    note: 'Use [`worker.vars`](./config.md#worker).',
+    note: 'Use [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
   },
   vectorize: { status: 'refused' },
   version_metadata: { status: 'refused' },

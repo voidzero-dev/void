@@ -159,7 +159,7 @@ it('refuses only bindings missing from the packaged Worker', async () => {
   };`,
   );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
-    "Void platforms don't support cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING in void.config.ts.",
+    "Void platforms don't support cloudflare.hyperdrive binding REPORTING in void.config.ts.",
   );
 
   writeFileSync(
@@ -168,13 +168,17 @@ it('refuses only bindings missing from the packaged Worker', async () => {
     database: 'pg',
     inference: { bindings: { db: true, kv: false, storage: 'FILES', ai: true } },
     cloudflare: {
+      kv_namespaces: [{ binding: 'KV', id: 'local' }],
       r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
       hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }],
     },
   };`,
   );
   const { artifact, warnings } = await prepareDeployArtifact(root);
-  expect(warnings).toEqual([]);
+  // Dev binding sync writes KV, so an app that no longer uses it deploys with a note.
+  expect(warnings).toEqual([
+    "Skipping cloudflare.kv_namespaces binding KV, which Void wrote for local development and this app doesn't use.",
+  ]);
   expect(artifact.manifest.bindings).toEqual({
     hyperdrive: ['HYPERDRIVE'],
     r2: ['FILES'],

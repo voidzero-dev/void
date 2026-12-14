@@ -11,7 +11,19 @@ isolateVoidHome();
 // A managed deploy cannot honor most of `void.config.ts` `cloudflare`. It must refuse and name
 // each key, rather than leave e.g. an Analytics Engine binding undefined in production.
 
-const { mockInfo, mockWarn, mockPreflight, mockCloudflareDeploy, mockBuild } = vi.hoisted(() => ({
+const {
+  mockCreateProject,
+  mockNewProject,
+  mockInfo,
+  mockWarn,
+  mockPreflight,
+  mockCloudflareDeploy,
+  mockBuild,
+} = vi.hoisted(() => ({
+  mockCreateProject: vi.fn<(...args: Array<unknown>) => never>(() => {
+    throw new Error('created a project');
+  }),
+  mockNewProject: { current: false },
   mockInfo: vi.fn<(message: string) => void>(),
   mockWarn: vi.fn<(message: string) => void>(),
   mockBuild: vi.fn(async () => {}),
@@ -52,7 +64,13 @@ vi.mock('../../src/cli/github-oidc', () => ({
 
 vi.mock('../../src/cli/client', () => ({
   PlatformClient: class {
+    async createProject(...args: Array<unknown>) {
+      return mockCreateProject(...args);
+    }
     async findProjectBySlug(slug: string) {
+      if (mockNewProject.current) {
+        return null;
+      }
       return { id: 'proj_1', slug, name: slug };
     }
     async requireBrowserRunSupport() {}
@@ -130,6 +148,8 @@ async function deployToManagedPlatform(
 }
 
 beforeEach(() => {
+  mockNewProject.current = false;
+  mockCreateProject.mockClear();
   mockInfo.mockReset();
   mockWarn.mockReset();
   mockPreflight.mockReset();
@@ -178,6 +198,9 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         routes: [{ pattern: 'shop.example.com', custom_domain: true }],
         workers_dev: true,
         preview_urls: false,
+        observability: { enabled: true },
+        upload_source_maps: true,
+        assets: { run_worker_first: ['/api/*'] },
       },
     });
     expect(refusal).toBe('');
@@ -185,7 +208,69 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'Skipping cloudflare.routes, which applies only to `void deploy --platform cloudflare`. Add domains with `void domain add`.',
       'Skipping cloudflare.workers_dev, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
+      "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
+      'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
     ]);
+  });
+
+  it('words the refusal for keys Void builds itself on every target', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { build: { command: 'make' }, rules: [], analytics_engine_datasets: [] },
+    });
+    expect(refusal).toContain(
+      "Void platforms don't support cloudflare.analytics_engine_datasets in void.config.ts. These settings work with `void deploy --platform cloudflare`.",
+    );
+    expect(refusal).toContain(
+      'Void builds the Worker itself and ignores cloudflare.build, cloudflare.rules in void.config.ts on every deploy.',
+    );
+  });
+
+  // Dev binding sync and `void migrate` leave these behind in apps that deploy today.
+  it('skips entries Void wrote for local development that the app does not use', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
+        kv_namespaces: [{ binding: 'KV', id: 'local' }],
+        durable_objects: { bindings: [{ name: 'WsChatRoomWs', class_name: 'WsChatRoomWs' }] },
+        migrations: [{ tag: 'void-ws-v1', new_sqlite_classes: ['WsChatRoomWs'] }],
+        vars: { __VOID_AI_BINDING: 'MODELS' },
+      },
+    });
+    expect(refusal).toBe('');
+    expect(mockInfo.mock.calls.flat()).toEqual([
+      'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
+      "Skipping cloudflare.d1_databases binding DB, cloudflare.kv_namespaces binding KV, cloudflare.durable_objects binding WsChatRoomWs, which Void wrote for local development and this app doesn't use.",
+    ]);
+  });
+
+  it('refuses variables an app authored beside the ones Void writes', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { vars: { __VOID_AI_BINDING: 'MODELS', API_BASE: 'https://api.example.com' } },
+    });
+    expect(refusal).toContain("Void platforms don't support cloudflare.vars in void.config.ts.");
+  });
+
+  it('still refuses unused bindings under names Void does not write', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        kv_namespaces: [{ binding: 'CACHE', id: 'abc' }],
+        durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] },
+        migrations: [{ tag: 'v1', new_sqlite_classes: ['Counter'] }],
+      },
+    });
+    expect(refusal).toContain(
+      'cloudflare.kv_namespaces binding CACHE, cloudflare.durable_objects binding COUNTER',
+    );
+  });
+
+  // The config alone decides, so a refused deploy must leave the platform untouched.
+  it('refuses before creating the project for a new --project slug', async () => {
+    mockNewProject.current = true;
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { analytics_engine_datasets: [{ binding: 'EVENTS', dataset: 'events' }] },
+    });
+    expect(refusal).toContain('cloudflare.analytics_engine_datasets');
+    expect(mockCreateProject).not.toHaveBeenCalled();
   });
 
   it('refuses a Wrangler key Void does not know', async () => {

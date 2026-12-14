@@ -19,8 +19,10 @@ import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
   findRefusedManagedCloudflareKeys,
-  findUnprovidedManagedCloudflareBindings,
+  checkManagedCloudflareBindings,
+  managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
+  managedCloudflareSkipNotes,
 } from './cli/managed-cloudflare-config.ts';
 import {
   buildStaticManifest,
@@ -86,7 +88,10 @@ export type PreparedDeployArtifact = {
   artifact: DeployArtifact;
   /** Static asset bytes keyed by URL path, encoded as base64. */
   assets: Record<string, string>;
-  /** Human-readable notices about the app's configuration. Settings a Void platform cannot honor throw instead. */
+  /**
+   * Human-readable notices about the app's configuration, such as `cloudflare` settings a Void
+   * platform skips. Settings it cannot honor throw instead.
+   */
   warnings: Array<string>;
 };
 
@@ -104,13 +109,13 @@ export async function prepareDeployArtifact(
     throw refusal;
   }
   function warningsFor(manifest: DeployManifest): Array<string> {
-    const error = managedCloudflareRefusal(
-      findUnprovidedManagedCloudflareBindings(config, manifest),
-    );
+    const { unprovided, leftovers } = checkManagedCloudflareBindings(config, manifest);
+    const error = managedCloudflareRefusal(unprovided);
     if (error) {
       throw error;
     }
-    return [];
+    const leftoverNote = managedCloudflareLeftoverNote(leftovers);
+    return [...managedCloudflareSkipNotes(config), ...(leftoverNote ? [leftoverNote] : [])];
   }
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;

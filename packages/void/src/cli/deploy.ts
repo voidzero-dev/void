@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { stashCloudflareDeployPointer } from '../cloudflare-config.ts';
 import { readConfig } from '../config.ts';
+import type { VoidConfig } from '../config.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -39,10 +40,11 @@ import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import {
+  checkManagedCloudflareBindings,
   findRefusedManagedCloudflareKeys,
-  findUnprovidedManagedCloudflareBindings,
-  managedCloudflareNativeOnlyNotes,
+  managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
+  managedCloudflareSkipNotes,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
@@ -186,6 +188,38 @@ async function runManagedDeploy(
   const requestedProjectSlug = getRequestedProjectSlug(options);
   let reauthenticated = false;
   let displayedProject: string | undefined;
+  // Loaded once the reader check passes, and before the deploy creates a project or builds:
+  // the platform cannot honor refused keys, so the deploy would ship with their bindings
+  // undefined. The config alone decides, so a refused deploy leaves the platform untouched.
+  let loadedConfig: VoidConfig | undefined;
+  function loadDeployConfig(): VoidConfig {
+    if (loadedConfig) {
+      return loadedConfig;
+    }
+    if (migrateLegacyVoidConfig(root)) {
+      log.step(
+        'Migrated project configuration to void.config.ts. Commit void.config.ts and void.lock.json.',
+      );
+    }
+    // Resolve the app type: void.config.ts > CLI flags > auto-detection.
+    const config = readConfig(root);
+    cliLog.info('config_resolved', {
+      target: config.target,
+      appType: config.inference?.appType,
+      output: config.output,
+    });
+    const refused = findRefusedManagedCloudflareKeys(config);
+    const refusal = managedCloudflareRefusal(refused);
+    if (refusal) {
+      cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
+      throw refusal;
+    }
+    for (const note of managedCloudflareSkipNotes(config)) {
+      log.info(note);
+    }
+    loadedConfig = config;
+    return config;
+  }
   while (true) {
     try {
       // Project IDs and implicit slugs belong to the platform that issued them.
@@ -252,6 +286,7 @@ async function runManagedDeploy(
         config = project ? { projectId: project.id, slug: project.slug } : null;
 
         if (!config) {
+          loadDeployConfig();
           if (!process.stdin.isTTY) {
             // CI: auto-create when --project is explicitly specified
             config = await createProjectFromSlug(root, client, requestedProjectSlug, cliLog);
@@ -290,6 +325,7 @@ async function runManagedDeploy(
       }
 
       if (!config) {
+        loadDeployConfig();
         config = await promptDeployProjectConfig(root, client, cliLog);
       }
 
@@ -304,38 +340,19 @@ async function runManagedDeploy(
         printDeployContext(config.slug, destination);
         displayedProject = config.slug;
       }
+      const voidConfig = loadDeployConfig();
 
-      if (migrateLegacyVoidConfig(root)) {
-        log.step(
-          'Migrated project configuration to void.config.ts. Commit void.config.ts and void.lock.json.',
-        );
-      }
-
-      // Resolve the app type: void.config.ts > CLI flags > auto-detection.
-      const voidConfig = readConfig(root);
-      cliLog.info('config_resolved', {
-        target: voidConfig.target,
-        appType: voidConfig.inference?.appType,
-        output: voidConfig.output,
-      });
-      // Before the build: the platform cannot honor these keys, so the deploy would ship
-      // with their bindings undefined.
-      const refused = findRefusedManagedCloudflareKeys(voidConfig);
-      const refusal = managedCloudflareRefusal(refused);
-      if (refusal) {
-        cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
-        throw refusal;
-      }
-      for (const note of managedCloudflareNativeOnlyNotes(voidConfig)) {
-        log.info(note);
-      }
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
-        const unprovided = findUnprovidedManagedCloudflareBindings(voidConfig, manifest);
+        const { unprovided, leftovers } = checkManagedCloudflareBindings(voidConfig, manifest);
         const error = managedCloudflareRefusal(unprovided);
         if (error) {
           cliLog.info('managed_cloudflare_settings_refused', { settings: unprovided.join(', ') });
           throw error;
+        }
+        const note = managedCloudflareLeftoverNote(leftovers);
+        if (note) {
+          log.info(note);
         }
       }
 
