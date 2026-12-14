@@ -73,6 +73,7 @@ const referenceItems: Array<SidebarItem> = [
     items: [
       { text: 'Project Structure', link: '/reference/structure' },
       { text: 'Resource Inference', link: '/reference/resource-inference' },
+      { text: 'HTTP Headers', link: '/reference/headers' },
     ],
   },
   {
