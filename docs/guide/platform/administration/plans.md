@@ -16,7 +16,7 @@ Choose a plan to inspect or edit it, copy one into a new plan, or choose the def
 
 ## Signup Default
 
-A new installation gives new accounts the `standard` plan. It has the limits of `pro`:
+A new installation gives new accounts the `standard` plan. It has the limits of `pro`, plus a limit of 20 projects per account:
 
 - Per account each month: 100 million requests, 500,000 AI neurons, 200 Sandbox hours, 20 Browser Run hours and 50,000 image transformations.
 - Per request: 50 ms of CPU by default, up to 30 seconds when an app asks for more, and 1,000 subrequests.
@@ -108,6 +108,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `imageTransformationsPerMonth`   | Cloudflare Images transformations per account billing month                                 |
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
+| `maxProjects`                    | Projects an account owns, not counting previews                                             |
 
 ### AI neuron limits
 
@@ -127,6 +128,12 @@ Say a project on the Free plan schedules five posts for tomorrow. If all five Wo
 The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
 
 To replace a Workflow at the definition limit, remove it and deploy. On the default Free plan, deploy once more without it so the last version that used it leaves rollback retention. Plans that keep more versions may need more deploys. Once no retained version uses the old Workflow and its Cloudflare instances and results have expired, deploy the replacement. If your plan retains every deployment, you can raise the definition limit instead.
+
+### Project limit
+
+`maxProjects` is checked when an account creates a project and when an administrator transfers a project to it. Previews have their own limit, and projects being deleted don't count. Lowering the limit keeps an account's existing projects, but it can't create or receive more until it's below the limit.
+
+`standard` allows 20 projects. The other built-in plans have no project limit. Plans saved before this limit existed get no limit on upgrade, except a plan with the ID `standard`, which gets 20.
 
 ### Build and runtime limits
 
