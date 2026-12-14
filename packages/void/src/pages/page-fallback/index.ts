@@ -1,14 +1,16 @@
 import type { PageError } from '../types.ts';
-import copyScript from './copy.js?raw';
-import browserIcon from './icons/browser.svg?raw';
-import clockIcon from './icons/clock.svg?raw';
-import copyIcon from './icons/copy.svg?raw';
-import fingerprintIcon from './icons/fingerprint.svg?raw';
-import homeIcon from './icons/home.svg?raw';
-import refreshIcon from './icons/refresh.svg?raw';
-import serverIcon from './icons/server.svg?raw';
-import warningIcon from './icons/warning.svg?raw';
-import stylesheet from './style.css?raw';
+import { PAGE_FALLBACK_COPY_SCRIPT } from './copy-script.ts';
+import {
+  browserIcon,
+  clockIcon,
+  copyIcon,
+  fingerprintIcon,
+  homeIcon,
+  refreshIcon,
+  serverIcon,
+  warningIcon,
+} from './icons.ts';
+import { PAGE_FALLBACK_STYLE } from './style.ts';
 
 /**
  * The one screen Pages shows when no `_error` boundary can render, on the server and in the
@@ -37,9 +39,6 @@ export type PageFallbackDevDetail = {
  * it is shown, since the framework root it replaced cannot take updates.
  */
 export const PAGE_FALLBACK_ATTRIBUTE = 'data-void-page-error';
-
-/** The screen's stylesheet, scoped under `.vpf`. */
-export const PAGE_FALLBACK_STYLE: string = stylesheet;
 
 function escapeHtml(value: string): string {
   return value
@@ -113,7 +112,7 @@ export function pageFallbackDocument(fallback: PageFallback, nonceAttr = '', hea
 </head>
 <body>
 ${pageFallbackMarkup(fallback)}
-<script${nonceAttr}>${copyScript}</script>
+<script${nonceAttr}>${PAGE_FALLBACK_COPY_SCRIPT}</script>
 </body>
 </html>`;
 }

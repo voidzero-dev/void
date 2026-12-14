@@ -1,3 +1,5 @@
+/** The screen's stylesheet, scoped under `.vpf` so the browser can add it to any page. */
+export const PAGE_FALLBACK_STYLE: string = `
 /* Scoped under .vpf so the screen can be dropped into any page in the browser. */
 .vpf {
   --vpf-bg: #fafafa;
@@ -306,3 +308,4 @@
   margin: 10px 0 0;
   color: var(--vpf-muted);
 }
+`;
