@@ -38,7 +38,7 @@ import {
 export async function runPlatformAuthRecovery(args: PlatformConfigArgs): Promise<void> {
   if (!args.file) {
     throw new Error(
-      'platform: Recovery requires --file with administratorUserId and optional expectedIdentity/configuration.',
+      'platform: Recovery requires --file with administratorUserId and optional expectedIdentity, configuration and admission.',
     );
   }
   const input = parseAuthenticationRecoveryInput(
@@ -142,8 +142,8 @@ export async function runPlatformAuthRecovery(args: PlatformConfigArgs): Promise
           connectionId: args.target,
           configuration,
           expectedIdentity: input.expectedIdentity,
-          effect:
-            'Test this login, explicitly confirm the identity, and restore the existing administrator. Revoke affected human sessions.',
+          ...(input.restrictSignup ? { admission: { mode: 'restricted' } } : {}),
+          effect: `Test this login, explicitly confirm the identity, and restore the existing administrator.${input.restrictSignup ? ' Change signup to restricted.' : ''} Revoke affected human sessions.`,
         };
         console.log(JSON.stringify(preview, null, 2));
         if (args.plan) {
@@ -295,7 +295,11 @@ export async function runPlatformAuthRecovery(args: PlatformConfigArgs): Promise
             throw new Error('platform: Recovery cancelled.');
           }
         }
-        await commitAuthenticationRecovery(db, { recovery, identity: tested });
+        await commitAuthenticationRecovery(db, {
+          recovery,
+          identity: tested,
+          restrictSignup: input.restrictSignup,
+        });
         printSuccess('Administrator login recovered. Sign in again with this login method.');
       } finally {
         await releaseDatabase();

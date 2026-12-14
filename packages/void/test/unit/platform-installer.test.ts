@@ -1398,6 +1398,41 @@ describe('platform installer', () => {
     ).toThrow('canonical base64');
   });
 
+  it('upgrades a completed installation whose original setup trusted an OIDC login without a group', () => {
+    const {
+      jwtSecret: _jwtSecret,
+      projectSecretKey: _projectSecretKey,
+      ...fresh
+    } = FRESH_SECRETS_INPUT;
+    // Earlier releases accepted company signup through any OIDC login. The installed checkpoint
+    // keeps that setup, and upgrading must not judge it by today's rule for new settings.
+    const authenticationSetupJson = JSON.stringify({
+      connections: [
+        {
+          configuration: {
+            id: 'company',
+            kind: 'oidc',
+            label: 'Company SSO',
+            issuer: 'https://identity.example.com',
+            clientId: 'client',
+          },
+          clientSecret: 'oidc-secret',
+        },
+      ],
+      administratorConnectionId: 'company',
+      bootstrapCredentialHash: 'a'.repeat(64),
+      admission: { mode: 'company', connections: ['company'], access: false },
+      protection: null,
+    });
+    expect(
+      createPlatformInstallationSecrets({
+        ...fresh,
+        existingInstallation: true,
+        checkpoint: { authenticationSetupJson },
+      }).authenticationSetupJson,
+    ).toBe(authenticationSetupJson);
+  });
+
   it('requires both halves of a replaced R2 key pair', () => {
     const {
       jwtSecret: _jwtSecret,

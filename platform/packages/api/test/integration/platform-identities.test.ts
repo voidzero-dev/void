@@ -1,6 +1,9 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
+import {
+  importLegacyAuthentication,
+  stageLoginConfiguration,
+} from '../../src/auth/configuration.ts';
 import { resolvePlatformLogin } from '../../src/auth/identities.ts';
 import { suspendUser } from '../../src/db.ts';
 import {
@@ -58,6 +61,53 @@ describe('platform company enrollment', () => {
     expect(
       (await resolvePlatformLogin(env.db, installed, attempt, identity, company)).user.id,
     ).toBe(result.user.id);
+  });
+
+  it('lets Access company signup admit through a group-less OIDC login an older policy trusts', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const oidcIssuer = 'https://identity.example.com';
+    await stageLoginConfiguration(
+      env.db,
+      env,
+      { id: 'company', kind: 'oidc', label: 'Company SSO', clientId: 'client', issuer: oidcIssuer },
+      'secret',
+      null,
+    );
+    await env.db
+      .update(platformLoginConnections)
+      .set({ enabled: true, active_revision: 1 })
+      .where(eq(platformLoginConnections.id, 'company'));
+    const [connection] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'company'));
+    const oidcAttempt = { ...attempt, connectionId: 'company', generation: connection.generation };
+    const oidcIdentity = { ...identity, issuer: oidcIssuer };
+
+    await env.db.update(platformAuthSettings).set({
+      protection,
+      admission: { mode: 'company', access: true, connections: ['company'] },
+    });
+    expect(
+      (await resolvePlatformLogin(env.db, env, oidcAttempt, oidcIdentity, company)).created,
+    ).toBe(true);
+
+    // Without Access company signup, the same login cannot admit anyone new.
+    await env.db.update(platformAuthSettings).set({
+      protection: null,
+      admission: { mode: 'company', access: false, connections: ['company'] },
+    });
+    await expect(
+      resolvePlatformLogin(env.db, env, oidcAttempt, {
+        ...oidcIdentity,
+        subject: 'another',
+        email: 'another@example.net',
+      }),
+    ).rejects.toMatchObject({
+      code: 'signup_restricted',
+      message:
+        'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
+    });
   });
 
   it('rejects signup and existing login without the required company proof', async () => {

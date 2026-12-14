@@ -641,6 +641,30 @@ describe('configured platform login routes', () => {
     expect((await callback(await start())).status).toBe(403);
     expect(await env.db.select().from(users)).toHaveLength(1);
   });
+  it('refuses new accounts through a group-less OIDC login an older company policy trusts', async () => {
+    // Saved before company admission required OIDC groups; writes now refuse this policy.
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', connections: ['company'], access: false } });
+
+    const refused = await callback(await start());
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain(
+      'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
+    );
+    expect(await env.db.select().from(users)).toHaveLength(1);
+
+    const existing = await createTestUser(env.db, 'existing-employee', 'oidc:company', 'employee');
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: existing.id,
+      connection_id: 'company',
+      issuer,
+      subject: 'employee',
+    });
+    expect((await callback(await start())).status).toBe(302);
+    expect(await env.db.select().from(users)).toHaveLength(2);
+  });
   it('does not let an identity grant bypass the connection group restriction', async () => {
     await stageLoginConfiguration(
       env.db,

@@ -161,6 +161,10 @@ export type PlatformAuthenticationSetup = Readonly<{
   resetPending?: boolean;
 }>;
 
+/**
+ * Reads a setup's shape. Saved and replayed setups were checked when they were created, so only code
+ * that creates a setup runs `validatePlatformAdmissionPolicy` on it.
+ */
 export function parsePlatformAuthenticationSetup(value: unknown): PlatformAuthenticationSetup {
   const input = record(value, 'Authentication setup');
   if (
@@ -194,11 +198,6 @@ export function parsePlatformAuthenticationSetup(value: unknown): PlatformAuthen
   }
   const admission = parsePlatformAdmissionPolicy(input.admission);
   const protection = parsePlatformAccessProtection(input.protection ?? null);
-  validatePlatformAdmissionPolicy(
-    admission,
-    connections.map((entry) => entry.configuration),
-    protection,
-  );
   if (input.resetPending !== undefined && typeof input.resetPending !== 'boolean') {
     throw new Error('resetPending must be a boolean.');
   }
@@ -332,7 +331,7 @@ export function parsePlatformLoginConfiguration(value: unknown): PlatformLoginCo
         !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(url.hostname) ||
         url.port ||
         !url.pathname.startsWith(prefix) ||
-        decodeURIComponent(url.pathname.slice(prefix.length).replace(/\/$/, '')) !== clientId
+        decodePathSegment(url.pathname.slice(prefix.length).replace(/\/$/, '')) !== clientId
       ) {
         throw new Error(
           'Cloudflare Access login requires its application issuer URL and matching client ID. Use generic OIDC for another issuer.',
@@ -341,6 +340,15 @@ export function parsePlatformLoginConfiguration(value: unknown): PlatformLoginCo
     }
   }
   return { ...descriptor, clientId, ...(issuer ? { issuer } : {}), allowedDomains, requiredGroups };
+}
+
+/** Malformed percent-encoding cannot name a client ID, so it fails the issuer match. */
+function decodePathSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 export function parsePlatformAccessProtection(value: unknown): PlatformAccessProtection | null {
@@ -391,11 +399,74 @@ export function parsePlatformAdmissionPolicy(value: unknown): PlatformAdmissionP
   return { mode: 'company', connections, access: entry.access };
 }
 
-/** Run inside the settings mutation transaction, using the resulting enabled connections. */
+/**
+ * Whether a login method's own restriction limits it to company members, so company admission
+ * may trust it. Anyone can hold a GitHub or Google account, and an OIDC issuer can be public.
+ */
+export function establishesCompanyMembership(connection: PlatformLoginConfiguration): boolean {
+  switch (connection.kind) {
+    case 'github':
+      return false;
+    case 'google':
+      return connection.allowedDomains.length > 0;
+    case 'oidc':
+      return connection.requiredGroups.length > 0;
+    case 'cloudflare-access':
+      return true;
+  }
+}
+
+/**
+ * Logins a company policy trusts that cannot admit anyone: the login does not establish membership
+ * and Access company signup does not cover it. Writes refuse such a policy, sign-in refuses new
+ * accounts through these logins, and the Access page names them.
+ */
+export function companyLoginsWithoutMembership(
+  policy: PlatformAdmissionPolicy,
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+  protection: PlatformAccessProtection | null,
+): Array<PlatformLoginConfiguration> {
+  // With protection, every sign-in carries an Access identity, which Access company signup admits.
+  if (policy.mode !== 'company' || (policy.access && protection)) {
+    return [];
+  }
+  return connections.filter(
+    (connection) =>
+      policy.connections.includes(connection.id) && !establishesCompanyMembership(connection),
+  );
+}
+
+/** The admission settings an installation stores, or that a change would leave. */
+export type PlatformAdmissionSettings = Readonly<{
+  policy: PlatformAdmissionPolicy;
+  connections: ReadonlyArray<PlatformLoginConfiguration>;
+  protection: PlatformAccessProtection | null;
+}>;
+
+function sameAdmissionPolicy(a: PlatformAdmissionPolicy, b: PlatformAdmissionPolicy): boolean {
+  if (a.mode !== 'company' || b.mode !== 'company') {
+    return a.mode === b.mode;
+  }
+  // Parsing refuses duplicate connection IDs, so equal length and membership mean the same set.
+  return (
+    a.access === b.access &&
+    a.connections.length === b.connections.length &&
+    a.connections.every((id) => b.connections.includes(id))
+  );
+}
+
+/**
+ * Run inside every transaction that writes admission settings, with the enabled connections it
+ * leaves and the settings stored before it (`null` when nothing is stored yet). A policy saved
+ * before the membership rule may trust a login that cannot admit anyone. While the policy stays the
+ * same, that login is not judged again, whatever the write: sign-in refuses new accounts through it.
+ * Changing the policy, or a login that could admit people, judges every trusted login.
+ */
 export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
   enabledConnections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
+  stored: PlatformAdmissionSettings | null = null,
 ): void {
   if (policy.mode !== 'company') {
     return;
@@ -403,16 +474,28 @@ export function validatePlatformAdmissionPolicy(
   if (policy.access && !protection) {
     throw new Error('Company admission through Access requires enabled protection.');
   }
-  for (const id of policy.connections) {
-    const connection = enabledConnections.find((entry) => entry.id === id);
-    if (!connection) {
-      throw new Error(`Company admission requires enabled connection ${id}.`);
-    }
-    if (
-      connection.kind === 'github' ||
-      (connection.kind === 'google' && connection.allowedDomains.length === 0)
-    ) {
-      throw new Error('Unrestricted social login does not establish company membership.');
-    }
+  const missing = policy.connections.find(
+    (id) => !enabledConnections.some((entry) => entry.id === id),
+  );
+  if (missing) {
+    throw new Error(`Company admission requires enabled connection ${missing}.`);
+  }
+  const unchanged =
+    stored && sameAdmissionPolicy(stored.policy, policy)
+      ? companyLoginsWithoutMembership(stored.policy, stored.connections, stored.protection).map(
+          (entry) => entry.id,
+        )
+      : [];
+  const [unrestricted] = companyLoginsWithoutMembership(
+    policy,
+    enabledConnections,
+    protection,
+  ).filter((entry) => !unchanged.includes(entry.id));
+  if (unrestricted) {
+    throw new Error(
+      unrestricted.kind === 'oidc'
+        ? `Company admission through OIDC login ${unrestricted.id} requires a required group. Without one, any account at its issuer could join.`
+        : 'Unrestricted social login does not establish company membership.',
+    );
   }
 }

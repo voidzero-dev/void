@@ -2,14 +2,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   PLATFORM_LOGIN_KINDS,
+  establishesCompanyMembership,
   parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
   parsePlatformAuthenticationSetup,
   parsePlatformLoginConfiguration,
   platformDashboardUrl,
+  validatePlatformAdmissionPolicy,
 } from '@void/platform';
 import type {
   PlatformAppAccess,
+  PlatformAdmissionSettings,
   PlatformAuthenticationSetup,
   PlatformDeploymentManifest,
   PlatformLoginKind,
@@ -369,10 +372,8 @@ export async function collectInstallationAuthentication(
     selection.file?.admission ??
     (protection ? { mode: 'company', access: true, connections: [] } : { mode: 'restricted' });
   if (!selection.file && !protection && process.stdin.isTTY) {
-    const eligible = connections.filter(
-      (entry) =>
-        entry.configuration.kind !== 'github' &&
-        (entry.configuration.kind !== 'google' || entry.configuration.allowedDomains.length > 0),
+    const eligible = connections.filter((entry) =>
+      establishesCompanyMembership(entry.configuration),
     );
     const mode = platformPromptAnswer(
       await select<'restricted' | 'company' | 'public'>({
@@ -418,10 +419,11 @@ export async function collectInstallationAuthentication(
     protection,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
-  if (selection.file && checkpoint.authenticationSetupJson) {
-    const previous = parsePlatformAuthenticationSetup(
-      JSON.parse(checkpoint.authenticationSetupJson),
-    );
+  const previous = checkpoint.authenticationSetupJson
+    ? parsePlatformAuthenticationSetup(JSON.parse(checkpoint.authenticationSetupJson))
+    : null;
+  validateAuthenticationSetupChange(setup, previous);
+  if (selection.file && previous) {
     if (JSON.stringify({ ...previous, resetPending: undefined }) !== JSON.stringify(setup)) {
       authBootstrapCode = randomBytes(32).toString('hex');
       setup = parsePlatformAuthenticationSetup({
@@ -584,5 +586,28 @@ export async function replacePendingInstallationAuthentication(input: {
     resetPending: true,
     bootstrapCredentialHash: createHash('sha256').update(authBootstrapCode).digest('hex'),
   });
+  validateAuthenticationSetupChange(setup, previous);
   return { authenticationSetupJson: JSON.stringify(setup), authBootstrapCode };
+}
+
+function setupAdmissionSettings(setup: PlatformAuthenticationSetup): PlatformAdmissionSettings {
+  return {
+    policy: setup.admission,
+    connections: setup.connections.map((entry) => entry.configuration),
+    protection: setup.protection,
+  };
+}
+
+/** Saved setups are only read. A setup the installer writes is compared with the one it replaces. */
+function validateAuthenticationSetupChange(
+  setup: PlatformAuthenticationSetup,
+  previous: PlatformAuthenticationSetup | null,
+): void {
+  const next = setupAdmissionSettings(setup);
+  validatePlatformAdmissionPolicy(
+    next.policy,
+    next.connections,
+    next.protection,
+    previous && setupAdmissionSettings(previous),
+  );
 }

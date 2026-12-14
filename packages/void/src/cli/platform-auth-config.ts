@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { parsePlatformLoginConfiguration, parsePlatformAdmissionPolicy } from '@void/platform';
+import {
+  establishesCompanyMembership,
+  parsePlatformLoginConfiguration,
+  parsePlatformAdmissionPolicy,
+} from '@void/platform';
 import type {
   PlatformLoginConfiguration,
   PlatformLoginKind,
@@ -22,6 +26,8 @@ type Method = {
   enabled: boolean;
   revision: number;
   configuration: PlatformLoginConfiguration;
+  /** The enabled revision; `configuration` may be a pending edit. */
+  activeConfiguration?: PlatformLoginConfiguration;
 };
 type Listing = {
   initialized: boolean;
@@ -213,7 +219,10 @@ async function configurationInput(
     if (kind === 'oidc' || kind === 'cloudflare-access') {
       const groups = platformPromptAnswer(
         await text({
-          message: 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
+          message:
+            kind === 'oidc'
+              ? 'Allowed groups (comma-separated; company signup through this login requires one):'
+              : 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
           initialValue: Array.isArray(input.requiredGroups) ? input.requiredGroups.join(', ') : '',
         }),
       );
@@ -377,9 +386,8 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
         const eligible = listing.methods.filter(
           (method) =>
             method.enabled &&
-            method.configuration.kind !== 'github' &&
-            (method.configuration.kind !== 'google' ||
-              method.configuration.allowedDomains.length > 0),
+            !!method.activeConfiguration &&
+            establishesCompanyMembership(method.activeConfiguration),
         );
         if (!access && eligible.length === 0) {
           throw new Error(
