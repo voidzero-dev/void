@@ -57,7 +57,7 @@ import {
   requireAssignablePlan,
   resolvePlanLimits,
 } from '../plans.ts';
-import { installationAdminActor } from '../project-audit.ts';
+import { installationAdminActor, recordProjectAuditEvent } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
   getAccountUsageProjectWindows,
@@ -697,6 +697,13 @@ async function commitOwnershipTransfer(
         target: [projectMembers.project_id, projectMembers.user_id],
         set: { role: 'admin', updated_at: sql`now()` },
       });
+    await recordProjectAuditEvent(tx, {
+      projectId,
+      actor: installationAdminActor(operatorUserId),
+      action: 'owner_changed',
+      subjectUserId: newOwner.id,
+      details: { previousOwnerUserId: currentOwner.id },
+    });
     return {
       project: updatedProject,
       previousOwner: currentOwner,

@@ -47,7 +47,8 @@ it('carries an existing installation’s team and security history into the proj
         actor_role: null,
         action: 'invited',
         subject_user_id: 'member',
-        details: { invitationEmail: 'member@example.com', newRole: 'reader' },
+        // No email address is carried over.
+        details: { newRole: 'reader' },
         created_at: '2026-01-01 00:00',
       },
       {

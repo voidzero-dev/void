@@ -65,7 +65,6 @@ export type PublicRequestRow = typeof securityPublicRequests.$inferSelect;
 export const SECURITY_BYPASS_REASON_MAX_CHARS = 4000;
 
 /** Who acts: a project member (with their role), an installation admin, or the platform. */
-export type GateActor = ProjectAuditActor;
 
 export type GateRequestedVia = 'project' | 'admin' | 'operator';
 
@@ -394,7 +393,7 @@ async function writeEvent(
   tx: DbOrTx,
   projectId: string,
   action: ProjectAuditAction,
-  actor: GateActor,
+  actor: ProjectAuditActor,
   request?: Readonly<{ id: string; state: SecurityPublicRequestState }>,
 ): Promise<void> {
   await recordProjectAuditEvent(tx, {
@@ -413,7 +412,7 @@ type Insert = typeof securityPublicRequests.$inferInsert;
  */
 export async function recordProtectionChange(
   tx: DbOrTx,
-  input: Readonly<{ projectId: string; protectedNow: boolean; actor: GateActor | null }>,
+  input: Readonly<{ projectId: string; protectedNow: boolean; actor: ProjectAuditActor | null }>,
 ): Promise<void> {
   const action = input.protectedNow ? 'protection_on' : 'protection_off';
   await writeEvent(tx, input.projectId, action, input.actor ?? SYSTEM_ACTOR);
@@ -483,7 +482,7 @@ async function applyHold(
   verdict: Extract<GateVerdict, { kind: 'hold' }>,
   options: Readonly<{
     mode: SecurityMode;
-    actor: GateActor;
+    actor: ProjectAuditActor;
     effects: GateEffects;
     askAgain?: boolean;
     created?: boolean;
@@ -572,7 +571,7 @@ async function cancelRequest(
   tx: DbOrTx,
   request: PublicRequestRow,
   cause: 'protect' | 'gate_off' | 'policy_off',
-  actor: GateActor,
+  actor: ProjectAuditActor,
   notify: boolean,
 ): Promise<PublicRequestRow> {
   const { id, project_id: projectId } = request;
@@ -653,7 +652,7 @@ export async function gateAsk(
   input: Readonly<{
     project: GateProject;
     via: GateRequestedVia;
-    actor: GateActor;
+    actor: ProjectAuditActor;
     effects: GateEffects;
   }>,
 ): Promise<GateStep> {
@@ -755,7 +754,7 @@ export type GateBypassInput = Readonly<{
   /** The request the caller saw; it must still be open. */
   requestId: string | null;
   reason: string;
-  actor: GateActor & { kind: 'user' | 'installation_admin'; userId: string };
+  actor: ProjectAuditActor & { kind: 'user' | 'installation_admin'; userId: string };
   effects: GateEffects;
 }>;
 
@@ -897,7 +896,7 @@ export async function gateBypass(
 export async function cancelOpenRequestForProtect(
   tx: DbOrTx,
   projectId: string,
-  actor: GateActor,
+  actor: ProjectAuditActor,
 ): Promise<PublicRequestRow | null> {
   const open = await readOpenPublicRequest(tx, projectId);
   if (!open) {
@@ -910,7 +909,7 @@ export async function cancelOpenRequestForProtect(
 export async function cancelAllOpenRequests(
   tx: DbOrTx,
   cause: 'gate_off' | 'policy_off',
-  actor: GateActor = SYSTEM_ACTOR,
+  actor: ProjectAuditActor = SYSTEM_ACTOR,
 ): Promise<ReadonlyArray<PublicRequestRow>> {
   const rows = await tx
     .select()

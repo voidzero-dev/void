@@ -16,6 +16,7 @@ export const PROJECT_AUDIT_ACTIONS = [
   'role_changed',
   'member_removed',
   'left',
+  'owner_changed',
   // Settings
   'secret_set',
   'secret_deleted',
@@ -47,10 +48,10 @@ export type ProjectAuditActor = Readonly<{
 export type ProjectAuditDetails = Readonly<{
   /** The secret's name, for `secret_set` and `secret_deleted`. */
   secret?: string;
-  /** The invitation's email address, for invitation events. */
-  invitationEmail?: string;
   previousRole?: ProjectMemberRole;
   newRole?: ProjectMemberRole;
+  /** For `owner_changed`: the owner before the transfer; the new owner is the subject. */
+  previousOwnerUserId?: string;
   /** For `cap_changed`: the project's own cap or the administrator's ceiling, in cents. */
   capKind?: 'own' | 'ceiling';
   oldCents?: number | null;
@@ -72,7 +73,7 @@ export type ProjectAuditEvent = Readonly<{
 export const SYSTEM_ACTOR: ProjectAuditActor = { kind: 'system', userId: null, role: null };
 
 /** A change an installation administrator made through the operator API or admin dashboard. */
-export function installationAdminActor(userId: string): ProjectAuditActor {
+export function installationAdminActor(userId: string | null): ProjectAuditActor {
   return { kind: 'installation_admin', userId, role: null };
 }
 

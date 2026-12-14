@@ -29,7 +29,6 @@ app.delete('/:id', async (context) => {
   try {
     ({ warnings } = await teardownProject(context, projectId, project, {
       actor: userActor(context.get('user').id, access.role),
-      actorUserId: context.get('user').id,
     }));
   } catch (error) {
     if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {

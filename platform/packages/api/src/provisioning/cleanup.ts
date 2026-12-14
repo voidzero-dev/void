@@ -701,7 +701,6 @@ async function lockAndMarkDeleting(
   db: Db,
   projectId: string,
   actor: ProjectAuditActor,
-  actorUserId?: string,
   expectedOwnerUserId?: string,
 ): Promise<Readonly<{
   ownerUserId: string;
@@ -730,8 +729,9 @@ async function lockAndMarkDeleting(
     }
     // The route precheck can go stale. Authorize again under the same lock as
     // the irreversible status transition. Operator cleanup has no actor here.
-    if (actorUserId) {
-      await requireProjectCapability(tx, projectId, actorUserId, 'delete');
+    // A project member's capability is checked again under the project lock.
+    if (actor.kind === 'user' && actor.userId) {
+      await requireProjectCapability(tx, projectId, actor.userId, 'delete');
     }
     const activeDeployment = await getActiveDeployment(tx, projectId);
     if (activeDeployment?.source === 'rollback-lease') {
@@ -1027,10 +1027,8 @@ export async function teardownProject(
   projectId: string,
   project: Pick<Project, 'slug' | 'preview_client_id' | 'status'>,
   options: Readonly<{
-    /** Who deleted the project, for its history. */
+    /** Who deleted the project, for its audit log; a user's capability is checked again. */
     actor: ProjectAuditActor;
-    /** A user whose project capability is checked again under the project lock. */
-    actorUserId?: string;
     expectedOwnerUserId?: string;
   }>,
 ): Promise<{ warnings: ReadonlyArray<string>; ownerChanged?: true }> {
@@ -1042,7 +1040,6 @@ export async function teardownProject(
     context.get('db'),
     projectId,
     options.actor,
-    options.actorUserId,
     options.expectedOwnerUserId,
   );
   if (deletion === null) {

@@ -2646,9 +2646,16 @@ describe('GET /admin/projects/:id', () => {
       user_id: teammate.id,
       role: 'collaborator',
     });
-    expect((await env.db.select().from(projectAuditEvents)).map((event) => event.action)).toEqual(
-      expect.arrayContaining(['invited', 'invitation_revoked', 'member_added']),
-    );
+    // Every step was the administrator's, from the dashboard.
+    expect(
+      (await env.db.select().from(projectAuditEvents))
+        .map((event) => [event.action, event.actor_kind, event.actor_user_id])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ['invitation_revoked', 'installation_admin', admin.id],
+      ['invited', 'installation_admin', admin.id],
+      ['member_added', 'installation_admin', admin.id],
+    ]);
     await expect(
       respondToProjectInvitation(env.db, {
         invitationId: invitation.id,

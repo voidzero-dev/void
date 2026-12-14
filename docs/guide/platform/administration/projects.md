@@ -44,6 +44,7 @@ The audit log stays after the project is deleted, so you can still find out who 
 | Change                                                          | Recorded                                    |
 | --------------------------------------------------------------- | ------------------------------------------- |
 | Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles |
+| The project transferred to another owner                        | The new and the previous owner              |
 | A secret set or deleted                                         | The secret's name                           |
 | The database URL set                                            | That it changed                             |
 | [Zero Trust protection](./zero-trust.md) turned on or off       | Who changed it                              |

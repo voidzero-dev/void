@@ -1,6 +1,7 @@
+import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { projectAuditEvents } from '../../src/schema.ts';
+import { projectAuditEvents, users } from '../../src/schema.ts';
 import {
   cfSuccess,
   clearTables,
@@ -20,6 +21,7 @@ let operatorAdminId: string;
 
 const SECRET_VALUE = 'sk_live_value_that_must_not_be_recorded';
 const DATABASE_PASSWORD = 'db-password-that-must-not-be-recorded';
+const INVITED_EMAIL = 'teammate-not-recorded@example.com';
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -85,7 +87,14 @@ it('keeps who changed a project’s secrets and database URL, and who deleted it
   const owner = await createTestUser(env.db, 'owner');
   const project = await createTestProject(env.db, owner.id, 'audited-shop');
   mockCfApi({ createHyperdrive: () => cfSuccess({ id: 'hd-audited', name: 'hd-audited' }) });
+  const teammate = await createTestUser(env.db, 'teammate');
+  await env.db.update(users).set({ email: INVITED_EMAIL }).where(eq(users.id, teammate.id));
 
+  const invited = await userRequest(owner.jwt, `/projects/${project.id}/invitations`, 'POST', {
+    email: INVITED_EMAIL,
+    role: 'reader',
+  });
+  expect([200, 201]).toContain(invited.status);
   const set = await userRequest(owner.jwt, `/projects/${project.id}/secrets/API_KEY`, 'PUT', {
     value: SECRET_VALUE,
   });
@@ -120,13 +129,16 @@ it('keeps who changed a project’s secrets and database URL, and who deleted it
       details: { secret: 'API_KEY' },
     },
     { action: 'secret_set', slug: 'audited-shop', actor: owned, details: { secret: 'API_KEY' } },
+    { action: 'invited', slug: 'audited-shop', actor: owned, details: { newRole: 'reader' } },
   ]);
-  expect(page).toMatchObject({ page: 1, limit: 20, total: 4, totalPages: 1 });
+  expect(page.entries.at(-1)).toMatchObject({ subject_user_id: teammate.id });
+  expect(page).toMatchObject({ page: 1, limit: 20, total: 5, totalPages: 1 });
 
-  // Names only: no stored row carries a secret or connection-string value.
+  // Names only: no stored row carries a secret, a connection string or an email address.
   const stored = JSON.stringify(await env.db.select().from(projectAuditEvents));
   expect(stored).not.toContain(SECRET_VALUE);
   expect(stored).not.toContain(DATABASE_PASSWORD);
+  expect(stored).not.toContain(INVITED_EMAIL);
 });
 
 it('records an installation administrator’s deletion and pages the audit log', async () => {
