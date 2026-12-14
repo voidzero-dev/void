@@ -303,6 +303,17 @@ export function registerSharedClientTests({
       await page.click('[data-testid="navigation-link"]');
       expect(kindOf((await navigation).headers())).toEqual(['page navigation', 'page navigation']);
 
+      // A page action the Pages client submits answers like a navigation.
+      await page.goto(BASE + '/form-reset');
+      await waitForHydration(page);
+      const form = page.getByTestId('manual-form');
+      const action = page.waitForResponse(
+        (response) =>
+          response.url() === BASE + '/form-reset' && response.request().method() === 'POST',
+      );
+      await form.getByRole('button', { name: 'Save', exact: true }).click();
+      expect(kindOf((await action).headers())).toEqual(['page navigation', 'page navigation']);
+
       // A server route, and URLs that match no page in an app without a
       // not-found page, render no page.
       for (const path of ['/api/health', '/no-such-page', '/no-such-file.png']) {
