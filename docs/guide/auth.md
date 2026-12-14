@@ -307,6 +307,8 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
 - A `POST` or WebSocket connection from another origin doesn't sign the visitor in unless that origin is in `trustedOrigins`.
 - A WebSocket upgrade without a session takes the user from the Access token for that connection and saves no session. A browser page's WebSocket uses the session from its page, and a client that keeps no cookies, such as a Node script, connects without leaving sessions behind.
+  - That connection's `getSession()` has an ID that matches no stored session. To [close connections](./websockets.md#server-side-actions) when access is revoked, key them by user ID.
+  - `databaseHooks.session.create` doesn't run for it, so fields those hooks add are missing.
 - `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
