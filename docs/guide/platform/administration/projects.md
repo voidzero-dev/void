@@ -51,7 +51,7 @@ The history stays after the project is deleted, so you can still find out who de
 | A request to make the project public, and its outcome           | The request and the state it reached        |
 | The project deleted                                             | Who deleted it                              |
 
-Secret values and database URLs are never recorded.
+Secret values and database URLs are never recorded. Team changes made in the admin dashboard show the administrator as a user rather than as a platform administrator.
 
 ### Platform Administrators
 
