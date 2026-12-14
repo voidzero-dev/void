@@ -5144,6 +5144,21 @@ describe('queue relay', () => {
     expect(batch.ackAll).toHaveBeenCalledOnce();
   });
 
+  it("relays under the routing entry's plan limits", async () => {
+    const limits = { cpuMs: 50, subRequests: 1000 };
+    const routing = JSON.stringify({ workerName: 'user-app', queueName: 'emails', limits });
+    const batch = createMockBatch('test-queue', [{ id: 'm1', body: 'hello' }]);
+    const { env, dispatchGet } = createQueueEnv({
+      routingRaw: routing,
+      workerResponse: Response.json({ ok: true }),
+    });
+
+    await app.queue(batch, env);
+
+    expect(dispatchGet).toHaveBeenCalledWith('user-app', {}, { limits });
+    expect(batch.ackAll).toHaveBeenCalledOnce();
+  });
+
   it('acks all on legacy protocol (ok: true, no decisions)', async () => {
     const routing = JSON.stringify({ workerName: 'user-app', queueName: 'emails' });
     const batch = createMockBatch('test-queue', [{ id: 'm1', body: 'hello' }]);

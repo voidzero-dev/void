@@ -63,6 +63,9 @@ export type QueueRoutingEntry = Readonly<{
   // without a matching `x-void-internal` header with 401. Absent on entries
   // written by older API versions.
   proxyToken?: string;
+  // The project's plan CPU and subrequest limits, as on its routing entry.
+  // Dispatch applies them to every relay; absent when the plan sets neither.
+  limits?: Record<string, number>;
 }>;
 
 function readRecord(raw: string): Record<string, unknown> | null {
@@ -198,21 +201,24 @@ export function readRoutingEntry(raw: string): RoutingEntry | null {
   return value && isRoutingEntry(value) ? value : null;
 }
 
+function isQueueRoute(value: Record<string, unknown>): value is QueueRoutingEntry {
+  return (
+    typeof value.workerName === 'string' &&
+    typeof value.queueName === 'string' &&
+    ['projectId', 'proxyToken'].every(
+      (key) => value[key] === undefined || typeof value[key] === 'string',
+    ) &&
+    (value.limits === undefined || isNumberMap(value.limits))
+  );
+}
+
 export function readQueueRoute(raw: string): QueueRoutingEntry | null {
   const value = readRecord(raw);
-  if (!value) {
+  if (!value || !isQueueRoute(value)) {
     return null;
   }
-  const { workerName, queueName, projectId, proxyToken } = value;
-  if (
-    typeof workerName !== 'string' ||
-    typeof queueName !== 'string' ||
-    (projectId !== undefined && typeof projectId !== 'string') ||
-    (proxyToken !== undefined && typeof proxyToken !== 'string')
-  ) {
-    return null;
-  }
-  return { workerName, queueName, projectId, proxyToken };
+  const { workerName, queueName, projectId, proxyToken, limits } = value;
+  return { workerName, queueName, projectId, proxyToken, limits };
 }
 
 export function readProjectAlias(raw: string): PlatformApplicationProject | null {
