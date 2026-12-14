@@ -89,6 +89,10 @@ project is created. The same applies to `VOID_PROJECT` and to another project on
 the current platform. A first deployment still links the project when no destination
 is configured. See [Deploy to another Void platform](../../guide/deployment.md#deploy-to-another-void-platform).
 
+### Access protection notice
+
+When the project is protected by Cloudflare Access and the app sets up its own sign-in methods, such as `auth.providers` in `void.config.ts` or social providers in `auth.ts`, `void deploy` warns before the build that they are off while the project is protected. The deploy continues. See [Sign-in on a Void platform](../../guide/auth.md#void-platform).
+
 ### Security notice
 
 On a platform with [security audits](../../guide/platform/administration/security-audits.md), the output includes the scan state and open urgent findings. Your deployment is already live. The audit notice leaves the exit code unchanged.
