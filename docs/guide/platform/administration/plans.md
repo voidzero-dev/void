@@ -137,7 +137,9 @@ To replace a Workflow at the definition limit, remove it and deploy. On the defa
 
 `maxProjects` is checked when an account creates a project and when an administrator transfers a project to it. Previews have their own limit, and projects being deleted don't count. Lowering the limit keeps an account's existing projects, but it can't create or receive more until it's below the limit.
 
-`standard` allows 20 projects. The other built-in plans have no project limit. Plans saved before this limit existed get no limit on upgrade, except a plan with the ID `standard`, which gets 20.
+The built-in `standard` plan allows 20 projects. The other built-in plans and your own plans, including one you named `standard`, have no project limit unless you set one.
+
+A plan that sets a project limit other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before project limits.
 
 ### Resource limit
 
