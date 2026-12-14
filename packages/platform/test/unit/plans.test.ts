@@ -20,10 +20,12 @@ describe('installation plan contract', () => {
       'free',
       'solo',
       'pro',
+      'standard',
       'sponsored',
       'custom',
     ]);
     expect(catalog.plans.map((plan) => plan.limits)).toEqual(Object.values(PLAN_LIMITS));
+    expect(PLAN_LIMITS.standard).toEqual(PLAN_LIMITS.pro);
     expect(PLAN_LIMITS.free).toEqual({
       requestsPerMonth: 3_000_000,
       cpuMsPerRequest: 10,
@@ -48,7 +50,7 @@ describe('installation plan contract', () => {
     });
     expect(catalog.plans.map((plan) => plan.buildInstanceType)).toEqual([
       BUILD_INSTANCE_FREE,
-      ...Array(4).fill(BUILD_INSTANCE_LARGE),
+      ...Array(5).fill(BUILD_INSTANCE_LARGE),
     ]);
     expect(createDefaultPlanCatalog('custom').defaultPlanId).toBe('custom');
     const limits = catalog.plans[0].limits as { requestsPerMonth: number };
@@ -105,6 +107,7 @@ describe('installation plan contract', () => {
       free: PLAN_LIMITS.free.browserRuntimeSecondsPerMonth,
       solo: PLAN_LIMITS.solo.browserRuntimeSecondsPerMonth,
       pro: PLAN_LIMITS.pro.browserRuntimeSecondsPerMonth,
+      standard: PLAN_LIMITS.standard.browserRuntimeSecondsPerMonth,
       sponsored: PLAN_LIMITS.sponsored.browserRuntimeSecondsPerMonth,
       custom: PLAN_LIMITS.custom.browserRuntimeSecondsPerMonth,
       // A copied plan cannot be traced to its source; it gets the Free default, never unlimited.
@@ -118,6 +121,7 @@ describe('installation plan contract', () => {
       free: 1,
       solo: 300,
       pro: 300,
+      standard: 300,
       sponsored: 300,
       custom: 0,
       // Free's rate would throttle every app of a copied plan.
@@ -129,18 +133,27 @@ describe('installation plan contract', () => {
   test('fills the Images limit into saved catalogs without lifting a copied plan', () => {
     const catalog = createDefaultPlanCatalog();
     const withoutImages = ({ imageTransformationsPerMonth: _, ...limits }: PlanLimits) => limits;
+    const custom = catalog.plans.find((plan) => plan.id === 'custom')!;
     const parsed = parsePlatformPlanCatalog({
       ...catalog,
       plans: [
         ...catalog.plans.map((plan) => ({ ...plan, limits: withoutImages(plan.limits) })),
-        { ...catalog.plans[4], id: 'team', limits: withoutImages(catalog.plans[4].limits) },
+        { ...custom, id: 'team', limits: withoutImages(custom.limits) },
       ],
     });
     expect(
       Object.fromEntries(
         parsed.plans.map((plan) => [plan.id, plan.limits.imageTransformationsPerMonth]),
       ),
-    ).toEqual({ free: 1000, solo: 10_000, pro: 50_000, sponsored: 0, custom: 0, team: 1000 });
+    ).toEqual({
+      free: 1000,
+      solo: 10_000,
+      pro: 50_000,
+      standard: 50_000,
+      sponsored: 0,
+      custom: 0,
+      team: 1000,
+    });
   });
 
   test('accepts only the Browser Run request rates the proxy can enforce', () => {
@@ -237,6 +250,7 @@ test('upgrades saved Workflow limits by plan id while preserving explicit limits
     ['free', 3, 1, 5],
     ['solo', 12, 3, 25],
     ['pro', 32, 10, 100],
+    ['standard', 32, 10, 100],
     ['sponsored', 0, 0, 0],
     ['custom', 0, 0, 0],
     ['team', 3, 1, 17],

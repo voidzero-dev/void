@@ -165,7 +165,7 @@ describe('operator installation plans', () => {
     });
     expect(
       await (await req('', undefined, { PLATFORM_INSTALLATION_ID: 'team' })).json(),
-    ).toMatchObject({ catalog: { revision: 0, defaultPlanId: 'custom' } });
+    ).toMatchObject({ catalog: { revision: 0, defaultPlanId: 'standard' } });
     expect(
       await env.db
         .select()
@@ -178,7 +178,7 @@ describe('operator installation plans', () => {
       { PLATFORM_INSTALLATION_ID: 'team' },
     );
     expect(result.status).toBe(200);
-    expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'custom' } });
+    expect(await result.json()).toMatchObject({ catalog: { defaultPlanId: 'standard' } });
   });
 
   test('copies complete limits and build size, changes names without changing IDs and sets the signup default', async () => {
@@ -232,7 +232,7 @@ describe('operator installation plans', () => {
       .sort();
     expect((await change('/free/set', { name: 'Starter' })).status).toBe(200);
     const saved = await savedLimitKeys();
-    expect(saved).toHaveLength(5);
+    expect(saved).toHaveLength(6);
     for (const keys of saved) {
       expect(keys).toEqual(preImagesKeys);
     }

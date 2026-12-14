@@ -2,7 +2,7 @@ import { isPrintableText, record } from './validate.ts';
 
 /** Installation-defined plan IDs are stable even when a display name changes. */
 export type PlanId = string;
-export type BuiltinPlanId = 'free' | 'solo' | 'pro' | 'sponsored' | 'custom';
+export type BuiltinPlanId = 'free' | 'solo' | 'pro' | 'standard' | 'sponsored' | 'custom';
 
 export type PlanLimits = Readonly<{
   /** Max requests per month (0 = unlimited) */
@@ -52,6 +52,29 @@ export type PlanLimits = Readonly<{
 
 const GB = 1024 * 1024 * 1024;
 
+const PRO_LIMITS: PlanLimits = {
+  requestsPerMonth: 100_000_000,
+  cpuMsPerRequest: 50,
+  maxCpuMsPerRequest: 30_000,
+  subRequestsPerInvocation: 1000,
+  deploysPerDay: 3000,
+  d1StorageBytes: 10 * GB,
+  r2StorageBytes: 100 * GB,
+  kvStorageBytes: 25 * GB,
+  aiNeuronsPerMonth: 500_000,
+  retainedDeployments: 25,
+  sandboxRuntimeSecondsPerMonth: 200 * 3600,
+  sandboxMaxConcurrentInstances: 10,
+  workflowsPerProject: 32,
+  workflowSchedulesPerProject: 10,
+  workflowMaxConcurrentInstances: 100,
+  browserRuntimeSecondsPerMonth: 20 * 3600,
+  browserRequestsPer10Seconds: 300,
+  imageTransformationsPerMonth: 50_000,
+  concurrentBuilds: 3,
+  buildTimeoutMinutes: 15,
+};
+
 export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
   free: {
     requestsPerMonth: 3_000_000,
@@ -98,28 +121,9 @@ export const PLAN_LIMITS: Record<BuiltinPlanId, PlanLimits> = {
     concurrentBuilds: 2,
     buildTimeoutMinutes: 15,
   },
-  pro: {
-    requestsPerMonth: 100_000_000,
-    cpuMsPerRequest: 50,
-    maxCpuMsPerRequest: 30_000,
-    subRequestsPerInvocation: 1000,
-    deploysPerDay: 3000,
-    d1StorageBytes: 10 * GB,
-    r2StorageBytes: 100 * GB,
-    kvStorageBytes: 25 * GB,
-    aiNeuronsPerMonth: 500_000,
-    retainedDeployments: 25,
-    sandboxRuntimeSecondsPerMonth: 200 * 3600,
-    sandboxMaxConcurrentInstances: 10,
-    workflowsPerProject: 32,
-    workflowSchedulesPerProject: 10,
-    workflowMaxConcurrentInstances: 100,
-    browserRuntimeSecondsPerMonth: 20 * 3600,
-    browserRequestsPer10Seconds: 300,
-    imageTransformationsPerMonth: 50_000,
-    concurrentBuilds: 3,
-    buildTimeoutMinutes: 15,
-  },
+  pro: PRO_LIMITS,
+  /** The initial default for self-hosted installations: bounded like `pro`. */
+  standard: PRO_LIMITS,
   sponsored: {
     requestsPerMonth: 0,
     cpuMsPerRequest: 50,
@@ -339,7 +343,7 @@ const ADDED_PLAN_LIMITS = [
  * the same ID; any other plan gets the Free default, so an upgrade never lifts
  * a quota by treating a missing limit as unlimited. The Browser Run request rate
  * is the exception: Free's one render every 10 seconds would throttle every app
- * of a copied plan, so such a plan gets the standard rate.
+ * of a copied plan, so such a plan gets the `pro` rate.
  */
 function completePlanLimits(id: PlanId, limits: Record<string, unknown>): Record<string, unknown> {
   const defaults = Object.entries(PLAN_LIMITS).find(([planId]) => planId === id)?.[1] ?? {

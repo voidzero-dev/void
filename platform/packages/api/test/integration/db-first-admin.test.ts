@@ -31,7 +31,7 @@ describe('self-hosted first owner bootstrap', () => {
     const users = await Promise.all([create('one'), create('two')]);
     expect(users.filter((user) => user.role === 'admin')).toHaveLength(1);
     expect(users.filter((user) => user.role === 'user')).toHaveLength(1);
-    expect(users.every((user) => user.plan === 'custom')).toBe(true);
+    expect(users.every((user) => user.plan === 'standard')).toBe(true);
   });
 
   it('allows only the configured GitHub identity to claim an empty installation', async () => {
