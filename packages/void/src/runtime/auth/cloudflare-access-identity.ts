@@ -1,7 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { JWTPayload, JWTVerifyGetKey } from 'jose';
-import { nonEmptyString, readDispatchAccess } from './access-identity.ts';
-import type { AccessIdentity } from './access-identity.ts';
+import { nonEmptyString, readDispatchAccess } from './dispatch-access.ts';
+import type { AccessIdentity } from './dispatch-access.ts';
 
 export { nonEmptyString };
 
