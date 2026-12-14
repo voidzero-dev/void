@@ -304,18 +304,23 @@ describe('durable zone email connections', () => {
     expect(callsByTag(stub.calls, 'routingDns')).toHaveLength(1);
   });
 
-  it('keeps a rate-limited Cloudflare write outcome unknown', async () => {
+  // Only an envelope with error codes proves Cloudflare refused; an edge page does not.
+  it.each([
+    ['a plain-text 429', () => new Response('rate limited', { status: 429 })],
+    [
+      'an HTML 403 from the edge',
+      () =>
+        new Response('<html><title>403 Forbidden</title></html>', {
+          status: 403,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    ],
+  ])('keeps a Cloudflare write outcome unknown after %s', async (_, response) => {
     const owner = await createTestUser(env.db);
     const project = await createTestProject(env.db, owner.id, 'routing-rate-limit');
     stubCustomerCf({
       zones,
-      failOn: {
-        routingDns: {
-          message: 'rate limited',
-          status: 429,
-          response: () => new Response('rate limited', { status: 429 }),
-        },
-      },
+      failOn: { routingDns: { message: 'not an envelope', status: 0, response } },
     });
     const { operationId } = await requestEmailDomainAdd(env.db, bindings(), {
       projectId: project.id,

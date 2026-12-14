@@ -11,9 +11,9 @@ type CfApiResult<T> = Readonly<{
   result: T;
   result_info?: {
     cursor?: string | null;
-    per_page?: number;
-    total_count?: number;
-    total_pages?: number;
+    per_page?: number | null;
+    total_count?: number | null;
+    total_pages?: number | null;
   };
 }>;
 
@@ -49,11 +49,24 @@ export class CloudflareApiError extends Error {
 }
 
 /**
- * Whether a Cloudflare HTTP status refuses the request outright. A timeout (408) or rate
- * limit (429) leaves a write's outcome open, and a 5xx may have applied it.
+ * Whether an HTTP status refuses the request outright. A timeout (408) or rate limit
+ * (429) leaves a write's outcome open, and a 5xx may have applied it.
  */
 export function isDefinitiveRefusalStatus(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/**
+ * Whether Cloudflare itself refused the request. Only a parsed envelope with error codes
+ * proves that: an HTML or plain-text 4xx may come from a proxy or the edge in front of
+ * the API, so the write's outcome stays open.
+ */
+export function isDefinitiveCloudflareRefusal(error: unknown): error is CloudflareApiError {
+  return (
+    error instanceof CloudflareApiError &&
+    error.codes.length > 0 &&
+    isDefinitiveRefusalStatus(error.status)
+  );
 }
 
 const BODY_SNIPPET_LENGTH = 200;
@@ -342,9 +355,9 @@ async function findByExactName<T>(
     const done =
       result.length === 0 ||
       signature === previous ||
-      (info?.total_pages !== undefined
+      (typeof info?.total_pages === 'number'
         ? page >= info.total_pages
-        : info?.total_count !== undefined
+        : typeof info?.total_count === 'number'
           ? seen >= info.total_count
           : result.length < pageSize);
     if (done) {
