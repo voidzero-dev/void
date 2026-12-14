@@ -56,7 +56,7 @@ void platform auth logout
 void platform auth token [--token-stdin]
 ```
 
-Browser login offers the platform's enabled methods; `--provider <connection-id>` selects one. Login saves a one-hour administrator session in your system keychain. Logout revokes that session and removes its local credential.
+Browser login offers the platform's enabled methods; `--provider <connection-id>` selects one. Login saves a one-hour administrator session in your system keychain. Logout revokes that session and removes its local credential. If the keychain is locked or unavailable, logout fails with a keychain error. For a session from `VOID_OPERATOR_TOKEN`, it revokes the session and warns that the keychain couldn't be checked for a separately saved one.
 
 `auth token` prints your current operator token. With `--token-stdin`, it exchanges a full administrator API login session from standard input for a new operator token. `auth login --token-stdin` saves the exchanged token to the keychain instead of printing it.
 

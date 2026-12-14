@@ -666,26 +666,105 @@ function classifyAiLimit(error: unknown): UsageLimit | null {
     : null;
 }
 
+// Scan bytes to preserve the provider's exact encoding and line endings.
+// A blank line ends an event. CRLF is one break even across two reads.
+function sseBoundaryScanner() {
+  let lineBreaks = 1;
+  let afterCR = false;
+  return (chunk: Uint8Array) => {
+    let boundary = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const byte = chunk[i];
+      if (byte !== 13 && byte !== 10) {
+        lineBreaks = 0;
+      } else if (byte !== 10 || !afterCR) {
+        lineBreaks++;
+      }
+      afterCR = byte === 13;
+      if (lineBreaks >= 2) {
+        boundary = i + 1;
+      }
+    }
+    return boundary;
+  };
+}
+
 /**
- * Streaming failures after headers are sent end with an explicit terminal SSE
- * event. A provider request the caller cancelled through `signal` instead fails
- * with the caller's reason, as a plain fetch does.
+ * Keep the unfinished event until the next boundary or clean EOF so a reset
+ * cannot splice a terminal event into a partial data line or UTF-8 character.
  */
-function streamResponse(body: ReadableStream, signal?: AbortSignal | null): Response {
+function streamResponse(body: ReadableStream<unknown>, signal?: AbortSignal | null): Response {
   const reader = body.getReader();
+  const lastBoundary = sseBoundaryScanner();
+  const maxPendingBytes = 1024 * 1024;
+  let pending = new Uint8Array(0);
+  let bytes = 0;
+  let partialSent = false;
+
+  function flush(controller: ReadableStreamDefaultController<Uint8Array>) {
+    if (bytes) {
+      controller.enqueue(pending.subarray(0, bytes));
+      pending = new Uint8Array(0);
+      bytes = 0;
+    }
+  }
+
+  function push(controller: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array) {
+    const boundary = lastBoundary(chunk);
+    if (boundary) {
+      flush(controller);
+      partialSent = false;
+      if (boundary === chunk.length) {
+        controller.enqueue(chunk);
+        return true;
+      }
+      controller.enqueue(chunk.subarray(0, boundary));
+    }
+
+    // Keep only the unfinished event. Grow geometrically so even a stream
+    // arriving one byte at a time takes linear work and bounded memory.
+    const tail = chunk.subarray(boundary);
+    const required = bytes + tail.byteLength;
+    if (partialSent || required > maxPendingBytes) {
+      flush(controller);
+      controller.enqueue(tail);
+      partialSent = true;
+      return true;
+    }
+    if (required > pending.length) {
+      const capacity = Math.min(maxPendingBytes, Math.max(required, pending.length * 2));
+      const grown = new Uint8Array(capacity);
+      grown.set(pending);
+      pending = grown;
+    }
+    pending.set(tail, bytes);
+    bytes = required;
+    return boundary > 0;
+  }
+
   return new Response(
-    new ReadableStream({
+    new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            controller.close();
-          } else {
-            controller.enqueue(chunk.value);
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+              flush(controller);
+              controller.close();
+              return;
+            }
+            if (!(value instanceof Uint8Array)) {
+              throw new TypeError('Expected AI response bytes');
+            }
+            if (push(controller, value)) {
+              return;
+            }
           }
         } catch (error) {
-          if (signal?.aborted) {
-            controller.error(signal.reason);
+          // Once part of an oversized event is on the wire, fail the stream
+          // rather than appending a terminal event inside that frame.
+          if (signal?.aborted || partialSent) {
+            controller.error(signal?.aborted ? signal.reason : error);
             return;
           }
           const limit = classifyAiLimit(error);

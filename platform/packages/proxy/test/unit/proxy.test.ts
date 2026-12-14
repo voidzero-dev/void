@@ -1172,6 +1172,44 @@ describe('proxy worker', () => {
       expect(env.AI.run).not.toHaveBeenCalled();
     });
 
+    it.each(['text/event-stream', 'application/json', 'image/png'])(
+      'groups a burst of %s bytes behind the first AI delivery check',
+      async (contentType) => {
+        const api = createMockApi();
+        const source = new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (let i = 0; i < 128; i++) {
+              controller.enqueue(Uint8Array.of(i));
+            }
+            controller.close();
+          },
+        });
+        const env = createEnv(
+          {
+            run: vi.fn(
+              async () => new Response(source, { headers: { 'content-type': contentType } }),
+            ),
+          },
+          undefined,
+          api,
+        );
+        const response = await worker.fetch(
+          post(
+            '/ai/run',
+            { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
+            { authorization: `Bearer ${validToken}` },
+          ),
+          env,
+        );
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        expect(bytes).toEqual(Uint8Array.from({ length: 128 }, (_, i) => i));
+        const checks = api.fetch.mock.calls.filter(([url]) =>
+          String(url).includes('/internal/verify-owner/'),
+        );
+        expect(checks.length).toBeLessThanOrEqual(3);
+      },
+    );
+
     it('allows a non-owner whose live role has deploy access', async () => {
       const collaboratorToken = await signJwt(
         { sub: 'user_2', login: 'collaborator', aud: 'api' },

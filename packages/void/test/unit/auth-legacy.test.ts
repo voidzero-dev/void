@@ -177,7 +177,9 @@ describe('retired unscoped credentials', () => {
 
     expect(getAccountCredential()).toEqual({ apiUrl, token: 'origin-file-token' });
     expect(readPlatformToken(apiUrl)).toBe('origin-file-token');
-    expect(readPlatformToken('https://unknown.example.test')).toBeNull();
+    expect(() => readPlatformToken('https://unknown.example.test')).toThrow(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
+    );
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(config);
     expect(removeToken()).toBe(true);
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({

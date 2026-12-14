@@ -1,4 +1,4 @@
-import { getApiUrl, getProxyUrl, getToken } from './cli/auth.ts';
+import { getApiUrl, getPluginToken, getProxyUrl } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
 import { readProjectConfig } from './cli/project.ts';
 import { voidWarn, voidError } from './log.ts';
@@ -59,7 +59,7 @@ type CredentialStatus =
  * "no token" from "no project" for targeted onboarding guidance.
  */
 export function readVoidDevCredentials(root: string, sameOrigin = false): CredentialStatus {
-  const token = getToken(root);
+  const token = getPluginToken(root);
   if (!token) {
     return { status: 'no-token' };
   }

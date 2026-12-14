@@ -1,3 +1,6 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { log, note } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PlatformApiError, PlatformClient } from '../../src/cli/client.ts';
@@ -390,6 +393,44 @@ describe('emailDomainAdd', () => {
       expect.objectContaining({ apiToken: CFUT_TOKEN }),
     );
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'clears the clipboard without waiting for the clipboard owner to exit',
+    async () => {
+      const bin = mkdtempSync(join(tmpdir(), 'void-fake-xclip-'));
+      // Like the real xclip, serve the selection from a background child that inherits stdio.
+      writeFileSync(
+        join(bin, 'xclip'),
+        '#!/bin/sh\ncat > "$(dirname "$0")/input"\n(sleep 3; : > "$(dirname "$0")/background-exited") &\n',
+      );
+      chmodSync(join(bin, 'xclip'), 0o755);
+      vi.stubEnv('PATH', `${bin}:/usr/bin:/bin`);
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'linux' });
+      try {
+        const api = client();
+        const readClipboard = vi
+          .fn()
+          .mockReturnValueOnce('old clipboard')
+          .mockReturnValue(CFUT_TOKEN);
+        await emailDomainAdd(
+          api,
+          'prj_1',
+          'acme.com',
+          addDeps({ clearClipboard: undefined, readClipboard }),
+        );
+
+        expect(api.addEmailDomain).toHaveBeenCalled();
+        expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('');
+        expect(existsSync(join(bin, 'background-exited'))).toBe(false);
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform });
+        vi.unstubAllEnvs();
+        rmSync(bin, { force: true, recursive: true });
+      }
+    },
+    10_000,
+  );
 
   it('recovers a lost submission response by exact operation key', async () => {
     const api = client();

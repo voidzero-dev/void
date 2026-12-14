@@ -6,7 +6,7 @@ import { PAGES_PROTOCOL_VERSION } from '@void/edge';
 import type { V4WorkerOptionsShape } from 'miniflare';
 import { dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
-import { getApiUrl, getProxyUrl, getToken } from './cli/auth.ts';
+import { getApiUrl, getPluginToken, getProxyUrl } from './cli/auth.ts';
 import { ensurePlatformProxyAccess } from './cli/cf-access.ts';
 import { readProjectIdField } from './cli/project.ts';
 import { ensureWranglerCompat } from './cli/wrangler.ts';
@@ -231,7 +231,7 @@ async function createCloudflarePrerenderRunner(options: {
   // Managed deploy passes a dedicated, short-lived prerender token explicitly.
   // Self-hosted `vite build` keeps the existing linked-project credential
   // fallback because it has no parent deploy orchestrator to mint one.
-  const voidToken = voidProjectId ? (options.voidToken ?? getToken(root)) : null;
+  const voidToken = voidProjectId ? (options.voidToken ?? getPluginToken(root)) : null;
   const voidProxyUrl = voidToken && voidProjectId ? getProxyUrl(root) : undefined;
 
   if (voidProxyUrl) {
