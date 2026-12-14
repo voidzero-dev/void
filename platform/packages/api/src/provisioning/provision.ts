@@ -1,6 +1,6 @@
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
-import { ACCESS_IDENTITY_BINDING } from '@void/edge';
+import { ACCESS_IDENTITY_BINDING, HEADER_BOUNDARY_BINDING } from '@void/edge';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
 import { getProjectQueueName } from '../naming.ts';
@@ -194,6 +194,8 @@ export async function provisionBindings(
     // Tells the SDK that dispatch verifies the Access token, keeps it from the Worker and sets
     // the identity headers. A Worker without it ignores those headers.
     { type: 'plain_text', name: ACCESS_IDENTITY_BINDING, text: '1' },
+    // Tells the SDK that dispatch strips every client `Void-*` header, so the Worker needn't.
+    { type: 'plain_text', name: HEADER_BOUNDARY_BINDING, text: '1' },
     // Project slug — the SINGLE producer of `__VOID_PROJECT_SLUG`. `void/email`
     // needs it on every worker to default an outbound `from` to
     // `<slug>+noreply@<domain>`, and the sandbox runtime reads the same name.

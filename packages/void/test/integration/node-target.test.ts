@@ -129,6 +129,14 @@ describe('playground/node-app build + production', () => {
     expect(data).toEqual({ message: 'Hello from Node.js!' });
   });
 
+  // Nothing strips Void- headers in front of a Node server, so the server does.
+  it('production server deletes client Void- headers before app code', async () => {
+    const response = await fetch(`${PROD_BASE}/api/headers`, {
+      headers: { 'void-access-email': 'ceo@example.com', 'x-void-pages': '1' },
+    });
+    expect(await response.json()).toEqual({ accessEmail: null, pages: '1' });
+  });
+
   it('production server serves pages with SSR HTML', async () => {
     const response = await fetch(`${PROD_BASE}/`);
     expect(response.status).toBe(200);

@@ -660,6 +660,49 @@ function worker(overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {}
     ...overrides,
   });
 }
+describe('Void header boundary', () => {
+  const seen = (names: ReadonlyArray<string>) => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/app', (c) =>
+      c.json(Object.fromEntries(names.map((n) => [n, c.req.header(n) ?? null]))),
+    );
+    return worker({ app });
+  };
+  const forged = {
+    'Void-Access-Email': 'ceo@example.com',
+    'X-Void-Original-URL': 'https://app.test/admin',
+    'X-Void-Auth-Session': 'stolen',
+    'X-Void-Pages': '1',
+  };
+  const names = Object.keys(forged);
+  const request = () => new Request('https://app.test/app', { headers: forged });
+
+  it('deletes client Void- headers before app code when no platform dispatch stripped them', async () => {
+    const response = await seen(names)(request(), {}, context);
+    expect(await response.json()).toEqual({
+      'Void-Access-Email': null,
+      'X-Void-Original-URL': null,
+      'X-Void-Auth-Session': null,
+      'X-Void-Pages': '1',
+    });
+  });
+
+  it('trusts what a dispatch with the header boundary binding forwards', async () => {
+    const response = await seen(names)(request(), { __VOID_HEADER_BOUNDARY: '1' }, context);
+    expect(await response.json()).toEqual(forged);
+  });
+
+  it('keeps Access identity from an older dispatch that only strips Void-Access-', async () => {
+    const response = await seen(names)(request(), { __VOID_ACCESS_IDENTITY: '1' }, context);
+    expect(await response.json()).toEqual({
+      'Void-Access-Email': 'ceo@example.com',
+      'X-Void-Original-URL': null,
+      'X-Void-Auth-Session': null,
+      'X-Void-Pages': '1',
+    });
+  });
+});
+
 describe('typed Worker fetch execution', () => {
   it('proves the actual named metadata version and never echoes requested override or private metadata', async () => {
     const fetch = worker({ versionMetadataBinding: '__VOID_VERSION_METADATA' });

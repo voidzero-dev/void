@@ -1,4 +1,11 @@
-import { redirectToHttps, safeDecodePathname } from '@void/edge';
+import {
+  ACCESS_IDENTITY_BINDING,
+  ACCESS_IDENTITY_HEADER_PREFIX,
+  HEADER_BOUNDARY_BINDING,
+  isVoidEdgeHeader,
+  redirectToHttps,
+  safeDecodePathname,
+} from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
@@ -235,6 +242,32 @@ export async function prerenderPathsResponse(
   }
 }
 
+/**
+ * Deletes the `Void-*` and `X-Void-Auth-*` headers a client sent, unless a Void platform dispatch
+ * already did (record 0103). Native Cloudflare, dev, Node, build-time prerender and Workers behind
+ * an older platform all strip here, so app code never sees a forged `c.originalUrl()` or identity.
+ */
+export function stripUntrustedVoidHeaders(request: Request, env: Record<string, unknown>): Request {
+  if (env[HEADER_BOUNDARY_BINDING] !== undefined) {
+    return request;
+  }
+  // An older dispatch deletes client copies of `Void-Access-*` only, and says so with this binding.
+  const dispatchSetAccess = env[ACCESS_IDENTITY_BINDING] !== undefined;
+  const forged = [...request.headers.keys()].filter(
+    (name) =>
+      isVoidEdgeHeader(name, 'request') &&
+      !(dispatchSetAccess && name.startsWith(ACCESS_IDENTITY_HEADER_PREFIX)),
+  );
+  if (forged.length === 0) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  for (const name of forged) {
+    headers.delete(name);
+  }
+  return new Request(request, { headers });
+}
+
 export function createWorkerFetch(
   options: WorkerFetchOptions,
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
@@ -319,8 +352,10 @@ export function createWorkerFetch(
   };
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
-  return (request, env, ctx) =>
-    env.__VOID_PRERENDER === '1'
+  return (request, env, ctx) => {
+    request = stripUntrustedVoidHeaders(request, env);
+    return env.__VOID_PRERENDER === '1'
       ? withPrerender(() => handle(request, env, ctx, true))
       : handle(request, env, ctx, false);
+  };
 }

@@ -842,6 +842,7 @@ export {
   createWorkerFetch,
   filterInternalBindings,
   prerenderPathsResponse,
+  stripUntrustedVoidHeaders,
 } from './worker.ts';
 export { createClientAssetTags, createManifestLoader } from './assets.ts';
 export { createSsrFallback, createAssetNotFound } from './pages.ts';

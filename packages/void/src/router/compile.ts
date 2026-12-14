@@ -1761,7 +1761,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
 ${precompressedImport}import { fileURLToPath } from "node:url";
 import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
 export { __voidIsDirectoryDenial } from "virtual:void-routes";
-import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+import { Hono, prerenderPathsResponse as __prerenderPathsResponse, stripUntrustedVoidHeaders as __stripUntrustedVoidHeaders } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client, created on first use so a server that supplies its own ASSETS
 // (a single executable, for one) never looks for a directory it doesn't have.
@@ -1791,7 +1791,7 @@ ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
 });
 app.get("/__void/static-not-found", (c) => c.env?.__VOID_PRERENDER === "1" ? __voidRenderStaticNotFound(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }) : c.notFound());
 app.get("/assets/*", (c) => assetsFor(c).fetch(c.req.raw));
-app.all("*", (c) => innerApp.fetch(c.req.raw, { ...c.env, ASSETS: assetsFor(c) }));
+app.all("*", (c) => innerApp.fetch(__stripUntrustedVoidHeaders(c.req.raw, c.env ?? {}), { ...c.env, ASSETS: assetsFor(c) }));
 export default app;`;
 }
 
