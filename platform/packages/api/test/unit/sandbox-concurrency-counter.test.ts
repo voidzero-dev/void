@@ -1,5 +1,9 @@
+import { serialize } from 'node:v8';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { SandboxConcurrencyCounter } from '../../src/sandbox-concurrency-counter.ts';
+import {
+  RECONCILE_INTERVAL_MS,
+  SandboxConcurrencyCounter,
+} from '../../src/sandbox-concurrency-counter.ts';
 import type { SandboxUsageAttribution } from '../../src/sandbox-concurrency-counter.ts';
 import { verifyUsageEnvelope } from '../../src/usage-auth.ts';
 import type { UsageEvent } from '../../src/usage-counter.ts';
@@ -8,30 +12,110 @@ const SIGNING_KEY = 'sandbox-counter-test-key';
 const ATTRIBUTION: SandboxUsageAttribution = { projectId: 'p', userId: 'u', slug: 'project' };
 const START = 1_800_000_000_000;
 
-function makeCounter(options?: { send?: () => Promise<void> }) {
+// The counter class is KV-backed (`new_classes`), so production storage
+// enforces these limits. workerd under Miniflare does not, so they live here.
+const MAX_VALUE_BYTES = 128 * 1024;
+const MAX_KEY_BYTES = 2048;
+const MAX_BATCH_KEYS = 128;
+
+type ListOptions = { prefix?: string; start?: string; end?: string; limit?: number };
+
+const utf8 = (value: string) => new TextEncoder().encode(value);
+
+function makeStorage() {
   const data = new Map<string, unknown>();
   let alarm: number | null = null;
+  const checkKeys = (keys: Array<string>) => {
+    if (keys.length > MAX_BATCH_KEYS) {
+      throw new RangeError(`A batch cannot contain more than ${MAX_BATCH_KEYS} keys.`);
+    }
+    for (const key of keys) {
+      if (utf8(key).byteLength > MAX_KEY_BYTES) {
+        throw new RangeError(`Keys cannot be larger than ${MAX_KEY_BYTES} bytes.`);
+      }
+    }
+  };
+  const write = (key: string, value: unknown) => {
+    const size = serialize(value).byteLength;
+    if (size > MAX_VALUE_BYTES) {
+      throw new RangeError(
+        `Values cannot be larger than ${MAX_VALUE_BYTES} bytes. A value of size ${size} was provided.`,
+      );
+    }
+    data.set(key, structuredClone(value));
+  };
+  // Storage orders keys by their UTF-8 bytes.
+  const byteOrder = (left: string, right: string) => {
+    const [a, b] = [utf8(left), utf8(right)];
+    for (let index = 0; index < Math.min(a.length, b.length); index++) {
+      if (a[index] !== b[index]) {
+        return a[index] - b[index];
+      }
+    }
+    return a.length - b.length;
+  };
   const storage = {
-    get: vi.fn(
-      async <T>(key: string): Promise<T | undefined> =>
-        structuredClone(data.get(key)) as T | undefined,
-    ),
-    put: vi.fn(async (key: string, value: unknown) => {
-      data.set(key, structuredClone(value));
+    get: vi.fn(async (key: string | Array<string>): Promise<unknown> => {
+      if (typeof key === 'string') {
+        checkKeys([key]);
+        return structuredClone(data.get(key));
+      }
+      checkKeys(key);
+      return new Map(
+        key.filter((name) => data.has(name)).map((name) => [name, structuredClone(data.get(name))]),
+      );
     }),
-    delete: vi.fn(async (key: string) => data.delete(key)),
+    put: vi.fn(async (key: string | Record<string, unknown>, value?: unknown) => {
+      if (typeof key === 'string') {
+        checkKeys([key]);
+        write(key, value);
+        return;
+      }
+      checkKeys(Object.keys(key));
+      for (const [name, entry] of Object.entries(key)) {
+        write(name, entry);
+      }
+    }),
+    delete: vi.fn(async (key: string | Array<string>): Promise<boolean | number> => {
+      if (typeof key === 'string') {
+        checkKeys([key]);
+        return data.delete(key);
+      }
+      checkKeys(key);
+      return key.filter((name) => data.delete(name)).length;
+    }),
+    list: vi.fn(async (options: ListOptions = {}) => {
+      const keys = [...data.keys()]
+        .filter(
+          (key) =>
+            key.startsWith(options.prefix ?? '') &&
+            (options.start === undefined || byteOrder(key, options.start) >= 0) &&
+            (options.end === undefined || byteOrder(key, options.end) < 0),
+        )
+        .sort(byteOrder)
+        .slice(0, options.limit);
+      return new Map(keys.map((key) => [key, structuredClone(data.get(key))]));
+    }),
     getAlarm: async () => alarm,
     setAlarm: vi.fn(async (time: number) => {
       alarm = time;
     }),
+    deleteAlarm: vi.fn(async () => {
+      alarm = null;
+    }),
   };
+  return { data, storage, alarm: () => alarm };
+}
+
+function makeCounter(options?: { send?: (message: { event: UsageEvent }) => Promise<void> }) {
+  const { data, storage, alarm } = makeStorage();
   const sent: Array<unknown> = [];
   const env = {
     JWT_SECRET: 'jwt-secret',
     ROUTING: { get: async () => SIGNING_KEY, put: async () => {} },
     USAGE_EVENTS_QUEUE: {
-      send: async (message: unknown) => {
-        await options?.send?.();
+      send: async (message: { event: UsageEvent }) => {
+        await options?.send?.(message);
         sent.push(message);
       },
     },
@@ -47,7 +131,7 @@ function makeCounter(options?: { send?: () => Promise<void> }) {
         async (message) => (await verifyUsageEnvelope<UsageEvent>(message, SIGNING_KEY))?.event,
       ),
     );
-  return { counter, reserve, storage, data, sent, frames };
+  return { counter, reserve, storage, data, sent, frames, alarm };
 }
 
 beforeEach(() => {
@@ -303,6 +387,66 @@ describe('Sandbox stop recovery', () => {
   });
 });
 
+describe('Sandbox completion receipts', () => {
+  // Real identities: the SandboxControl entrypoint's `[project, deployment,
+  // controller id]` and the controller's random UUID generation.
+  const instanceId = (n: number, deployment = 'dep_bbbbbbbbbbbb') =>
+    JSON.stringify(['proj_aaaaaaaaaaaa', deployment, n.toString(16).padStart(64, '0')]);
+  const runId = (n: number) => `00000000-0000-4000-8000-${n.toString(16).padStart(12, '0')}`;
+
+  it('keeps releasing capacity after more completions than one storage value can hold', async () => {
+    const { counter } = makeCounter();
+    for (let n = 0; n < 1000; n++) {
+      expect(await counter.reserve(instanceId(n), runId(n), 1, ATTRIBUTION)).toEqual({ ok: true });
+      await counter.stopped(instanceId(n), runId(n));
+    }
+    expect(await counter.reserve(instanceId(0), runId(0), 1, ATTRIBUTION)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
+
+  it('settles every stopped run in the alarm when one keeps failing, then re-arms', async () => {
+    const failing = new Set<string>();
+    const { counter, reserve, frames, alarm } = makeCounter({
+      send: async ({ event }) => {
+        if (failing.has(event.sandboxInstanceId!)) {
+          throw new Error('queue unavailable');
+        }
+      },
+    });
+    const a = JSON.stringify(['a', 'run']);
+    const b = JSON.stringify(['b', 'run']);
+    await reserve('a', 'run', 2);
+    await reserve('b', 'run', 2);
+    await counter.started('a', 'run', 2);
+    await counter.started('b', 'run', 2);
+    vi.setSystemTime(START + 10_000);
+    failing.add(a).add(b);
+    await expect(counter.stopped('a', 'run')).rejects.toThrow('queue unavailable');
+    await expect(counter.stopped('b', 'run')).rejects.toThrow('queue unavailable');
+
+    failing.delete(b);
+    vi.setSystemTime(START + 70_000);
+    await counter.alarm();
+    expect(await frames()).toMatchObject([
+      { sandboxInstanceId: b, sandboxMeteredFrom: START, sandboxMeteredThrough: START + 10_000 },
+    ]);
+    expect(alarm()).toBe(START + 70_000 + RECONCILE_INTERVAL_MS);
+    expect(await reserve('c', 'run', 2)).toEqual({ ok: true });
+    expect(await reserve('d', 'run', 2)).toEqual({ ok: false, reason: 'concurrency' });
+
+    failing.clear();
+    vi.setSystemTime(START + 130_000);
+    await counter.alarm();
+    expect(await frames()).toMatchObject([
+      { sandboxInstanceId: b },
+      { sandboxInstanceId: a, sandboxMeteredFrom: START, sandboxMeteredThrough: START + 10_000 },
+    ]);
+    expect(await reserve('d', 'run', 2)).toEqual({ ok: true });
+  });
+});
+
 describe('shared Cloudflare read budget', () => {
   it('grants, caches and records a 429 without an alarm or the Sandbox keys', async () => {
     const { counter, reserve, storage, data } = makeCounter();
@@ -331,10 +475,10 @@ describe('shared Cloudflare read budget', () => {
     expect(storage.setAlarm).not.toHaveBeenCalled();
     expect(data.get('controlled-entries-v1')).toEqual(entries);
     for (const [key] of storage.put.mock.calls.slice(1)) {
-      expect(key.startsWith('cf-read-')).toBe(true);
+      expect(typeof key === 'string' && key.startsWith('cf-read-')).toBe(true);
     }
     for (const [key] of storage.delete.mock.calls) {
-      expect(key.startsWith('cf-read-')).toBe(true);
+      expect(typeof key === 'string' && key.startsWith('cf-read-')).toBe(true);
     }
   });
 
