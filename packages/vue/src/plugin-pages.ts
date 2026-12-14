@@ -386,29 +386,31 @@ function generateClientEntry(
   prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  // Reaches only failures no boundary caught. One after the page rendered leaves it on screen
-  // with Vue's usual handling: the app's own errorHandler, or the console. One before it
-  // rendered shows the fallback screen, after the app's handler has seen it.
+  // Reaches only failures no boundary caught. One on a page already on screen leaves it there
+  // with Vue's usual handling: the app's own errorHandler, or the console. One before the page
+  // first mounted shows the fallback screen, after the app's handler has seen it. A failure
+  // outside any component counts as on screen once the app has mounted.
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
     // A boundary stops propagation so outer boundaries keep their content, then calls this.
     app.provide("__void_app_error_handler", handleAppError);
     app.config.errorHandler = (error, instance, info) => {
+      const rendered = instance ? isVuePageRendered(instance, currentComponent.value) : appMounted;
       if (handleAppError) handleAppError(error, instance, info);
-      else if (isVueErrorAfterRender(info)) console.error(error);
-      if (!isVueErrorAfterRender(info)) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
+      else if (rendered) console.error(error);
+      if (!rendered) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
     };
   }`
-    : `app.config.errorHandler = (error, instance, info) => {
-  if (isVueErrorAfterRender(info)) console.error(error);
+    : `app.config.errorHandler = (error, instance) => {
+  if (instance ? isVuePageRendered(instance, currentComponent.value) : appMounted) console.error(error);
   else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
 };`;
   return `
 import { createApp, createSSRApp, h, reactive, provide, shallowRef, nextTick, ref } from "vue";
 import { createDeferred, resolveDeferred, rejectDeferred } from "@void/vue/deferred";
 import { setActionRouter } from "@void/vue";
-import { PageErrorBoundary, isVueErrorAfterRender } from "@void/vue/pages-boundary";
+import { PageErrorBoundary, isVuePageRendered } from "@void/vue/pages-boundary";
 import { pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";${appSetup ? `\nimport { hydrateAppState } from "void/pages-server";\nimport setupApp from ${JSON.stringify(appSetup.id)};` : ''}
 
@@ -424,6 +426,7 @@ const currentProps = shallowRef({});
 const currentPageKey = ref(0);
 const boundaryGeneration = ref(0);
 let currentPageId = "";
+let appMounted = false;
 const routeUrl = ref(window.location.pathname + window.location.search + window.location.hash);
 const navigation = reactive(idleNavigationState());
 
@@ -496,6 +499,7 @@ const app = createVoidApp({
     provide("__void_params", params);
     provide("__void_router", reactiveRouter);
     provide("__void_navigation", navigation);
+    provide("__void_page_component", () => currentComponent.value);
 
     return () => {
       const comp = currentComponent.value;
@@ -528,6 +532,7 @@ hydrateAppState(appHooks);`
 ${errorHandler}
 
 app.mount(appEl);
+appMounted = true;
 appEl.setAttribute("data-hydrated", "true");
 export { reactiveRouter as router };
 start();
