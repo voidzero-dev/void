@@ -33,6 +33,7 @@ export const RESERVED_BINDING_NAMES: ReadonlySet<string> = new Set([
   '__VOID_SANDBOX',
   '__PROJECT_ID',
   '__VOID_PROXY_TOKEN',
+  '__VOID_ACCESS_IDENTITY',
   '__VOID_USER_ID',
   '__VOID_PROJECT_SLUG',
   '__VOID_EMAIL_DOMAIN',

@@ -56,8 +56,13 @@ function sign(claims: JWTPayload = {}): Promise<string> {
     .sign(teamKey.privateKey);
 }
 
-/** A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. */
-function createApp(): string {
+/**
+ * A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. `platform` adds the
+ * binding that Void platform dispatch deploys with Workers it sets Access identity headers for.
+ */
+const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
+
+function createApp({ platform = false }: { platform?: boolean } = {}): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cloudflare-access-')));
   const write = (path: string, source: string) => {
     const file = join(root, path);
@@ -82,6 +87,7 @@ function createApp(): string {
           ACCESS_OUTAGE_TEAM_DOMAIN: outage.team,
           ACCESS_AUD: AUDIENCE,
           BETTER_AUTH_SECRET: 'local-test-secret-with-at-least-32-characters',
+          ...(platform ? { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'project-a' } : {}),
         },
       },
     })};`,
@@ -119,6 +125,13 @@ export const POST = GET;
 `;
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   write('routes/me.ts', route);
+  write(
+    'routes/identity.ts',
+    `import { defineHandler } from 'void';
+import { getAccessIdentity } from 'void/auth/access-identity';
+export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
+`,
+  );
   // Calls Better Auth directly with the request's own headers, as an app handler may.
   write(
     'routes/handler-session.ts',
@@ -255,7 +268,8 @@ function describeApp(mode: 'dev' | 'production') {
       if (mode === 'production') {
         // The preview reads the local D1 database, which needs the auth tables first.
         run(root, cli, ['db', 'push']);
-        run(root, vp, ['build'], { NODE_ENV: 'production' });
+        // Set for the build too: a production build must ignore it.
+        run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
       }
       server = await startServer(
         (port) =>
@@ -270,7 +284,10 @@ function describeApp(mode: 'dev' | 'production') {
               String(port),
               '--strictPort',
             ],
-            { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+            {
+              cwd: root,
+              env: { ...process.env, VOID_INSPECTOR_PORT: 'false', VOID_DEV_ACCESS_EMAIL },
+            },
           ),
         60_000,
         { expectStatus: 200 },
@@ -701,6 +718,32 @@ function describeApp(mode: 'dev' | 'production') {
 
     it(
       mode === 'dev'
+        ? 'getAccessIdentity() returns VOID_DEV_ACCESS_EMAIL on the dev server'
+        : 'getAccessIdentity() ignores VOID_DEV_ACCESS_EMAIL in a production build',
+      async () => {
+        const identity = await fetch(`${server.base}/identity`);
+        expect(await identity.json()).toEqual(
+          mode === 'dev' ? { email: VOID_DEV_ACCESS_EMAIL, name: null, sub: null } : null,
+        );
+      },
+    );
+
+    it('ignores Void platform identity headers that no platform dispatch set', async () => {
+      const headers = {
+        'void-access-email': 'person@example.test',
+        'void-access-sub': 'id',
+        'void-access-project': 'project-a',
+      };
+      const identity = await fetch(`${server.base}/identity`, { headers });
+      expect(await identity.json()).toEqual(
+        mode === 'dev' ? { email: VOID_DEV_ACCESS_EMAIL, name: null, sub: null } : null,
+      );
+      const { body } = await me(new CookieJar(), { headers });
+      expect(body.email).toBe(mode === 'dev' ? DEV_EMAIL : null);
+    });
+
+    it(
+      mode === 'dev'
         ? 'signs in the dev user on the dev server when there is no token'
         : 'ignores the dev user in a production build',
       async () => {
@@ -715,6 +758,93 @@ function describeApp(mode: 'dev' | 'production') {
 
 describeApp('dev');
 describeApp('production');
+
+describe('a production build behind Void platform dispatch', () => {
+  let root: string;
+  let server: StartedServer;
+  // What dispatch sends project-a's Worker once it has verified the Access token.
+  let dispatched: Record<string, string>;
+
+  beforeAll(async () => {
+    dispatched = {
+      'cf-access-jwt-assertion': await sign(),
+      'void-access-email': 'Person@Example.test',
+      'void-access-sub': 'person-id',
+      'void-access-name': encodeURIComponent('Person Example'),
+      'void-access-project': 'project-a',
+      'void-access-audience': AUDIENCE,
+    };
+    root = createApp({ platform: true });
+    run(root, cli, ['db', 'push']);
+    run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+    server = await startServer(
+      (port) =>
+        spawnTestServer(
+          process.execPath,
+          [vp, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+          { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+        ),
+      60_000,
+      { expectStatus: 200 },
+    );
+  }, 150_000);
+
+  afterAll(async () => {
+    if (server) {
+      await killChild(server.child);
+    }
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('getAccessIdentity() returns the identity dispatch verified', async () => {
+    const response = await fetch(`${server.base}/identity`, { headers: dispatched });
+    expect(await response.json()).toEqual({
+      email: 'Person@Example.test',
+      name: 'Person Example',
+      sub: 'person-id',
+    });
+    // A public project: dispatch deleted any identity headers and set none.
+    const unprotected = await fetch(`${server.base}/identity`);
+    expect(await unprotected.json()).toBeNull();
+  });
+
+  it("getAccessIdentity() returns null for another project's identity", async () => {
+    const response = await fetch(`${server.base}/identity`, {
+      headers: { ...dispatched, 'void-access-project': 'project-b' },
+    });
+    expect(await response.json()).toBeNull();
+  });
+
+  it('cloudflareAccess() signs the visitor in from that identity', async () => {
+    const jar = new CookieJar();
+    const signedIn = await fetch(`${server.base}/me`, { headers: dispatched });
+    jar.apply(signedIn);
+    expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
+    expect(jar.sessionToken()).toBeDefined();
+  });
+
+  it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {
+    const response = await fetch(`${server.base}/me`, {
+      headers: { ...dispatched, 'void-access-audience': 'shared-aud' },
+    });
+    expect(await response.json()).toEqual({ email: null, name: null });
+  });
+
+  it('cloudflareAccess() keeps verifying the token on a domain whose Access the owner manages', async () => {
+    // A redeployed project with its own Access application on a custom domain. Dispatch doesn't
+    // manage Access for that host, so it forwards the token and sets no identity headers.
+    const headers = { 'cf-access-jwt-assertion': await sign() };
+    const jar = new CookieJar();
+    const signedIn = await fetch(`${server.base}/me`, { headers });
+    jar.apply(signedIn);
+    expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
+    expect(jar.sessionToken()).toBeDefined();
+    const identity = await fetch(`${server.base}/identity`, { headers });
+    expect(await identity.json()).toBeNull();
+  });
+});
 
 afterAll(async () => {
   for (const { server } of [certs, outage]) {
