@@ -66,7 +66,9 @@ export class R2CallBudget {
 
 /**
  * Runs `fn` over `items`, `concurrency` at a time. After the first failure, or once
- * `signal` aborts, no new item starts; the calls already started finish.
+ * `signal` aborts, no new item starts. It settles only once every call it started
+ * has, so the caller never moves on while one still runs, then rejects with the
+ * first failure or the signal's reason.
  */
 export async function uploadPool<T, Result>(
   items: ReadonlyArray<T>,
@@ -76,20 +78,25 @@ export async function uploadPool<T, Result>(
 ): Promise<void> {
   signal?.throwIfAborted();
   let nextIndex = 0;
-  let failed = false;
+  let failure: { error: unknown } | undefined;
   async function worker() {
-    while (!failed && nextIndex < items.length) {
-      signal?.throwIfAborted();
+    while (!failure && nextIndex < items.length) {
+      if (signal?.aborted) {
+        failure = { error: signal.reason };
+        return;
+      }
       const index = nextIndex++;
       try {
         await fn(items[index], index);
       } catch (error) {
-        failed = true;
-        throw error;
+        failure ??= { error };
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  if (failure) {
+    throw failure.error;
+  }
 }
 
 /** Settles when `work` does, or rejects with the signal's reason as soon as it aborts. */
