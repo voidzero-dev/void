@@ -62,8 +62,10 @@ goes on. The writer has its own idle limit (`RELEASE_PACK_IDLE_MS`, 10 seconds),
 upload's (`WORKER_UPLOAD_IDLE_MS`, 60 seconds). While the writer waits on R2, for a chunk or for
 the put's answer after the body ended, R2 must take the chunk or answer within that limit.
 Otherwise the writer drops the pack, ends every write still waiting, and the body goes on
-without it. A stalled pack therefore costs an attempt at most 10 seconds, never the attempt
-itself, and after the body ends the platform waits at most 10 seconds for the pack. A pack that does not end at
+without it. The limit runs from the last chunk R2 took, so a pack that stops taking chunks costs
+an attempt at most 10 seconds and never the attempt itself, and after the body ends the platform
+waits at most 10 seconds for the pack. A pack that keeps taking chunks, however slowly, paces the
+body like a slow storage read, within the upload's own limits. A pack that does not end at
 the expected length is not stored, because the write has a fixed length. A retried upload writes
 the pack again only if no earlier attempt stored it. An app without custom Durable Objects writes
 no pack and makes no extra call.
