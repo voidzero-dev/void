@@ -867,6 +867,7 @@ export async function settleDeploymentForSandboxDrain(
           );
           return claimed.finish(tx, lastAttempt);
         }),
+      { deploymentId, deadline },
     );
   }
 

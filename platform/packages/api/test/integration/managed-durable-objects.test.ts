@@ -4375,7 +4375,17 @@ describe('managed native Durable Objects', () => {
         }),
       );
       // Each move failed, so the locked finish found the host still on the
-      // abandoned release.
+      // abandoned release, and sent it back to the mover until the last try.
+      const warned: Array<Array<unknown>> = warnings.mock.calls;
+      const retries = warned.flatMap((call) =>
+        call[0] === '[durable-objects] class hosts not in place; moving them again'
+          ? [call[1]]
+          : [],
+      );
+      expect(retries).toEqual([
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 1 }),
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 2 }),
+      ]);
       expect(errors).toHaveBeenCalledWith(
         '[deploy-recovery] cutover restore failed',
         expect.objectContaining({

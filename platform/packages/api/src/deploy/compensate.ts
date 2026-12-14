@@ -515,8 +515,10 @@ export async function recoverFailedDeployment(input: {
           }
           return failed;
         };
-        failedInRestore = await finishAfterHostMoves(moveHosts, () =>
-          db.transaction(finishRestore),
+        failedInRestore = await finishAfterHostMoves(
+          moveHosts,
+          () => db.transaction(finishRestore),
+          { deploymentId: deployment.id, deadline: hostMoveDeadline },
         );
       } catch (error) {
         // No host write of this compensation is in flight any more. Let the
