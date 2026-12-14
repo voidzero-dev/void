@@ -3,6 +3,8 @@ import { Hono } from 'hono';
 import { capabilityMiddleware } from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { SITE_DOMAIN } from '../constants.ts';
+import { CUSTOM_HOSTNAME_SHAPE, pendingDomainChallenge } from '../custom-domain-verification.ts';
+import type { DomainChallenge } from '../custom-domain-verification.ts';
 import {
   createDomain,
   getDomainsByProjectId,
@@ -21,6 +23,7 @@ import {
   getCustomHostnameByHostname,
 } from '../provisioning/cloudflare-api.ts';
 import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
+import { PublicDnsError } from '../public-dns.ts';
 import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
@@ -84,7 +87,7 @@ const app = new Hono<ApiEnv>()
       return context.json({ error: 'hostname is required' }, 400);
     }
 
-    if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(hostname)) {
+    if (!CUSTOM_HOSTNAME_SHAPE.test(hostname)) {
       return context.json({ error: 'invalid hostname format' }, 400);
     }
 
@@ -99,6 +102,30 @@ const app = new Hono<ApiEnv>()
     }
     if (await protectedProjectReachedDomainLimit(context.get('db'), projectId)) {
       return context.json({ error: DOMAIN_LIMIT_ERROR }, 409);
+    }
+
+    // In a verified zone, ownership is proven before Cloudflare sees the hostname.
+    let challenge: DomainChallenge | null;
+    try {
+      challenge = await pendingDomainChallenge(context.get('db'), projectId, hostname);
+    } catch (error) {
+      if (error instanceof PublicDnsError) {
+        return context.json(
+          { error: `Could not look up the TXT record for ${hostname}. Try again.` },
+          503,
+        );
+      }
+      throw error;
+    }
+    if (challenge) {
+      return context.json(
+        {
+          error: 'domain_verification_required',
+          message: `${hostname} is in a zone that needs proof of ownership. Add a TXT record named ${challenge.name} with the value ${challenge.value}, then run \`void domain add ${hostname}\` again. A platform administrator can also approve it.`,
+          verification: challenge,
+        },
+        409,
+      );
     }
 
     // Create custom hostname via CF API. CF's 4xx responses are not all
