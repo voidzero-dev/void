@@ -117,10 +117,10 @@ limits:
 - the prerender prewarm, which renders the app's pages (`api/src/deploy/publish-worker.ts:338`).
 
 The queue relay should read `limits` from the routing entry when it relays, not from the message,
-so messages queued before the upgrade are limited too. The deploy-time calls run before the routing
-switch, so they compute the same limits it does: `computeDispatchLimits` from the owner's plan
-and the manifest (`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project with `cpuMsPerRequest` set
-gets its `limits` on each of these paths.
+so messages queued before the upgrade are limited too. The deploy-time calls run before the
+routing switch, so they compute the same limits it does: `computeDispatchLimits` from the owner's
+plan and the manifest (`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project
+with `cpuMsPerRequest` set gets its `limits` on each of these paths.
 
 ## 4. Names
 
@@ -195,8 +195,13 @@ Proposal:
 - **Code fix**, in open PR [#1238](https://github.com/voidzero-dev/void/pull/1238): company
   admission requires an OIDC login to have a required group, with no issuer deny list. Sign-in
   refuses new accounts through a saved policy that trusts a group-less OIDC login, and the Access
-  page names that login. This record adds nothing to it; the re-check above extends the same rule
-  to existing accounts.
+  page names that login. This record adds nothing to it. Existing accounts that sign in through
+  such a login stay admitted until an administrator fixes the policy, and the Access page notice
+  keeps showing meanwhile. Logins that have a group get the re-check above at every login.
+
+Defaults: on upgrade, existing accounts through a saved group-less OIDC login keep signing in
+while the notice shows. Logins with a group are re-checked from the first login after the upgrade.
+Accounts admitted by an invitation or signup grant stay admitted while the grant exists.
 
 Docs: `administration/access.md`.
 
@@ -269,7 +274,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 8   | Name quarantine                                                        | Code fix              |
 | 9   | Derived hostname labels and role names                                 | Code fix              |
 | 10  | `domains.verifiedZones`                                                | New operator setting  |
-| 11  | Admission re-check at login (OIDC restriction: see item 6)             | Code fix              |
+| 11  | Admission re-check at login, except group-less OIDC logins (item 6)    | Code fix              |
 | 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
 | 13  | Recent login for operator sessions                                     | Code fix              |
 | 14  | Outbound Worker and deny list                                          | New operator setting  |
@@ -301,4 +306,6 @@ Accepted as recommended:
 3. The unenforced storage limits are removed, not enforced.
 4. Name quarantine lasts 30 days.
 5. New installations default to 7-day sessions; existing ones keep their stored lifetime.
-6. The admission re-check revokes the sessions of accounts no longer admitted.
+6. The admission re-check revokes the sessions of accounts no longer admitted. Existing accounts
+   on a group-less OIDC login trusted by a saved company policy stay admitted until an
+   administrator fixes the policy, with the Access page notice shown meanwhile.
