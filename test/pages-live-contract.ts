@@ -47,6 +47,8 @@ let client: LiveClient | undefined;
 
 export function liveStream(): LiveClient {
   client ??= connectLiveStream('/api/live-status');
+  // The test reads the connection id to take the connection over.
+  (globalThis as { __liveClient?: LiveClient }).__liveClient = client;
   return client;
 }
 `,
@@ -298,6 +300,27 @@ export function registerSharedLiveStatusDevTest({
       await expect.poll(() => open.locator('.title').textContent(), POLL).toBe('Published');
       expect(await refused.locator('.title').textContent()).toBe('Waiting');
       expect(await open.locator('.status').textContent()).toBe('live');
+
+      // Connecting with the page's connection id ends the page's stream on the server. The
+      // client reconnects with backoff and restores the subscription.
+      const connectionId = await page.evaluate(
+        () =>
+          (globalThis as { __liveClient?: { connectionId: string } }).__liveClient?.connectionId,
+      );
+      const takeover = new AbortController();
+      const taken = await fetch(`${base}/api/live-status?connectionId=${connectionId}`, {
+        signal: takeover.signal,
+      });
+      expect(taken.status).toBe(200);
+      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('retrying');
+      takeover.abort();
+      await expect.poll(() => open.locator('.status').textContent(), POLL).toBe('live');
+      await fetch(`${base}/api/live-status/publish`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: 'After reconnect' }),
+      });
+      await expect.poll(() => open.locator('.title').textContent(), POLL).toBe('After reconnect');
 
       // A dependency optimized on first use of void/live/client would reload the page.
       expect(documents).toEqual([`${base}/live-status`]);

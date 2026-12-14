@@ -487,7 +487,7 @@ describe('connectLiveStream', () => {
     const unsubscribing = unsubscribe();
     await flushMicrotasks();
     firstSource.emit('error', new Event('error'));
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     const secondSource = MockEventSource.instances[1];
     secondSource.emit('open', new Event('open'));
     failUnsubscribe!(new Error('live: connection is not open.'));
@@ -521,7 +521,7 @@ describe('connectLiveStream', () => {
     firstSource.emit('error', new Event('error'));
     expect(firstSource.closed).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     const secondSource = MockEventSource.instances[1];
     secondSource.emit('open', new Event('open'));
     await Promise.resolve();
@@ -565,7 +565,7 @@ describe('connectLiveStream', () => {
     expect(String(fetchMock.mock.calls.at(-1)?.[1]?.body)).toContain('"id":"comments"');
     expect(String(fetchMock.mock.calls.at(-1)?.[1]?.body)).toContain('"lastEventId":"v2"');
 
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     expect(MockEventSource.instances).toHaveLength(2);
   });
 });
@@ -660,7 +660,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('waits at least a quarter second between retries when retryDelay is 0', async () => {
+  it('still backs off when retryDelay is 0', async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
       refuseAll(init, 'INTERNAL_ERROR', 'Boom'),
@@ -669,9 +669,10 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
     void live.subscribe({ id: 'card', topic: 'post:12' }).catch(() => {});
     await emitOpen();
-    await vi.advanceTimersByTimeAsync(199);
+    await vi.advanceTimersByTimeAsync(1000);
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Delays double from 1 ms, so a second of failures makes about ten requests, not thousands.
+    expect(fetchMock.mock.calls.length).toBeLessThan(15);
     live.close();
   });
 
@@ -723,7 +724,8 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await expect(pending).rejects.toThrow('unmounted');
     await vi.advanceTimersByTimeAsync(60_000);
     const kinds = fetchMock.mock.calls.map(([, init]) => controlBody(init).operations[0].kind);
-    expect(kinds).toEqual(['subscribe', 'unsubscribe']);
+    // The server never held it, so there is nothing to unsubscribe.
+    expect(kinds).toEqual(['subscribe']);
     expect(source.closed).toBe(true);
   });
 
@@ -793,7 +795,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       state: 'retrying',
       error: { code: 'CONNECTION_CLOSED' },
     });
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     MockEventSource.instances[1].emit('open', new Event('open'));
     await flushMicrotasks(20);
 
@@ -820,7 +822,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     await pending;
 
     first.emit('error', new Event('error'));
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     MockEventSource.instances[1].emit('open', new Event('open'));
     await flushMicrotasks(20);
 
@@ -848,7 +850,7 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
     const unsubscribed = unsubscribe();
     await flushMicrotasks(20);
     first.emit('error', new Event('error'));
-    await vi.advanceTimersByTimeAsync(25);
+    await vi.advanceTimersByTimeAsync(30);
     MockEventSource.instances[1].emit('open', new Event('open'));
     await flushMicrotasks(20);
     releaseUnsubscribe?.();
@@ -859,6 +861,182 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       controlBody(init).operations.filter((op) => op.kind === 'subscribe'),
     );
     expect(subscribes).toHaveLength(1);
+  });
+
+  it('backs off between failed reconnects and starts over once the stream opens', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const statuses: Array<LiveSubscriptionStatus> = [];
+    const live = openLive(fetchMock, { retryDelay: 1000 });
+    const pending = live.subscribe({
+      id: 'card',
+      topic: 'post:12',
+      onStatus: (status) => statuses.push(status),
+    });
+    const first = await emitOpen();
+    await pending;
+
+    first.emit('error', new Event('error'));
+    const delays: Array<number> = [];
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
+      expect(retrying.state).toBe('retrying');
+      const delay = retrying.retryAt - Date.now();
+      delays.push(delay);
+      await vi.advanceTimersByTimeAsync(delay);
+      // Every reopen fails.
+      MockEventSource.instances.at(-1)?.emit('error', new Event('error'));
+    }
+    const expected = [1000, 2000, 4000, 8000, 16_000, 30_000];
+    for (const [index, delay] of delays.entries()) {
+      expect(delay).toBeGreaterThanOrEqual(expected[index] * 0.8);
+      expect(delay).toBeLessThanOrEqual(expected[index] * 1.2);
+    }
+    expect(MockEventSource.instances).toHaveLength(7);
+
+    const retrying = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
+    await vi.advanceTimersByTimeAsync(retrying.retryAt - Date.now());
+    MockEventSource.instances.at(-1)?.emit('open', new Event('open'));
+    await flushMicrotasks(20);
+    expect(statuses.at(-1)).toMatchObject({ state: 'live' });
+    MockEventSource.instances.at(-1)?.emit('error', new Event('error'));
+    const after = statuses.at(-1) as Extract<LiveSubscriptionStatus, { state: 'retrying' }>;
+    expect(after.retryAt - Date.now()).toBeLessThanOrEqual(1200);
+  });
+
+  it('restores more subscriptions than one control request may carry', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (controlBody(init).operations.length > 100) {
+        return Response.json(
+          {
+            accepted: false,
+            error: { code: 'BAD_REQUEST', message: 'live: too many operations' },
+          },
+          { status: 400 },
+        );
+      }
+      return ackAll(init);
+    });
+    const statuses = new Map<string, LiveSubscriptionStatus>();
+    const live = openLive(fetchMock, { retryDelay: 25 });
+    const subscribed = Array.from({ length: 150 }, (_, index) =>
+      live.subscribe({
+        id: `card-${index}`,
+        topic: `post:${index}`,
+        onStatus: (status) => statuses.set(`card-${index}`, status),
+      }),
+    );
+    const first = await emitOpen();
+    await Promise.all(subscribed);
+
+    first.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(30);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(40);
+
+    const sizes = fetchMock.mock.calls.map(([, init]) => controlBody(init).operations.length);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(100);
+    expect([...statuses.values()].every((status) => status.state === 'live')).toBe(true);
+  });
+
+  it('does not retry a subscription after it is unsubscribed', async () => {
+    vi.useFakeTimers();
+    let full = false;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      full && controlBody(init).operations[0].kind === 'subscribe'
+        ? refuseAll(init, 'TOPIC_FULL', 'Topic is full')
+        : ackAll(init),
+    );
+    const live = openLive(fetchMock, { retryDelay: 25, keepOpen: true });
+    const pending = live.subscribe({ id: 'card', topic: 'post:12' });
+    const first = await emitOpen();
+    const unsubscribe = await pending;
+
+    full = true;
+    first.emit('error', new Event('error'));
+    await vi.advanceTimersByTimeAsync(30);
+    MockEventSource.instances[1].emit('open', new Event('open'));
+    await flushMicrotasks(20);
+    const before = fetchMock.mock.calls.length;
+
+    await unsubscribe();
+    full = false;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    // The server didn't hold it, so unsubscribing sends nothing, and no retry runs.
+    expect(fetchMock.mock.calls.length).toBe(before);
+  });
+
+  it('settles the first promise when a paused subscription is replaced', async () => {
+    vi.useFakeTimers();
+    const page = new FakeDocument();
+    vi.stubGlobal('document', page);
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+    const live = openLive(fetchMock, { keepOpen: true });
+    const other = live.subscribe({ id: 'other', topic: 'post:1' });
+    await emitOpen();
+    await other;
+    page.setVisibility('hidden');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const first = live.subscribe({ id: 'card', topic: 'post:12' });
+    const second = live.subscribe({ id: 'card', topic: 'post:13' });
+    await expect(first).rejects.toThrow('live: subscription was replaced.');
+    live.close();
+    await expect(second).rejects.toThrow('live: stream is closed.');
+  });
+
+  it('does not restore a replaced subscription the server no longer holds', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      controlBody(init).operations[0].topic === 'post:private'
+        ? refuseAll(init, 'FORBIDDEN', 'Forbidden')
+        : ackAll(init),
+    );
+    const live = openLive(fetchMock, { retryDelay: 25, keepOpen: true });
+    const onEvent = vi.fn();
+    const pending = live.subscribe({ id: 'card', topic: 'post:12', onEvent });
+    const first = await emitOpen();
+    await pending;
+    first.emit('error', new Event('error'));
+
+    const replacement = live.subscribe({ id: 'card', topic: 'post:private' });
+    await flushMicrotasks();
+    MockEventSource.instances.at(-1)?.emit('open', new Event('open'));
+    await expect(replacement).rejects.toThrow('Forbidden');
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const restored = fetchMock.mock.calls.flatMap(([, init]) =>
+      controlBody(init).operations.filter((op) => op.topic === 'post:12'),
+    );
+    expect(restored).toHaveLength(1);
+    MockEventSource.instances
+      .at(-1)
+      ?.emit('message', JSON.stringify({ subscriptionId: 'card', topic: 'post:12', data: 1 }));
+    expect(onEvent).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replaced subscription that is aborted before its answer', async () => {
+    let answer: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (controlBody(init).operations[0].topic === 'post:12') {
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      }
+      return ackAll(init);
+    });
+    const live = openLive(fetchMock);
+    const controller = new AbortController();
+    const first = live.subscribe({ id: 'card', topic: 'post:12', signal: controller.signal });
+    await emitOpen();
+    const second = live.subscribe({ id: 'card', topic: 'post:13' });
+
+    controller.abort(new Error('gone'));
+    await expect(first).rejects.toThrow('gone');
+    answer?.();
+    await expect(second).resolves.toEqual(expect.any(Function));
   });
 
   describe('hidden tabs', () => {
@@ -906,6 +1084,33 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
       expect(statuses.at(-1)).toEqual({ state: 'live', missed: true });
     });
 
+    it('waits for the tab to be visible before reconnecting a dropped stream', async () => {
+      const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const live = openLive(fetchMock, { retryDelay: 1000 });
+      const pending = live.subscribe({
+        id: 'card',
+        topic: 'post:12',
+        onStatus: (status) => statuses.push(status),
+      });
+      const first = await emitOpen();
+      await pending;
+
+      first.emit('error', new Event('error'));
+      expect(statuses.at(-1)).toMatchObject({ state: 'retrying' });
+      page.setVisibility('hidden');
+      expect(statuses.at(-1)).toEqual({ state: 'paused' });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(MockEventSource.instances).toHaveLength(1);
+
+      page.setVisibility('visible');
+      expect(statuses.at(-1)).toEqual({ state: 'connecting' });
+      expect(MockEventSource.instances).toHaveLength(2);
+      MockEventSource.instances[1].emit('open', new Event('open'));
+      await flushMicrotasks(20);
+      expect(statuses.at(-1)).toMatchObject({ state: 'live' });
+    });
+
     it('keeps the connection when the tab is visible again within the grace period', async () => {
       const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
       const live = openLive(fetchMock);
@@ -934,14 +1139,14 @@ describe('connectLiveStream status, retries and hidden tabs', () => {
 
       page.setVisibility('hidden');
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
       full = false;
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
 
       page.setVisibility('visible');
       await pending;
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('starts a subscription made while released as paused', async () => {
