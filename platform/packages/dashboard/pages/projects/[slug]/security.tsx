@@ -46,6 +46,7 @@ const REQUEST_STATES: RequestStateCopy = {
   held_findings: 'held: urgent findings must be resolved first',
   held_no_result: 'held: the security scan did not finish',
   needs_deploy: 'held: deploy again so the live deployment can be scanned',
+  waiting_approval: 'waiting for a platform administrator to approve it',
 };
 
 /** The `held_no_result` label when the scan finished but left project files unread. */
