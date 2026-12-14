@@ -274,11 +274,30 @@ describe('cf-customer client', () => {
       expect(result.at(-1)).toEqual({ name: 'mail.acme.com', enabled: true });
     });
 
-    it('returns [] when the result is not an array', async () => {
+    it('throws when a page is not an array rather than returning the pages before it', async () => {
+      const full = Array.from({ length: 50 }, (_, index) => ({
+        name: `sub-${index}.acme.com`,
+        enabled: true,
+      }));
+      fetchMock.mockResolvedValueOnce(cfSuccess(full));
       fetchMock.mockResolvedValueOnce(cfSuccess({}));
       const client = createCfCustomerClient(CREDENTIAL);
 
-      await expect(client.listSendingSubdomains(ZONE)).resolves.toEqual([]);
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains response was not an array',
+      );
+    });
+
+    it('throws at the page cap rather than returning a partial list', async () => {
+      fetchMock.mockImplementation(async () =>
+        cfSuccess(Array.from({ length: 50 }, (_, index) => ({ name: `sub-${index}.acme.com` }))),
+      );
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(20);
     });
   });
 

@@ -11,6 +11,8 @@ import {
 } from './relay-worker.ts';
 
 export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
+const LIST_PAGE_SIZE = 50;
+const LIST_PAGE_CAP = 20;
 
 /**
  * cfFetch with a customer credential: same envelope handling and typed error,
@@ -140,6 +142,7 @@ export type CfCustomerClient = Readonly<{
    * GET /zones/{z}/email/sending/subdomains — the onboard_sending
    * idempotency read-back for setup re-runs. Parsed down to name +
    * enabled (both required on the wire); malformed entries are dropped.
+   * Throws rather than return a partial list.
    */
   listSendingSubdomains: (zoneId: string) => Promise<ReadonlyArray<CfSendingSubdomain>>;
   /**
@@ -219,6 +222,29 @@ export function createCfCustomerClient(
     await beforeRequest?.();
     return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init, checkResponse);
   };
+  /**
+   * Reads every page of a list. The envelope's result_info is not kept, so a short
+   * page is the last. A page of the wrong shape, or a list past the page cap, throws:
+   * callers act on what is absent, so a partial list must never look complete.
+   */
+  const callList = async (path: string, what: string): Promise<Array<unknown>> => {
+    const rows: Array<unknown> = [];
+    for (let page = 1; ; page++) {
+      const result = await call<unknown>(`${path}?page=${page}&per_page=${LIST_PAGE_SIZE}`);
+      if (!Array.isArray(result)) {
+        throw new Error(`Cloudflare ${what} response was not an array`);
+      }
+      rows.push(...(result as Array<unknown>));
+      if (result.length < LIST_PAGE_SIZE) {
+        return rows;
+      }
+      if (page === LIST_PAGE_CAP) {
+        throw new Error(
+          `Cloudflare ${what} list exceeded ${(LIST_PAGE_SIZE * LIST_PAGE_CAP).toLocaleString('en-US')} entries`,
+        );
+      }
+    }
+  };
 
   return {
     verifyToken: async (accountId) => {
@@ -259,33 +285,21 @@ export function createCfCustomerClient(
     },
 
     listSendingSubdomains: async (zoneId) => {
-      // The list paginates (CF v4 default page size 20): an onboarded
-      // domain past the first page must still confirm the read-back. The
-      // envelope's result_info is discarded by cfCustomerFetch, so a short
-      // page is the last page; the page cap is defensive, never hit in
-      // practice.
+      const rows = await callList(
+        `/zones/${zoneId}/email/sending/subdomains`,
+        'sending subdomains',
+      );
       const parsed: Array<CfSendingSubdomain> = [];
-      for (let page = 1; page <= 20; page++) {
-        const rows = await call<unknown>(
-          `/zones/${zoneId}/email/sending/subdomains?page=${page}&per_page=50`,
-        );
-        if (!Array.isArray(rows) || rows.length === 0) {
-          break;
-        }
-        for (const row of rows) {
-          if (
-            row &&
-            typeof row === 'object' &&
-            typeof (row as { name?: unknown }).name === 'string'
-          ) {
-            parsed.push({
-              name: (row as { name: string }).name,
-              enabled: (row as { enabled?: unknown }).enabled === true,
-            });
-          }
-        }
-        if (rows.length < 50) {
-          break;
+      for (const row of rows) {
+        if (
+          row &&
+          typeof row === 'object' &&
+          typeof (row as { name?: unknown }).name === 'string'
+        ) {
+          parsed.push({
+            name: (row as { name: string }).name,
+            enabled: (row as { enabled?: unknown }).enabled === true,
+          });
         }
       }
       return parsed;
@@ -434,25 +448,8 @@ export function createCfCustomerClient(
     },
 
     listRoutingRules: async (zoneId) => {
-      const rules: Array<CfEmailRoutingRule> = [];
-      for (let page = 1; page <= 20; page++) {
-        const result = await call<unknown>(
-          `/zones/${zoneId}/email/routing/rules?page=${page}&per_page=50`,
-        );
-        if (!Array.isArray(result)) {
-          throw new Error('Cloudflare routing rules response was not an array');
-        }
-        for (const value of result) {
-          rules.push(parseRoutingRule(value));
-        }
-        if (result.length < 50) {
-          break;
-        }
-        if (page === 20) {
-          throw new Error('Cloudflare routing rule list exceeded 1,000 entries');
-        }
-      }
-      return rules;
+      const rows = await callList(`/zones/${zoneId}/email/routing/rules`, 'routing rules');
+      return rows.map(parseRoutingRule);
     },
 
     getRoutingRule: async (zoneId, ruleId) => {
