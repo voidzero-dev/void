@@ -112,8 +112,8 @@ from the routing entry at line 178) and proxy since
 limits:
 
 - the queue relay (`platform/packages/dispatch/src/index.ts:2321`);
-- the deploy's readiness probe, migration probe and migration run
-  (`api/src/deploy/migrate-worker.ts:111,181,229,270,282`);
+- the deploy's readiness probe and migration capability probe
+  (`api/src/deploy/migrate-worker.ts:111,181`);
 - the prerender prewarm, which renders the app's pages (`api/src/deploy/publish-worker.ts:338`).
 
 A `queue:` routing entry holds the Worker name, project ID, queue name and proxy token
@@ -126,10 +126,15 @@ existing installations, `void platform system backfill-queue-tokens` also fills 
 from the database. Until an entry is backfilled or rewritten by the next deploy or plan change, the
 relay treats it as unlimited.
 
-The deploy-time calls run before the
-routing switch, so they compute the same limits it does: `computeDispatchLimits` from the owner's
-plan and the manifest (`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project
-with `cpuMsPerRequest` set gets its `limits` on each of these paths.
+The deploy-time probes and prewarm run before the routing switch, so they compute the same limits
+it does: `computeDispatchLimits` from the owner's plan and the manifest
+(`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project with `cpuMsPerRequest`
+set gets its `limits` on each of these paths.
+
+Deploy-time migrations stay exempt: the app migration and its reconcile, the auth migration and
+legacy `/__void/migrate` (`api/src/deploy/migrate-worker.ts:229,270,282`). A migration killed
+partway leaves the app in a state its owner can't diagnose. It is one call per deploy, and the
+plan already bounds deploys.
 
 ## 4. Names
 
@@ -288,7 +293,7 @@ name their PR.
 | #   | Phase                                                               | Kind                  |
 | --- | ------------------------------------------------------------------- | --------------------- |
 | 1   | Employee installation guide (landed, #1282)                         | Docs                  |
-| 2   | Limits on the queue relay and deploy-time calls (see item 3)        | Code fix              |
+| 2   | Limits on the queue relay, deploy probes and prewarm (see item 3)   | Code fix              |
 | 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control      | New operator setting  |
 | 3b  | `publicApproval: admin` also covers gate bypass and urgent findings | New operator setting  |
 | 4   | Protect new projects by default                                     | Code fix              |
@@ -335,3 +340,5 @@ Accepted as recommended:
    administrator fixes the policy, with the Access page notice shown meanwhile.
 
 Approved by @sebmck: skip phase 13 and keep the --token-stdin CI recipe.
+
+Approved by @sebmck: exempt deploy-time migrations from per-request plan limits.
