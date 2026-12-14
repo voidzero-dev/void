@@ -641,6 +641,30 @@ describe('configured platform login routes', () => {
     expect((await callback(await start())).status).toBe(403);
     expect(await env.db.select().from(users)).toHaveLength(1);
   });
+  it('refuses new accounts through a group-less OIDC login an older company policy trusts', async () => {
+    // Saved before company admission required OIDC groups; writes now refuse this policy.
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', connections: ['company'], access: false } });
+
+    const refused = await callback(await start());
+    expect(refused.status).toBe(403);
+    expect(await refused.text()).toContain(
+      'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
+    );
+    expect(await env.db.select().from(users)).toHaveLength(1);
+
+    const existing = await createTestUser(env.db, 'existing-employee', 'oidc:company', 'employee');
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: existing.id,
+      connection_id: 'company',
+      issuer,
+      subject: 'employee',
+    });
+    expect((await callback(await start())).status).toBe(302);
+    expect(await env.db.select().from(users)).toHaveLength(2);
+  });
   it('does not let an identity grant bypass the connection group restriction', async () => {
     await stageLoginConfiguration(
       env.db,
@@ -710,6 +734,65 @@ describe('configured platform login routes', () => {
     expect((await callback(await start('github'))).status).toBe(302);
     expect((await env.db.select().from(githubInstallations))[0]?.user_id).toBe(user.id);
   });
+  it('does not hand an Enterprise installation to a GitHub user with the same account id', async () => {
+    const user = await createTestUser(env.db, 'github-user', 'github', '4343');
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      connection_id: 'github',
+      issuer: 'https://github.com',
+      subject: '4343',
+    });
+    // GitHub reports an installation on an enterprise account whose numeric id
+    // happens to equal this user's GitHub id.
+    const webhookSecret = 'test-webhook-secret';
+    const body = JSON.stringify({
+      action: 'created',
+      installation: {
+        id: 434_300,
+        account: { login: 'acme-enterprise', id: 4343, type: 'Enterprise' },
+        repository_selection: 'all',
+      },
+    });
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(webhookSecret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const digest = new Uint8Array(
+      await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(body)),
+    );
+    const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const signature = `sha256=${hex}`;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const webhook = await app.fetch(
+      new Request(`${origin}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-GitHub-Event': 'installation',
+          'X-Hub-Signature-256': signature,
+        },
+        body,
+      }),
+      { ...env, GITHUB_WEBHOOK_SECRET: webhookSecret },
+    );
+    expect(webhook.status).toBe(200);
+    warn.mockRestore();
+
+    mockGitHubLogin({
+      id: 4343,
+      login: 'github-user',
+      email: 'github-user@example.com',
+      emailVerified: true,
+    });
+    expect((await callback(await start('github'))).status).toBe(302);
+    const installations = await env.db.select().from(githubInstallations);
+    expect(installations.filter((row) => row.user_id === user.id)).toEqual([]);
+  });
+
   it('names the cause of a failed GitHub sign-in without logging provider details', async () => {
     vi.stubGlobal(
       'fetch',

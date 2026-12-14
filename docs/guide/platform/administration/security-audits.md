@@ -174,12 +174,12 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 
 | To                                                      | Run                                                                           | Who                                                 |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
-| Scan one project's live deployment in full now          | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
+| Scan one project's live deployment now                  | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
 | Scan live apps deployed before security audits were on  | `void platform security backfill`                                             | Platform administrators                             |
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-Before confirming a full scan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
+Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
 
 Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
@@ -214,7 +214,7 @@ Use `--scan-usd` to set how much one scan can spend, even if you haven't set a m
 void platform security limits --scan-usd 2.50
 ```
 
-Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
+Before the scan starts, the CLI shows this limit as its estimated cost. Void reserves that amount against any monthly caps. A scan runs until it is done or reaches this limit or another per-scan limit (calls, input or output tokens, or time). With a Cloudflare model, the search for issues asks for its report when about 40% of the closest limit is left, which leaves room to verify what it found. A large call can still use that room. With low saved limits a scan may confirm nothing. If the next model call would exceed the remaining budget, the scan stops as incomplete. It keeps the findings it has already confirmed, so a stop before the first report keeps none. The final cost can exceed the limit if a call costs more than estimated.
 
 Choose a limit from $0.01 to $12, or pass `--scan-usd auto` to price the configured input and output allowances. The automatic limit counts up to 1.2 million input tokens. For Anthropic models, both the automatic limit and each call estimate use the 5-minute cache-write rate (1.25 times the input list price). With the default token settings, the Opus scan limit is $8.40.
 

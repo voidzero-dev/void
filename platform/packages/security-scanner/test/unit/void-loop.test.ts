@@ -113,6 +113,147 @@ describe('Engine B on the fake model', () => {
     expect(second.some((message) => message.content?.includes('last turn'))).toBe(false);
   });
 
+  test('a hunt hands in its report once the proxy asks it to wrap up; its finding is still verified', async () => {
+    const wrapUp = { 'x-void-scan-wrap-up': 'spend' };
+    model = await startFakeModel([
+      { ...chatToolCall('read_file', { path: '/scan/input/src/users.ts' }), headers: wrapUp },
+      { ...chatToolCall('list_files', { path: '/scan/input' }), headers: wrapUp },
+      chatToolCall('submit_findings', report([SQL])),
+      // A verify session starts small, so it still fits after the hunt's wrap-up.
+      chatToolCall('read_file', { path: '/scan/input/src/users.ts' }),
+      chatToolCall('submit_findings', report([SQL])),
+    ]);
+    const status = await runScan({ root, baseUrl: model.url, retryDelayMs: 0 });
+    // The scan still names the cap it was near, and keeps the verified finding.
+    expect(status).toMatchObject({
+      status: 'incomplete',
+      reason: 'token_cap',
+      model_calls: 5,
+      findings: { confirmed: 1, needs_validation: 0, rejected: 0 },
+    });
+    expect(status.sessions.map((session) => session.phase)).toEqual(['hunt', 'verify']);
+    type Body = { messages: Array<{ role: string; content: string | null }> };
+    const [first, second, last] = model.requests.map((request) => (request.body as Body).messages);
+    const notes = (messages: Body['messages']) =>
+      messages.filter((message) => message.content?.includes('This is your last turn.')).length;
+    expect(notes(first)).toBe(0);
+    // The note follows the first wrap-up, once per session.
+    expect(second.at(-1)?.content).toContain('This is your last turn. Call submit_findings now');
+    expect(notes(last)).toBe(1);
+  });
+
+  type Messages = Array<{ role: string; content: string | null }>;
+  const notesIn = (messages: Messages) =>
+    messages.filter((message) => message.content?.includes('This is your last turn.')).length;
+  const left = (share: string) => ({ 'x-void-scan-budget-left': share });
+
+  test('a hunt asks for its report once 40% of the budget is left, once', async () => {
+    model = await startFakeModel([
+      { ...chatToolCall('read_file', { path: '/scan/input/src/users.ts' }), headers: left('0.6') },
+      { ...chatToolCall('list_files', { path: '/scan/input' }), headers: left('0.4') },
+      // The model reads on: the note is not sent again.
+      { ...chatToolCall('grep', { pattern: 'ORDER', path: '/scan/input' }), headers: left('0.2') },
+      { ...chatToolCall('submit_findings', report([])), headers: left('0.1') },
+    ]);
+    const status = await runScan({ root, baseUrl: model.url, retryDelayMs: 0 });
+    expect(status).toMatchObject({ status: 'succeeded', model_calls: 4 });
+    const sent = model.requests.map((request) => (request.body as { messages: Messages }).messages);
+    expect(sent.map(notesIn)).toEqual([0, 0, 1, 1]);
+    expect(sent[2].at(-1)?.content).toContain('This is your last turn. Call submit_findings now');
+  });
+
+  test('a hunt that reports at its share is verified; a wrap-up in verify starts no other verify', async () => {
+    model = await startFakeModel([
+      { ...chatToolCall('read_file', { path: '/scan/input/src/users.ts' }), headers: left('0.5') },
+      { ...chatToolCall('list_files', { path: '/scan/input' }), headers: left('0.38') },
+      {
+        ...chatToolCall('submit_findings', report([SQL, lead({ file: 'src/users.ts' })])),
+        headers: left('0.37'),
+      },
+      // The first verify session hears that the call cap is near.
+      {
+        ...chatToolCall('read_file', { path: '/scan/input/src/users.ts' }),
+        headers: { ...left('0.004'), 'x-void-scan-wrap-up': 'calls' },
+      },
+      chatToolCall('submit_findings', report([SQL])),
+    ]);
+    const status = await runScan({ root, baseUrl: model.url, retryDelayMs: 0 });
+    // The hunt's share was no wrap-up, so its finding was verified and kept; the lead never
+    // got its verify session, which an incomplete scan does not keep.
+    expect(status).toMatchObject({
+      status: 'incomplete',
+      reason: 'call_cap',
+      model_calls: 5,
+      findings: { confirmed: 1, needs_validation: 0, rejected: 0 },
+    });
+    expect(status.sessions.map((session) => session.phase)).toEqual(['hunt', 'verify']);
+    const findings = JSON.parse(await readFile(join(root, 'out/findings.json'), 'utf8')) as {
+      findings: Array<{ fingerprint: string; verdict: string }>;
+    };
+    expect(findings.findings.map((f) => [f.fingerprint, f.verdict])).toEqual([
+      ['sqli:listUsers:orderBy', 'confirmed'],
+    ]);
+    const sent = model.requests.map((request) => (request.body as { messages: Messages }).messages);
+    expect(sent.map(notesIn)).toEqual([0, 0, 1, 0, 1]);
+    // A verify session submits one record, so its note asks for that.
+    expect(sent[4].at(-1)?.content).toBe(
+      'This is your last turn. Call submit_findings now with exactly one record for the candidate, with the verdict the code shows so far.',
+    );
+  });
+
+  test('standard focus hunts wrap up at 0.8, 0.6 and 0.4; one that starts below its share is noted at once', async () => {
+    await writeFile(
+      join(root, 'task.json'),
+      JSON.stringify({ ...TASK, tier: 'full', profile: 'standard', changed_files: [] }),
+    );
+    const read = (share: string) => ({
+      ...chatToolCall('read_file', { path: '/scan/input/src/users.ts' }),
+      headers: left(share),
+    });
+    const submit = (share: string) => ({
+      ...chatToolCall('submit_findings', report([])),
+      headers: left(share),
+    });
+    model = await startFakeModel([
+      // Access: noted once 0.8 or less is left.
+      read('0.85'),
+      read('0.8'),
+      submit('0.75'),
+      // Injection: starts at 0.75, above 0.6; noted after 0.55.
+      read('0.55'),
+      submit('0.5'),
+      // Exposure: starts at 0.5, above 0.4; noted after 0.4.
+      read('0.4'),
+      submit('0.35'),
+    ]);
+    expect(await runScan({ root, baseUrl: model.url, retryDelayMs: 0 })).toMatchObject({
+      status: 'succeeded',
+      model_calls: 7,
+    });
+    const sent = model.requests.map((request) => (request.body as { messages: Messages }).messages);
+    expect(sent.map(notesIn)).toEqual([0, 0, 1, 0, 1, 0, 1]);
+    // A focus hunt that starts at or below its share gets the note with its prompt.
+    await model.close();
+    model = await startFakeModel([
+      read('0.65'),
+      submit('0.6'),
+      read('0.5'),
+      submit('0.45'),
+      read('0.4'),
+      submit('0.3'),
+    ]);
+    expect(await runScan({ root, baseUrl: model.url, retryDelayMs: 0 })).toMatchObject({
+      status: 'succeeded',
+    });
+    const second = model.requests.map(
+      (request) => (request.body as { messages: Messages }).messages,
+    );
+    // Access is noted after 0.65; Injection starts at 0.6, its share, so it is noted at once.
+    // Exposure starts at 0.45, above 0.4, and is noted after 0.4.
+    expect(second.map(notesIn)).toEqual([0, 1, 1, 1, 0, 1]);
+    expect(second[2]).toHaveLength(2);
+  });
+
   test('path tricks, unknown tools and reads of memory, lists or searches read nothing', async () => {
     let sent = '';
     for (const calls of [

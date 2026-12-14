@@ -114,7 +114,8 @@ applications are retained for deliberate cleanup.
 `recover <connection-id>` restores an existing administrator when normal login is
 unavailable. Its file contains `administratorUserId`, optional nonsecret provider
 `configuration`, and an `expectedIdentity` object with exact `issuer` and `subject`
-when using `--yes`. Recovery requires Cloudflare management/database authority,
+when using `--yes`. Add `"admission": {"mode": "restricted"}` to close signup in the same
+step. Recovery cannot open signup. Recovery requires Cloudflare management/database authority,
 original recovery keys, and a successful browser provider test. Use
 `--client-secret-env <name>` for new or rotated credentials.
 

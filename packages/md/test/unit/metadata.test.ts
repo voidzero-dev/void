@@ -35,4 +35,16 @@ describe('extractMetadata', () => {
     expect(meta.headings[0]?.slug).toBe(compiled.headings[0]?.slug);
     expect(compiled.html).toContain('id="api"');
   });
+
+  it('matches the anchors compile() renders for attrs ids, classes and emoji', async () => {
+    const source = '## Install {#setup}\n\n## Usage {.lead}\n\n## Ship it :rocket:';
+
+    const meta = extractMetadata(source);
+    const compiled = await compile(source);
+    expect(meta.headings).toEqual(compiled.headings);
+    expect(meta.headings.map((heading) => heading.text)).toEqual(['Install', 'Usage', 'Ship it']);
+    for (const heading of meta.headings) {
+      expect(compiled.html).toContain(`id="${heading.slug}"`);
+    }
+  });
 });

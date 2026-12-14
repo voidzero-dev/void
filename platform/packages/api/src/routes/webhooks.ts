@@ -810,7 +810,18 @@ export async function handleVerifiedGitHubWebhook(
 
       if (action === 'created') {
         const account = data.installation?.account;
-        const accountType = account?.type === 'Organization' ? 'Organization' : 'User';
+        const accountType = account?.type;
+        // Void supports personal (User) and Organization installations only. Any
+        // other account type (an enterprise, or one GitHub adds later) is not
+        // recorded: stored as `User`, the sign-in backfill would hand it to
+        // whichever user's GitHub id happens to equal its account id.
+        if (accountType !== 'User' && accountType !== 'Organization') {
+          console.warn('[webhooks] ignoring installation with unsupported account type', {
+            installationId,
+            accountType,
+          });
+          return context.json({ ok: true, ignored: 'unsupported account type' });
+        }
         await upsertGitHubInstallation(db, {
           installationId: String(installationId),
           // Organization installs never have an owner. A personal install's

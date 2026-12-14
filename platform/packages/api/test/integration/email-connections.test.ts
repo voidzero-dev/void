@@ -304,6 +304,40 @@ describe('durable zone email connections', () => {
     expect(callsByTag(stub.calls, 'routingDns')).toHaveLength(1);
   });
 
+  // Only an envelope with error codes proves Cloudflare refused; an edge page does not.
+  it.each([
+    ['a plain-text 429', () => new Response('rate limited', { status: 429 })],
+    [
+      'an HTML 403 from the edge',
+      () =>
+        new Response('<html><title>403 Forbidden</title></html>', {
+          status: 403,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+    ],
+  ])('keeps a Cloudflare write outcome unknown after %s', async (_, response) => {
+    const owner = await createTestUser(env.db);
+    const project = await createTestProject(env.db, owner.id, 'routing-rate-limit');
+    stubCustomerCf({
+      zones,
+      failOn: { routingDns: { message: 'not an envelope', status: 0, response } },
+    });
+    const { operationId } = await requestEmailDomainAdd(env.db, bindings(), {
+      projectId: project.id,
+      domain: 'timeout.example.com',
+      token: TOKEN,
+      actor: { kind: 'owner', userId: owner.id },
+    });
+
+    await runEmailOperation(env.db, bindings(), operationId);
+
+    expect((await getEmailOperation(env.db, project.id, operationId))?.operation).toMatchObject({
+      status: 'unknown',
+      current_step: 'routing_enable',
+      failure_code: 'outcome_unknown',
+    });
+  });
+
   it('repairs a blocked initial setup with a corrected credential under a new attempt', async () => {
     const owner = await createTestUser(env.db);
     const project = await createTestProject(env.db, owner.id, 'setup-credential-repair');
@@ -3274,6 +3308,39 @@ describe('outbound-only email domains', () => {
     stubCustomerCf({
       zones,
       failOn: { onboardSending: { message: 'write outcome unavailable', status: 504 } },
+    });
+    const added = await requestEmailDomainAdd(env.db, bindings(), {
+      projectId: project.id,
+      domain: 'outbound-timeout.example.com',
+      token: TOKEN,
+      actor: { kind: 'admin', userId: admin.id },
+      inboundMode: 'none',
+    });
+    await runEmailOperation(env.db, bindings(), added.operationId);
+    expect(
+      (await getEmailOperation(env.db, project.id, added.operationId))?.operation,
+    ).toMatchObject({
+      status: 'unknown',
+      current_step: 'sending_onboard',
+      failure_code: 'outcome_unknown',
+    });
+    expect(
+      (await resolveEmailDomain(env.db, 'outbound-timeout.example.com'))?.route.outbound_status,
+    ).toBe('pending');
+  });
+
+  it('keeps a rate-limited outbound-only onboarding unknown instead of blocking it', async () => {
+    const admin = await createTestUser(env.db);
+    const project = await createTestProject(env.db, admin.id, 'outbound-rate-limit');
+    stubCustomerCf({
+      zones,
+      failOn: {
+        onboardSending: {
+          message: 'rate limited',
+          status: 429,
+          response: () => new Response('rate limited', { status: 429 }),
+        },
+      },
     });
     const added = await requestEmailDomainAdd(env.db, bindings(), {
       projectId: project.id,

@@ -270,6 +270,33 @@ describe('GET /github/connect-authorize-url', () => {
     expect((await res.json<{ error: string }>()).error).toBe('installationId is required');
   });
 
+  // Both values are signed into the state and later interpolated into
+  // `GET /user/installations/:id/repositories` under the caller's token.
+  it.each([
+    ['installationId', '700/../../user', 'invalid installationId'],
+    ['installationId', '700?per_page=1', 'invalid installationId'],
+    ['repoFullName', 'acct/../../orgs/acct', 'invalid repoFullName'],
+    ['repoFullName', 'acct/app?per_page=1', 'invalid repoFullName'],
+  ])('rejects %s %j', async (name, value, error) => {
+    const user = await createTestUser(env.db);
+    const challenge = await createCodeChallenge(CODE_VERIFIER);
+    const query = new URLSearchParams({
+      redirect: 'http://localhost:9999/callback',
+      installationId: '700',
+      repoFullName: 'acct/app',
+      code_challenge: challenge,
+      [name]: value,
+    });
+
+    const res = await app.fetch(
+      new Request(`http://localhost/github/connect-authorize-url?${query}`, authedGet(user.jwt)),
+      { ...env, ...GITHUB_APP_USER_OAUTH_ENV },
+    );
+
+    expect(res.status).toBe(400);
+    expect((await res.json<{ error: string }>()).error).toBe(error);
+  });
+
   it('rejects a missing repoFullName', async () => {
     const user = await createTestUser(env.db);
     const challenge = await createCodeChallenge(CODE_VERIFIER);
