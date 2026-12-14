@@ -18,6 +18,7 @@ import { useRequest, useView } from 'react-fate';
 import { ZeroTrustView, zeroTrustRequest } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { AdminCard } from './AdminCard.tsx';
+import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
@@ -84,6 +85,8 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
     identityProviderIds,
     policyIds,
     protectNewProjects,
+    publicApproval,
+    waitingApproval,
     operation,
     lastError,
     checked,
@@ -142,6 +145,16 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                 <dd>{protectNewProjects === null ? '—' : protectNewProjects ? 'Yes' : 'No'}</dd>
               </div>
               <div>
+                <dt>Going public</dt>
+                <dd>
+                  {publicApproval === null
+                    ? '—'
+                    : publicApproval === 'admin'
+                      ? 'Needs a platform administrator'
+                      : 'Project admins decide'}
+                </dd>
+              </div>
+              <div>
                 <dt>Live application</dt>
                 <dd>{liveLabel(enabled, checked, live)}</dd>
               </div>
@@ -156,6 +169,65 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
             )}
           </AdminCard>
         </section>
+
+        {waitingApproval.length > 0 && (
+          <section aria-labelledby="zero-trust-approvals-heading">
+            <AdminCard
+              title="Public requests"
+              titleId="zero-trust-approvals-heading"
+              description="These projects stay protected until you approve or reject their request."
+              headerAccessory={<Badge label={String(waitingApproval.length)} variant="warning" />}
+            >
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHeaderCell>Project</TableHeaderCell>
+                    <TableHeaderCell>Requested</TableHeaderCell>
+                    <TableHeaderCell>Decision</TableHeaderCell>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {waitingApproval.map((request) => {
+                    const action = `/admin/projects/${encodeURIComponent(request.projectId)}/zero-trust`;
+                    return (
+                      <TableRow key={request.projectId}>
+                        <TableCell>
+                          <a
+                            href={`/admin/projects/${encodeURIComponent(request.projectId)}#zero-trust`}
+                          >
+                            {request.slug}
+                          </a>
+                        </TableCell>
+                        <TableCell>{formatDateTime(request.requestedAt)}</TableCell>
+                        <TableCell>
+                          <div className="void-admin-zero-trust-actions">
+                            <form
+                              method="post"
+                              action={action}
+                              data-confirm={`Make ${request.slug} public? Anyone can reach its hostnames without signing in.`}
+                            >
+                              <input type="hidden" name="protected" value="false" />
+                              <Button
+                                type="submit"
+                                label="Approve"
+                                variant="destructive"
+                                size="sm"
+                              />
+                            </form>
+                            <form method="post" action={action}>
+                              <input type="hidden" name="protected" value="true" />
+                              <Button type="submit" label="Reject" variant="secondary" size="sm" />
+                            </form>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </AdminCard>
+          </section>
+        )}
 
         <section aria-labelledby="zero-trust-projects-heading">
           <AdminCard title="Project states" titleId="zero-trust-projects-heading">
@@ -248,6 +320,14 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                 submitValue="yes"
                 initialValue={protectNewProjects ?? true}
               />
+              {!publicOnly && (
+                <FormCheckbox
+                  label="Only platform administrators can make a project public; others open a request"
+                  name="publicApproval"
+                  submitValue="admin"
+                  initialValue={publicApproval === null || publicApproval === 'admin'}
+                />
+              )}
               {choosesExistingProjects && (
                 <RadioList
                   label="Existing projects"

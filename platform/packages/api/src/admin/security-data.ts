@@ -522,12 +522,10 @@ export async function loadProjectGate(
     bypassable: false,
     urgentIds: [] as Array<string>,
   };
-  if (!securityAuditsEnabled(context.env)) {
-    return off;
-  }
   const db = context.get('db');
-  const policy = await readSecurityPolicyLenient(db);
-  const on = policy.mode !== 'disabled' && policy.publicGate;
+  // A request can also wait for approval alone, with security audits off.
+  const policy = securityAuditsEnabled(context.env) ? await readSecurityPolicyLenient(db) : null;
+  const on = !!policy && policy.mode !== 'disabled' && policy.publicGate;
   const request = await openPublicRequestView(db, project.id);
   if (!request) {
     return { ...off, on };

@@ -119,10 +119,28 @@ export function ProjectZeroTrustSection({
       {zeroTrust.available ? (
         <div className="void-admin-team-actions">
           {gate.request ? (
-            <form method="post" action={`/admin/projects/${projectId}/zero-trust`}>
-              <input type="hidden" name="protected" value="true" />
-              <Button type="submit" label="Cancel request" variant="secondary" />
-            </form>
+            <>
+              {gate.request.state === 'waiting_approval' && (
+                <form
+                  method="post"
+                  action={`/admin/projects/${projectId}/zero-trust`}
+                  data-confirm="Approve this public request? Anyone can reach the project hostnames without signing in."
+                >
+                  <input type="hidden" name="protected" value="false" />
+                  <Button type="submit" label="Approve request" variant="destructive" />
+                </form>
+              )}
+              <form method="post" action={`/admin/projects/${projectId}/zero-trust`}>
+                <input type="hidden" name="protected" value="true" />
+                <Button
+                  type="submit"
+                  label={
+                    gate.request.state === 'waiting_approval' ? 'Reject request' : 'Cancel request'
+                  }
+                  variant="secondary"
+                />
+              </form>
+            </>
           ) : (
             <form
               method="post"
