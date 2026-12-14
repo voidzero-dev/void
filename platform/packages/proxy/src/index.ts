@@ -14,7 +14,7 @@ import { kv } from './kv.ts';
 import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
-import { r2 } from './r2.ts';
+import { r2, r2DownloadBlocks } from './r2.ts';
 import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
 import { verifyPrerenderAuthority, verifyProjectDeployAccess } from './resolve.ts';
 import { revalidate } from './revalidate.ts';
@@ -263,8 +263,12 @@ app.post('/*', async (context, next) => {
       path.startsWith('/ai/') ||
       path === '/r2/get')
   ) {
+    const stream =
+      path === '/r2/get'
+        ? r2DownloadBlocks(context.res.body, context.res.headers)
+        : context.res.body;
     context.res = new Response(
-      guardHumanStream(context.res.body, revalidateHuman, context.req.raw.signal),
+      guardHumanStream(stream, revalidateHuman, context.req.raw.signal),
       context.res,
     );
   }
