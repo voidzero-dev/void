@@ -152,9 +152,13 @@ export async function allowOperatorSignup(
   const unique = normalized.filter(
     (entry, index) => normalized.findIndex((candidate) => sameEntry(candidate, entry)) === index,
   );
-  for (const connectionId of new Set(
-    unique.flatMap((entry) => (entry.type === 'identity' ? [entry.connectionId] : [])),
-  )) {
+  const checked = new Set<string>();
+  for (const entry of unique) {
+    if (entry.type !== 'identity' || checked.has(entry.connectionId)) {
+      continue;
+    }
+    const { connectionId } = entry;
+    checked.add(connectionId);
     if (!(await readLoginConnection(context.get('db'), connectionId))) {
       throw new OperatorError(
         400,
