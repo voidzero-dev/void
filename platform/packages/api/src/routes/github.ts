@@ -58,13 +58,28 @@ function publicGitHubConnection(connection: GitHubConnection) {
   return result;
 }
 
-// RFC 0074 link flow. The signed `state` carried through the GitHub
-// App user-authorization redirect lives 10 minutes (the human takes the
-// browser detour). The `link_code` minted by the public callback and handed
+// RFC 0074 link flow. The signed `state` carried through a GitHub
+// App install or user-authorization redirect lives 10 minutes (the human takes
+// the browser detour). The `link_code` minted by the public callback and handed
 // back to the initiator's localhost lives 5 minutes (a tight machine-to-machine
 // turnaround), mirroring the CLI auth-code TTL in `routes/auth.ts`.
 const LINK_STATE_TTL_MS = 10 * 60 * 1000;
 const LINK_CODE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * The signed `state` minted by `GET /github/install-url` and verified by the
+ * public `GET /github/callback`. It binds the initiating Void user and their
+ * GitHub account id; the callback still proves against GitHub that this account
+ * owns or can see the installation, so the state alone grants nothing.
+ * `purpose` keeps a state minted for another flow from being accepted here, and
+ * `exp` bounds how long a leaked state stays usable.
+ */
+type InstallState = {
+  purpose: 'install';
+  userId: string;
+  githubAccountId: string;
+  exp: number;
+};
 
 /**
  * The signed `state` minted by `GET /github/link-url` and verified by the public
@@ -185,11 +200,11 @@ type ConnectGrant = {
 };
 
 /**
- * Mirror the EXACT `${btoa(JSON.stringify(payload))}.${signature}` scheme the
- * install-url + `/callback` already use (signed with `JWT_SECRET`).
+ * Sign a state or code payload as `${btoa(JSON.stringify(payload))}.${signature}`
+ * (HMAC with `JWT_SECRET`).
  */
 async function signLinkPayload(
-  payload: LinkState | LinkCode | JoinState | JoinCode | ConnectState | ConnectGrant,
+  payload: InstallState | LinkState | LinkCode | JoinState | JoinCode | ConnectState | ConnectGrant,
   secret: string,
 ): Promise<string> {
   const encoded = btoa(JSON.stringify(payload));
@@ -426,9 +441,9 @@ export const githubRoutes = new Hono<ApiEnv>()
   .use('*', capabilityMiddleware('managedBuilds'))
 
   // Begin a GitHub App install — return the install URL the dashboard opens.
-  // State binds the caller's user id, their GitHub account id, and a nonce so
-  // the public callback can resolve the user AND verify (against GitHub) that
-  // they own the installation, without a session.
+  // State binds the caller's user id and their GitHub account id so the public
+  // callback can resolve the user AND verify (against GitHub) that they own the
+  // installation, without a session.
   .get('/install-url', authMiddleware, async (context) => {
     const slug = context.env.GITHUB_APP_SLUG;
     if (typeof slug !== 'string' || slug === '') {
@@ -446,14 +461,15 @@ export const githubRoutes = new Hono<ApiEnv>()
       return context.json({ error: 'github_identity_required' }, 403);
     }
 
-    const stateData = JSON.stringify({
-      userId: user.id,
-      githubAccountId,
-      nonce: crypto.randomUUID(),
-    });
-    const stateEncoded = btoa(stateData);
-    const signature = await hmacSignState(stateEncoded, context.env.JWT_SECRET);
-    const state = `${stateEncoded}.${signature}`;
+    const state = await signLinkPayload(
+      {
+        purpose: 'install',
+        userId: user.id,
+        githubAccountId,
+        exp: Date.now() + LINK_STATE_TTL_MS,
+      },
+      context.env.JWT_SECRET,
+    );
 
     const url = `https://github.com/apps/${slug}/installations/new?state=${encodeURIComponent(state)}`;
     return context.json({ url });
@@ -1000,47 +1016,31 @@ export const githubRoutes = new Hono<ApiEnv>()
     }
 
     const installationId = context.req.query('installation_id');
-    const state = context.req.query('state');
+    const stateParam = context.req.query('state');
     // Present only when the App has "Request user authorization (OAuth) during
     // installation" enabled. Used to authorize org installs (see below).
     const code = context.req.query('code');
 
-    if (!state) {
+    if (!stateParam) {
       return context.json({ error: 'missing state' }, 400);
     }
-
-    // Verify the state HMAC (same scheme as auth.ts).
-    const dotIndex = state.lastIndexOf('.');
-    if (dotIndex === -1) {
+    const state = await verifyLinkPayload<InstallState>(stateParam, context.env.JWT_SECRET);
+    // A state without `githubAccountId` cannot prove ownership; reject it
+    // rather than binding unverifiably.
+    if (
+      !state ||
+      state.purpose !== 'install' ||
+      typeof state.exp !== 'number' ||
+      Date.now() >= state.exp ||
+      typeof state.userId !== 'string' ||
+      state.userId === '' ||
+      typeof state.githubAccountId !== 'string' ||
+      state.githubAccountId === ''
+    ) {
       return context.json({ error: 'invalid state' }, 400);
     }
-    const stateEncoded = state.slice(0, dotIndex);
-    const signature = state.slice(dotIndex + 1);
-    const valid = await hmacVerifyState(stateEncoded, signature, context.env.JWT_SECRET);
-    if (!valid) {
-      return context.json({ error: 'invalid state signature' }, 400);
-    }
-
-    let userId: string;
-    let stateGitHubAccountId: string;
-    try {
-      const parsed = JSON.parse(atob(stateEncoded)) as {
-        userId?: unknown;
-        githubAccountId?: unknown;
-      };
-      if (typeof parsed.userId !== 'string' || parsed.userId === '') {
-        return context.json({ error: 'invalid state' }, 400);
-      }
-      // A state without `githubAccountId` cannot prove ownership; reject it
-      // rather than binding unverifiably.
-      if (typeof parsed.githubAccountId !== 'string' || parsed.githubAccountId === '') {
-        return context.json({ error: 'invalid state' }, 400);
-      }
-      userId = parsed.userId;
-      stateGitHubAccountId = parsed.githubAccountId;
-    } catch {
-      return context.json({ error: 'invalid state' }, 400);
-    }
+    const userId = state.userId;
+    const stateGitHubAccountId = state.githubAccountId;
 
     // `setup_action` is `'install'` on a fresh install, `'update'` when the
     // user edits repo selection. Either way `installation_id` must be present;
