@@ -140,11 +140,13 @@ Put an error component in a subdirectory to customize that section. Void uses th
 
 When no error component can render, such as when the root layout or the root `_error` fails, or the app has no `_error`, Void shows its fallback screen. It looks the same whether the server or the browser failed: the status, whether the failure came from the server or the browser, links to try again or go home, and the reference `id` with a button to copy it. In development it also shows where it failed, the message and the stack, and saving a fix reloads the page.
 
+With Vue, if your [app setup](../../reference/api/pages.md#vue-app-setup) sets its own `app.config.errorHandler` and no `_error` covers the page, Vue passes the error to that handler and Void shows no fallback screen.
+
 To replace the screen on the server with your own page, add `public/500.html`. Void serves it with status `500` for failed page requests. The browser keeps Void's screen, since a static page can't show the reference.
 
 ## Failed page loads
 
-A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If it fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components. Void records the reload in session storage; when the browser blocks it, Void skips the reload and shows `_error` or the fallback screen straight away.
+A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If it fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components. Void records the reload in session storage. When the browser blocks storage and the first page load fails, Void skips the reload and shows `_error` or the fallback screen straight away, so the page can't reload in a loop.
 
 ## Error reports
 

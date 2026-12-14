@@ -242,6 +242,22 @@ export const loader = defineHandler(c => {
     );
     write(`pages/chunk-probe.${extension}`, component('<h1>Chunk probe</h1>'));
     write(
+      `pages/click-throws.${extension}`,
+      framework === 'vue'
+        ? component(
+            '<h1>Click route</h1><button id="throw-click" @click="boom">Throw</button>',
+            "function boom(){ throw new Error('SECRET_CLICK_MARKER'); }",
+          )
+        : framework === 'svelte'
+          ? component(
+              '<h1>Click route</h1><button id="throw-click" onclick={boom}>Throw</button>',
+              "function boom(){ throw new Error('SECRET_CLICK_MARKER'); }",
+            )
+          : component(
+              '<h1>Click route</h1><button id="throw-click" onClick={() => { throw new Error(\'SECRET_CLICK_MARKER\'); }}>Throw</button>',
+            ),
+    );
+    write(
       `pages/frozen.${extension}`,
       component(
         '<h1>Frozen route</h1>',
@@ -350,6 +366,16 @@ export const loader = defineHandler(c => {
     void page.evaluate(`window.testRouter.visit('/chunk-probe')`).catch(() => {});
     await page.waitForURL(target.replace(/\/$/, '') + '/chunk-probe');
     return () => documentLoads;
+  }
+  /** Clicks a handler that throws, and checks the page stays as it was. */
+  async function expectClickErrorKeepsPage(page: Page, origin: string) {
+    await page.goto(origin + '/click-throws');
+    await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.click('#throw-click');
+    // Long enough for an error page or the fallback screen to have replaced it.
+    await page.waitForTimeout(1000);
+    expect(await page.locator('h1').textContent()).toBe('Click route');
+    expect(await page.locator('main[data-void-page-error], #error-meta').count()).toBe(0);
   }
   afterAll(async () => {
     await browser?.close();
@@ -545,6 +571,16 @@ export const loader = defineHandler(c => {
     }
   });
 
+  it('keeps the page when an event handler throws', async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await expectClickErrorKeepsPage(page, base);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('renders _error for a frozen error and reports it wrapped, with the id', async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
@@ -580,6 +616,31 @@ export const loader = defineHandler(c => {
       expect(await page.locator('#error-meta').textContent()).toMatch(
         /^browser\|[0-9a-f]{16}\|no-stack$/,
       );
+
+      // Without a clipboard API, Copy selects the reference on both fallback screens.
+      const failures: Array<string> = [];
+      page.on('pageerror', (error) => failures.push(error.message));
+      const expectCopySelects = async () => {
+        const screen = page.locator('main[data-void-page-error]');
+        await screen.waitFor();
+        await screen.getByRole('button', { name: 'Copy' }).click();
+        await expect
+          .poll(() => screen.locator('[data-void-copy-label]').textContent())
+          .toBe('Selected');
+        expect(await page.evaluate(() => getSelection()?.toString())).toBe(
+          await screen.locator('.vpf-reference code').textContent(),
+        );
+      };
+      const origin = base.replace(/\/\/[^:/]+/, '//insecure.test');
+      void page.evaluate(`window.testRouter.visit('/fatal/terminal')`).catch(() => {});
+      await expectCopySelects();
+      await page.setExtraHTTPHeaders({
+        'X-Test-Error-Status': 'plain',
+        'X-Test-Broken-Error': 'true',
+      });
+      await page.goto(origin + '/items/unexpected');
+      await expectCopySelects();
+      expect(failures.filter((message) => !message.includes('SECRET_'))).toEqual([]);
     } finally {
       await insecure.close();
     }
@@ -1008,6 +1069,7 @@ export const loader = defineHandler(c => {
         const crashScreen = crash.locator('main[data-void-page-error]');
         await crashScreen.waitFor({ timeout: 8000 });
         expect(await crashScreen.textContent()).toContain('browser');
+        await expectClickErrorKeepsPage(crash, server.base);
       } finally {
         await crash.close();
       }
