@@ -143,7 +143,7 @@ Read them with `getAccessIdentity()`. It returns the visitor's `email`, `sub` an
 
 ```ts [routes/me.ts]
 import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/cloudflare-access';
+import { getAccessIdentity } from 'void/auth/access-identity';
 
 export const GET = defineHandler((c) => {
   const visitor = getAccessIdentity(c.req.raw);
@@ -157,7 +157,7 @@ export const GET = defineHandler((c) => {
 - `name` is `null` when the token has no name. `sub` is `null` when it has no `sub`.
 - `getAccessIdentity()` returns `null` when the request isn't behind Access: on a public project, on a custom domain with an Access application you manage yourself, outside a Void platform, and in code deployed before the platform set these headers. Treat `null` as signed out, and redeploy projects after upgrading the platform.
 - The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
-- On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it.
+- On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
 
 To create users and sessions from the identity, use [`cloudflareAccess()`](/guide/auth#cloudflare-access) instead.
 
