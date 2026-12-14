@@ -60,13 +60,22 @@ function writeConfig(config: Config): void {
 function readOriginScopedToken(apiUrl: string, config: Config): string | null {
   const normalizedApiUrl = normalizePlatformApiUrl(apiUrl);
   const account = platformCredentialAccount(normalizedApiUrl);
-  const keyringToken = keyringGet(account);
+  const tokens = config.tokens;
+  const fileToken = tokens?.[normalizedApiUrl];
+  let keyringToken: string | null;
+  try {
+    keyringToken = keyringGet(account);
+  } catch (error) {
+    // A legacy plaintext login keeps working without a keychain, but is not migrated into one
+    // that could not be read.
+    if (fileToken) {
+      return fileToken;
+    }
+    throw error;
+  }
   if (keyringToken) {
     return keyringToken;
   }
-
-  const tokens = config.tokens;
-  const fileToken = tokens?.[normalizedApiUrl];
   if (!tokens || !fileToken) {
     return null;
   }
@@ -181,11 +190,7 @@ export function savePlatformToken(token: string, origin: string): void {
 export function removeToken(root: string = process.cwd()): boolean {
   const apiUrl = getApiUrl(root);
   const account = platformCredentialAccount(apiUrl);
-  let removed = false;
-
-  if (keyringDelete(account)) {
-    removed = true;
-  }
+  let removed = keyringDelete(account);
   try {
     const config = readConfig();
     let configChanged = false;
