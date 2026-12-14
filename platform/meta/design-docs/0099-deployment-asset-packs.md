@@ -44,7 +44,9 @@ The entries are the hashes Cloudflare asked for, in bucket order, without the de
 buster. The sizes come from the manifest, which admission checked against the store. So the
 whole length is known before the first byte, and the pack is written with `writeReleasePack`
 from [release module packs](./0098-durable-object-release-packs.md): a fixed-length PUT that stores
-nothing if it ends early, and a failed write that drops the pack and never the deployment.
+nothing if it ends early, and a failed write that drops the pack and never the deployment. Its
+10-second idle limit applies here too: a PUT that takes no chunk for that long while writes wait
+drops the pack, and the writes queued behind it end with it.
 
 Buckets read in parallel, so bytes can arrive out of order. The writer writes each entry once, in
 order, holding entries that arrive early until the gap before them fills. A bucket that retries

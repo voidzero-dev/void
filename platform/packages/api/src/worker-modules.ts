@@ -12,9 +12,8 @@ import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.t
 import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
-import { untilAborted } from './provisioning/durable-snapshot.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
-import { streamSha256 } from './worker-upload.ts';
+import { getR2Object, streamSha256 } from './worker-upload.ts';
 
 const STORE_ROOT = 'worker-modules/';
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -196,17 +195,11 @@ export async function checkStoredWorkerModule(
   if (listed.size > maxSize) {
     return { replace: listed.etag };
   }
-  if (signal.aborted) {
-    return 'unknown';
-  }
-  const read = r2.get(listed.key);
   let object: R2ObjectBody | null;
   try {
-    object = await untilAborted(read, signal);
+    object = await getR2Object(r2, listed.key, signal);
   } catch (error) {
     if (signal.aborted) {
-      // Release a body that arrives after the deadline.
-      read.then((late) => late?.body.cancel()).catch(() => {});
       return 'unknown';
     }
     throw error;
