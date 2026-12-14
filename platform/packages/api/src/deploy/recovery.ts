@@ -34,7 +34,11 @@ import {
   removeQueueConsumer,
   getDispatchWorkerProxyToken,
 } from '../provisioning/cloudflare-api.ts';
-import { moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
+import {
+  DurableObjectHostsNotInPlaceError,
+  finishAfterHostMoves,
+  moveDurableObjectHosts,
+} from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
@@ -326,9 +330,9 @@ async function detachProjectQueue(
 
 /**
  * Idempotently make every authoritative external surface match one deployment.
- * Durable Object host uploads end at `deadline`: a caller holding the project
- * lock moves hosts beforehand with `moveDurableObjectHosts`, so here they are
- * normally only read.
+ * With `verifyHosts`, Durable Object hosts are only checked, and one not on
+ * `deployment`'s release throws `DurableObjectHostsNotInPlaceError`: a restore
+ * moves hosts outside the project lock first (`finishAfterHostMoves`).
  */
 export async function replayDeploymentCutover(
   env: ApiEnv['Bindings'],
@@ -336,7 +340,7 @@ export async function replayDeploymentCutover(
   project: Project,
   deployment: Deployment,
   committedProjectType?: Project['type'],
-  options: Readonly<{ restoreCommitted?: boolean; deadline?: number }> = {},
+  options: Readonly<{ restoreCommitted?: boolean; verifyHosts?: boolean }> = {},
 ): Promise<void> {
   const currentOwner = await getUser(db, project.user_id);
   if (!currentOwner) {
@@ -426,7 +430,8 @@ export async function replayDeploymentCutover(
     deployment.id,
     manifest,
     undefined,
-    options.deadline,
+    undefined,
+    { verifyHosts: options.verifyHosts },
   );
   await env.ROUTING.put(projectRouteKey(project), routingJson);
   await reconcileProjectDomainRoutes(env, domains, routingJson);
@@ -485,7 +490,7 @@ export async function clearProjectExternalState(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
-  deadline?: number,
+  { verifyHosts = false }: { verifyHosts?: boolean } = {},
 ): Promise<void> {
   // As in replayDeploymentCutover, finish DB work before any external delete
   // so a PostgreSQL error cannot strand a partially-cleared project while also
@@ -494,7 +499,9 @@ export async function clearProjectExternalState(
   const resources = await getProjectResources(db, project.id);
   const queueNames = await persistedQueueNames(db, project.id);
 
-  await reconcileManagedResources(env, db, project.id, null, null, undefined, deadline);
+  await reconcileManagedResources(env, db, project.id, null, null, undefined, undefined, {
+    verifyHosts,
+  });
   await env.ROUTING.delete(projectRouteKey(project));
   await reconcileProjectDomainRoutes(env, domains, null);
   await clearCronScheduler(env, project.id);
@@ -543,8 +550,12 @@ type SandboxDrainClaim = Readonly<{
   staleMs: number;
   /** Throws once another recovery owns the deployment. */
   owns: () => Promise<void>;
-  /** Restores every surface under the lock and settles the deployment. */
-  finish: (tx: Db, deadline: number) => Promise<SandboxDrainDeploymentSettlement>;
+  /**
+   * Restores every surface under the lock and settles the deployment. Throws
+   * `DurableObjectHostsNotInPlaceError` to move hosts again, unless this is
+   * the `lastAttempt`.
+   */
+  finish: (tx: Db, lastAttempt: boolean) => Promise<SandboxDrainDeploymentSettlement>;
 }>;
 
 /**
@@ -670,14 +681,17 @@ export async function settleDeploymentForSandboxDrain(
               throw new Error('The rollback lease recovery lost its lease.');
             }
           },
-          finish: async (lockedTx, deadline) => {
+          finish: async (lockedTx, lastAttempt) => {
             const lockedProject = await getProject(lockedTx, project.id);
             if (!lockedProject || lockedProject.status === 'deleting') {
               return { state: 'recovery_incomplete' };
             }
             try {
-              await restoreCommittedProject(env, lockedTx, lockedProject, deadline);
+              await restoreCommittedProject(env, lockedTx, lockedProject);
             } catch (error) {
+              if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
+                throw error;
+              }
               console.error('[deploy-recovery] rollback lease restore failed', {
                 deploymentId: deployment.id,
                 err: error instanceof Error ? error.message : String(error),
@@ -786,7 +800,7 @@ export async function settleDeploymentForSandboxDrain(
             throw new Error('The cutover recovery lost its claim.');
           }
         },
-        finish: async (lockedTx, deadline) => {
+        finish: async (lockedTx, lastAttempt) => {
           if (!(await holdsDeploymentCompensation(lockedTx, deployment.id, claim))) {
             return { state: 'waiting' };
           }
@@ -795,11 +809,14 @@ export async function settleDeploymentForSandboxDrain(
             return { state: 'waiting' };
           }
           try {
-            await restoreCommittedProject(env, lockedTx, lockedProject, deadline);
+            await restoreCommittedProject(env, lockedTx, lockedProject);
             // Persist this before the database transition so a lost COMMIT
             // acknowledgement can be completed safely by the next drain request.
             await env.ROUTING.put(compensatedKey, project.id);
           } catch (error) {
+            if (error instanceof DurableObjectHostsNotInPlaceError && !lastAttempt) {
+              throw error;
+            }
             console.error('[deploy-recovery] cutover restore failed', {
               deploymentId: deployment.id,
               err: error instanceof Error ? error.message : String(error),
@@ -827,25 +844,30 @@ export async function settleDeploymentForSandboxDrain(
     settlement = claimed;
   } else {
     const deadline = hostRestoreDeadline(claimed.claimedAt, options.runDeadline, claimed.staleMs);
-    try {
-      await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
-        deadline,
-        owns: claimed.owns,
-      });
-    } catch (error) {
-      // A move that failed or lost its acknowledgement may still have landed.
-      // The locked finish reads every host again.
-      console.warn('[deploy-recovery] durable object host restore failed', {
-        deploymentId,
-        err: error instanceof Error ? error.message : String(error),
-      });
-    }
-    settlement = await db.transaction(async (tx) => {
-      await tx.execute(
-        drizzleSql`SELECT id FROM projects WHERE id = ${claimed.projectId} FOR UPDATE`,
-      );
-      return claimed.finish(tx, deadline);
-    });
+    settlement = await finishAfterHostMoves(
+      async () => {
+        try {
+          await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
+            deadline,
+            owns: claimed.owns,
+          });
+        } catch (error) {
+          // A move that failed or lost its acknowledgement may still have
+          // landed. The locked finish reads every host again.
+          console.warn('[deploy-recovery] durable object host restore failed', {
+            deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+          });
+        }
+      },
+      (lastAttempt) =>
+        db.transaction(async (tx) => {
+          await tx.execute(
+            drizzleSql`SELECT id FROM projects WHERE id = ${claimed.projectId} FOR UPDATE`,
+          );
+          return claimed.finish(tx, lastAttempt);
+        }),
+    );
   }
 
   for (const markerKey of markerKeys) {
@@ -859,14 +881,13 @@ export async function settleDeploymentForSandboxDrain(
 
 /**
  * Put every external surface back on the project's committed deployment, or
- * clear it when none is committed. Durable Object host uploads end at
- * `deadline`; the caller moved them already, so here they are only read.
+ * clear it when none is committed. The caller moved Durable Object hosts
+ * already, so here they are only verified.
  */
 async function restoreCommittedProject(
   env: ApiEnv['Bindings'],
   db: Db,
   project: Project,
-  deadline: number,
 ): Promise<void> {
   const committed = project.active_deployment_id
     ? await getDeployment(db, project.active_deployment_id)
@@ -874,9 +895,9 @@ async function restoreCommittedProject(
   if (committed) {
     await replayDeploymentCutover(env, db, project, committed, project.type, {
       restoreCommitted: true,
-      deadline,
+      verifyHosts: true,
     });
   } else {
-    await clearProjectExternalState(env, db, project, deadline);
+    await clearProjectExternalState(env, db, project, { verifyHosts: true });
   }
 }
