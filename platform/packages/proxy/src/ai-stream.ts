@@ -1,85 +1,86 @@
-// While the guard checks one delivery, collect the next burst. A waiting
-// consumer gets the first available bytes immediately, even on a sparse SSE
-// stream. Never wait for a block to fill or reuse the previous authorization.
+const maxBatchBytes = 1024 * 1024;
+const maxFragments = 256;
+
+// While the guard checks one delivery, collect the next burst. Only pull()
+// delivers bytes, so each batch goes through its own authorization check.
 export function aiDeliveryStream(source: ReadableStream<unknown>) {
   const reader = source.getReader();
   const pending: Array<Uint8Array> = [];
   let bytes = 0;
-  let waiting = false;
-  let reading = false;
-  let cancelled = false;
+  let inFlight: Promise<void> | undefined;
+  let end: 'closed' | 'cancelled' | { error: unknown } | undefined;
 
-  function flush(controller: ReadableStreamDefaultController<Uint8Array>) {
-    if (pending.length === 1) {
-      const [only] = pending;
-      pending.length = 0;
-      bytes = 0;
-      controller.enqueue(only);
-      return;
+  async function readOne() {
+    try {
+      const { done, value } = await reader.read();
+      if (end === 'cancelled') {
+        return;
+      }
+      if (done) {
+        end = 'closed';
+      } else if (value instanceof Uint8Array) {
+        pending.push(value);
+        bytes += value.byteLength;
+      } else {
+        throw new TypeError('Expected AI response bytes');
+      }
+    } catch (error) {
+      end = { error };
+      void reader.cancel(error).catch(() => {});
     }
-    const batch = new Uint8Array(bytes);
+  }
+
+  async function collect() {
+    while (!end && bytes < maxBatchBytes && pending.length < maxFragments) {
+      inFlight = readOne();
+      await inFlight;
+    }
+    inFlight = undefined;
+  }
+
+  function takeBatch() {
+    // Only the last read can cross the threshold. Leave it for the next
+    // delivery rather than copying it into an oversized allocation.
+    const count = bytes > maxBatchBytes && pending.length > 1 ? pending.length - 1 : pending.length;
+    if (count === 1) {
+      const [only] = pending;
+      pending.shift();
+      bytes -= only.byteLength;
+      return only;
+    }
+    const remaining = pending[count]?.byteLength ?? 0;
+    const batch = new Uint8Array(bytes - remaining);
     let offset = 0;
-    for (const part of pending) {
+    for (const part of pending.splice(0, count)) {
       batch.set(part, offset);
       offset += part.byteLength;
     }
-    pending.length = 0;
-    bytes = 0;
-    controller.enqueue(batch);
-  }
-
-  async function collect(controller: ReadableStreamDefaultController<Uint8Array>) {
-    reading = true;
-    try {
-      // Bound both payload and fragment overhead. Stop reading until the next
-      // pull once we have a batch, even if the client is stalled.
-      while (bytes < 1024 * 1024 && pending.length < 256) {
-        const { done, value } = await reader.read();
-        if (cancelled) {
-          return;
-        }
-        if (done) {
-          if (pending.length) {
-            flush(controller);
-          }
-          controller.close();
-          return;
-        }
-        if (!(value instanceof Uint8Array)) {
-          throw new TypeError('Expected AI response bytes');
-        }
-        if (waiting) {
-          waiting = false;
-          controller.enqueue(value);
-        } else {
-          pending.push(value);
-          bytes += value.byteLength;
-        }
-      }
-    } catch (error) {
-      if (!cancelled) {
-        controller.error(error);
-        void reader.cancel(error).catch(() => {});
-      }
-    } finally {
-      reading = false;
-    }
+    bytes = remaining;
+    return batch;
   }
 
   return new ReadableStream<Uint8Array>(
     {
-      pull(controller) {
-        if (pending.length) {
-          flush(controller);
-        } else {
-          waiting = true;
+      async pull(controller) {
+        // Wait for at most one fragment, never for the batch to fill.
+        if (!pending.length && !end) {
+          await (inFlight ?? readOne());
         }
-        if (!reading) {
-          void collect(controller);
+        // Both EOF and errors follow all previously read bytes.
+        if (pending.length) {
+          controller.enqueue(takeBatch());
+          if (!inFlight) {
+            void collect();
+          }
+        } else if (end === 'closed') {
+          controller.close();
+        } else if (end && end !== 'cancelled') {
+          controller.error(end.error);
         }
       },
       cancel(reason) {
-        cancelled = true;
+        end = 'cancelled';
+        pending.length = 0;
         return reader.cancel(reason);
       },
     },

@@ -59,6 +59,56 @@ describe('AI proxy delivery', () => {
     expect(cancel).toHaveBeenCalledWith('disconnect');
   });
 
+  it.each([800, 2048])(
+    'keeps a %i KiB fragment separate when merging it would exceed 1 MiB',
+    async (size) => {
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      const writer = writable.getWriter();
+      const reader = aiDeliveryStream(readable).getReader();
+      const first = reader.read();
+      await writer.write(Uint8Array.of(1));
+      await first;
+
+      // The guard is busy with the first delivery while these fragments arrive.
+      const large = new Uint8Array(size * 1024).fill(4);
+      await writer.write(new Uint8Array(400 * 1024).fill(2));
+      await writer.write(new Uint8Array(400 * 1024).fill(3));
+      await writer.write(large);
+      await writer.close();
+
+      const batch = (await reader.read()).value;
+      expect(batch?.byteLength).toBe(800 * 1024);
+      expect(batch?.[0]).toBe(2);
+      expect(batch?.[400 * 1024]).toBe(3);
+      expect((await reader.read()).value).toBe(large);
+      expect((await reader.read()).done).toBe(true);
+    },
+  );
+
+  it('authorizes buffered SSE bytes before surfacing a reset during the first check', async () => {
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const encoder = new TextEncoder();
+    const reset = new Error('upstream reset');
+    const validate = vi
+      .fn(async () => true)
+      .mockImplementationOnce(async () => {
+        await writer.write(encoder.encode('lo"}\n\n'));
+        await writer.write(encoder.encode('data: {"response":"world"}\n\n'));
+        await writer.abort(reset);
+        return true;
+      });
+    const reader = guardHumanStream(aiDeliveryStream(readable), validate).getReader();
+    const decoder = new TextDecoder();
+    const reading = reader.read();
+    await writer.write(encoder.encode('data: {"response":"hel'));
+    const first = decoder.decode((await reading).value);
+    const rest = decoder.decode((await reader.read()).value);
+    expect(first + rest).toBe('data: {"response":"hello"}\n\ndata: {"response":"world"}\n\n');
+    expect(validate).toHaveBeenCalledTimes(2);
+    await expect(reader.read()).rejects.toBe(reset);
+  });
+
   it('propagates an upstream failure during read-ahead', async () => {
     const source = new ReadableStream<Uint8Array>({
       pull(controller) {
