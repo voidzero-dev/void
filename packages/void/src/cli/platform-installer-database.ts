@@ -539,8 +539,10 @@ export async function preparePlatformDatabaseConnection(
         'platform: PostgreSQL migration history changed while preparing this upgrade.',
       );
     }
-    const pending = new Set(rechecked.pendingMigrations);
-    for (const { migration, sql } of verified.filter((entry) => pending.has(entry.migration))) {
+    // Pending migrations are always the unapplied suffix of the packaged list.
+    for (const { migration, sql } of verified.slice(
+      verified.length - rechecked.pendingMigrations.length,
+    )) {
       for (const statement of sql
         .split('--> statement-breakpoint')
         .map((value) => value.trim())
