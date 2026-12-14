@@ -1737,7 +1737,7 @@ function lifecycleHelp(
   return {
     summary,
     usage: [
-      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
+      `void platform ${command} [id] [--plan]${command === 'disable' ? '' : ' [--runtime <path>]'}${command === 'upgrade' || command === 'repair' ? ' [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images]' : ''}${command === 'upgrade' ? ' [--control-plane-domain <hostname>] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>]' : ''}${command === 'repair' ? ' [--auth-config <path>]' : ''} [--yes]`,
     ],
     options: [
       { command: '--plan', description: 'Print the exact plan without making changes' },
@@ -1782,6 +1782,16 @@ function lifecycleHelp(
               command: '--runtime-logs <full|minimal>',
               description:
                 'minimal keeps request URLs, console and exception messages out of runtime logs; omission keeps the saved setting',
+            },
+            {
+              command: '--outbound <on|off>',
+              description:
+                'Send project fetch() subrequests through the outbound network policy; omission keeps the saved setting',
+            },
+            {
+              command: '--outbound-deny <list>',
+              description:
+                'Comma-separated hostnames, IP addresses and CIDR ranges the policy refuses; turns the policy on, "" clears the list',
             },
             {
               command: '--storage-location <hint|automatic>',
