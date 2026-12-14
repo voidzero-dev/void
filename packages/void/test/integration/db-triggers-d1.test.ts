@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -8,8 +9,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { classifySqlMigration } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
@@ -28,16 +31,25 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function voidCli(...args: Array<string>): string {
+function runVoid(...args: Array<string>) {
   const result = spawnSync(process.execPath, [join(packageRoot, 'dist/cli/cli.mjs'), ...args], {
     cwd: root,
     encoding: 'utf8',
     timeout: 60_000,
+    env: { ...process.env, NO_COLOR: '1' },
   });
   expect(result.error).toBeUndefined();
-  expect(result.status, result.stdout + result.stderr).toBe(0);
-  return result.stdout + result.stderr;
+  return { status: result.status, output: result.stdout + result.stderr };
 }
+
+function voidCli(...args: Array<string>): string {
+  const { status, output } = runVoid(...args);
+  expect(status, output).toBe(0);
+  return output;
+}
+
+/** What the last `generate()` printed, with runs of spaces and line indents collapsed. */
+let printed = '';
 
 const migrationsDir = () => join(root, 'db/migrations');
 const sqlFiles = () =>
@@ -49,14 +61,24 @@ const readMigration = (file: string) => readFileSync(join(migrationsDir(), file)
 /** Runs `void db generate` and returns the migration it added, or `undefined`. */
 function generate(): string | undefined {
   const before = new Set(sqlFiles());
-  voidCli('db', 'generate');
+  printed = voidCli('db', 'generate')
+    .replaceAll(/[ \t]+/g, ' ')
+    .replaceAll(/\n[ │]+/g, '\n');
   const added = sqlFiles().filter((file) => !before.has(file));
   expect(added.length).toBeLessThanOrEqual(1);
+  if (added[0]) {
+    lastFile = added[0];
+    // No generated file needs the unsplit fallback, so D1 gets each trigger body whole.
+    expect(classifySqlMigration(readMigration(added[0])).kind).not.toBe(
+      'legacy-unsplit-multi-statement',
+    );
+  }
   return added[0] && readMigration(added[0]);
 }
+let lastFile = '';
 
-/** Adds a hand-written migration through `void gen migration`. */
-function handWritten(name: string, sql: string): void {
+/** Adds a hand-written migration through `void gen migration` and returns its file name. */
+function handWritten(name: string, sql: string): string {
   const before = new Set(sqlFiles());
   voidCli('gen', 'migration', name);
   const [file] = sqlFiles().filter((entry) => !before.has(entry));
@@ -68,6 +90,7 @@ function handWritten(name: string, sql: string): void {
   while (new Date().toISOString().replaceAll(/\D/g, '').slice(0, 14) <= stamp) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
+  return file;
 }
 
 /** Applies every migration, in order, to a fresh SQLite database the way D1 does. */
@@ -98,7 +121,8 @@ function writeSchema({
   title = "text('title')",
   action = 'created',
   trigger = true,
-}: { title?: string; action?: string; trigger?: boolean } = {}): void {
+  subtitle = false,
+}: { title?: string; action?: string; trigger?: boolean; subtitle?: boolean } = {}): void {
   writeFileSync(
     join(root, 'db/schema.ts'),
     `import { sql } from 'void/db';
@@ -106,7 +130,7 @@ import { integer, sqliteTable, ${trigger ? 'sqliteTrigger, ' : ''}text } from 'v
 
 export const posts = sqliteTable('posts', {
   id: integer('id').primaryKey(),
-  title: ${title},
+  title: ${title},${subtitle ? "\n  subtitle: text('subtitle')," : ''}
 });
 
 export const audit = sqliteTable('audit', {
@@ -169,6 +193,11 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     // Tables come before the triggers that depend on them.
     expect(first.indexOf('CREATE TABLE `audit`')).toBeLessThan(first.indexOf('CREATE TRIGGER'));
 
+    expect(printed).toContain('Tables (drizzle-kit)\n+ audit 2 columns\n+ posts 2 columns');
+    expect(printed).toContain('Triggers\n+ posts_audit new');
+    expect(printed).toContain(`✓ db/migrations/${lastFile}\n`);
+    expect(printed).toContain('✓ Replayed history: 1 trigger matches db/schema.ts');
+
     expect(generate()).toBeUndefined();
 
     using db = replay();
@@ -185,6 +214,9 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(change.match(/DROP TRIGGER/g)).toHaveLength(1);
     expect(change.match(/CREATE TRIGGER/g)).toHaveLength(1);
     expect(change.indexOf('DROP TRIGGER')).toBeLessThan(change.indexOf('CREATE TRIGGER'));
+    expect(printed).toContain('Tables (drizzle-kit) no changes');
+    expect(printed).toContain('~ posts_audit changed drop + create');
+    expect(printed).toContain(`✓ db/migrations/${lastFile} (custom)`);
 
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
     const rebuild = generate()!;
@@ -192,6 +224,8 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     expect(drop).toBeGreaterThanOrEqual(0);
     expect(drop).toBeLessThan(rebuild.indexOf('DROP TABLE `posts`'));
     expect(rebuild.indexOf('CREATE TRIGGER')).toBeGreaterThan(rebuild.indexOf('RENAME TO `posts`'));
+    expect(printed).toContain('~ posts rebuilt: title NOT NULL');
+    expect(printed).toContain('↻ posts_audit posts is rebuilt drop + create');
 
     using db = replay();
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
@@ -202,10 +236,12 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
   it('adopts a matching hand-written trigger with one replace', () => {
     writeSchema({ trigger: false });
     generate();
-    handWritten('audit_posts', HAND_WRITTEN_AUDIT);
+    const origin = handWritten('audit_posts', HAND_WRITTEN_AUDIT);
 
     writeSchema();
     const adoption = generate()!;
+    expect(printed).toContain(`≡ posts_audit adopted from ${origin} replace once to mark`);
+    expect(printed).toContain('✓ Replayed history: 1 trigger matches db/schema.ts');
     expect(adoption.match(/DROP TRIGGER/g)).toHaveLength(1);
     expect(adoption.match(/CREATE TRIGGER/g)).toHaveLength(1);
     expect(adoption).toContain('-- void:managed');
@@ -223,8 +259,16 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     handWritten('stamp_posts', HAND_WRITTEN_STAMP);
     expect(generate()).toBeUndefined();
 
-    writeSchema({ title: "text('title').notNull()" });
+    // A table change that doesn't rebuild `posts` leaves it out of the migration.
+    writeSchema({ subtitle: true });
+    expect(generate()).not.toContain('posts_stamp');
+    expect(printed).toContain('~ posts + subtitle');
+    expect(printed).toContain('· posts_stamp not in your schema; left as is');
+    expect(printed).toContain('✓ Replayed history: 1 declared + 1 hand-written trigger');
+
+    writeSchema({ subtitle: true, title: "text('title').notNull()" });
     const rebuild = generate()!;
+    expect(printed).toContain('↻ posts_stamp posts is rebuilt drop + create as written');
     // The table rebuild deletes it, so it comes back exactly as it was written.
     expect(rebuild.indexOf(HAND_WRITTEN_STAMP.trim())).toBeGreaterThan(
       rebuild.indexOf('RENAME TO `posts`'),
@@ -245,11 +289,11 @@ describe('void db generate with SQLite triggers', { timeout: 120_000 }, () => {
     generate();
 
     writeSchema({ trigger: false });
-    const before = new Set(sqlFiles());
-    const output = voidCli('db', 'generate');
-    expect(output).toContain('Removing a trigger is destructive');
-    const [file] = sqlFiles().filter((entry) => !before.has(entry));
-    expect(readMigration(file).trim()).toBe('DROP TRIGGER `posts_audit`;');
+    // A single statement still ends with a breakpoint, so the file stays breakpoint-framed.
+    expect(generate()).toBe('DROP TRIGGER `posts_audit`;\n--> statement-breakpoint\n');
+    expect(classifySqlMigration(readMigration(lastFile)).kind).toBe('breakpoint-framed');
+    expect(printed).toContain('− posts_audit removed drop');
+    expect(printed).toContain('Removing a trigger is destructive');
 
     using db = replay();
     expect(triggers(db)).toEqual([]);
@@ -284,6 +328,80 @@ describe('void db push with SQLite triggers', { timeout: 120_000 }, () => {
 
     using db = new DatabaseSync(databasePath);
     expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit', 'posts_stamp']);
+    db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
+    expect(auditRows(db)).toEqual([
+      { postId: 1, action: 'inserted' },
+      { postId: 1, action: 'stamped' },
+    ]);
+  });
+
+  it('keeps the triggers when drizzle-kit fails to push', () => {
+    writeSchema();
+    voidCli('db', 'push');
+    const databasePath = resolveLocalD1Target(root).databasePath;
+    {
+      using db = new DatabaseSync(databasePath);
+      db.exec('INSERT INTO posts (id, title) VALUES (1, NULL)');
+    }
+
+    // The row with a NULL title can't move into a NOT NULL table, so the push fails.
+    writeSchema({ action: 'inserted', title: "text('title').notNull()" });
+    expect(runVoid('db', 'push').status).not.toBe(0);
+
+    using db = new DatabaseSync(databasePath);
+    expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit']);
+    db.exec("INSERT INTO posts (id, title) VALUES (2, 'b')");
+    expect(auditRows(db)).toEqual([
+      { postId: 1, action: 'created' },
+      { postId: 2, action: 'created' },
+    ]);
+  });
+});
+
+describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () => {
+  it('applies generated trigger migrations with cf d1 migrations apply', () => {
+    writeSchema();
+    generate();
+    handWritten('stamp_posts', HAND_WRITTEN_STAMP);
+    writeSchema({ action: 'inserted' });
+    generate();
+    writeSchema({ action: 'inserted', title: "text('title').notNull()" });
+    generate();
+
+    // Native deploys run this `cf` command against the remote database; --local applies the
+    // same files to a local D1 simulation.
+    const cf = join(
+      dirname(createRequire(join(packageRoot, 'package.json')).resolve('cf/package.json')),
+      'bin',
+      'cf',
+    );
+    const state = join(root, '.cf-state');
+    const applied = spawnSync(
+      process.execPath,
+      [
+        cf,
+        'd1',
+        'migrations',
+        'apply',
+        randomUUID(),
+        '--local',
+        '--dir',
+        'db/migrations',
+        '--persist-to',
+        state,
+      ],
+      { cwd: root, encoding: 'utf8', timeout: 90_000, env: { ...process.env, CF_QUIET: '1' } },
+    );
+    expect(applied.status, applied.stdout + applied.stderr).toBe(0);
+
+    // cf has no local query command, so read the D1 simulation's SQLite file.
+    const d1 = join(state, 'v3/d1/miniflare-D1DatabaseObject');
+    const file = readdirSync(d1).find(
+      (entry) => entry.endsWith('.sqlite') && entry !== 'metadata.sqlite',
+    );
+    using db = new DatabaseSync(join(d1, file!));
+    expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit', 'posts_stamp']);
+    expect(triggers(db)[0].sql).toContain('-- void:managed');
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");
     expect(auditRows(db)).toEqual([
       { postId: 1, action: 'inserted' },

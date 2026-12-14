@@ -7,7 +7,7 @@ import { createSeedModuleLoader } from '../cli/db-seed-loader.ts';
 import type { DatabaseCasing } from '../config.ts';
 import { isSQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
 import type { SQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
-import { MANAGED_TRIGGER_MARKER } from './sqlite-triggers.ts';
+import { MANAGED_TRIGGER_MARKER, quoteSqliteIdentifier } from './sqlite-triggers.ts';
 import type { SqliteTriggerDefinition } from './sqlite-triggers.ts';
 
 /**
@@ -27,7 +27,7 @@ export type SqliteTriggerProbeInput = {
   files: Array<string>;
   casing?: DatabaseCasing;
 };
-type ProbeResult =
+type SqliteTriggerProbeOutput =
   | { ok: true; triggers: Array<SqliteTriggerDefinition> }
   | { ok: false; error: string };
 
@@ -51,9 +51,9 @@ export function readDeclaredSqliteTriggers(
     encoding: 'utf8',
   });
   const output = child.output?.[RESULT_FD];
-  let result: ProbeResult | undefined;
+  let result: SqliteTriggerProbeOutput | undefined;
   try {
-    result = output ? (JSON.parse(String(output)) as ProbeResult) : undefined;
+    result = output ? (JSON.parse(String(output)) as SqliteTriggerProbeOutput) : undefined;
   } catch {
     result = undefined;
   }
@@ -68,12 +68,10 @@ export function readDeclaredSqliteTriggers(
   return result.triggers;
 }
 
-const quote = (name: string) => `\`${name.replaceAll('`', '``')}\``;
-
 function renderSql(chunk: SQL, casing: CasingCache, trigger: string): string {
   const query = chunk.toQuery({
     casing,
-    escapeName: quote,
+    escapeName: quoteSqliteIdentifier,
     escapeParam: () => '?',
     escapeString: (value) => `'${value.replaceAll("'", "''")}'`,
     inlineParams: true,
@@ -104,7 +102,7 @@ export function renderSqliteTrigger(
     Object.fromEntries(
       columns.map(([key, column]) => [
         key,
-        sql.raw(`${prefix}.${quote(casing.getColumnCasing(column))}`),
+        sql.raw(`${prefix}.${quoteSqliteIdentifier(casing.getColumnCasing(column))}`),
       ]),
     ) as Record<string, SQL>;
   const rows = { NEW: row('NEW'), OLD: row('OLD') };
@@ -116,12 +114,12 @@ export function renderSqliteTrigger(
   }
   const table = getTableName(on);
   const head =
-    `CREATE TRIGGER ${quote(trigger.name)} ${MANAGED_TRIGGER_MARKER}\n` +
+    `CREATE TRIGGER ${quoteSqliteIdentifier(trigger.name)} ${MANAGED_TRIGGER_MARKER}\n` +
     `${timing.toUpperCase()} ${event.toUpperCase()}` +
     (of?.length
-      ? ` OF ${of.map((column) => quote(casing.getColumnCasing(column))).join(', ')}`
+      ? ` OF ${of.map((column) => quoteSqliteIdentifier(casing.getColumnCasing(column))).join(', ')}`
       : '') +
-    ` ON ${quote(table)}\nFOR EACH ROW` +
+    ` ON ${quoteSqliteIdentifier(table)}\nFOR EACH ROW` +
     (when ? ` WHEN ${renderSql(when(rows), casing, trigger.name)}` : '');
   return {
     name: trigger.name,
@@ -131,7 +129,7 @@ export function renderSqliteTrigger(
 }
 
 async function runProbe(): Promise<void> {
-  let result: ProbeResult;
+  let result: SqliteTriggerProbeOutput;
   try {
     const input = JSON.parse(readFileSync(0, 'utf8')) as SqliteTriggerProbeInput;
     const casing = new CasingCache(input.casing);

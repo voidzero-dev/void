@@ -13,6 +13,7 @@ export class SqliteMigrationError extends Error {
 /** Replay migration history without touching an application's database. Caller owns the result. */
 export function openMigrationValidationDatabase(
   migrations: Array<{ name: string; sql: string }>,
+  afterEach?: (migration: { name: string }, db: DatabaseSync) => void,
 ): DatabaseSync {
   // Loaded on use, so commands that never replay migrations don't load SQLite.
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
@@ -25,6 +26,7 @@ export function openMigrationValidationDatabase(
       } catch (cause) {
         throw new SqliteMigrationError(migration.name, cause);
       }
+      afterEach?.(migration, db);
     }
     return db;
   } catch (error) {

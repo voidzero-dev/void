@@ -6,6 +6,11 @@ export const MANAGED_TRIGGER_MARKER = '-- void:managed';
 
 const BREAKPOINT = '\n--> statement-breakpoint\n';
 
+/** Quote a SQLite identifier the way drizzle-kit does, with backticks. */
+export function quoteSqliteIdentifier(name: string): string {
+  return `\`${name.replaceAll('`', '``')}\``;
+}
+
 /** A trigger as the schema declares it, or as SQLite stores it. */
 export type SqliteTriggerDefinition = {
   name: string;
@@ -20,14 +25,21 @@ export type SqliteTriggerChangeKind =
   | 'removed'
   | 'adopted'
   | 'recreated'
-  | 'kept';
+  | 'kept'
+  | 'untouched';
 
-export type SqliteTriggerChange = { name: string; kind: SqliteTriggerChangeKind; reason?: string };
+export type SqliteTriggerChange = {
+  name: string;
+  kind: SqliteTriggerChangeKind;
+  /** For `recreated` and `kept`: the table this migration changes that the trigger depends on. */
+  table?: { name: string; rebuilt: boolean };
+};
 
 /** What a migration does to triggers: drops before the table SQL, creates after it. */
 export type SqliteTriggerPlan = {
   drops: Array<string>;
   creates: Array<string>;
+  /** Every stored and declared trigger, including hand-written ones the migration leaves alone. */
   changes: Array<SqliteTriggerChange>;
 };
 
@@ -65,12 +77,14 @@ export function isManagedTrigger(sql: string): boolean {
  */
 export function canonicalTriggerSql(sql: string): string {
   let text = '';
+  // String literals are set aside while whitespace is normalized, so `'a  b'` and `'a b'` differ.
+  const strings: Array<string> = [];
   for (const segment of tokenizeSql(sql)) {
     const raw = sql.slice(segment.start, segment.end);
     if (segment.kind === 'sql') {
       text += raw.toUpperCase();
     } else if (segment.kind === 'string') {
-      text += raw;
+      text += `\0${strings.push(raw) - 1}\0`;
     } else if (segment.kind === 'ident-quote') {
       text += ` ${raw.slice(1, -1).toUpperCase()} `;
     } else {
@@ -89,7 +103,7 @@ export function canonicalTriggerSql(sql: string): string {
     const at = when === -1 ? begin : when;
     text = `${text.slice(0, at).trimEnd()} FOR EACH ROW ${text.slice(at)}`;
   }
-  return text;
+  return text.replaceAll(/\0(\d+)\0/g, (_, index: string) => strings[Number(index)]);
 }
 
 function identifierName(token: string): string {
@@ -98,11 +112,14 @@ function identifierName(token: string): string {
 
 const IDENTIFIER = String.raw`(\`[^\`]+\`|"[^"]+"|\[[^\]]+\]|[\w$]+)`;
 
+/** The tables a migration's table SQL changes, and the subset it rebuilds. */
+export type SqliteTablesChangedBy = { changed: Set<string>; rebuilt: Set<string> };
+
 /**
  * The tables drizzle-kit's SQL drops, rebuilds, drops a column from or renames. A trigger on or
  * referring to one of them can block that SQL, or be deleted by it.
  */
-function tablesChangedBy(tableSql: string) {
+export function tablesChangedBy(tableSql: string): SqliteTablesChangedBy {
   const dropped = new Set<string>();
   const renamedInto = new Set<string>();
   const changed = new Set<string>();
@@ -133,14 +150,15 @@ function tablesChangedBy(tableSql: string) {
 const byName = (a: { name: string }, b: { name: string }) =>
   a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
 
-function dependsOn(trigger: SqliteTriggerDefinition, tables: Set<string>): boolean {
+/** The first of `tables` the trigger is attached to or refers to. */
+function dependency(trigger: SqliteTriggerDefinition, tables: Set<string>): string | undefined {
   if (tables.has(trigger.table.toLowerCase())) {
-    return true;
+    return trigger.table;
   }
   const words = canonicalTriggerSql(trigger.sql)
     .toLowerCase()
     .split(/[^\w$]+/);
-  return words.some((word) => tables.has(word));
+  return words.find((word) => tables.has(word));
 }
 
 /**
@@ -167,28 +185,35 @@ export function planSqliteTriggerChanges({
   for (const trigger of stored) {
     const next = wanted.get(trigger.name.toLowerCase());
     const managed = isManagedTrigger(trigger.sql);
-    let kind: SqliteTriggerChangeKind | undefined;
+    const table = dependency(trigger, next ? changed : rebuilt);
+    let change: SqliteTriggerChange | undefined;
     if (next) {
       if (canonicalTriggerSql(next.sql) !== canonicalTriggerSql(trigger.sql)) {
-        kind = 'changed';
+        change = { name: trigger.name, kind: 'changed' };
       } else if (!managed) {
-        kind = 'adopted';
-      } else if (dependsOn(trigger, changed)) {
-        kind = 'recreated';
+        change = { name: trigger.name, kind: 'adopted' };
+      } else if (table) {
+        change = {
+          name: trigger.name,
+          kind: 'recreated',
+          table: { name: table, rebuilt: rebuilt.has(table.toLowerCase()) },
+        };
       }
-      if (kind) {
+      if (change) {
         recreate.add(next.name.toLowerCase());
       }
     } else if (managed) {
-      kind = 'removed';
-    } else if (dependsOn(trigger, rebuilt)) {
+      change = { name: trigger.name, kind: 'removed' };
+    } else if (table) {
       // A trigger the schema doesn't declare is left alone, but a rebuild would delete it.
-      kind = 'kept';
+      change = { name: trigger.name, kind: 'kept', table: { name: table, rebuilt: true } };
       keep.push(trigger);
     }
-    if (kind) {
+    if (change) {
       drops.push(trigger.name);
-      changes.push({ name: trigger.name, kind });
+      changes.push(change);
+    } else if (!next) {
+      changes.push({ name: trigger.name, kind: 'untouched' });
     }
   }
   for (const trigger of declared) {
@@ -210,14 +235,43 @@ export function planSqliteTriggerChanges({
   };
 }
 
-/** Wrap drizzle-kit's table SQL in the plan's drops and creates, one statement per breakpoint. */
+/**
+ * Wrap drizzle-kit's table SQL in the plan's drops and creates, one statement per breakpoint. A
+ * file holding a single trigger statement still ends with one, so it stays breakpoint-framed and
+ * its `BEGIN … END` body reaches D1 as one statement.
+ */
 export function writeSqliteTriggerMigration(tableSql: string, plan: SqliteTriggerPlan): string {
-  return (
-    [
-      ...plan.drops.map((name) => `DROP TRIGGER \`${name.replaceAll('`', '``')}\`;`),
-      ...(tableSql.trim() ? [tableSql.trim()] : []),
-      ...plan.creates,
-    ].join(BREAKPOINT) + '\n'
+  const statements = [
+    ...plan.drops.map((name) => `DROP TRIGGER ${quoteSqliteIdentifier(name)};`),
+    ...(tableSql.trim() ? [tableSql.trim()] : []),
+    ...plan.creates,
+  ];
+  return statements.join(BREAKPOINT) + (statements.length === 1 ? BREAKPOINT : '\n');
+}
+
+/**
+ * The triggers the schema doesn't declare that were lost although their table still exists. A
+ * table rebuild deletes them; generate and push must put them back.
+ */
+function lostUndeclaredTriggers({
+  before,
+  declared,
+  after,
+  tables,
+}: {
+  before: Array<SqliteTriggerDefinition>;
+  declared: Array<SqliteTriggerDefinition>;
+  after: Array<SqliteTriggerDefinition>;
+  tables: Set<string>;
+}): Array<SqliteTriggerDefinition> {
+  const wanted = new Set(declared.map((trigger) => trigger.name.toLowerCase()));
+  const found = new Set(after.map((trigger) => trigger.name.toLowerCase()));
+  return before.filter(
+    (trigger) =>
+      !wanted.has(trigger.name.toLowerCase()) &&
+      !isManagedTrigger(trigger.sql) &&
+      !found.has(trigger.name.toLowerCase()) &&
+      tables.has(trigger.table.toLowerCase()),
   );
 }
 
@@ -258,22 +312,36 @@ export function verifySqliteTriggers({
       problems.push(`trigger ${trigger.name} is no longer declared but the migrations keep it`);
     }
   }
-  for (const trigger of before) {
-    const name = trigger.name.toLowerCase();
-    if (
-      !wanted.has(name) &&
-      !isManagedTrigger(trigger.sql) &&
-      !found.has(name) &&
-      tables.has(trigger.table.toLowerCase())
-    ) {
-      problems.push(`trigger ${trigger.name} on ${trigger.table} would be deleted`);
-    }
+  for (const trigger of lostUndeclaredTriggers({ before, declared, after, tables })) {
+    problems.push(`trigger ${trigger.name} on ${trigger.table} would be deleted`);
   }
   return problems;
 }
 
 export function dropSqliteTrigger(db: DatabaseSync, name: string): void {
-  db.exec(`DROP TRIGGER \`${name.replaceAll('`', '``')}\``);
+  db.exec(`DROP TRIGGER ${quoteSqliteIdentifier(name)}`);
+}
+
+/**
+ * Put back the triggers a failed `void db push` dropped, from the SQL read before it. A trigger
+ * whose table the push already changed may no longer apply; it is reported and skipped.
+ */
+export function restoreSqliteTriggers(
+  db: DatabaseSync,
+  before: Array<SqliteTriggerDefinition>,
+): Array<string> {
+  const current = new Set(readSqliteTriggers(db).map((trigger) => trigger.name.toLowerCase()));
+  const failed: Array<string> = [];
+  for (const trigger of before) {
+    if (!current.has(trigger.name.toLowerCase())) {
+      try {
+        db.exec(trigger.sql);
+      } catch {
+        failed.push(trigger.name);
+      }
+    }
+  }
+  return failed;
 }
 
 /**
@@ -291,7 +359,6 @@ export function applySqliteTriggers(
   const current = new Map(
     readSqliteTriggers(db).map((trigger) => [trigger.name.toLowerCase(), trigger]),
   );
-  const tables = readSqliteTables(db);
   const wanted = new Set(declared.map((trigger) => trigger.name.toLowerCase()));
   for (const trigger of declared) {
     const stored = current.get(trigger.name.toLowerCase());
@@ -312,15 +379,13 @@ export function applySqliteTriggers(
       dropSqliteTrigger(db, trigger.name);
     }
   }
-  for (const trigger of before) {
-    const name = trigger.name.toLowerCase();
-    if (
-      !wanted.has(name) &&
-      !isManagedTrigger(trigger.sql) &&
-      !current.has(name) &&
-      tables.has(trigger.table.toLowerCase())
-    ) {
-      db.exec(trigger.sql);
-    }
+  const lost = lostUndeclaredTriggers({
+    before,
+    declared,
+    after: [...current.values()],
+    tables: readSqliteTables(db),
+  });
+  for (const trigger of lost) {
+    db.exec(trigger.sql);
   }
 }
