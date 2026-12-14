@@ -73,6 +73,15 @@ beforeAll(async () => {
   env = await setupEnv();
 });
 
+// The first admin render in a worker loads and compiles the server render path: about
+// a second on an idle machine and past the 5s test timeout on a loaded one, against
+// about 25ms after that. Pay it once here, with its own budget, so the first test that
+// renders a page does not.
+beforeAll(async () => {
+  const admin = await createTestUser(env.db, 'warm-admin', 'github', undefined, 'free', 'admin');
+  expect((await req('/admin/', admin.adminJwt)).status).toBe(200);
+}, 30_000);
+
 afterAll(async () => {
   await teardownEnv();
 });
