@@ -16,6 +16,7 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { generateId } from '../id.ts';
 import { roleLosesDeployCapability } from '../project-access.ts';
+import { recordProjectAuditEvent, userActor } from '../project-audit.ts';
 import { requestProxyTokenRotation } from '../proxy-token-rotation-request.ts';
 import {
   users,
@@ -23,7 +24,6 @@ import {
   projectMembers,
   projectInvitations,
   projectOwnershipPeriods,
-  projectAccessEvents,
   deployments,
   heldProjectNames,
 } from '../schema.ts';
@@ -329,15 +329,16 @@ async function createProjectAccessEvent(
     newRole?: ProjectMemberRole | null;
   },
 ): Promise<void> {
-  await db.insert(projectAccessEvents).values({
-    id: generateId('pae'),
-    project_id: args.projectId,
-    actor_user_id: args.actorUserId,
-    subject_user_id: args.subjectUserId ?? null,
-    invitation_email_snapshot: args.invitationEmailSnapshot ?? null,
-    previous_role: args.previousRole ?? null,
-    new_role: args.newRole ?? null,
+  await recordProjectAuditEvent(db, {
+    projectId: args.projectId,
+    actor: userActor(args.actorUserId),
     action: args.action,
+    subjectUserId: args.subjectUserId,
+    details: {
+      ...(args.invitationEmailSnapshot && { invitationEmail: args.invitationEmailSnapshot }),
+      ...(args.previousRole && { previousRole: args.previousRole }),
+      ...(args.newRole && { newRole: args.newRole }),
+    },
   });
 }
 
