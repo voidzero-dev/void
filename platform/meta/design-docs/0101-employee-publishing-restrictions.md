@@ -116,8 +116,17 @@ limits:
   (`api/src/deploy/migrate-worker.ts:111,181,229,270,282`);
 - the prerender prewarm, which renders the app's pages (`api/src/deploy/publish-worker.ts:338`).
 
-The queue relay should read `limits` from the routing entry when it relays, not from the message,
-so messages queued before the upgrade are limited too. The deploy-time calls run before the
+A `queue:` routing entry holds the Worker name, project ID, queue name and proxy token
+(`platform/packages/dispatch/src/index.ts:2296-2305`), with no slug or route key that leads to
+the project's main entry. So each `queue:` entry carries the project's `limits` itself, and
+every writer sets them: the publish-worker queue write, proxy-token rotation, and
+`republishProjectOwnerState` on plan, ownership or suspension changes. The relay reads them at
+delivery time, so messages already in a queue are limited once their entry carries limits. On
+existing installations, `void platform system backfill-queue-tokens` also fills in missing limits
+from the database. Until an entry is backfilled or rewritten by the next deploy or plan change, the
+relay treats it as unlimited.
+
+The deploy-time calls run before the
 routing switch, so they compute the same limits it does: `computeDispatchLimits` from the owner's
 plan and the manifest (`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project
 with `cpuMsPerRequest` set gets its `limits` on each of these paths.
