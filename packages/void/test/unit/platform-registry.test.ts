@@ -18,6 +18,7 @@ import {
   createPlatformInstallationManifest,
   setInstallationEndpoints,
 } from '@void/platform';
+import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
@@ -161,7 +162,7 @@ describe('platform registry', () => {
 
       expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
         new Error(
-          `platform: Another lifecycle operation is active for example in account account_123. It is held by pid ${process.pid}. If no void process is running, delete ${join(directory, 'locks', 'account_123-example.lock')}.`,
+          `platform: Another lifecycle operation is active for example in account account_123. It is held by pid ${process.pid}. If no void process is running, delete ${toSlash(join(directory, 'locks', 'account_123-example.lock'))}.`,
         ),
       );
       release();
