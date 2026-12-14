@@ -1191,7 +1191,8 @@ describe('routingPlugin', () => {
     expect(readFileSync(entryPath, 'utf8')).toBe(scanned);
   });
 
-  // void/live sends the real error message only from the dev server's entry.
+  // void/live sends the real error message only from the dev server's entry, and checks
+  // stream ids only in built entries.
   it.each([
     { command: 'serve' as const, isPreview: false, dev: true },
     { command: 'serve' as const, isPreview: true, dev: false },
@@ -1215,8 +1216,10 @@ describe('routingPlugin', () => {
       expect(entry).toContain('__setLiveBindingName("VOID_LIVE")');
       if (dev) {
         expect(entry).toContain('__setLiveDev(true);');
+        expect(entry).not.toContain('__checkLiveStreamIds');
       } else {
         expect(entry).not.toContain('__setLiveDev');
+        expect(entry).toContain('__checkLiveStreamIds();');
       }
     },
   );

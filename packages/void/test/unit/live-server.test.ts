@@ -14,26 +14,32 @@ const LIMITS: LiveLimits = {
 };
 
 describe('live Durable Object runtime', () => {
-  it('rejects duplicate stream ids at startup', () => {
-    const id = `duplicate-${crypto.randomUUID()}`;
-    defineLiveStream({ id, allowAnonymousControl: true });
-    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).toThrow(
-      `live: duplicate stream id "${id}".`,
-    );
-  });
-
-  it('lets the dev server define a stream id again when it re-evaluates a module', () => {
+  // A Vite plugin or test runner evaluating a module again defines the same stream again.
+  it('replaces a stream defined again outside a built Worker', () => {
     const id = `redefined-${crypto.randomUUID()}`;
     defineLiveStream({ id, allowAnonymousControl: true });
-    try {
-      __setLiveDev(true);
-      expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
-    } finally {
-      __setLiveDev(false);
-    }
-    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).toThrow(
-      `live: duplicate stream id "${id}".`,
+    expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
+  });
+
+  it('rejects a repeated stream id once the built Worker entry checks', async () => {
+    vi.resetModules();
+    const live = await import('../../src/runtime/live/index.ts');
+    live.defineLiveStream({ id: 'before', allowAnonymousControl: true });
+    live.defineLiveStream({ id: 'before', allowAnonymousControl: true });
+    expect(() => live.__checkLiveStreamIds()).toThrow(
+      'live: stream id "before" is defined twice in this Worker.',
     );
+
+    vi.resetModules();
+    const fresh = await import('../../src/runtime/live/index.ts');
+    fresh.defineLiveStream({ id: 'once', allowAnonymousControl: true });
+    fresh.__checkLiveStreamIds();
+    expect(() => fresh.defineLiveStream({ id: 'once', allowAnonymousControl: true })).toThrow(
+      'live: stream id "once" is defined twice in this Worker.',
+    );
+    expect(() =>
+      fresh.defineLiveStream({ id: 'other', allowAnonymousControl: true }),
+    ).not.toThrow();
   });
 
   it('rejects invalid live limits before registering the stream id', () => {
