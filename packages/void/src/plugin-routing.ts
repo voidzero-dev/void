@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, join, relative, resolve } from 'pathslash';
+import pc from 'picocolors';
 import {
   createRunnableDevEnvironment,
   isRunnableDevEnvironment,
@@ -1191,6 +1192,24 @@ export function routingPlugin(
     },
 
     async configureServer(devServer) {
+      const csp = compileOptions.csp;
+      if (csp) {
+        // Under Vite's URLs, so the policy's mode is in view while you click through reports.
+        const printUrls = devServer.printUrls.bind(devServer);
+        devServer.printUrls = () => {
+          printUrls();
+          const own = csp === true ? {} : csp;
+          const reports =
+            own.report === false
+              ? 'no reports'
+              : typeof own.report === 'string'
+                ? `reports → ${own.report}`
+                : 'reports → terminal';
+          devServer.config.logger.info(
+            `  ${pc.green('➜')}  ${pc.bold('CSP')}:     ${own.reportOnly ? 'report-only' : 'enforced'} · nonce on · ${reports}`,
+          );
+        };
+      }
       const authEnvironment = devServer.environments[AUTH_CONFIG_ENVIRONMENT];
       authConfigEnvironment =
         authEnvironment && isRunnableDevEnvironment(authEnvironment) ? authEnvironment : undefined;

@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
@@ -63,6 +64,11 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
       // An inline script without a nonce: the policy blocks it and the browser reports it.
       'routes/inline.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) =>\n  c.html('<!doctype html><title>inline</title><script>document.title = "ran"</script>'),\n);\n`,
       'routes/api/ping.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler(() => ({ ok: true }));\n`,
+      // A cached page, which renders on every request under a nonce, and `void build` says so.
+      [`pages/about.server.ts`]: 'export const revalidate = 60;\n',
+      // A second, secureHeaders policy on one path: an error in dev, a build warning.
+      'middleware/01.legacy-csp.ts': `import { NONCE, secureHeaders } from 'hono/secure-headers';\nimport { defineMiddleware } from 'void';\n\nconst legacy = secureHeaders({ contentSecurityPolicy: { scriptSrc: ["'self'", NONCE] } });\n\nexport default defineMiddleware((c, next) => (c.req.path === '/legacy' ? legacy(c, next) : next()));\n`,
+      'routes/legacy.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => c.html('<!doctype html><title>legacy</title>'));\n`,
     };
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(dirname(join(fixture.root, path)), { recursive: true });
@@ -104,10 +110,13 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
   describe.each(['dev', 'preview'] as const)('%s', (mode) => {
     let server: StartedServer;
     let child: ChildProcess | undefined;
+    let buildOutput = '';
 
     beforeAll(async () => {
       if (mode === 'preview') {
-        execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+        const build = spawnSync('vp', ['run', 'build'], { cwd: fixture.root, encoding: 'utf8' });
+        buildOutput = `${build.stdout}${build.stderr}`;
+        expect(build.status, buildOutput).toBe(0);
       }
       server = await startServer(
         (port) => (child = spawnFixtureServer(fixture.root, mode, port)),
@@ -135,6 +144,11 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
         expect(policy).toContain(`style-src 'self' 'nonce-${nonce}'`);
         expect(policy).toContain("frame-ancestors 'self'; report-uri /_void/csp-report");
         expect(policy.includes('ws://localhost:*')).toBe(mode === 'dev');
+        if (mode === 'dev') {
+          expect(stripVTControlCharacters(server.output())).toContain(
+            'CSP:     enforced · nonce on · reports → terminal',
+          );
+        }
         await expect
           .poll(() =>
             page.locator('.csp-about').evaluate((element) => getComputedStyle(element).color),
@@ -198,6 +212,32 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
         await page.close();
       }
     });
+
+    if (mode === 'preview') {
+      it('warns at build about cached pages and a second secureHeaders policy', async () => {
+        expect(buildOutput).toContain(
+          '[void] csp: a nonce changes on every request, so these pages render on every request instead of from the ISR cache: /about.',
+        );
+        expect(buildOutput).toContain(
+          "[void] csp: middleware/01.legacy-csp.ts sets secureHeaders' contentSecurityPolicy while csp is set in void.config.ts.",
+        );
+        // In production the page still renders; both policies carry the same nonce.
+        const response = await fetch(`${server.base}/legacy`);
+        expect(response.status).toBe(200);
+        const [own, voids] = response.headers.get('content-security-policy')?.split(', ') ?? [];
+        expect(/'nonce-([^']+)'/.exec(own ?? '')?.[1]).toBe(
+          /'nonce-([^']+)'/.exec(voids ?? '')?.[1],
+        );
+      });
+    } else {
+      it("fails a request that sends secureHeaders' policy beside csp", async () => {
+        const response = await fetch(`${server.base}/legacy`, { headers: { accept: 'text/html' } });
+        expect(response.status).toBe(500);
+        await expect
+          .poll(() => server.output())
+          .toContain("a second Content Security Policy built with the request's nonce");
+      });
+    }
 
     it('sends the policy only on HTML, and answers reports with 204', async () => {
       const json = await fetch(`${server.base}/api/ping`);
