@@ -13,7 +13,11 @@ import type { DatabaseDialect } from '../config.ts';
 import { PLACEHOLDER_DB_URL, writeDrizzleConfig } from '../drizzle/config.ts';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { readSchemaSqliteTriggers } from '../drizzle/schema-triggers.ts';
-import { planSqliteTriggerChanges, readSqliteTriggers } from '../drizzle/sqlite-triggers.ts';
+import {
+  MANAGED_TRIGGER_MARKER,
+  planSqliteTriggerChanges,
+  readSqliteTriggers,
+} from '../drizzle/sqlite-triggers.ts';
 import type { SqliteTriggerDefinition } from '../drizzle/sqlite-triggers.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
@@ -100,20 +104,24 @@ export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): bo
  * loads in a child without credentials, like drizzle-kit above.
  */
 function hasSqliteTriggerDrift(root: string): boolean {
-  const db = openMigrationValidationDatabase(
-    collectMigrations(readProjectPaths(root).migrationsDir),
-  );
+  const declared = readSchemaSqliteTriggers(root, buildEnv());
+  const migrations = collectMigrations(readProjectPaths(root).migrationsDir);
+  // An app that declares no triggers and never generated one has nothing to compare, so it
+  // doesn't need its history to replay.
+  if (
+    declared.length === 0 &&
+    !migrations.some((migration) => migration.sql.includes(MANAGED_TRIGGER_MARKER))
+  ) {
+    return false;
+  }
+  const db = openMigrationValidationDatabase(migrations);
   let stored: Array<SqliteTriggerDefinition>;
   try {
     stored = readSqliteTriggers(db);
   } finally {
     db.close();
   }
-  const plan = planSqliteTriggerChanges({
-    stored,
-    declared: readSchemaSqliteTriggers(root, buildEnv()),
-    tableSql: '',
-  });
+  const plan = planSqliteTriggerChanges({ stored, declared, tableSql: '' });
   return plan.drops.length > 0 || plan.creates.length > 0;
 }
 
