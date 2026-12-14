@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const apiUrl = 'https://platform.example.test';
@@ -60,7 +61,8 @@ function printed(): string {
     ...vi.mocked(console.log).mock.calls,
     ...vi.mocked(process.stdout.write).mock.calls,
   ];
-  return calls.map(([chunk]) => String(chunk)).join('\n');
+  // CI forces color output.
+  return stripVTControlCharacters(calls.map(([chunk]) => String(chunk)).join('\n'));
 }
 
 function project(database: 'pg' | 'sqlite'): string {
