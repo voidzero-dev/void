@@ -394,15 +394,34 @@ describe('connectLiveStream', () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
-  it('sends one unsubscribe for concurrent calls', async () => {
-    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => ackAll(init));
+  it('sends one unsubscribe for concurrent calls, which all settle on its response', async () => {
+    let resolveUnsubscribe: (() => void) | undefined;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (controlBody(init).operations[0]?.kind === 'unsubscribe') {
+        return new Promise<Response>((resolve) => {
+          resolveUnsubscribe = () => resolve(ackAll(init));
+        });
+      }
+      return ackAll(init);
+    });
     const live = openLive(fetchMock);
     const subscribe = live.subscribe({ id: 'card', topic: 'post:12' });
-    await emitOpen();
+    const source = await emitOpen();
     const unsubscribe = await subscribe;
 
-    await Promise.all([unsubscribe(), unsubscribe()]);
+    const settled: Array<string> = [];
+    const first = unsubscribe().then(() => settled.push('first'));
+    const second = unsubscribe().then(() => settled.push('second'));
+    await flushMicrotasks(20);
+    expect(settled).toEqual([]);
+    expect(source.closed).toBe(false);
+
+    resolveUnsubscribe!();
+    await Promise.all([first, second]);
     await unsubscribe();
+
+    expect(settled).toEqual(['first', 'second']);
+    expect(source.closed).toBe(true);
 
     expect(fetchMock.mock.calls.map(([, init]) => controlBody(init).operations)).toEqual([
       [{ kind: 'subscribe', id: 'card', topic: 'post:12' }],
