@@ -58,7 +58,7 @@ export async function runFrameworkDeploy(
   gitMetadata?: GitDeployMetadata,
   cliLog?: CliLogger,
   skipMigrations?: boolean,
-  warnIgnoredCloudflare?: (manifest: DeployManifest) => void,
+  assertCloudflareBindingsProvided?: (manifest: DeployManifest) => void,
 ): Promise<void> {
   log.info(`${detected.name} framework deploy`);
   cliLog?.info('deploy_mode', { mode: 'framework', framework: detected.name });
@@ -278,7 +278,7 @@ export async function runFrameworkDeploy(
   // by the framework via `runtime/db/migrations`); the deploy body only
   // needs `manifest.migrations.pending` so the platform knows to invoke
   // the worker's `/__void/migrate` endpoint after dispatch.
-  warnIgnoredCloudflare?.(manifest);
+  assertCloudflareBindingsProvided?.(manifest);
   const result = await streamDirectR2Deploy({
     client,
     projectId: config.projectId,

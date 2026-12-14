@@ -39,8 +39,9 @@ import type { CliLogger } from './log-file.ts';
 import { buildDeployLogSummary } from './log-summary.ts';
 import { promptForLoginToken } from './login.ts';
 import {
-  findIgnoredManagedCloudflareSettings,
-  formatIgnoredManagedCloudflareWarning,
+  findRefusedManagedCloudflareKeys,
+  findUnprovidedManagedCloudflareBindings,
+  managedCloudflareRefusal,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
@@ -184,7 +185,6 @@ async function runManagedDeploy(
   const requestedProjectSlug = getRequestedProjectSlug(options);
   let reauthenticated = false;
   let displayedProject: string | undefined;
-  let warnedIgnoredCloudflare = false;
   while (true) {
     try {
       // Project IDs and implicit slugs belong to the platform that issued them.
@@ -317,16 +317,21 @@ async function runManagedDeploy(
         appType: voidConfig.inference?.appType,
         output: voidConfig.output,
       });
-      function warnIgnoredCloudflare(manifest: DeployManifest): void {
-        if (warnedIgnoredCloudflare) {
-          return;
-        }
-        warnedIgnoredCloudflare = true;
-        const ignored = findIgnoredManagedCloudflareSettings(voidConfig, manifest);
-        const warning = formatIgnoredManagedCloudflareWarning(ignored);
-        if (warning) {
-          cliLog.info('managed_cloudflare_settings_ignored', { settings: ignored.join(', ') });
-          log.warn(warning);
+      // Before the build: the platform cannot honor these keys, so the deploy would ship
+      // with their bindings undefined.
+      const refused = findRefusedManagedCloudflareKeys(voidConfig);
+      const refusal = managedCloudflareRefusal(refused);
+      if (refusal) {
+        cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
+        throw refusal;
+      }
+      // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
+      function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
+        const unprovided = findUnprovidedManagedCloudflareBindings(voidConfig, manifest);
+        const error = managedCloudflareRefusal(unprovided);
+        if (error) {
+          cliLog.info('managed_cloudflare_settings_refused', { settings: unprovided.join(', ') });
+          throw error;
         }
       }
 
@@ -368,7 +373,7 @@ async function runManagedDeploy(
             gitMetadata,
             cliLog,
             options.skipMigrations,
-            warnIgnoredCloudflare,
+            assertCloudflareBindingsProvided,
           );
         } else {
           // Class A: preset is optional (e.g. vinext probes at runtime)
@@ -383,7 +388,7 @@ async function runManagedDeploy(
             detected,
             cliLog,
             options.skipMigrations,
-            warnIgnoredCloudflare,
+            assertCloudflareBindingsProvided,
           );
         }
         return;
@@ -422,7 +427,7 @@ async function runManagedDeploy(
           undefined,
           voidConfig.routing,
           cliLog,
-          warnIgnoredCloudflare,
+          assertCloudflareBindingsProvided,
         );
       } else {
         await runFullDeploy(
@@ -436,7 +441,7 @@ async function runManagedDeploy(
           undefined,
           cliLog,
           options.skipMigrations,
-          warnIgnoredCloudflare,
+          assertCloudflareBindingsProvided,
         );
       }
       return;

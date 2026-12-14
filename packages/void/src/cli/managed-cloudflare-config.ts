@@ -1,39 +1,26 @@
 import { isRecord } from '@void/deploy-core';
 import type { DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
+import { managedCloudflareKeySupport } from './managed-cloudflare-support.ts';
+
+export const MANAGED_CLOUDFLARE_SUPPORT_DOCS =
+  'https://void.cloud/reference/cloudflare-platform-support';
 
 /**
- * `cloudflare` keys a Void platform deploy accounts for. Anything else in `void.config.ts`
- * `cloudflare` reaches only direct Cloudflare deploys.
+ * Authored `cloudflare` keys a Void platform refuses, in config order. It reads only the
+ * config, so `void deploy` checks it before building.
  */
-const MANAGED_CLOUDFLARE_KEYS = new Set([
-  // Read by the managed build and manifest.
-  'name',
-  'main',
-  'compatibility_date',
-  'compatibility_flags',
-  'workflows',
-  'exports',
-  'browser',
-  'images',
-  // Void writes these for local development, and the platform provisions its own
-  // database, KV, storage, AI, Durable Objects and sandbox containers for what the app uses.
-  // Entries Void does not provide are reported one binding at a time below.
-  'd1_databases',
-  'kv_namespaces',
-  'r2_buckets',
-  'hyperdrive',
-  'ai',
-  'durable_objects',
-  'migrations',
-  'containers',
-  // Local tooling only.
-  '$schema',
-  'dev',
-]);
+export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<string> {
+  return Object.entries(config.cloudflare ?? {})
+    .filter(
+      ([key, value]) =>
+        value !== undefined && managedCloudflareKeySupport(key).status === 'refused',
+    )
+    .map(([key]) => `cloudflare.${key}`);
+}
 
 /** The authored entries of a binding array that name a binding in `field`. */
-function bindingsOf(entries: unknown, field: 'binding' | 'name'): Array<Record<string, unknown>> {
+function bindingsOf(entries: unknown, field: string): Array<Record<string, unknown>> {
   return Array.isArray(entries)
     ? entries.filter(
         (entry): entry is Record<string, unknown> =>
@@ -43,10 +30,11 @@ function bindingsOf(entries: unknown, field: 'binding' | 'name'): Array<Record<s
 }
 
 /**
- * The authored `cloudflare` settings a Void platform deploy drops, in config order. A whole
- * key reads `cloudflare.<key>`. A single binding reads `cloudflare.<key> binding <NAME>`.
+ * Entries of `per-project` and `proxied` keys that the platform does not bind for this app,
+ * in config order. What the platform binds depends on the packaged app, so this reads the
+ * manifest. A single binding reads `cloudflare.<key> binding <NAME>`.
  */
-export function findIgnoredManagedCloudflareSettings(
+export function findUnprovidedManagedCloudflareBindings(
   config: VoidConfig,
   manifest: DeployManifest,
 ): Array<string> {
@@ -57,29 +45,23 @@ export function findIgnoredManagedCloudflareSettings(
     ['r2_buckets', bindings.r2 ?? []],
     ['hyperdrive', bindings.hyperdrive ?? []],
   ]);
-  const ignored: Array<string> = [];
+  const unprovided: Array<string> = [];
   for (const [key, value] of Object.entries(config.cloudflare ?? {})) {
-    if (!MANAGED_CLOUDFLARE_KEYS.has(key)) {
-      ignored.push(`cloudflare.${key}`);
-      continue;
-    }
     const deployedNames = names.get(key);
     if (deployedNames) {
       for (const { binding } of bindingsOf(value, 'binding')) {
         if (!deployedNames.includes(String(binding))) {
-          ignored.push(`cloudflare.${key} binding ${String(binding)}`);
+          unprovided.push(`cloudflare.${key} binding ${String(binding)}`);
         }
       }
     }
-    // The platform serves AI through its proxy. The app Worker gets no native AI binding.
     if (
-      (key === 'ai' || key === 'browser' || key === 'images') &&
+      (key === 'browser' || key === 'images') &&
       isRecord(value) &&
-      typeof value.binding === 'string'
+      typeof value.binding === 'string' &&
+      value.binding !== bindings[key]
     ) {
-      if (key === 'ai' || value.binding !== bindings[key]) {
-        ignored.push(`cloudflare.${key} binding ${value.binding}`);
-      }
+      unprovided.push(`cloudflare.${key} binding ${value.binding}`);
     }
     if (key === 'durable_objects' && isRecord(value)) {
       const classes = new Map<string, string>();
@@ -95,36 +77,54 @@ export function findIgnoredManagedCloudflareSettings(
       }
       for (const { name, class_name } of bindingsOf(value.bindings, 'name')) {
         if (typeof class_name !== 'string' || classes.get(String(name)) !== class_name) {
-          ignored.push(`cloudflare.durable_objects binding ${String(name)}`);
+          unprovided.push(`cloudflare.durable_objects binding ${String(name)}`);
+        }
+      }
+    }
+    // The platform runs only the sandbox's container.
+    if (key === 'containers') {
+      for (const { class_name } of bindingsOf(value, 'class_name')) {
+        if (class_name !== manifest.sandbox?.className) {
+          unprovided.push(`cloudflare.containers class ${String(class_name)}`);
         }
       }
     }
   }
-  return ignored;
+  return unprovided;
 }
 
-/** A warning naming the ignored settings, or `undefined` when the managed deploy honors them all. */
-export function formatIgnoredManagedCloudflareWarning(
-  ignored: ReadonlyArray<string>,
-): string | undefined {
-  if (!ignored.length) {
+/**
+ * The error for `cloudflare` settings a Void platform cannot honor, or `undefined` when there
+ * are none. A deploy that dropped them would leave the bindings undefined in production.
+ */
+export function managedCloudflareRefusal(settings: ReadonlyArray<string>): Error | undefined {
+  if (!settings.length) {
     return undefined;
   }
   const lines = [
-    `Void platform deploys ignore ${ignored.join(', ')} in void.config.ts, so the deployed Worker gets none of those settings or bindings. They apply only to \`void deploy --platform cloudflare\`.`,
+    `Void platforms don't support ${settings.join(', ')} in void.config.ts. These settings work with \`void deploy --platform cloudflare\`. Remove them to deploy to a Void platform.`,
   ];
-  if (ignored.includes('cloudflare.vars')) {
-    lines.push('Move cloudflare.vars to worker.vars to use them on a Void platform.');
+  if (settings.includes('cloudflare.vars')) {
+    lines.push('Move cloudflare.vars to worker.vars to use them on both.');
+  }
+  if (settings.includes('cloudflare.ai')) {
+    lines.push('Use void/ai for Workers AI on a Void platform.');
   }
   if (
-    ignored.some((setting) => /^cloudflare\.(d1_databases|kv_namespaces|r2_buckets) /.test(setting))
+    settings.some((setting) =>
+      /^cloudflare\.(d1_databases|kv_namespaces|r2_buckets) /.test(setting),
+    )
   ) {
     lines.push(
       'Void provisions D1, KV and R2 when enabled or inferred. Set inference.bindings to rename their bindings.',
     );
   }
-  if (ignored.some((setting) => setting.startsWith('cloudflare.durable_objects '))) {
+  if (settings.some((setting) => setting.startsWith('cloudflare.durable_objects '))) {
     lines.push('Define Durable Objects in durable-objects/ to deploy them on a Void platform.');
   }
-  return lines.join('\n');
+  if (settings.some((setting) => setting.startsWith('cloudflare.containers '))) {
+    lines.push('Void platforms run only the sandbox container.');
+  }
+  lines.push(`See ${MANAGED_CLOUDFLARE_SUPPORT_DOCS} for each key.`);
+  return new Error(lines.join('\n'));
 }

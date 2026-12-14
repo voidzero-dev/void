@@ -8,11 +8,12 @@ import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
 isolateVoidHome();
 
-// A managed deploy drops most of `void.config.ts` `cloudflare`. It must say which keys,
-// rather than leave e.g. an Analytics Engine binding undefined in production.
+// A managed deploy cannot honor most of `void.config.ts` `cloudflare`. It must refuse and name
+// each key, rather than leave e.g. an Analytics Engine binding undefined in production.
 
-const { mockWarn, mockPreflight, mockCloudflareDeploy } = vi.hoisted(() => ({
+const { mockWarn, mockPreflight, mockCloudflareDeploy, mockBuild } = vi.hoisted(() => ({
   mockWarn: vi.fn<(message: string) => void>(),
+  mockBuild: vi.fn(async () => {}),
   mockCloudflareDeploy: vi.fn(async () => {}),
   mockPreflight: vi.fn<import('../../src/cli/client.ts').PlatformClient['preflight']>(),
 }));
@@ -74,6 +75,11 @@ vi.mock('../../src/cli/client', () => ({
   isExpiredTokenError: () => false,
 }));
 
+vi.mock('../../src/cli/deploy-build', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/deploy-build.ts')>()),
+  runDeployBuild: mockBuild,
+}));
+
 // Direct Cloudflare deploys stop at their own entry point.
 vi.mock('../../src/cli/deploy-cloudflare', () => ({ runCloudflareDeploy: mockCloudflareDeploy }));
 vi.mock('../../src/cli/installed-void', () => ({ assertInstalledVoidMatchesCli: () => {} }));
@@ -103,26 +109,30 @@ function makeProject(
   return tmpDir;
 }
 
+/** Run a managed deploy. Returns the refusal, or `''` when the deploy reached the upload. */
 async function deployToManagedPlatform(
   config: Record<string, unknown>,
   sources?: Record<string, string>,
+  options: { skipBuild?: boolean } = { skipBuild: true },
 ): Promise<string> {
   const root = makeProject(config, sources);
-  // The first upload call stops the deploy without a network.
-  await expect(runDeploy(root, { projectSlug: 'my-app', skipBuild: true })).rejects.toThrow(
-    /stop-here/,
+  // The first upload call stops an accepted deploy without a network.
+  const error = await runDeploy(root, { projectSlug: 'my-app', ...options }).then(
+    () => new Error('deploy finished'),
+    (thrown: unknown) => thrown as Error,
   );
-  expect(mockPreflight).toHaveBeenCalledTimes(1);
-  return mockWarn.mock.calls
-    .map(([message]) => message)
-    .filter((message) => message.includes('cloudflare.'))
-    .join('\n');
+  if (/stop-here/.test(error.message)) {
+    return '';
+  }
+  expect(error.message).toContain('https://void.cloud/reference/cloudflare-platform-support');
+  return error.message;
 }
 
 beforeEach(() => {
   mockWarn.mockReset();
   mockPreflight.mockReset();
   mockCloudflareDeploy.mockClear();
+  mockBuild.mockClear();
   mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
@@ -131,24 +141,48 @@ afterEach(() => {
 });
 
 describe('managed `void deploy` with cloudflare settings it cannot honor', () => {
-  it('names each ignored cloudflare key, including analytics_engine_datasets', async () => {
-    const warning = await deployToManagedPlatform({
-      cloudflare: {
-        name: 'myapp',
-        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
-        services: [{ binding: 'API', service: 'api' }],
-        vars: { PUBLIC_API_BASE: 'https://api.example.com' },
+  it('refuses refused keys before building and names each one', async () => {
+    const refusal = await deployToManagedPlatform(
+      {
+        cloudflare: {
+          name: 'myapp',
+          analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
+          services: [{ binding: 'API', service: 'api' }],
+          vars: { PUBLIC_API_BASE: 'https://api.example.com' },
+          // Left out, like an unset key.
+          routes: undefined,
+        },
       },
-    });
-    expect(warning).toContain(
-      'Void platform deploys ignore cloudflare.analytics_engine_datasets, cloudflare.services, cloudflare.vars in void.config.ts',
+      undefined,
+      { skipBuild: false },
     );
-    expect(warning).toContain('Move cloudflare.vars to worker.vars');
-    expect(warning).not.toContain('cloudflare.name');
+    expect(refusal).toContain(
+      "Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.services, cloudflare.vars in void.config.ts.",
+    );
+    expect(refusal).toContain('work with `void deploy --platform cloudflare`');
+    expect(refusal).toContain('Move cloudflare.vars to worker.vars');
+    expect(refusal).not.toContain('cloudflare.name');
+    expect(refusal).not.toContain('cloudflare.routes');
+    expect(mockBuild).not.toHaveBeenCalled();
+    expect(mockPreflight).not.toHaveBeenCalled();
   });
 
-  it('names bindings the platform does not provide in otherwise honored keys', async () => {
-    const warning = await deployToManagedPlatform({
+  it('refuses a Wrangler key Void does not know', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { some_future_binding: [{ binding: 'FUTURE' }] },
+    });
+    expect(refusal).toContain('cloudflare.some_future_binding');
+    expect(mockPreflight).not.toHaveBeenCalled();
+  });
+
+  it('refuses an authored Workers AI binding', async () => {
+    const refusal = await deployToManagedPlatform({ cloudflare: { ai: { binding: 'AI' } } });
+    expect(refusal).toContain('cloudflare.ai in void.config.ts');
+    expect(refusal).toContain('Use void/ai');
+  });
+
+  it('refuses bindings the platform does not provide in per-project keys', async () => {
+    const refusal = await deployToManagedPlatform({
       inference: { bindings: { db: true } },
       cloudflare: {
         d1_databases: [
@@ -159,16 +193,29 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] },
       },
     });
-    expect(warning).toContain(
-      'Void platform deploys ignore cloudflare.d1_databases binding ANALYTICS, cloudflare.r2_buckets binding UPLOADS, cloudflare.durable_objects binding COUNTER in void.config.ts',
+    expect(refusal).toContain(
+      "Void platforms don't support cloudflare.d1_databases binding ANALYTICS, cloudflare.r2_buckets binding UPLOADS, cloudflare.durable_objects binding COUNTER in void.config.ts.",
     );
-    expect(warning).toContain('Set inference.bindings to rename their bindings.');
-    expect(warning).toContain('Define Durable Objects in durable-objects/');
-    expect(warning).not.toContain('binding DB');
+    expect(refusal).toContain('Set inference.bindings to rename their bindings.');
+    expect(refusal).toContain('Define Durable Objects in durable-objects/');
+    expect(refusal).not.toContain('binding DB');
   });
 
-  it('stays quiet for settings the managed deploy honors or Void generates', async () => {
-    const warning = await deployToManagedPlatform(
+  // `containers` is honored for the sandbox only. A custom Container used to be dropped
+  // with no warning at all.
+  it('refuses a custom Container', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        durable_objects: { bindings: [{ name: 'RENDERER', class_name: 'Renderer' }] },
+        containers: [{ class_name: 'Renderer', image: './Dockerfile', max_instances: 2 }],
+      },
+    });
+    expect(refusal).toContain('cloudflare.containers class Renderer');
+    expect(refusal).toContain('Void platforms run only the sandbox container.');
+  });
+
+  it('deploys settings the managed deploy honors or Void generates', async () => {
+    const refusal = await deployToManagedPlatform(
       {
         inference: { bindings: { db: true, kv: true, storage: 'FILES' } },
         cloudflare: {
@@ -199,17 +246,17 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
           "import { defineDurableObject } from 'void/durable';\nexport default defineDurableObject({ name: 'workspace', class: class Workspace {} });",
       },
     );
-    expect(warning).toBe('');
+    expect(refusal).toBe('');
+    expect(mockPreflight).toHaveBeenCalledTimes(1);
   });
 
-  it('warns for static bindings without scanning unused backend modules', async () => {
-    const warning = await deployToManagedPlatform(
+  it('refuses static bindings without scanning unused backend modules', async () => {
+    const refusal = await deployToManagedPlatform(
       {
         inference: { appType: 'static', outputDir: 'dist/client' },
         cloudflare: {
           durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] },
           hyperdrive: [{ binding: 'REPORTING', id: 'local' }],
-          ai: { binding: 'AI' },
         },
       },
       {
@@ -217,12 +264,12 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         'durable-objects/counterStore.ts': 'export default class Store {}',
       },
     );
-    expect(warning).toContain(
-      'cloudflare.durable_objects binding COUNTER, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding AI',
+    expect(refusal).toContain(
+      'cloudflare.durable_objects binding COUNTER, cloudflare.hyperdrive binding REPORTING',
     );
   });
 
-  it('leaves direct Cloudflare deploys quiet', async () => {
+  it('leaves direct Cloudflare deploys alone', async () => {
     const root = makeProject({
       cloudflare: {
         analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],

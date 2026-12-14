@@ -18,8 +18,9 @@ import {
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
-  findIgnoredManagedCloudflareSettings,
-  formatIgnoredManagedCloudflareWarning,
+  findRefusedManagedCloudflareKeys,
+  findUnprovidedManagedCloudflareBindings,
+  managedCloudflareRefusal,
 } from './cli/managed-cloudflare-config.ts';
 import {
   buildStaticManifest,
@@ -85,7 +86,7 @@ export type PreparedDeployArtifact = {
   artifact: DeployArtifact;
   /** Static asset bytes keyed by URL path, encoded as base64. */
   assets: Record<string, string>;
-  /** Human-readable notices about the app's configuration, such as settings the deployment ignores. */
+  /** Human-readable notices about the app's configuration. Settings a Void platform cannot honor throw instead. */
   warnings: Array<string>;
 };
 
@@ -98,11 +99,18 @@ export async function prepareDeployArtifact(
   if (isNodeTarget(config.target) || config.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
+  const refusal = managedCloudflareRefusal(findRefusedManagedCloudflareKeys(config));
+  if (refusal) {
+    throw refusal;
+  }
   function warningsFor(manifest: DeployManifest): Array<string> {
-    const warning = formatIgnoredManagedCloudflareWarning(
-      findIgnoredManagedCloudflareSettings(config, manifest),
+    const error = managedCloudflareRefusal(
+      findUnprovidedManagedCloudflareBindings(config, manifest),
     );
-    return warning ? [warning] : [];
+    if (error) {
+      throw error;
+    }
+    return [];
   }
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
