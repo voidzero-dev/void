@@ -40,11 +40,11 @@ or [platform](./platform/README.md) guidance when working there.
 Use the repo's Node version and Vite+. Use Node.js, shell or PowerShell for scripts and
 automation, including ad hoc commands. Do not use Python.
 
-- Start with `vp test run <file>` (optionally `-t <case>`). Before opening a PR, run `vp run build:all`,
-  then `vp check` and `vp run check:types` on the whole repo, not just changed files, plus the
-  suites for the area touched, such as `vp run test:pages:react-vue`, `test:pages:svelte-solid` or
-  `test:platform`. Then run `vp run test`, which builds the workspace and replays unchanged
-  test groups.
+- Start with `vp test run <file>` (optionally `-t <case>`). Before opening a PR, run
+  `vp run build:all`, then `vp check` and `vp run check:types` on the whole repo, not just
+  changed files, plus the suites for the area touched, such as `vp run test:pages:react-vue`,
+  `test:pages:svelte-solid` or `test:platform`. Then run `vp run test`, which builds the
+  workspace and replays unchanged test groups.
 - Finish with `vpr test:all`. For an uncached suite use `vp test run`.
   Investigate hangs or slow tests with isolation enabled. For performance claims,
   compare the same workload and distinguish a cache replay from a measured run.
