@@ -1006,6 +1006,61 @@ describe('POST /projects/:id/github', () => {
     expect(persisted?.repository_id).toBe('9999');
   });
 
+  // The repo name is interpolated into `GET /repos/:full_name`, which is called
+  // with the installation token. A name that is not exactly `owner/name` could
+  // point that token at another GitHub endpoint.
+  it.each([
+    'acme/../../orgs/acme',
+    'acme/new?per_page=1',
+    'acme/new#x',
+    'acme/new/issues',
+    'acme/..',
+    'acme',
+  ])('rejects repoFullName %j before calling GitHub', async (repoFullName) => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'gh-all-bad-name');
+    await upsertGitHubInstallation(env.db, {
+      installationId: '888',
+      userId: user.id,
+      accountLogin: 'acme',
+      accountId: 'acc_8',
+      accountType: 'User',
+      repositories: [],
+      repositorySelection: 'all',
+    });
+    const fetchMock = vi.fn(async () => Response.json({ id: 9999 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/github`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installationId: '888', repoFullName }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid repoFullName' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await getGitHubConnection(env.db, project.id)).toBeNull();
+  });
+
+  it('rejects a non-numeric installationId', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'gh-bad-install');
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/github`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installationId: '888/../1', repoFullName: 'acme/app' }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'invalid installationId' });
+  });
+
   // Fail-closed: even under an `all` install, a repo the installation can't
   // actually see (GET /repos 404s) is rejected rather than connected blindly.
   it('rejects a repo whose live lookup 404s under an all-repos install', async () => {
@@ -3473,6 +3528,26 @@ describe('GET /github/callback', () => {
       await expectRejected(`${forged}${signed.slice(dot)}`);
     });
   });
+
+  it.each(['abc', '0', '12/../34', '12?per_page=1'])(
+    'rejects installation_id %j before calling GitHub',
+    async (installationId) => {
+      const user = await createTestUser(env.db, 'self', 'github', '7777');
+      mockInstallationRepos({ login: 'self', id: 7777, type: 'User' });
+      const state = await mintInstallState(user.id, '7777');
+
+      const res = await app.fetch(
+        new Request(
+          `http://localhost/github/callback?installation_id=${encodeURIComponent(installationId)}&state=${encodeURIComponent(state)}`,
+        ),
+        { ...env, ...GITHUB_APP_ENV },
+      );
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid installation_id' });
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   // A Void user (A) must not be able to claim — and re-own — an
   // installation that already belongs to another user (B) just by holding a

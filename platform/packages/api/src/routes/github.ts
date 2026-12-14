@@ -52,6 +52,23 @@ import { requireProjectRouteCapability } from './project-access.ts';
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
 
+// Installation ids and repo names from the caller are interpolated into GitHub
+// API paths that are then called with an installation or user token. Validate
+// them where they enter so a value such as `../../orgs/x` or `a/b?per_page=1`
+// can never change which endpoint receives that token.
+const GITHUB_INSTALLATION_ID_PATTERN = /^[1-9][0-9]*$/;
+// `owner/name`: owners are logins (letters, digits, `-`, and `_` for managed
+// users); repo names also allow `.`. `.` and `..` are reserved names.
+const GITHUB_REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
+
+function isGitHubInstallationId(value: string): boolean {
+  return GITHUB_INSTALLATION_ID_PATTERN.test(value);
+}
+
+function isGitHubRepoFullName(value: string): boolean {
+  return GITHUB_REPO_FULL_NAME_PATTERN.test(value);
+}
+
 function publicGitHubConnection(connection: GitHubConnection) {
   const { authorized_by_user_id: authorizationProvenance, ...result } = connection;
   void authorizationProvenance;
@@ -908,8 +925,14 @@ export const githubRoutes = new Hono<ApiEnv>()
     if (!installationId) {
       return context.json({ error: 'installationId is required' }, 400);
     }
+    if (!isGitHubInstallationId(installationId)) {
+      return context.json({ error: 'invalid installationId' }, 400);
+    }
     if (!repoFullName) {
       return context.json({ error: 'repoFullName is required' }, 400);
+    }
+    if (!isGitHubRepoFullName(repoFullName)) {
+      return context.json({ error: 'invalid repoFullName' }, 400);
     }
     const codeChallenge = readCodeChallengeQuery(context);
     if (codeChallenge instanceof Response) {
@@ -1047,6 +1070,9 @@ export const githubRoutes = new Hono<ApiEnv>()
     // its absence means the user cancelled.
     if (!installationId) {
       return context.json({ error: 'missing installation_id' }, 400);
+    }
+    if (!isGitHubInstallationId(installationId)) {
+      return context.json({ error: 'invalid installation_id' }, 400);
     }
 
     // Mint an installation token and read the installation's repositories. The
@@ -1291,8 +1317,14 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
     if (typeof body.installationId !== 'string' || body.installationId === '') {
       return context.json({ error: 'installationId is required' }, 400);
     }
+    if (!isGitHubInstallationId(body.installationId)) {
+      return context.json({ error: 'invalid installationId' }, 400);
+    }
     if (typeof body.repoFullName !== 'string' || body.repoFullName === '') {
       return context.json({ error: 'repoFullName is required' }, 400);
+    }
+    if (!isGitHubRepoFullName(body.repoFullName)) {
+      return context.json({ error: 'invalid repoFullName' }, 400);
     }
     if (
       body.buildExecutor !== undefined &&
