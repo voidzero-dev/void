@@ -1,7 +1,7 @@
 import type { BetterAuthPlugin, Session, User } from 'better-auth';
 import { createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie, setSessionCookie } from 'better-auth/cookies';
-import { parseSessionOutput, parseUserOutput } from 'better-auth/db';
+import { getSessionDefaultFields, parseSessionOutput, parseUserOutput } from 'better-auth/db';
 import { nonEmptyString, resolveIdentitySource } from './cloudflare-access-identity.ts';
 import type {
   AccessCheck,
@@ -49,13 +49,18 @@ type SessionAction =
   | { kind: 'keep' }
   | { kind: 'hide' }
   | { kind: 'drop' }
-  | { kind: 'start'; identity: CloudflareAccessIdentity };
+  | { kind: 'start'; identity: CloudflareAccessIdentity }
+  | { kind: 'connect'; identity: CloudflareAccessIdentity };
+
+/** Which session a request without a matching one may begin, if any. */
+type SessionStart = 'session' | 'connection' | null;
 
 /**
  * A session is kept only while its requests carry a verified token for the
  * same person (or, on the dev server, while a request without a token belongs
  * to the dev user). A verified token for someone else starts their session in
- * its place, when the request may start one. When the token couldn't be
+ * its place, when the request may start one; on a WebSocket upgrade, the
+ * connection gets that person without saving a session. When the token couldn't be
  * checked, the request is signed out but the session is kept, so an outage of
  * the certs endpoint doesn't end everyone's session. Anything else ends it.
  */
@@ -63,7 +68,7 @@ function decideSession(input: {
   access: AccessCheck;
   devIdentity: CloudflareAccessIdentity | null;
   sessionEmail: string | null;
-  allowStart: boolean;
+  start: SessionStart;
 }): SessionAction {
   const { access } = input;
   const identity =
@@ -75,8 +80,11 @@ function decideSession(input: {
   if (identity && input.sessionEmail === identity.email) {
     return { kind: 'keep' };
   }
-  if (identity && input.allowStart) {
+  if (identity && input.start === 'session') {
     return { kind: 'start', identity };
+  }
+  if (identity && input.start === 'connection') {
+    return { kind: 'connect', identity };
   }
   if (input.sessionEmail === null) {
     return { kind: 'keep' };
@@ -134,6 +142,24 @@ async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccess
   return user;
 }
 
+/**
+ * A session for one WebSocket connection. It is never saved and its token is
+ * never sent, so nothing can look it up or refresh it later. It claims a saved
+ * session's lifetime, so app code doesn't see a long-lived socket as expired.
+ */
+function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
+  const now = new Date();
+  return {
+    ...getSessionDefaultFields(ctx.context.options),
+    id: crypto.randomUUID(),
+    token: crypto.randomUUID(),
+    userId: user.id,
+    expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 function createPlugin(
   source: AccessIdentitySource,
   devUser: CloudflareAccessOptions['devUser'],
@@ -167,20 +193,23 @@ function createPlugin(
               return;
             }
             const current = readReturnedSession(ctx.context.returned);
-            // Starting a session follows Void's rule for using the session cookie, so a
-            // cross-origin POST can't sign the visitor in. An upgrade, such as a WebSocket,
-            // never starts one: a browser page's socket already sends its page's cookie, and a
-            // client that keeps no cookies would leave a session row per connection. Without
-            // the request there is nothing to check, so no session starts.
+            // Signing in follows Void's rule for using the session cookie, so a cross-origin
+            // POST or WebSocket can't sign the visitor in. A WebSocket upgrade saves no
+            // session: a browser page's socket already sends its page's cookie, and a client
+            // that keeps no cookies would leave a session row per connection. Without the
+            // request there is nothing to check, so nobody signs in.
             const request = bound?.request ?? ctx.request;
+            const start: SessionStart =
+              !request || !(await isTrustedRequestOrigin(request, ctx.context.options, ctx.context))
+                ? null
+                : request.headers.get('upgrade')?.toLowerCase() === 'websocket'
+                  ? 'connection'
+                  : 'session';
             const action = decideSession({
               access: await source(headers),
               devIdentity,
               sessionEmail: current?.email ?? null,
-              allowStart:
-                request && !request.headers.has('upgrade')
-                  ? await isTrustedRequestOrigin(request, ctx.context.options, ctx.context)
-                  : false,
+              start,
             });
             if (action.kind === 'keep') {
               return;
@@ -214,7 +243,12 @@ function createPlugin(
                   state = { user: started.user, session: started.session };
                 }
               }
-              if (!state) {
+              if (action.kind === 'connect') {
+                const user = await upsertUser(ctx, action.identity);
+                state = user && { user, session: connectionSession(ctx, user) };
+              }
+              // A connection's session sets no cookie, so clear the cookie of one that ended here.
+              if (action.kind === 'connect' ? current : !state) {
                 deleteSessionCookie(ctx);
               }
             }
@@ -236,10 +270,10 @@ function createPlugin(
 /**
  * Signs visitors in from the Cloudflare Access token in front of the app. Each
  * session lookup verifies the request's `cf-access-jwt-assertion`, creates the
- * user from its claims on first sight, and starts a session. Page and API
- * requests start sessions; WebSocket and other upgrade requests only use the
- * session their cookie carries. A session lasts only while its requests carry a
- * verified token for the same person.
+ * user from its claims on first sight, and starts a session. A WebSocket
+ * upgrade without a session gets the token's user for that connection only and
+ * saves no session. A session lasts only while its requests carry a verified
+ * token for the same person.
  *
  * The app serves only Better Auth's `get-session` and `sign-out` endpoints.
  */
