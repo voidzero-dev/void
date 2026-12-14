@@ -374,7 +374,10 @@ export async function runSecurityNotifications(
   // A findings group is delivered as one; every other row on its own.
   const groups: Array<Array<Row>> = [];
   const byProject = new Map<string, Array<Row>>();
-  for (const row of due.filter((entry) => !stale.includes(entry))) {
+  for (const row of due) {
+    if (stale.includes(row)) {
+      continue;
+    }
     const projectId = row.kind === 'findings' ? row.project_id : null;
     const group = projectId === null ? undefined : byProject.get(projectId);
     if (group) {

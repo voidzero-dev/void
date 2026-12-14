@@ -82,8 +82,8 @@ export async function verifyProtectionWorkerOrigins(
     } else if (subdomain.previews_enabled) {
       updates.push({ path, enabled: expectedWorkersDev && subdomain.enabled });
     }
-    for (const domain of domains.filter((domain) => domain.service === worker)) {
-      if (!allowed.has(domain.hostname)) {
+    for (const domain of domains) {
+      if (domain.service === worker && !allowed.has(domain.hostname)) {
         throw new Error(
           `platform: Protect or remove the additional Worker domain ${domain.hostname} before enabling Access.`,
         );

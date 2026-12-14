@@ -157,6 +157,9 @@ export function securityScanControllerClient(env: ApiEnv['Bindings']): SecurityS
     async cancel(scanId, attempt) {
       const response = await post('/v1/scans/cancel', { scanId, attempt });
       await response.body?.cancel();
+      if (!response.ok) {
+        throw new Error(`http_${response.status}`);
+      }
     },
   };
 }

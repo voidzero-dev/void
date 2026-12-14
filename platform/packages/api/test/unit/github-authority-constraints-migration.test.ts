@@ -19,10 +19,13 @@ function readJournal(): Array<JournalEntry> {
 }
 
 async function applyMigration(db: PGlite, tag: string): Promise<void> {
-  for (const statement of readFileSync(resolve(root, `${tag}.sql`), 'utf8')
-    .split('--> statement-breakpoint')
-    .map((value) => value.trim())
-    .filter(Boolean)) {
+  for (let statement of readFileSync(resolve(root, `${tag}.sql`), 'utf8').split(
+    '--> statement-breakpoint',
+  )) {
+    statement = statement.trim();
+    if (!statement) {
+      continue;
+    }
     await db.query(statement);
   }
 }
@@ -32,7 +35,10 @@ it('removes rows without authority and then enforces GitHub authority constraint
   expect(journal.find((entry) => entry.tag === MIGRATION)?.idx).toBe(57);
   const db = new PGlite();
   try {
-    for (const entry of journal.filter((candidate) => candidate.idx < 57)) {
+    for (const entry of journal) {
+      if (entry.idx >= 57) {
+        break;
+      }
       await applyMigration(db, entry.tag);
     }
     await db.exec(`

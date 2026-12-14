@@ -723,6 +723,69 @@ describe('installed platform upgrade', () => {
     );
   });
 
+  it.each([
+    ['storage location', { storageLocation: 'apac' }],
+    ['runtime logs', { runtimeLogs: 'minimal' }],
+    ['storage location and runtime logs', { storageLocation: 'apac', runtimeLogs: 'minimal' }],
+  ] as const)('replans an interrupted %s upgrade with the same inputs', async (_, change) => {
+    // Recovering a cutover that staged a new Worker replans through the real
+    // planner, which must accept every change the upgrade is applying.
+    const actual = await vi.importActual<typeof import('../../src/cli/platform-plan.ts')>(
+      '../../src/cli/platform-plan.ts',
+    );
+    const planningClient = {
+      listAccounts: async () => [{ id: 'account', name: 'Account' }],
+      getWorkersSubdomain: async () => 'example',
+      hasActiveCertificateForHostname: async () => true,
+      getKvValue: async () => null,
+      listAiGateways: async () => [],
+      findZone: async () => ({ id: 'zone', name: 'example.com', status: 'active' }),
+      findZoneForHostname: async () => null,
+      listDnsRecords: async () => [],
+      getR2Object: async () => null,
+      getWorkerPlainTextBindings: async () => ({}),
+      listKvNamespaces: async () => [],
+      listR2Buckets: async () => [],
+      listQueues: async () => [],
+      listDispatchNamespaces: async () => [],
+      listHyperdriveConfigs: async () => [],
+      listWorkerNames: async () => [],
+      listWorkerDomains: async () => [],
+      listWorkerRoutes: async () => [],
+    };
+    let replanned: ReadonlyArray<PlatformInstallPlanAction> | undefined;
+    vi.mocked(installPlatform).mockImplementationOnce(async (_plan, _secrets, existing, deps) => {
+      vi.mocked(createPlatformInstallPlan).mockImplementationOnce(
+        (_client, input, manifest, options) =>
+          actual.createPlatformInstallPlan(planningClient as never, input, manifest, options),
+      );
+      replanned = await deps.replanWorkers!(existing!);
+      return {
+        manifest: existing!,
+        waitingForDns: false,
+        waitingForSandboxDrain: false,
+        zoneNameServers: [],
+      };
+    });
+
+    await runInstalledPlatformCommand({
+      subcommand: 'upgrade',
+      selector: state.manifest!.id,
+      plan: false,
+      runtime: '',
+      yes: true,
+      ...change,
+    });
+
+    expect(replanned!.map((action) => `${action.kind}:${action.key}:${action.action}`)).toEqual([
+      'worker:api-worker:create',
+      'worker:proxy-worker:create',
+      'worker:email-gateway-worker:create',
+      'worker:tail-worker:create',
+      'worker:dispatch-worker:create',
+    ]);
+  });
+
   it('rejects a runtime that would ignore a saved storage location before installation', async () => {
     state.manifest = {
       ...state.manifest!,

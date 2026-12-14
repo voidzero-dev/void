@@ -2181,7 +2181,10 @@ describe('durable execution of modules in the content-addressed store', () => {
     // The objects not read get no URL this time; the next request reads them.
     expect(Object.keys(uploads)).toHaveLength(32);
     vi.mocked(env.STATIC_ASSETS_R2.get).mockRestore();
-    for (const module of modules.filter((value) => uploads[value.sha256])) {
+    for (const module of modules) {
+      if (!uploads[module.sha256]) {
+        continue;
+      }
       await env.STATIC_ASSETS_R2.put(
         storeKey(module.sha256),
         `export default ${module.name.slice(1, -3)};`,

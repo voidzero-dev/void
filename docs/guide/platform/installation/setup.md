@@ -40,7 +40,7 @@ void platform install
 
 Run `void platform install` and select your saved plan, or run the install command printed by `--plan`. Review the refreshed plan and confirm **Apply this plan?** to continue.
 
-If you cancel setup, the installer saves your choices for next time, including paths to your authentication config and custom runtime. Plans contain no secrets.
+If you cancel setup, the installer saves your choices for next time, including paths to your authentication config and custom runtime. Plans contain no secrets. If a saved plan can't be read, `void platform install` skips it with a warning naming its file. Delete that file, or run the install again with `--plan` to replace it.
 
 ## Choose login methods
 

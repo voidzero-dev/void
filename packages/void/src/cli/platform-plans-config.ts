@@ -725,7 +725,10 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
         console.log(`Accounts: ${result.accounts}; build size: ${plan.buildInstanceType}`);
         console.log(`Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
         const editable = result.editableLimits as ReadonlyArray<string> | undefined;
-        for (const key of planLimitKeys(plan).filter((key) => editable?.includes(key) ?? true)) {
+        for (const key of planLimitKeys(plan)) {
+          if (editable && !editable.includes(key)) {
+            continue;
+          }
           console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {

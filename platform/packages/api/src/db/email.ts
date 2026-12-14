@@ -183,7 +183,10 @@ export async function revokeOwnerVerifiedDestinationsForUserChange(
         eq(emailDestinations.verification_source, 'cf'),
       ),
     );
-  for (const projectId of affected.map((row) => row.project_id).sort()) {
+  affected.sort((left, right) =>
+    left.project_id < right.project_id ? -1 : left.project_id > right.project_id ? 1 : 0,
+  );
+  for (const { project_id: projectId } of affected) {
     await db
       .select({ id: projects.id })
       .from(projects)
@@ -393,9 +396,12 @@ export async function deleteProjectEmailDestinations(
       .for('update');
     await tx.delete(emailDestinations).where(eq(emailDestinations.project_id, projectId));
     const queued: Array<string> = [];
-    for (const tag of new Set(
-      rows.flatMap(({ cf_destination_id }) => (cf_destination_id ? [cf_destination_id] : [])),
-    )) {
+    const seen = new Set<string>();
+    for (const { cf_destination_id: tag } of rows) {
+      if (!tag || seen.has(tag)) {
+        continue;
+      }
+      seen.add(tag);
       if ((await countDestinationReferences(tx, tag)) === 0) {
         await queueDestinationCleanupTx(tx, tag);
         queued.push(tag);
