@@ -804,6 +804,30 @@ describe('interactive Access policy creation', () => {
     });
 
     it('asks again for a prompted service token that provisioning rejected', async () => {
+      const { fixture, input } = existingProtection();
+      delete fixture.checkpoint.accessExistingServiceTokenJson;
+      const tokenIds = ['retired-token', 'ci-token'];
+      prompts.text.mockImplementation(async () => tokenIds.shift());
+      prompts.password.mockImplementation(async ({ message }: { message: string }) =>
+        message.includes('client ID') ? 'external-ci' : 'external-secret',
+      );
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow(
+        'The selected Access service token is unavailable',
+      );
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBeUndefined();
+      const result = await preparePlatformAccessSetup(input);
+      expect(result?.credentials?.[plan.apiUrl]).toEqual({
+        CF_ACCESS_CLIENT_ID: 'external-ci',
+        CF_ACCESS_CLIENT_SECRET: 'external-secret',
+      });
+      expect(JSON.parse(fixture.checkpoint.accessExistingServiceTokenJson)).toEqual({
+        id: 'ci-token',
+        clientId: 'external-ci',
+        clientSecret: 'external-secret',
+      });
+    });
+
+    function existingProtection() {
       const fixture = setup();
       const ciPolicy = {
         id: 'ci-policy',
@@ -824,11 +848,12 @@ describe('interactive Access policy creation', () => {
         })),
         policies: [{ id: 'employees' }, { id: 'ci-policy' }],
       });
-      const tokenIds = ['retired-token', 'ci-token'];
-      prompts.text.mockImplementation(async () => tokenIds.shift());
-      prompts.password.mockImplementation(async ({ message }: { message: string }) =>
-        message.includes('client ID') ? 'external-ci' : 'external-secret',
-      );
+      const saved = JSON.stringify({
+        id: 'ci-token',
+        clientId: 'external-ci',
+        clientSecret: 'external-secret',
+      });
+      fixture.checkpoint.accessExistingServiceTokenJson = saved;
       const input = {
         ...fixture.input,
         login: undefined,
@@ -840,20 +865,40 @@ describe('interactive Access policy creation', () => {
           protectionApplicationId: 'external-gate',
         },
       };
+      return { fixture, input, saved };
+    }
+
+    it('keeps a saved service token when Access cannot be reached', async () => {
+      const { fixture, input, saved } = existingProtection();
+      const respond = fixture.request.getMockImplementation()!;
+      fixture.request.mockImplementation(async (path, init) => {
+        if (path.includes('/access/service_tokens')) {
+          throw new PlatformCloudflareApiError('Cloudflare API error: unavailable', 503);
+        }
+        return respond(path, init);
+      });
+      await expect(preparePlatformAccessSetup(input)).rejects.toThrow('unavailable');
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBe(saved);
+      expect(prompts.text).not.toHaveBeenCalled();
+    });
+
+    it('forgets a saved service token that Access disabled and asks for another', async () => {
+      const { fixture, input } = existingProtection();
+      fixture.env.tokens.get('ci-token')!.enabled = false;
       await expect(preparePlatformAccessSetup(input)).rejects.toThrow(
         'The selected Access service token is unavailable',
       );
-      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBeUndefined();
-      const result = await preparePlatformAccessSetup(input);
-      expect(result?.credentials?.[plan.apiUrl]).toEqual({
-        CF_ACCESS_CLIENT_ID: 'external-ci',
-        CF_ACCESS_CLIENT_SECRET: 'external-secret',
-      });
-      expect(JSON.parse(fixture.checkpoint.accessExistingServiceTokenJson)).toEqual({
-        id: 'ci-token',
-        clientId: 'external-ci',
-        clientSecret: 'external-secret',
-      });
+      expect(fixture.checkpoint.accessExistingServiceTokenJson).toBe('');
+      fixture.env.tokens.get('ci-token')!.enabled = true;
+      prompts.text.mockResolvedValue('ci-token');
+      prompts.password.mockImplementation(async ({ message }: { message: string }) =>
+        message.includes('client ID') ? 'external-ci' : 'rotated-secret',
+      );
+      await preparePlatformAccessSetup(input);
+      expect(prompts.text).toHaveBeenCalledOnce();
+      expect(JSON.parse(fixture.checkpoint.accessExistingServiceTokenJson).clientSecret).toBe(
+        'rotated-secret',
+      );
     });
   });
 });
