@@ -132,9 +132,9 @@ export function isSecurityModelId(value: unknown): value is SecurityModelId {
 }
 
 /**
- * IDs an earlier release listed, each mapped to the model that replaced it. Saved policies
- * and project picks keep the old ID, so a platform rolled back to that release still reads
- * them; readers map them with `currentSecurityModelId`.
+ * IDs an earlier release listed, each mapped to the model that replaced it. Saved policies,
+ * project picks and scans claimed before an upgrade keep the old ID, so a platform rolled
+ * back to that release still reads them; readers map them with `currentSecurityModelId`.
  */
 const RENAMED_SECURITY_MODEL_IDS = {
   'openai/gpt-6.1-sol': 'openai/gpt-6.2-sol',

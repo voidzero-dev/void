@@ -12,8 +12,8 @@
  * or its latest failure when it had no stop, and reports a spend refusal as `tokens`.
  */
 import {
+  currentSecurityModelId,
   getSecurityModel,
-  isSecurityModelId,
   isSecurityModelPriced,
   SECURITY_PROVIDER_NOTICE_VERSION,
   securityEstimateInputTokens,
@@ -309,11 +309,14 @@ function judgeSecurityModelCall(
       message: 'Security audits are off.',
     };
   }
-  const model = scan.modelUsed;
-  if (!isSecurityModelId(model)) {
+  // A scan claimed before a model was renamed runs on the model that replaced it.
+  const stored = scan.modelUsed;
+  const model = currentSecurityModelId(stored);
+  if (model === null || stored === null) {
     return notAllowed('This scan has no model on the list.');
   }
-  if (input.bodyModel !== model && input.bodyModel !== gatewayModelName(model)) {
+  const names = new Set([model, gatewayModelName(model), stored, gatewayModelName(stored)]);
+  if (typeof input.bodyModel !== 'string' || !names.has(input.bodyModel)) {
     return notAllowed(`This scan runs ${model}; the call asked for another model.`);
   }
   const host = getSecurityModel(model).host;
