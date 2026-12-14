@@ -1392,6 +1392,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           lastHostAttempt = lastAttempt;
           return admit();
         },
+        { deploymentId: claimed.deploymentId, deadline: claimed.deadline },
       );
     }
     precheckResult = attempt;

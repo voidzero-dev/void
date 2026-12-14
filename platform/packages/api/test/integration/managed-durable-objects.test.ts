@@ -294,12 +294,14 @@ async function rollback(id: string) {
   );
 }
 /** Counts the transactions that currently hold the project row lock. */
-function trackProjectLocks() {
+/** Count the project locks held. `beforeTransaction` runs as each transaction starts. */
+function trackProjectLocks(beforeTransaction?: () => void) {
   const state = { held: 0 };
   const transaction = env.db.transaction.bind(env.db);
   vi.spyOn(env.db, 'transaction').mockImplementation(
-    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
-      transaction(async (tx) => {
+    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) => {
+      beforeTransaction?.();
+      return transaction(async (tx) => {
         const execute = tx.execute.bind(tx);
         let locked = false;
         vi.spyOn(tx, 'execute').mockImplementation((async (
@@ -319,7 +321,8 @@ function trackProjectLocks() {
             state.held--;
           }
         }
-      }, config),
+      }, config);
+    },
   );
   return state;
 }
@@ -871,6 +874,59 @@ describe('managed native Durable Objects', () => {
     expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe(
       atob(deployBody('two').workerFiles['index.js']),
     );
+  });
+
+  it('moves its cursor past a release whose copy meets other bytes', async () => {
+    const release = await deploy('one');
+    // Another copy already holds other bytes where this one belongs.
+    const target = `worker-bundles/${project.id}/${release.id}/durable/modules/index.js`;
+    await env.STATIC_ASSETS_R2.put(target, 'export default {};');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+
+    const result = await materializeDurableSnapshots(env.db, bindings);
+
+    expect(result).toMatchObject({
+      failed: 1,
+      complete: true,
+      nextCursor: null,
+      releases: [
+        expect.objectContaining({
+          deployment: release.id,
+          error: expect.stringContaining('snapshot changed'),
+        }),
+      ],
+    });
+    expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe('export default {};');
+  });
+
+  it('resumes at a release whose plan R2 failed to read', async () => {
+    const release = await deploy('one');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    let failing = true;
+    const r2 = Object.create(env.STATIC_ASSETS_R2) as R2Bucket;
+    r2.get = async (...args: Parameters<R2Bucket['get']>) => {
+      if (failing && args[0].endsWith('/durable/snapshot.json')) {
+        throw new Error('get: internal error (10001)');
+      }
+      return await env.STATIC_ASSETS_R2.get(...args);
+    };
+
+    const failed = await materializeDurableSnapshots(env.db, {
+      ...bindings,
+      STATIC_ASSETS_R2: r2,
+    });
+    expect(failed).toMatchObject({ failed: 1, complete: false, nextCursor: release.id });
+
+    failing = false;
+    const resumed = await materializeDurableSnapshots(
+      env.db,
+      { ...bindings, STATIC_ASSETS_R2: r2 },
+      { cursor: failed.nextCursor! },
+    );
+    expect(resumed).toMatchObject({ failed: 0, complete: true, nextCursor: null });
+    expect(resumed.releases).toEqual([
+      expect.objectContaining({ deployment: release.id, copied: 1 }),
+    ]);
   });
 
   it('reads the releases it materializes concurrently', async () => {
@@ -4020,8 +4076,8 @@ describe('managed native Durable Objects', () => {
       return state;
     }
     /** How many project locks were held at each upload to `worker`. */
-    function recordHostUploadLocks(worker: string) {
-      const locks = trackProjectLocks();
+    function recordHostUploadLocks(worker: string, beforeTransaction?: () => void) {
+      const locks = trackProjectLocks(beforeTransaction);
       const uploadLocks: Array<number> = [];
       const stubbed = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -4435,6 +4491,32 @@ describe('managed native Durable Objects', () => {
       expect(await activeDeploymentId()).toBe(first.id);
     });
 
+    it('fails a rollback that finds a host off its target under the lock without writing it there', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      const secondHost = structuredClone(provider.state.hostScripts.get(worker)!);
+      // Once the rollback has moved the host to its target outside the lock,
+      // something else puts the second release back before the lock is taken,
+      // as a superseded deployment's restore would.
+      let moved = false;
+      const uploadLocks = recordHostUploadLocks(worker, () => {
+        if (!moved && currentRelease(worker) === first.id) {
+          moved = true;
+          provider.state.hostScripts.set(worker, structuredClone(secondHost));
+        }
+      });
+
+      const response = await rollback(first.id!);
+      await response.body?.cancel();
+
+      expect(moved).toBe(true);
+      expect(uploadLocks).toEqual([0]);
+      expect(response.status).not.toBe(200);
+      expect(await activeDeploymentId()).toBe(second.id);
+      expect(currentRelease(worker)).toBe(second.id);
+    });
+
     it('logs a failed recovery restore and releases its claim', async () => {
       const worker = await durableObjectWorkerName(project.id, binding.className);
       const first = await deploy();
@@ -4465,7 +4547,17 @@ describe('managed native Durable Objects', () => {
         }),
       );
       // Each move failed, so the locked finish found the host still on the
-      // abandoned release.
+      // abandoned release, and sent it back to the mover until the last try.
+      const warned: Array<Array<unknown>> = warnings.mock.calls;
+      const retries = warned.flatMap((call) =>
+        call[0] === '[durable-objects] class hosts not in place; moving them again'
+          ? [call[1]]
+          : [],
+      );
+      expect(retries).toEqual([
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 1 }),
+        expect.objectContaining({ deploymentId: abandonedId, attempt: 2 }),
+      ]);
       expect(errors).toHaveBeenCalledWith(
         '[deploy-recovery] cutover restore failed',
         expect.objectContaining({

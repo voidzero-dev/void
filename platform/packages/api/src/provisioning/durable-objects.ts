@@ -40,6 +40,7 @@ import {
   withKnownLength,
   workerUploadBody,
   workerUploadDeadline,
+  WorkerModuleIntegrityError,
 } from '../worker-upload.ts';
 import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
@@ -741,8 +742,11 @@ async function loadSnapshot(
   signal?: AbortSignal,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
   const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
+  // A release missing its snapshot or a module, or whose module changed,
+  // stays that way: these throw WorkerModuleIntegrityError, which no retry
+  // fixes. Anything else may be R2 failing for a moment.
   if (!snapshot) {
-    throw new Error('Custom Durable Object release snapshot is missing.');
+    throw new WorkerModuleIntegrityError('Custom Durable Object release snapshot is missing.');
   }
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
@@ -763,10 +767,10 @@ async function loadSnapshot(
       key = `${prefix}${file.name}`;
       size = legacy.get(key)?.size;
       if (size === undefined) {
-        throw new Error(errors.missing);
+        throw new WorkerModuleIntegrityError(errors.missing);
       }
     } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
-      throw new Error(errors.changed);
+      throw new WorkerModuleIntegrityError(errors.changed);
     }
     modules.push(
       r2WorkerModule(
@@ -1097,7 +1101,11 @@ async function restoreObject(
 }
 
 /**
- * Called only under the project cutover/rollback lock. Captures undo before each provider write.
+ * Move class hosts for a deploy or rollback. A deploy and the rollback route
+ * call it outside the project lock first, with `beforeHost` checking they
+ * still own the operation. The cutover fence then calls it under the lock
+ * through `reconcileManagedResources`, where only idle hosts are left to
+ * write (see `moveDurableObjectHosts`). Captures undo before each provider write.
  * `deadline` (epoch ms) is when a queued deployment run's uploads must end,
  * the uploads that undo this pass included. The recorded undo gets no
  * deadline: compensation runs it in the time this pass leaves.
@@ -1137,6 +1145,9 @@ export class DurableObjectHostsNotInPlaceError extends Error {}
 /** How many times a restore moves hosts before its locked finish gives up. */
 export const HOST_RESTORE_ATTEMPTS = 3;
 
+/** The wait before a restore's second host move; it doubles for the third. */
+const HOST_RESTORE_BACKOFF_MS = 250;
+
 /**
  * Move every class host of a project to `target`'s release, idling a class
  * `target` does not declare, or every class for `null`. This is the one way a
@@ -1144,11 +1155,19 @@ export const HOST_RESTORE_ATTEMPTS = 3;
  * superseded deployment all call it.
  *
  * Callers run it outside the project lock, under a claim that keeps other
- * deployments out, and throw from `owns` once they have lost it. No host is
- * written while the lock is held: a locked finish only verifies hosts (see
- * `finishAfterHostMoves`). The one exception is a superseded deployment
- * putting back the hosts it moved. It has lost its cutover and holds no claim,
- * so only the lock keeps the takeover from going live meanwhile.
+ * deployments out, and throw from `owns` once they have lost it. A restore
+ * or rollback writes no host while the lock is held: its locked pass only
+ * verifies hosts (see `finishAfterHostMoves`). Hosts are written under the
+ * lock only by:
+ * - a superseded deployment putting back the hosts it moved. It has lost its
+ *   cutover and holds no claim, so only the lock keeps the takeover from going
+ *   live meanwhile;
+ * - a deploy's cutover fence (`publish-worker.ts`, `publish-static.ts`),
+ *   which writes idle scripts; a Worker deploy moves its release hosts
+ *   outside the lock first. Idle scripts are small and carry no deployment
+ *   identity, so a superseded one must not land after its replacement goes
+ *   live;
+ * - `prepareManagedDurableObjects` creating the idle host of a new class.
  *
  * Before each host the project must not be deleting, and `owns` must not
  * throw. Hosts already on their release are only read. Nothing here is
@@ -1187,14 +1206,22 @@ export async function moveDurableObjectHosts(
  * The finish's replays only verify hosts and throw
  * `DurableObjectHostsNotInPlaceError` for one that is not in place, which
  * rolls the finish back and runs `move` again outside the lock, up to
- * `HOST_RESTORE_ATTEMPTS` times. `finish` learns whether this is its last
+ * `HOST_RESTORE_ATTEMPTS` times, after a short wait that ends before
+ * `deadline`, the moves' own. `finish` learns whether this is its last
  * attempt, after which a host not in place fails it like any other error.
  */
 export async function finishAfterHostMoves<T>(
   move: () => Promise<void>,
   finish: (lastAttempt: boolean) => Promise<T>,
+  { deploymentId, deadline }: { deploymentId: string; deadline: number },
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      // Let a brief R2 or provider failure pass before moving again.
+      await delay(
+        Math.max(0, Math.min(HOST_RESTORE_BACKOFF_MS * 2 ** (attempt - 2), deadline - Date.now())),
+      );
+    }
     await move();
     try {
       return await finish(attempt === HOST_RESTORE_ATTEMPTS);
@@ -1206,6 +1233,7 @@ export async function finishAfterHostMoves<T>(
         throw error;
       }
       console.warn('[durable-objects] class hosts not in place; moving them again', {
+        deploymentId,
         attempt,
         err: error.message,
       });
