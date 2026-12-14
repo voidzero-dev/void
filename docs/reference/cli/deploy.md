@@ -122,7 +122,9 @@ After `--skip-migrations`, direct Cloudflare deployment history shows the applie
 
 When using an API token, grant **Workers Admin** to create the Worker or **Workers Editor** to update it. See [Cloudflare CI credentials](../../integrations/cloudflare.md#deploying-from-ci) for zone and resource permissions. Commit `void.lock.json` after the first deploy before using other machines or CI. If the deploy creates `void.config.ts`, commit it and any `.gitignore` changes too.
 
-Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. A redeploy keeps the secrets set on the live Worker and uploads every binding from your Cloudflare config. Its `tail_consumers` are applied once the new version is live. Removing them from the config leaves the current ones attached; set `tail_consumers: []` to detach them. A redeploy that keeps secrets doesn't support `streaming_tail_consumers` or image URL transformations yet. Run `void db generate` and commit schema changes before deploying.
+Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. A redeploy keeps the secrets set on the live Worker and uploads every binding from your Cloudflare config. A redeploy that keeps secrets doesn't support `streaming_tail_consumers` or image URL transformations yet. Run `void db generate` and commit schema changes before deploying.
+
+`observability`, `logpush`, and `tail_consumers` in your Cloudflare config are Worker-wide settings. Void applies them once the new version is live, and a deploy that rolls back restores the values the previous version recorded. Removing one from the config leaves the current value in place; set `tail_consumers: []` to detach tail consumers. Applying these settings needs `void cloudflare login` or a `CLOUDFLARE_API_TOKEN`. A Global API Key (`CLOUDFLARE_API_KEY`) can't apply them, so the deploy stops before uploading.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans), Docker, and Containers access. API tokens need Account / Containers: Edit and Account / Cloudchamber: Edit.
 
