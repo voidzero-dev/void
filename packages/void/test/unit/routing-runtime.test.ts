@@ -1615,6 +1615,27 @@ describe('typed Pages and SSR execution', () => {
       expect(response.headers.has('Vary')).toBe(false);
     });
 
+    it('answers again for the destination of a c.rewrite()', async () => {
+      const { app, probes } = createKindApp();
+      app.get(
+        '/api/alias',
+        createHttpRouteHandler(
+          async () => ({ GET: (c: CloudContext) => c.rewrite('/page') }),
+          'GET',
+        ),
+      );
+      await app.fetch(new Request('https://app.test/api/alias', { headers: pageData }));
+      const none = { page: false, nav: false, pre: false };
+      const kind = { page: true, nav: true, pre: false };
+      expect(probes).toEqual([
+        { at: 'before', ...none },
+        { at: 'before', ...kind },
+        { at: 'loader', ...kind },
+        { at: 'after', ...kind },
+        { at: 'after', ...none },
+      ]);
+    });
+
     it.each([
       ['an unmatched URL with a not-found page', '/missing', true, true],
       ['an unmatched URL without a not-found page', '/missing', false, false],
