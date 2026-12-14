@@ -417,21 +417,20 @@ export async function awaitBrowserCallback<T>(options: {
         return;
       }
 
-      // The timeout may settle while finalize is in flight.
       let result: T;
       try {
         result = await finalize(url.searchParams);
       } catch (err) {
-        if (settled) {
-          return;
-        }
         res.writeHead(400, { 'Content-Type': 'text/html' });
         res.end(page('Login failed', 'Could not complete login. Please try again.'));
         fail(err instanceof Error ? err : new Error('auth: Failed to complete login.'));
         return;
       }
 
+      // The timeout may settle while finalize is in flight, and the CLI has already given up.
       if (settled) {
+        res.writeHead(400, { 'Content-Type': 'text/html' });
+        res.end(page('Login failed', 'Could not complete login. Please try again.'));
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -446,6 +445,7 @@ export async function awaitBrowserCallback<T>(options: {
 
     // Close immediately after callback — don't wait for keep-alive timeout
     server.on('connection', (socket) => socket.unref());
+    server.on('error', fail);
 
     server.listen(0, '127.0.0.1', async () => {
       const addr = server.address();
