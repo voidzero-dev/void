@@ -524,7 +524,9 @@ describe('platform registry', () => {
       `platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.`,
     );
     expect(() => readInstallationRecoverySecrets(first, directory)).toThrow(
-      `platform: Could not read encrypted recovery material: platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.`,
+      new Error(
+        `platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.`,
+      ),
     );
 
     keychain.locked = false;

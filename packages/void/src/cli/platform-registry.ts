@@ -761,6 +761,10 @@ function readRecoveryMaterial(
     ]);
     return parseRecoveryValues(JSON.parse(plaintext.toString('utf8')), `${kind} recovery material`);
   } catch (error) {
+    // The keychain error already says how to supply the key.
+    if (error instanceof KeychainUnavailableError) {
+      throw error;
+    }
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       // oxlint-disable-next-line preserve-caught-error -- Do not attach the original error from reading credential material.
       throw new Error(
