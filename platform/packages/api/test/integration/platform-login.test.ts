@@ -650,7 +650,7 @@ describe('configured platform login routes', () => {
     const refused = await callback(await start());
     expect(refused.status).toBe(403);
     expect(await refused.text()).toContain(
-      'Company signup through Company SSO needs a required group. An administrator can add one from the Access page.',
+      'Company signup through Company SSO needs a required group. An administrator can add one in its settings under Authentication.',
     );
     expect(await env.db.select().from(users)).toHaveLength(1);
 

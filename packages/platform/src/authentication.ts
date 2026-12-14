@@ -417,6 +417,26 @@ export function establishesCompanyMembership(connection: PlatformLoginConfigurat
   }
 }
 
+/**
+ * Logins a company policy trusts that cannot admit anyone: the login does not establish membership
+ * and Access company signup does not cover it. Writes refuse such a policy, sign-in refuses new
+ * accounts through these logins, and the Access page names them.
+ */
+export function companyLoginsWithoutMembership(
+  policy: PlatformAdmissionPolicy,
+  connections: ReadonlyArray<PlatformLoginConfiguration>,
+  protection: PlatformAccessProtection | null,
+): Array<PlatformLoginConfiguration> {
+  // With protection, every sign-in carries an Access identity, which Access company signup admits.
+  if (policy.mode !== 'company' || (policy.access && protection)) {
+    return [];
+  }
+  return connections.filter(
+    (connection) =>
+      policy.connections.includes(connection.id) && !establishesCompanyMembership(connection),
+  );
+}
+
 /** Run inside the settings mutation transaction, using the resulting enabled connections. */
 export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
@@ -429,17 +449,18 @@ export function validatePlatformAdmissionPolicy(
   if (policy.access && !protection) {
     throw new Error('Company admission through Access requires enabled protection.');
   }
-  for (const id of policy.connections) {
-    const connection = enabledConnections.find((entry) => entry.id === id);
-    if (!connection) {
-      throw new Error(`Company admission requires enabled connection ${id}.`);
-    }
-    if (!establishesCompanyMembership(connection)) {
-      throw new Error(
-        connection.kind === 'oidc'
-          ? `Company admission through OIDC login ${id} requires a required group. Without one, any account at its issuer could join.`
-          : 'Unrestricted social login does not establish company membership.',
-      );
-    }
+  const missing = policy.connections.find(
+    (id) => !enabledConnections.some((entry) => entry.id === id),
+  );
+  if (missing) {
+    throw new Error(`Company admission requires enabled connection ${missing}.`);
+  }
+  const [unrestricted] = companyLoginsWithoutMembership(policy, enabledConnections, protection);
+  if (unrestricted) {
+    throw new Error(
+      unrestricted.kind === 'oidc'
+        ? `Company admission through OIDC login ${unrestricted.id} requires a required group. Without one, any account at its issuer could join.`
+        : 'Unrestricted social login does not establish company membership.',
+    );
   }
 }

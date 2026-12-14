@@ -1,5 +1,6 @@
 import {
   PLATFORM_LOGIN_KINDS,
+  companyLoginsWithoutMembership,
   establishesCompanyMembership,
   parsePlatformLoginConfiguration,
 } from '@void/platform';
@@ -326,23 +327,29 @@ export async function loadSignupPage(context: AdminContext, path: string) {
       !invitedEmails.has(entry.pattern.toLowerCase()),
   );
   const apiUrl = getPlatformApiUrl(context.env, context.req.url);
+  const admission = authentication.initialized ? authentication.admission : null;
   return {
     id: path,
     ...signup,
     directEntries,
     initialized: authentication.initialized,
     revision: authentication.initialized ? authentication.revision : null,
-    methods: authentication.methods.map((method) => ({
-      id: method.id,
-      kind: method.kind,
-      label: method.label,
-      enabled: method.enabled,
-      // Judge the active revision, as company admission validation does.
-      company:
-        'activeConfiguration' in method &&
-        !!method.activeConfiguration &&
-        establishesCompanyMembership(method.activeConfiguration),
-    })),
+    methods: authentication.methods.map((method) => {
+      // Judge the active revision, as admission validation and sign-in do.
+      const active =
+        method.enabled && 'activeConfiguration' in method ? method.activeConfiguration : undefined;
+      return {
+        id: method.id,
+        kind: method.kind,
+        label: method.label,
+        enabled: method.enabled,
+        company: !!active && establishesCompanyMembership(active),
+        companySignupOff:
+          !!active &&
+          !!admission &&
+          companyLoginsWithoutMembership(admission, [active], authentication.protection).length > 0,
+      };
+    }),
     protection: Boolean(authentication.protection),
     invitations: invitationPage.invitations.map((invitation) => ({
       ...invitation,

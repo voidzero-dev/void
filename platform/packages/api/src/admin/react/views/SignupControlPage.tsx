@@ -121,14 +121,6 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
   } = pageData;
   const mode = admission?.mode ?? (enabled ? 'restricted' : 'public');
   const companyMethods = methods.filter((method) => method.enabled && method.company);
-  // A policy saved before the membership rule can still trust a login that no longer qualifies.
-  const ungatedMethods =
-    admission?.mode === 'company'
-      ? methods.filter(
-          (method) =>
-            method.enabled && !method.company && admission.connections.includes(method.id),
-        )
-      : [];
 
   return (
     <Layout platformName={platformName} title="Access" username={username}>
@@ -156,20 +148,22 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
               />
             }
           >
-            {ungatedMethods.map((method) => (
-              <Banner
-                key={method.id}
-                status="warning"
-                title={`Company signup through ${method.label} is off`}
-                description={
-                  <>
-                    New people can’t join through this login until it has a required group or you
-                    save a rule that no longer trusts it. Existing accounts keep signing in.{' '}
-                    <Link href={`/admin/config/auth/connections/${method.id}`}>Add a group</Link>
-                  </>
-                }
-              />
-            ))}
+            {methods
+              .filter((method) => method.companySignupOff)
+              .map((method) => (
+                <Banner
+                  key={method.id}
+                  status="warning"
+                  title={`Company signup through ${method.label} is off`}
+                  description={
+                    <>
+                      New people can’t join through this login until it has a required group or you
+                      save a rule that no longer trusts it. Existing accounts keep signing in.{' '}
+                      <Link href={`/admin/config/auth/connections/${method.id}`}>Add a group</Link>
+                    </>
+                  }
+                />
+              ))}
             {initialized ? (
               <SectionStack
                 as="form"

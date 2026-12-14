@@ -1,5 +1,15 @@
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vite-plus/test';
 import { deserializePageData } from 'void/pages-server';
 import {
   importLegacyAuthentication,
@@ -31,6 +41,7 @@ beforeAll(async () => {
   expect((await request(page)).status).toBe(200);
 }, 60_000);
 afterAll(teardownEnv);
+afterEach(() => vi.unstubAllGlobals());
 beforeEach(async () => {
   await clearTables(env.db);
   await env.ROUTING.delete('signup:enabled');
@@ -345,8 +356,8 @@ describe('company signup policy', () => {
   });
 
   /** The Access page's login methods from its page data, and its company signup notice. */
-  async function accessPage() {
-    const response = await request(page);
+  async function accessPage(response?: Response) {
+    response ??= await request(page);
     expect(response.status).toBe(200);
     const html = (await response.text()).replaceAll('<!-- -->', '');
     const data =
@@ -376,7 +387,12 @@ describe('company signup policy', () => {
     const before = await accessPage();
     // The page data marks the trusted login as one that cannot establish membership.
     expect(before.methods).toContainEqual(
-      expect.objectContaining({ id: 'company', enabled: true, company: false }),
+      expect.objectContaining({
+        id: 'company',
+        enabled: true,
+        company: false,
+        companySignupOff: true,
+      }),
     );
     expect(before.notice).toEqual({
       title: 'Company signup through Company SSO is off',
@@ -417,6 +433,60 @@ describe('company signup policy', () => {
     });
     return admin;
   }
+
+  it('shows no notice when Access company signup already admits people through the login', async () => {
+    await enableOidc([]);
+    // Every sign-in passes Access, and Access company signup admits it, whatever the login.
+    const teamDomain = 'https://company.cloudflareaccess.com';
+    await env.db.update(platformAuthSettings).set({
+      protection: {
+        teamDomain,
+        applications: [{ origin: 'https://api.example.com', audience: 'api-aud' }],
+      },
+      admission: { mode: 'company', connections: ['company'], access: true },
+    });
+    const keys = await generateKeyPair('RS256', { extractable: true });
+    const jwk = { ...(await exportJWK(keys.publicKey)), alg: 'RS256', kid: 'company-key' };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) =>
+        input.toString() === `${teamDomain}/cdn-cgi/access/certs`
+          ? Response.json({ keys: [jwk] })
+          : new Response(null, { status: 404 }),
+      ),
+    );
+    const [admin] = await env.db.select().from(users);
+    const companyIdentity = { issuer: teamDomain, subject: 'employee-1' };
+    const session = await createHumanSession(env.db, env.JWT_SECRET, {
+      userId: admin.id,
+      connectionId: 'github',
+      revision: 1,
+      generation: 1,
+      audience: 'admin',
+      companyIdentity,
+    });
+    const assertion = await new SignJWT({ type: 'app', email: 'employee@company.example' })
+      .setIssuer(teamDomain)
+      .setAudience('api-aud')
+      .setSubject(companyIdentity.subject)
+      .setIssuedAt()
+      .setExpirationTime('5m')
+      .setProtectedHeader({ alg: 'RS256', kid: 'company-key' })
+      .sign(keys.privateKey);
+
+    const { methods, notice } = await accessPage(
+      await app.fetch(
+        new Request(`https://api.example.com${page}`, {
+          headers: { Cookie: `admin_token=${session.token}`, 'Cf-Access-Jwt-Assertion': assertion },
+        }),
+        env,
+      ),
+    );
+    expect(methods).toContainEqual(
+      expect.objectContaining({ id: 'company', company: false, companySignupOff: false }),
+    );
+    expect(notice).toBeNull();
+  });
 
   it('names the login when enabling a revision that drops the group company signup relies on', async () => {
     await enableOidc(['employees']);

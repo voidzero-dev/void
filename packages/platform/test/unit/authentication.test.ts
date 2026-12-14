@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
+  companyLoginsWithoutMembership,
   parsePlatformAccessProtection,
   parsePlatformAuthenticationSetup,
   parsePlatformAdmissionPolicy,
@@ -239,6 +240,22 @@ describe('platform authentication configuration', () => {
           requiredGroups: ['employees'],
         }),
       ).toThrow('Workspace domain restrictions are only supported by Google login.');
+    });
+
+    it('names trusted logins that cannot admit anyone unless Access company signup covers them', () => {
+      const login = parsePlatformLoginConfiguration(publicIssuer);
+      const gated = parsePlatformLoginConfiguration({ ...publicIssuer, requiredGroups: ['staff'] });
+      expect(companyLoginsWithoutMembership(policy, [login, gated], null)).toEqual([login]);
+      expect(companyLoginsWithoutMembership({ mode: 'restricted' }, [login], null)).toEqual([]);
+      // With protection, every sign-in carries an Access identity that Access company signup admits.
+      const covered = parsePlatformAdmissionPolicy({
+        mode: 'company',
+        access: true,
+        connections: ['company'],
+      });
+      const enabled = parsePlatformAccessProtection(protection);
+      expect(companyLoginsWithoutMembership(covered, [login], enabled)).toEqual([]);
+      expect(() => validatePlatformAdmissionPolicy(covered, [login], enabled)).not.toThrow();
     });
 
     it('leaves OIDC usable for invited signup and Access logins trusted without groups', () => {
