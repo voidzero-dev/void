@@ -3,7 +3,6 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -75,30 +74,6 @@ function realPath(path: string): string {
 }
 
 /**
- * Copy around `excluded`, which lies inside `source`. `cpSync` refuses to copy a directory into
- * its own subdirectory, so only the folders leading to `excluded` are walked here.
- */
-function copyDirectoryExcept(
-  source: string,
-  destination: string,
-  excluded: string,
-  filter: (path: string) => boolean,
-): void {
-  mkdirSync(destination, { recursive: true });
-  for (const name of readdirSync(source)) {
-    const from = join(source, name);
-    if (from === excluded) {
-      continue;
-    }
-    if (isPathInside(from, excluded)) {
-      copyDirectoryExcept(from, join(destination, name), excluded, filter);
-    } else {
-      cpSync(from, join(destination, name), { recursive: true, filter });
-    }
-  }
-}
-
-/**
  * Copy static assets into Void's deploy area without Cloudflare's reserved routing files.
  *
  * Void has already compiled the root `_headers` and `_redirects` files into the thin edge
@@ -111,8 +86,11 @@ export function stageCloudflareStaticAssets(options: {
   destinationDirectory: string;
   headers?: string;
 }): void {
-  // Both overlap checks compare real paths, so symlinks, case-insensitive spellings and
-  // aliases such as /var and /private/var can't hide one directory inside the other.
+  // Staging replaces the destination, so a source at or below it would be deleted before it is
+  // copied. A source that contains it, such as a project root holding `.void`, would publish
+  // Void's local state and copy each staging folder into the next deploy. Compare real paths so
+  // symlinks, case-insensitive spellings and aliases such as /var and /private/var can't hide
+  // either overlap.
   // `rmSync` removes a symlinked destination without following it, so only the link's own
   // location is replaced then; otherwise the destination itself is resolved when it exists.
   const requestedDestination = resolve(options.destinationDirectory);
@@ -123,11 +101,14 @@ export function stageCloudflareStaticAssets(options: {
       ? realPath(requestedDestination)
       : join(realPath(dirname(requestedDestination)), basename(requestedDestination));
   const sourceDirectory = realPath(options.sourceDirectory);
-  if (isPathInside(destinationDirectory, sourceDirectory)) {
+  if (
+    isPathInside(destinationDirectory, sourceDirectory) ||
+    isPathInside(sourceDirectory, destinationDirectory)
+  ) {
     throw new Error(
-      `deploy: static output directory "${resolve(options.sourceDirectory)}" is inside the ` +
-        `staging directory "${requestedDestination}", which every deploy replaces. ` +
-        'Build the static output outside it.',
+      `deploy: static output directory "${resolve(options.sourceDirectory)}" overlaps the ` +
+        `staging directory "${requestedDestination}". Point --dir or inference.outputDir at ` +
+        'the built static folder, such as dist, not a folder inside or containing .void.',
     );
   }
 
@@ -135,16 +116,12 @@ export function stageCloudflareStaticAssets(options: {
     join(sourceDirectory, '_headers'),
     join(sourceDirectory, '_redirects'),
   ]);
-  const filter = (path: string): boolean => !reserved.has(resolve(path));
 
   rmSync(destinationDirectory, { recursive: true, force: true });
-  // A source that contains the staging directory, such as `void deploy --dir .`, is copied
-  // without the staging directory itself.
-  if (isPathInside(sourceDirectory, destinationDirectory)) {
-    copyDirectoryExcept(sourceDirectory, destinationDirectory, destinationDirectory, filter);
-  } else {
-    cpSync(sourceDirectory, destinationDirectory, { recursive: true, filter });
-  }
+  cpSync(sourceDirectory, destinationDirectory, {
+    recursive: true,
+    filter: (path) => !reserved.has(resolve(path)),
+  });
   if (options.headers !== undefined) {
     writeFileSync(join(destinationDirectory, '_headers'), options.headers);
   }

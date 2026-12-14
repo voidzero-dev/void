@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -240,7 +241,7 @@ describe('Cloudflare static deployment', () => {
       writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
 
       expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
-        /is inside the staging directory/,
+        /overlaps the staging directory/,
       );
       expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
     },
@@ -256,7 +257,7 @@ describe('Cloudflare static deployment', () => {
     symlinkSync(target, sourceDirectory, 'junction');
 
     expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
-      /is inside the staging directory/,
+      /overlaps the staging directory/,
     );
     expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
   });
@@ -273,7 +274,7 @@ describe('Cloudflare static deployment', () => {
       writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
 
       expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
-        /is inside the staging directory/,
+        /overlaps the staging directory/,
       );
       expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
     },
@@ -295,28 +296,23 @@ describe('Cloudflare static deployment', () => {
     expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
     expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
   });
-  it('stages a source that contains the staging directory without copying staging into itself', () => {
+  it('refuses a source that contains the staging directory without deleting or staging it', () => {
     const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
-    const staging = join(root, '.void/deploy/cloudflare');
-    const destinationDirectory = join(staging, 'assets');
-    mkdirSync(join(destinationDirectory, 'old'), { recursive: true });
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    mkdirSync(destinationDirectory, { recursive: true });
+    writeFileSync(join(destinationDirectory, 'previous.html'), 'previous');
     writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
-    writeFileSync(join(root, '_redirects'), '/* /index.html 200\n');
-    writeFileSync(join(staging, 'static-edge.mjs'), 'export default {};');
     // An alias of the root, as /var and /private/var are on macOS, must not hide the overlap.
     const alias = join(mkdtempSync(join(tmpdir(), 'void-static-alias-')), 'root');
     symlinkSync(root, alias, 'junction');
 
     for (const sourceDirectory of [root, alias]) {
-      stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory });
-
-      expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
-      expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
-      expect(existsSync(join(destinationDirectory, 'old'))).toBe(false);
-      expect(
-        readFileSync(join(destinationDirectory, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8'),
-      ).toBe('export default {};');
-      expect(existsSync(join(destinationDirectory, '.void/deploy/cloudflare/assets'))).toBe(false);
+      expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
+        /overlaps the staging directory/,
+      );
+      expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+      expect(readFileSync(join(destinationDirectory, 'previous.html'), 'utf8')).toBe('previous');
+      expect(existsSync(join(destinationDirectory, 'index.html'))).toBe(false);
     }
   });
 
@@ -335,5 +331,9 @@ describe('Cloudflare static deployment', () => {
 
 function isCaseInsensitive(directory: string): boolean {
   const probe = mkdtempSync(join(directory, 'void-case-probe-'));
-  return existsSync(join(directory, basename(probe).toUpperCase()));
+  try {
+    return existsSync(join(directory, basename(probe).toUpperCase()));
+  } finally {
+    rmSync(probe, { recursive: true });
+  }
 }
