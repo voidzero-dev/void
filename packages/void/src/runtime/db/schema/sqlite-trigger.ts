@@ -1,5 +1,5 @@
 import type { SQL } from 'drizzle-orm';
-import type { SQLiteColumn, SQLiteTable } from 'drizzle-orm/sqlite-core';
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core';
 
 /** The `NEW` or `OLD` row of a trigger: one SQL reference per column of the watched table. */
 export type SQLiteTriggerRow<TTable extends SQLiteTable> = {
@@ -12,18 +12,26 @@ export interface SQLiteTriggerRows<TTable extends SQLiteTable> {
   OLD: SQLiteTriggerRow<TTable>;
 }
 
-export interface SQLiteTriggerConfig<TTable extends SQLiteTable> {
+/** A column of the watched table. */
+export type SQLiteTriggerColumn<TTable extends SQLiteTable> =
+  TTable['_']['columns'][keyof TTable['_']['columns']];
+
+export type SQLiteTriggerConfig<TTable extends SQLiteTable> = {
   /** The table the trigger watches. */
   on: TTable;
   timing: 'before' | 'after';
-  event: 'insert' | 'update' | 'delete';
-  /** For `event: 'update'`, fire only when one of these columns changes (`UPDATE OF`). */
-  of?: Array<SQLiteColumn>;
   /** Fire only when this condition holds (`WHEN`). */
   when?: (rows: SQLiteTriggerRows<TTable>) => SQL;
   /** The statements the trigger runs, between `BEGIN` and `END`. */
   run: (rows: SQLiteTriggerRows<TTable>) => SQL | Array<SQL>;
-}
+} & (
+  | {
+      event: 'update';
+      /** Fire only when one of these columns of the watched table changes (`UPDATE OF`). */
+      of?: Array<SQLiteTriggerColumn<TTable>>;
+    }
+  | { event: 'insert' | 'delete'; of?: never }
+);
 
 /**
  * A SQLite trigger declared in a Drizzle schema. Export it from the schema like a table, and

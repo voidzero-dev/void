@@ -1,0 +1,47 @@
+import { describe, it } from 'vite-plus/test';
+import { sql } from '../../src/runtime/db/index.ts';
+import { integer, sqliteTable, sqliteTrigger, text } from '../../src/runtime/db/schema/d1.ts';
+
+const posts = sqliteTable('posts', { id: integer('id').primaryKey(), title: text('title') });
+const comments = sqliteTable('comments', { id: integer('id').primaryKey(), title: text('title') });
+
+describe('sqliteTrigger types', () => {
+  it('gives NEW and OLD the watched table’s columns', () => {
+    sqliteTrigger('posts_touch', {
+      on: posts,
+      timing: 'after',
+      event: 'update',
+      of: [posts.title],
+      when: ({ NEW, OLD }) => sql`${NEW.title} IS NOT ${OLD.title}`,
+      run: ({ NEW }) => [sql`SELECT ${NEW.id}`],
+    });
+
+    sqliteTrigger('posts_unknown_column', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      // @ts-expect-error `posts` has no `body` column.
+      run: ({ NEW }) => sql`SELECT ${NEW.body}`,
+    });
+  });
+
+  it('allows `of` only with the watched table’s columns on update', () => {
+    sqliteTrigger('posts_other_table', {
+      on: posts,
+      timing: 'after',
+      event: 'update',
+      // @ts-expect-error `of` takes the watched table's columns.
+      of: [comments.title],
+      run: ({ NEW }) => sql`SELECT ${NEW.id}`,
+    });
+
+    // @ts-expect-error `of` applies only to update triggers.
+    sqliteTrigger('posts_insert_of', {
+      on: posts,
+      timing: 'after',
+      event: 'insert',
+      of: [posts.title],
+      run: ({ NEW }) => sql`SELECT ${NEW.id}`,
+    });
+  });
+});
