@@ -14,6 +14,26 @@ void platform config plans
 
 Choose a plan to inspect or edit it, copy one into a new plan, or choose the default for new accounts. Changes require no app or platform redeploy.
 
+## Signup Default
+
+A new installation gives new accounts the `standard` plan. It has the limits of `pro`:
+
+- Per account each month: 100 million requests, 500,000 AI neurons, 200 Sandbox hours, 20 Browser Run hours and 50,000 image transformations.
+- Per request: 50 ms of CPU by default, up to 30 seconds when an app asks for more, and 1,000 subrequests.
+- 3,000 deploys a day, 25 retained deployments, 10 simultaneous Sandboxes, and 3 simultaneous builds of up to 15 minutes.
+
+The `custom` plan has no limits. An installation that had accounts before `standard` existed keeps `custom` as its signup default, and every account keeps its plan. To bound new accounts there, make `standard` the default:
+
+```sh
+void platform config plans default standard --yes
+```
+
+If you saved plan changes before `standard` existed, your catalog doesn't have it. Copy `pro` into a plan with the ID `standard`, then make it the default. Using that ID gives the plan `standard`'s defaults for limits added in later releases.
+
+```sh
+void platform config plans add standard --copy pro --name "Standard" --yes
+```
+
 ## Use the Dashboard
 
 Open **Plans** to see each plan's stable ID, account count, and signup default. Choose **Add plan** to copy an existing plan, or **Edit** to change its display name, limits, build size, permission to use short project slugs, and [AI Gateway logging default](#ai-gateway-logging).
@@ -99,7 +119,7 @@ Say a project on the Free plan schedules five posts for tomorrow. If all five Wo
 | -------------------- | ----------: | ------------------: | -------------------: |
 | Free                 |           3 |                   1 |                    5 |
 | Solo                 |          12 |                   3 |                   25 |
-| Pro                  |          32 |                  10 |                  100 |
+| Pro and Standard     |          32 |                  10 |                  100 |
 | Sponsored and Custom |   Unlimited |           Unlimited |            Unlimited |
 
 The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
