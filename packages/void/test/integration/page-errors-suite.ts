@@ -265,6 +265,20 @@ export const loader = defineHandler(c => {
           "import { onMounted } from 'vue'; onMounted(() => { throw new Error('SECRET_MOUNTED_MARKER'); });",
         ),
       );
+      write(
+        'pages/before-update-throws.vue',
+        component(
+          '<h1>Before update route</h1><input id="draft" /><button id="bump" @click="count++">Bump {{count}}</button>',
+          "import { ref, onBeforeUpdate } from 'vue'; const count = ref(0); onBeforeUpdate(() => { throw new Error('SECRET_BEFORE_UPDATE_MARKER'); });",
+        ),
+      );
+      write(
+        'pages/directive-throws.vue',
+        component(
+          '<h1>Directive route</h1><input id="draft" /><p v-boom>{{count}}</p><button id="bump" @click="count++">Bump</button>',
+          "import { ref } from 'vue'; const count = ref(0); const vBoom = { updated() { throw new Error('SECRET_DIRECTIVE_MARKER'); } };",
+        ),
+      );
     }
     write(
       `pages/frozen.${extension}`,
@@ -383,7 +397,10 @@ export const loader = defineHandler(c => {
     expect(await page.locator('h1').textContent()).toBe(heading);
     expect(await page.locator('main[data-void-page-error], #error-meta').count()).toBe(0);
   }
-  /** Clicks a handler that throws, and checks the page and its typed input stay. */
+  /**
+   * Clicks a handler that throws, and checks the page and its typed input stay. With Vue, also
+   * checks the page stays when a mounted hook, an update hook or a directive throws.
+   */
   async function expectClickErrorKeepsPage(page: Page, origin: string) {
     await page.goto(origin + '/click-throws');
     await page.waitForSelector('#app[data-hydrated="true"]');
@@ -396,6 +413,18 @@ export const loader = defineHandler(c => {
       await page.goto(origin + '/mounted-throws');
       await page.waitForSelector('#app[data-hydrated="true"]');
       await expectPageStays(page, 'Mounted route');
+      // So does a failure while the rendered page updates, in a hook or a directive.
+      for (const [path, heading] of [
+        ['/before-update-throws', 'Before update route'],
+        ['/directive-throws', 'Directive route'],
+      ]) {
+        await page.goto(origin + path);
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        await page.fill('#draft', 'kept draft');
+        await page.click('#bump');
+        await expectPageStays(page, heading);
+        expect(await page.inputValue('#draft')).toBe('kept draft');
+      }
     }
   }
   afterAll(async () => {

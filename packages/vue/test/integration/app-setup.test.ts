@@ -197,6 +197,22 @@ function boom() { throw new Error("click probe"); }
 </script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button><Link id="to-render" href="/setup-plain/render">Render probe</Link></template>`,
   );
   writeFileSync(
+    join(pages, 'setup-plain/before-update.vue'),
+    `<script setup>
+import { ref, onBeforeUpdate } from "vue";
+const count = ref(0);
+onBeforeUpdate(() => { throw new Error("before update probe"); });
+</script><template><h1>Before update probe</h1><input id="draft" /><button id="bump" @click="count++">Bump {{ count }}</button></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/directive.vue'),
+    `<script setup>
+import { ref } from "vue";
+const count = ref(0);
+const vBoom = { updated() { throw new Error("directive probe"); } };
+</script><template><h1>Directive probe</h1><input id="draft" /><p v-boom>{{ count }}</p><button id="bump" @click="count++">Bump</button></template>`,
+  );
+  writeFileSync(
     join(pages, 'setup-plain/render.vue'),
     `<script setup>
 if (!import.meta.env.SSR) throw new Error("client render probe");
@@ -341,6 +357,34 @@ it('gives a click handler error to the setup error handler and keeps the page an
     await page.context().close();
   }
 });
+
+it.each([
+  ['before-update', 'Before update probe', 'Error: before update probe'],
+  ['directive', 'Directive probe', 'Error: directive probe'],
+])(
+  'gives a %s error on a rendered page to the setup error handler and keeps the page and its input',
+  async (path, heading, message) => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(`${server.base}/setup-plain/${path}`);
+      await page.locator('#app[data-hydrated="true"]').waitFor();
+      await page.fill('#draft', 'kept draft');
+      await page.click('#bump');
+      await expect
+        .poll(() =>
+          page.evaluate(
+            () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+          ),
+        )
+        .toEqual([message]);
+      expect(await page.locator('h1').textContent()).toBe(heading);
+      expect(await page.inputValue('#draft')).toBe('kept draft');
+      expect(await page.locator('main[data-void-page-error]').count()).toBe(0);
+    } finally {
+      await page.context().close();
+    }
+  },
+);
 
 it('gives a render error to the setup error handler, then shows the fallback screen', async () => {
   const page = await browser.newPage();
