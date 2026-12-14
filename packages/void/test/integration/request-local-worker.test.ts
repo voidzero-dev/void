@@ -53,6 +53,14 @@ export async function GET(c) {
   return new Response(body);
 }
 `,
+  'routes/sized.ts': `import { afterResponse } from 'void';
+export function GET(c) {
+  afterResponse(async () => {
+    await c.env.EVENTS.put('sized', '"done"');
+  });
+  return new Response('hello world', { headers: { 'content-length': '11' } });
+}
+`,
   'routes/plain.ts': `import { trail } from '../src/trail.ts';
 export function GET() {
   return Response.json(trail.get());
@@ -122,7 +130,11 @@ describe('requestLocal and afterResponse in a generated Worker', () => {
       filePath,
     });
     const scan: ScanResult = {
-      routes: [route('/stream', 'stream.ts'), route('/plain', 'plain.ts')],
+      routes: [
+        route('/stream', 'stream.ts'),
+        route('/sized', 'sized.ts'),
+        route('/plain', 'plain.ts'),
+      ],
       websockets: [
         {
           pattern: '/chat',
@@ -228,6 +240,18 @@ describe('requestLocal and afterResponse in a generated Worker', () => {
     expect(await b.text()).toBe('chunk1;chunk2;chunk3;');
     expect(await event('http:a')).toEqual({ trail: ['handler a'], sent: 3, closed: true });
     expect(await event('http:b')).toEqual({ trail: ['handler b'], sent: 3, closed: true });
+  });
+
+  it('keeps the Content-Length of a body it tracks', async () => {
+    // Over the wire, so the test sees what a client gets rather than the Response object.
+    // Miniflare compresses whatever a client accepts, which also drops the length.
+    const response = await fetch(new URL('/sized', url), {
+      headers: { 'accept-encoding': 'identity' },
+    });
+    expect(response.headers.get('content-length')).toBe('11');
+    expect(response.headers.get('transfer-encoding')).toBeNull();
+    expect(await response.text()).toBe('hello world');
+    expect(await event('sized')).toBe('done');
   });
 
   it('gives each request a fresh value', async () => {

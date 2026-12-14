@@ -274,13 +274,31 @@ function settleRequest<T>(scope: RuntimeRequestScope, value: T): T {
     scheduleDrain(scope, ended);
     // A prerender closes the body only after callbacks finish, so the build waits.
     const body = trackBody(value.body, bodyEnded, prerender ? () => scope.drain : undefined);
-    return new Response(body, value) as T;
+    return new Response(keepLength(body, value.headers), value) as T;
   }
   scope.phase = 'responded';
   if (scope.callbacks.length > 0) {
     scheduleDrain(scope, Promise.resolve());
   }
   return value;
+}
+
+/**
+ * workerd sends a plain stream chunked and drops its `Content-Length`. A fixed-length
+ * stream keeps the header the handler set. Node keeps it as it is.
+ */
+function keepLength(
+  body: ReadableStream<Uint8Array>,
+  headers: Headers,
+): ReadableStream<Uint8Array> {
+  const length = headers.get('content-length');
+  if (length === null || typeof FixedLengthStream !== 'function') {
+    return body;
+  }
+  const fixed = new FixedLengthStream(Number(length));
+  // A failure here also errors the readable side, which is what the client sees.
+  body.pipeTo(fixed.writable).catch(() => {});
+  return fixed.readable;
 }
 
 function trackBody(

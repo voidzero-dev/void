@@ -168,3 +168,4 @@ An error at the line that's wrong is easier to fix than a value that's quietly m
 - A live stream route's own callbacks wait for the stream to close. Register them in the request that publishes instead.
 - A package that loads twice, once bundled and once external, creates two handles, like any module-level value. Each copy then has its own value.
 - Miniflare doesn't stop callbacks at 30 seconds, which is why `vp dev` warns instead.
+- To know when the last byte is sent, Void streams the body of a response with callbacks waiting. A `Content-Length` header you set is kept. Without one, the body goes out chunked, even if Workers would have sent its length.
