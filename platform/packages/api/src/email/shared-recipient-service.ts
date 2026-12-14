@@ -462,11 +462,16 @@ export async function reconcileSharedEmailRecipient(
   }
   // One exact rule per mailbox name: the slug, plus the email alias once set.
   const recipients = projectMailboxNames(project).map((name) => `${name}@${shared.route.domain}`);
-  await removeSharedEmailRecipients(db, env, projectId, recipients);
-  // Try every name before failing: a slug rule that keeps failing must not
-  // stop the alias row from being created, or the cron, which orders by the
-  // alias row, would pick this project first on every run.
+  // Try every step before failing: an old name that cannot be removed, or a
+  // slug rule that keeps failing, must not stop the alias row from being
+  // created, or the cron, which orders by the alias row, would pick this
+  // project first on every run.
   let failure: { error: unknown } | undefined;
+  try {
+    await removeSharedEmailRecipients(db, env, projectId, recipients);
+  } catch (error) {
+    failure = { error };
+  }
   for (const recipient of recipients) {
     try {
       await reconcileProjectRecipient(db, env, project, shared, recipient, incomingManifest);
@@ -994,6 +999,9 @@ export async function reconcileSharedEmailRecipients(db: Db, env: Bindings, limi
     .orderBy(sql`${emailSharedRecipients.updated_at} asc nulls first`, asc(projects.id))
     .limit(limit);
   for (const row of rows) {
-    await reconcileSharedEmailRecipient(db, env, row.id);
+    // One project's failure must not stop the projects after it.
+    await reconcileSharedEmailRecipient(db, env, row.id).catch((error: unknown) =>
+      console.error(`[scheduled] shared email recipient repair failed for ${row.id}:`, error),
+    );
   }
 }

@@ -387,63 +387,93 @@ function describeApp(mode: 'dev' | 'production') {
       expect(await sessionCount()).toBe(before + 2);
     });
 
-    /** Sends a WebSocket upgrade with an Access token and no session cookie. */
-    function upgrade(
-      path: string,
-      token: string,
-    ): Promise<{ status: number; cookies: Array<string> }> {
-      return new Promise((resolve, reject) => {
-        const req = httpRequest(server.base + path, {
-          headers: {
-            connection: 'Upgrade',
-            upgrade: 'websocket',
-            'sec-websocket-version': '13',
-            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
-            'cf-access-jwt-assertion': token,
-          },
-        });
-        req.on('upgrade', (response, socket) => {
-          socket.destroy();
-          resolve({
-            status: response.statusCode ?? 0,
-            cookies: response.headers['set-cookie'] ?? [],
+    describe('WebSocket upgrades', () => {
+      /** Sends a same-origin WebSocket upgrade with an Access token and the jar's cookies. */
+      function upgrade(
+        path: string,
+        token: string,
+        jar = new CookieJar(),
+      ): Promise<{ status: number; cookies: Array<string> }> {
+        const cookie = jar.header();
+        return new Promise((resolve, reject) => {
+          const req = httpRequest(server.base + path, {
+            headers: {
+              connection: 'Upgrade',
+              upgrade: 'websocket',
+              origin: server.base,
+              'sec-websocket-version': '13',
+              'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'cf-access-jwt-assertion': token,
+              ...(cookie ? { cookie } : {}),
+            },
           });
+          req.on('upgrade', (response, socket) => {
+            socket.destroy();
+            resolve({
+              status: response.statusCode ?? 0,
+              cookies: response.headers['set-cookie'] ?? [],
+            });
+          });
+          req.on('response', (response) => {
+            response.resume();
+            resolve({
+              status: response.statusCode ?? 0,
+              cookies: response.headers['set-cookie'] ?? [],
+            });
+          });
+          req.on('error', reject);
+          req.end();
         });
-        req.on('response', (response) => {
-          response.resume();
-          resolve({ status: response.statusCode ?? 0, cookies: [] });
+      }
+
+      async function signInTo(path: string, token: string): Promise<CookieJar> {
+        const response = await fetch(server.base + path, {
+          headers: { origin: server.base, 'cf-access-jwt-assertion': token },
         });
-        req.on('error', reject);
-        req.end();
-      });
-    }
+        await response.body?.cancel();
+        const jar = new CookieJar().apply(response);
+        expect(jar.sessionToken()).toBeDefined();
+        return jar;
+      }
 
-    it('creates one session row for a WebSocket connection without a session cookie', async () => {
-      const before = await sessionCount();
-      const token = await sign({ email: 'socket@example.test' });
-      // The Worker resolves the upgrade, then forwards it to the Durable Object, which resolves
-      // it again for the connection.
-      const upgraded = await upgrade('/socket', token);
-      expect(upgraded.status).toBe(101);
-      expect(upgraded.cookies.some((cookie) => cookie.includes('better-auth.session_token='))).toBe(
-        true,
-      );
-      expect(await sessionCount()).toBe(before + 1);
-    });
-
-    // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
-    it.skipIf(mode === 'dev')(
-      'creates one session row for a WebSocket upgrade through c.rewrite()',
-      async () => {
+      it('starts no session for an upgrade without a session cookie', async () => {
         const before = await sessionCount();
-        const upgraded = await upgrade(
-          '/rewritten-socket',
-          await sign({ email: 'rewrite@example.test' }),
-        );
-        expect(upgraded.status).toBe(101);
+        const upgraded = await upgrade('/socket', await sign({ email: 'socket@example.test' }));
+        // The route refuses a connection without a user.
+        expect(upgraded.status).toBe(401);
+        expect(upgraded.cookies).toEqual([]);
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('starts a session for the same request without Upgrade', async () => {
+        const before = await sessionCount();
+        await signInTo('/socket', await sign({ email: 'socket@example.test' }));
         expect(await sessionCount()).toBe(before + 1);
-      },
-    );
+      });
+
+      it('keeps the session an upgrade carries', async () => {
+        const token = await sign({ email: 'socket@example.test' });
+        const jar = await signInTo('/me', token);
+        const before = await sessionCount();
+        const upgraded = await upgrade('/socket', token, jar);
+        expect(upgraded.status).toBe(101);
+        expect(upgraded.cookies).toEqual([]);
+        expect(await sessionCount()).toBe(before);
+      });
+
+      // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
+      it.skipIf(mode === 'dev')(
+        'keeps the session an upgrade through c.rewrite() carries',
+        async () => {
+          const token = await sign({ email: 'rewrite@example.test' });
+          const jar = await signInTo('/me', token);
+          const before = await sessionCount();
+          const upgraded = await upgrade('/rewritten-socket', token, jar);
+          expect(upgraded.status).toBe(101);
+          expect(await sessionCount()).toBe(before);
+        },
+      );
+    });
 
     it('creates one session row for a request rewritten to the session endpoint', async () => {
       const before = await sessionCount();
