@@ -370,6 +370,15 @@ function fastPassSpan(boundary: number): Span {
   return [start, boundary];
 }
 
+/**
+ * The catch-up horizon of a family, on its bucket edge. SETTLE and D1-D5 read
+ * whole hours, so the hour the 5-minute horizon falls in is kept whole: a
+ * clipped start cannot build a SETTLE query and would write a part hour as final.
+ */
+function horizonOf(family: InsightsGap['family'], horizon: number): number {
+  return family === 'core' ? horizon : hourStart(horizon);
+}
+
 /** Records spans older than the catch-up horizon as gaps. */
 function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number): void {
   for (const [family, key] of [
@@ -377,7 +386,7 @@ function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number)
     ['settle', 'missingSettle'],
     ['dims', 'missingDims'],
   ] as const) {
-    const { kept, dropped } = trimSpans(shard[key], horizon);
+    const { kept, dropped } = trimSpans(shard[key], horizonOf(family, horizon));
     shard[key] = kept;
     for (const [from, to] of dropped) {
       state.gaps.push({ family, from, to });
@@ -421,7 +430,7 @@ function markMissed(
     ] as const) {
       const done = shard[through];
       if (done !== null && done < bundleTarget) {
-        const from = Math.max(done, horizon);
+        const from = Math.max(done, horizonOf(family, horizon));
         if (done < from) {
           state.gaps.push({ family, from: done, to: from });
         }
@@ -757,13 +766,32 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     job: Job,
     onCommit: (range: ShardRange | null, rows: number) => void,
   ): Promise<void> => {
-    if (stopped() || !(await take())) {
+    if (stopped()) {
       return;
     }
     const counter = report[job.lane];
+    let sql: string;
+    try {
+      sql = queryFor(job);
+    } catch (error) {
+      // A bug in one job's span or target: it fails alone, before it takes a unit, and the
+      // tick still saves what the other jobs committed.
+      console.error('[insights] a query could not be built', {
+        family: job.family,
+        lane: job.lane,
+        span: job.span,
+        error,
+      });
+      counter.failed++;
+      failed = true;
+      return;
+    }
+    if (!(await take())) {
+      return;
+    }
     let answer: InsightsAnswer;
     try {
-      answer = await deps.query(queryFor(job));
+      answer = await deps.query(sql);
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         blockedUntil = Math.max(blockedUntil, now + error.retryAfterSeconds * 1000);

@@ -516,6 +516,66 @@ describe('InsightsScheduler', () => {
     expect(hourly.map((entry) => entry.requests)).toEqual([3, 3, 3]);
   });
 
+  it('catches up a missed hour at the 24 h edge whole, never a clipped part of it', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    // Up to date, except one hour that is about to leave the 24 h horizon.
+    const edge: [number, number] = [HOUR - DAY_MS, HOUR - DAY_MS + HOUR_MS];
+    const state = backfilledState();
+    Object.assign(state.shards[0], {
+      coreThrough: HOUR,
+      settleThrough: HOUR,
+      dimsThrough: HOUR,
+      missingSettle: [edge],
+      missingDims: [edge],
+    });
+    h.storage.set('insights:state', state);
+    // The 5-minute horizon is now HOUR - 24 h + 5 min, inside the edge hour.
+    const now = HOUR + 7 * MINUTE_MS;
+    await tickAt(h, now);
+
+    expect(h.state().lastTick?.at).toBe(now);
+    expect(h.state().lastTick?.catchUp).toEqual({ ok: 6, failed: 0 });
+    const from = "timestamp >= toDateTime('2026-12-13 10:00:00')";
+    const settle = fake.queries.filter((query) => query.includes(', 3600) * 3600'));
+    expect(settle).toHaveLength(1);
+    expect(settle[0]).toContain(from);
+    // D1-D5 read the whole hour too, so the 1h row they write is final.
+    const dims = fake.queries.filter((query) => !query.includes('AS m_p50'));
+    expect(dims).toHaveLength(5);
+    for (const query of dims) {
+      expect(query).toContain(from);
+    }
+    expect(h.state().shards[0].missingSettle).toEqual([]);
+    expect(h.state().shards[0].missingDims).toEqual([]);
+    expect(h.alarm()).toBe(HOUR + 12 * MINUTE_MS);
+  });
+
+  it('a job whose query cannot be built fails alone and the tick keeps its progress', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    // A SETTLE span that does not start on an hour edge (a state from a bug).
+    const state = backfilledState();
+    Object.assign(state.shards[0], {
+      settleThrough: HOUR,
+      dimsThrough: HOUR,
+      missingSettle: [[HOUR - 3 * HOUR_MS + 5 * MINUTE_MS, HOUR - 2 * HOUR_MS]],
+    });
+    h.storage.set('insights:state', state);
+    const now = HOUR + 7 * MINUTE_MS;
+    await tickAt(h, now);
+
+    // CORE ran and its watermark was saved; the broken job used no unit and no call.
+    expect(fake.queries).toHaveLength(1);
+    expect(h.state().lastTick).toMatchObject({
+      at: now,
+      calls: 1,
+      core: { ok: 1, failed: 0 },
+      catchUp: { ok: 0, failed: 1 },
+    });
+    expect(h.state().shards[0].coreThrough).toBe(HOUR + 5 * MINUTE_MS);
+  });
+
   it('never makes more calls in a 310 s window than the plan says', async () => {
     const [first, second] = await twoProjects();
     const fake = fakeAnalytics();
