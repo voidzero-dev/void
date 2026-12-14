@@ -12,9 +12,16 @@ import {
   platformHumanSessions,
   platformLoginConnections,
   platformLoginIdentities,
+  projectDeployCredentials,
   users,
 } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import {
+  clearTables,
+  createTestProject,
+  createTestUser,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -25,6 +32,7 @@ afterAll(teardownEnv);
 beforeEach(async () => {
   await clearTables(env.db);
   await env.ROUTING.delete('signup:enabled');
+  await env.ROUTING.delete('signup:allowlist');
 });
 const attempt = { connectionId: 'github', revision: 1, generation: 1, audience: 'api' as const };
 const identity = {
@@ -253,12 +261,58 @@ describe('platform admission re-check at login', () => {
   function allow(entries: ReadonlyArray<object>): Promise<void> {
     return env.ROUTING.put('signup:allowlist', JSON.stringify(entries));
   }
+  const oidcIdentity = {
+    ...identity,
+    issuer: 'https://identity.example.com',
+    subject: 'sso-subject',
+  };
+  /** Enables a Company SSO login and links the account's identity at it, as account linking does. */
+  async function linkCompanyLogin(userId: string, requiredGroups: Array<string> = []) {
+    await stageLoginConfiguration(
+      env.db,
+      env,
+      {
+        id: 'company',
+        kind: 'oidc',
+        label: 'Company SSO',
+        clientId: 'client',
+        issuer: oidcIdentity.issuer,
+        requiredGroups,
+      },
+      'secret',
+      null,
+    );
+    await env.db
+      .update(platformLoginConnections)
+      .set({ enabled: true, active_revision: 1 })
+      .where(eq(platformLoginConnections.id, 'company'));
+    const [connection] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'company'));
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: userId,
+      connection_id: 'company',
+      issuer: oidcIdentity.issuer,
+      subject: oidcIdentity.subject,
+    });
+    return { ...attempt, connectionId: 'company', generation: connection.generation };
+  }
 
   it('refuses an existing account whose grant was removed and revokes its sessions', async () => {
     await importLegacyAuthentication(env.db, { ...env, PLATFORM_INSTALLATION_ID: 'installation' });
     await allow([{ type: 'email', pattern: identity.email }]);
     const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
     const session = await openSession(user.id);
+    const project = await createTestProject(env.db, user.id);
+    await env.db.insert(projectDeployCredentials).values({
+      id: 'ci-credential',
+      project_id: project.id,
+      issued_by: user.id,
+      name: 'ci',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    });
     // The grant still exists, so the account stays admitted.
     expect((await resolvePlatformLogin(env.db, env, attempt, identity)).user.id).toBe(user.id);
     expect(await revokedAt(session)).toBeNull();
@@ -267,6 +321,92 @@ describe('platform admission re-check at login', () => {
     await expect(resolvePlatformLogin(env.db, env, attempt, identity)).rejects.toMatchObject({
       code: 'admission_revoked',
       status: 403,
+    });
+    expect(await revokedAt(session)).not.toBeNull();
+    const [credential] = await env.db.select().from(projectDeployCredentials);
+    expect(credential.revoked_at).not.toBeNull();
+  });
+
+  it("admits through the account's GitHub login when it signs in with a linked login that proves no email", async () => {
+    await importLegacyAuthentication(env.db, env);
+    await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+    await allow([{ type: 'github', pattern: identity.login }]);
+    const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
+    const session = await openSession(user.id);
+    const sso = await linkCompanyLogin(user.id);
+
+    const login = await resolvePlatformLogin(env.db, env, sso, {
+      ...oidcIdentity,
+      login: 'sso-name',
+      emailVerified: false,
+    });
+    expect(login.user.id).toBe(user.id);
+    expect(await revokedAt(session)).toBeNull();
+  });
+
+  it('admits an invited account through its saved email when GitHub returns no verified email', async () => {
+    await importLegacyAuthentication(env.db, env);
+    await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+    await allow([{ type: 'email', pattern: identity.email }]);
+    const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
+    const session = await openSession(user.id);
+
+    // GitHub's email lookup failed, so this sign-in carries no verified email.
+    const login = await resolvePlatformLogin(env.db, env, attempt, {
+      ...identity,
+      email: null,
+      emailVerified: false,
+    });
+    expect(login.user.id).toBe(user.id);
+    expect(await revokedAt(session)).toBeNull();
+  });
+
+  it('refuses and revokes an account removed from the group its company login requires', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const member = await createTestUser(env.db, 'member', 'github', 'member-subject');
+    const sso = await linkCompanyLogin(member.id, ['engineering']);
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+    const session = await openSession(member.id);
+    const engineer = { ...oidcIdentity, groups: ['engineering'] };
+    expect((await resolvePlatformLogin(env.db, env, sso, engineer)).user.id).toBe(member.id);
+    expect(await revokedAt(session)).toBeNull();
+
+    await expect(
+      resolvePlatformLogin(env.db, env, sso, { ...engineer, groups: ['sales'] }),
+    ).rejects.toMatchObject({ code: 'oidc_group_not_allowed' });
+    expect(await revokedAt(session)).not.toBeNull();
+  });
+
+  it('keeps an account admitted by another grant when its company login refuses its groups', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const member = await createTestUser(env.db, 'member', 'github', 'member-subject');
+    const sso = await linkCompanyLogin(member.id, ['engineering']);
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+    await allow([{ type: 'github', pattern: 'member' }]);
+    const session = await openSession(member.id);
+
+    await expect(
+      resolvePlatformLogin(env.db, env, sso, { ...oidcIdentity, groups: ['sales'] }),
+    ).rejects.toMatchObject({ code: 'oidc_group_not_allowed' });
+    expect(await revokedAt(session)).toBeNull();
+  });
+
+  it('applies the group-less exception only to the login the account joined through', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const member = await createTestUser(env.db, 'member', 'github', 'member-subject');
+    const sso = await linkCompanyLogin(member.id);
+    // Saved before company admission required OIDC groups; writes now refuse this policy.
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+    const session = await openSession(member.id);
+
+    await expect(resolvePlatformLogin(env.db, env, sso, oidcIdentity)).rejects.toMatchObject({
+      code: 'admission_revoked',
     });
     expect(await revokedAt(session)).not.toBeNull();
   });

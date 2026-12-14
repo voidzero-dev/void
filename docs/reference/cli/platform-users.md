@@ -181,6 +181,8 @@ void platform signup disallow identity <connection-id> <subject>
 
 Connection IDs are shown by `void platform config auth list`. Identity subjects match exactly and case-sensitively; wildcards, email inference, and account linking are not applied. The login method's domain or group restrictions must still pass, and a newly admitted account has the ordinary user role. Under invited/allowlisted signup, an empty allowlist blocks new accounts. Under company-approved signup, explicit grants admit people in addition to the company rules.
 
+Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub login, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project deploy tokens it created. Administrators are not checked. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
+
 ## Invitations {#operator-invitations}
 
 Invite people by email and track whether they have joined:

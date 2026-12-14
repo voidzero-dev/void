@@ -708,6 +708,62 @@ describe('configured platform login routes', () => {
     });
     expect((await callback(await start())).status).toBe(400);
   });
+  describe('refusing an existing account at sign-in', () => {
+    async function memberSessions() {
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+      return env.db
+        .select()
+        .from(platformHumanSessions)
+        .where(eq(platformHumanSessions.user_id, member.id));
+    }
+
+    it('ends its sessions once the company login no longer reports a required group', async () => {
+      await stageLoginConfiguration(
+        env.db,
+        env,
+        {
+          id: 'company',
+          kind: 'oidc',
+          label: 'Company SSO',
+          clientId: 'client',
+          issuer,
+          requiredGroups: ['engineering'],
+        },
+        'client-secret',
+        1,
+      );
+      await env.db
+        .update(platformLoginConnections)
+        .set({ active_revision: 2 })
+        .where(eq(platformLoginConnections.id, 'company'));
+      await env.db
+        .update(platformAuthSettings)
+        .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+      oidcGroups = ['engineering'];
+      expect((await callback(await start())).status).toBe(302);
+      expect(await memberSessions()).toMatchObject([{ revoked_at: null }]);
+
+      oidcGroups = ['sales'];
+      expect((await callback(await start())).status).toBe(400);
+      const [session] = await memberSessions();
+      expect(session.revoked_at).not.toBeNull();
+    });
+
+    it('ends its sessions once the grant that admitted it is removed', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      await putAllowlist(env.ROUTING, [
+        { type: 'identity', connectionId: 'company', subject: 'employee' },
+      ]);
+      expect((await callback(await start())).status).toBe(302);
+
+      await putAllowlist(env.ROUTING, []);
+      const refused = await callback(await start());
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain('no longer approved');
+      const [session] = await memberSessions();
+      expect(session.revoked_at).not.toBeNull();
+    });
+  });
   it('backfills a GitHub App installation after successful managed GitHub login', async () => {
     const user = await createTestUser(env.db, 'github-user', 'github', '4242');
     await env.db.insert(platformLoginIdentities).values({
