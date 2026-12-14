@@ -147,6 +147,11 @@ Proposal:
 Defaults: all apply to new installations and on upgrade. Existing projects keep their names;
 quarantine covers deletions after the upgrade.
 
+Landed: the quarantine in [#1271](https://github.com/voidzero-dev/void/pull/1271), and the
+hostname labels and role names in [#1274](https://github.com/voidzero-dev/void/pull/1274). For a
+deeper hostname such as `api.internal.apps.example.com`, #1274 reserves the label directly under
+the application domain (`internal`), which is the label a project slug would take.
+
 Docs: `administration/projects.md`, `administration/email.md`.
 
 ## 5. Custom domains in company zones need a TXT record
@@ -161,6 +166,8 @@ or under a listed zone needs a TXT record at `_void-challenge.<hostname>` with a
 checked before Void creates the custom hostname. A platform administrator can approve one without
 the record. Other hostnames keep today's behavior. Off for new and existing installations;
 existing domains are never re-checked.
+
+Landed in [#1276](https://github.com/voidzero-dev/void/pull/1276).
 
 Docs: `installation/domains.md`.
 
@@ -220,6 +227,11 @@ which always includes the installation's own API and internal hostnames. The sam
 off Sandbox internet access. Every subrequest becomes an extra Worker invocation, so it stays
 opt-in.
 
+Landed in [#1275](https://github.com/voidzero-dev/void/pull/1275) for project Workers, set with
+`void platform upgrade --outbound-deny`. The handler is a `fetch` export on the existing tail
+Worker rather than a new Worker, and it is set on each platform Worker's `DISPATCH` binding rather
+than per `DISPATCH.get`. Sandbox internet access is still to do.
+
 Docs: new section in `administration/operations.md`.
 
 ## 8. Shared cookie domain
@@ -261,27 +273,28 @@ Docs: `installation/domains.md`.
 ## Phases
 
 One PR each, in this order, aiming for about 100 production lines. Every setting phase tests the
-upgrade of an existing installation. No phase changes native Cloudflare deploys.
+upgrade of an existing installation. No phase changes native Cloudflare deploys. Landed phases
+name their PR.
 
-| #   | Phase                                                                  | Kind                  |
-| --- | ---------------------------------------------------------------------- | --------------------- |
-| 1   | Employee installation guide: protection, bounded plan, company sign-in | Docs                  |
-| 2   | Limits on the queue relay and deploy-time calls (see item 3)           | Code fix              |
-| 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control         | New operator setting  |
-| 3b  | `publicApproval: admin` also covers gate bypass and urgent findings    | New operator setting  |
-| 4   | Protect new projects by default                                        | Code fix              |
-| 5   | `standard` initial plan with the catalog migration                     | Code fix              |
-| 6   | `maxProjects`                                                          | New operator setting  |
-| 7   | `resourcesPerProject`; remove storage limits                           | New setting, code fix |
-| 8   | Name quarantine                                                        | Code fix              |
-| 9   | Derived hostname labels and role names                                 | Code fix              |
-| 10  | `domains.verifiedZones`                                                | New operator setting  |
-| 11  | Admission re-check at login, except group-less OIDC logins (#1272)     | Code fix              |
-| 12  | Session lifetime and sign out everywhere                               | New setting, code fix |
-| 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)           | Dropped               |
-| 14  | Outbound Worker and deny list                                          | New operator setting  |
-| 15  | `__Host-` cookies and installer warning                                | Code fix              |
-| 16  | Header stripping; `project_audit_events`                               | Code fix              |
+| #   | Phase                                                               | Kind                  |
+| --- | ------------------------------------------------------------------- | --------------------- |
+| 1   | Employee installation guide (landed, #1282)                         | Docs                  |
+| 2   | Limits on the queue relay and deploy-time calls (see item 3)        | Code fix              |
+| 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control      | New operator setting  |
+| 3b  | `publicApproval: admin` also covers gate bypass and urgent findings | New operator setting  |
+| 4   | Protect new projects by default                                     | Code fix              |
+| 5   | `standard` initial plan with the catalog migration                  | Code fix              |
+| 6   | `maxProjects`                                                       | New operator setting  |
+| 7   | `resourcesPerProject`; remove storage limits                        | New setting, code fix |
+| 8   | Name quarantine (landed, #1271)                                     | Code fix              |
+| 9   | Derived hostname labels and role names (landed, #1274)              | Code fix              |
+| 10  | `domains.verifiedZones` (landed, #1276)                             | New operator setting  |
+| 11  | Admission re-check at login, except group-less OIDC logins (#1272)  | Code fix              |
+| 12  | Session lifetime and sign out everywhere                            | New setting, code fix |
+| 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)        | Dropped               |
+| 14  | Outbound Worker and deny list (landed, #1275; Sandbox open)         | New operator setting  |
+| 15  | `__Host-` cookies and installer warning                             | Code fix              |
+| 16  | Header stripping; `project_audit_events`                            | Code fix              |
 
 ## Already restricted
 
