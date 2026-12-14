@@ -272,6 +272,16 @@ export const loader = defineHandler(c => {
           "import { ref, onBeforeUpdate } from 'vue'; const count = ref(0); onBeforeUpdate(() => { throw new Error('SECRET_BEFORE_UPDATE_MARKER'); });",
         ),
       );
+      // A layout part that appears once the page is on screen, such as a menu.
+      write(
+        'pages/menu/layout.vue',
+        component(
+          '<button id="open-menu" @click="show = true">Menu</button><Boom v-if="show" />',
+          "import { ref } from 'vue'; const show = ref(false); const Boom = { setup() { throw new Error('SECRET_MENU_MARKER'); } };",
+          true,
+        ),
+      );
+      write('pages/menu/draft.vue', component('<h1>Menu route</h1><input id="draft" />'));
       write(
         'pages/directive-throws.vue',
         component(
@@ -399,7 +409,8 @@ export const loader = defineHandler(c => {
   }
   /**
    * Clicks a handler that throws, and checks the page and its typed input stay. With Vue, also
-   * checks the page stays when a mounted hook, an update hook or a directive throws.
+   * checks the page stays when a mounted hook, an update hook, a directive or a layout component
+   * that appears later throws.
    */
   async function expectClickErrorKeepsPage(page: Page, origin: string) {
     await page.goto(origin + '/click-throws');
@@ -425,6 +436,13 @@ export const loader = defineHandler(c => {
         await expectPageStays(page, heading);
         expect(await page.inputValue('#draft')).toBe('kept draft');
       }
+      // And a layout component that first renders, and fails, after the page mounted.
+      await page.goto(origin + '/menu/draft');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.fill('#draft', 'kept draft');
+      await page.click('#open-menu');
+      await expectPageStays(page, 'Menu route');
+      expect(await page.inputValue('#draft')).toBe('kept draft');
     }
   }
   afterAll(async () => {
