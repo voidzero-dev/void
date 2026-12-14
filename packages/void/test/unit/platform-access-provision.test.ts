@@ -154,6 +154,65 @@ describe('Cloudflare Access provisioning', () => {
     expect(saved?.resources['service-token']?.clientSecret).toBe('service-secret');
   });
 
+  it('creates the service token on resume after Cloudflare rejected the first create', async () => {
+    const env = fixture();
+    let state = fresh();
+    const save = (value: PlatformAccessCheckpoint) => {
+      state = structuredClone(value);
+    };
+    let reject = true;
+    const client = new PlatformAccessClient(
+      {
+        request: <T>(path: string, init?: RequestInit) => {
+          if (reject && init?.method === 'POST' && path.endsWith('/access/service_tokens')) {
+            reject = false;
+            return Promise.reject(
+              new PlatformCloudflareApiError('Cloudflare API error: token quota', 403),
+            );
+          }
+          return env.transport.request<T>(path, init);
+        },
+      },
+      'account',
+    );
+    const input = { ...base, protection: {} };
+    await expect(provisionPlatformAccess(client, input, state, save)).rejects.toThrow(
+      'Cloudflare API error: token quota',
+    );
+    const result = await provisionPlatformAccess(client, input, state, save);
+    expect(result.credentials?.[base.apiUrl]).toEqual({
+      CF_ACCESS_CLIENT_ID: 'ci.access',
+      CF_ACCESS_CLIENT_SECRET: 'service-secret',
+    });
+    expect([...env.tokens.keys()]).toEqual(['token-1']);
+  });
+
+  it.each(['not a date', '2026-13-45T00:00:00Z'])(
+    'rejects a selected service token whose expiry cannot be read (%j)',
+    async (expiresAt) => {
+      const env = fixture();
+      env.tokens.set('ci-token', {
+        id: 'ci-token',
+        name: 'Managed CI',
+        client_id: 'external-ci',
+        expires_at: expiresAt,
+      });
+      await expect(
+        provisionPlatformAccess(
+          env.client,
+          {
+            ...base,
+            protection: {},
+            serviceToken: { id: 'ci-token', clientId: 'external-ci', clientSecret: 'secret' },
+          },
+          fresh(),
+          () => {},
+        ),
+      ).rejects.toThrow('The selected Access service token is unavailable, expired');
+      expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+    },
+  );
+
   it('rejects broad or bypass company policies before any mutation', async () => {
     for (const replacement of [
       { decision: 'bypass' },
@@ -293,6 +352,25 @@ describe('Cloudflare Access provisioning', () => {
     ).rejects.toThrow('Existing admin route (foreign), Proxy access (proxy-app)');
     expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
   });
+
+  it.each(['bookmark', 'saas'])(
+    'creates protection beside a %s app that links to a platform hostname',
+    async (type) => {
+      const env = fixture();
+      env.apps.set('link', { id: 'link', name: 'Platform API', type, domain: 'api.example.com' });
+      const result = await provisionPlatformAccess(
+        env.client,
+        { ...base, protection: {} },
+        fresh(),
+        () => {},
+      );
+      expect(result.protection?.applications.map((app) => app.origin)).toEqual([
+        base.apiUrl,
+        base.proxyUrl,
+      ]);
+      expect(env.apps.has('link')).toBe(true);
+    },
+  );
 
   it('replaces only recorded public applications that cover exactly one platform hostname', async () => {
     const env = fixture();
@@ -463,5 +541,72 @@ describe('Cloudflare Access provisioning', () => {
     );
     expect(result.resources).toMatchObject([{ id: 'external', adopted: true }]);
     expect(env.calls.some((call) => call.method !== 'GET')).toBe(false);
+  });
+
+  it('does not retry a service-token create whose response was lost', async () => {
+    const env = fixture();
+    let state = fresh();
+    const save = (value: PlatformAccessCheckpoint) => {
+      state = structuredClone(value);
+    };
+    let lose = true;
+    const client = new PlatformAccessClient(
+      {
+        request: async <T>(path: string, init?: RequestInit) => {
+          const result = await env.transport.request<T>(path, init);
+          if (lose && init?.method === 'POST' && path.endsWith('/access/service_tokens')) {
+            lose = false;
+            throw new Error('response lost');
+          }
+          return result;
+        },
+      },
+      'account',
+    );
+    const input = { ...base, protection: {} };
+    await expect(provisionPlatformAccess(client, input, state, save)).rejects.toThrow(
+      'response lost',
+    );
+    await expect(provisionPlatformAccess(client, input, state, save)).rejects.toThrow(
+      'uncertain outcome or its secret was lost',
+    );
+    expect(state.resources['service-token']).toMatchObject({ id: 'token-1', pending: true });
+    expect(env.calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+  });
+
+  it('stops connecting an existing protection application while Void Bypass apps remain', async () => {
+    const env = fixture();
+    env.tokens.set('ci-token', { id: 'ci-token', name: 'Managed CI', client_id: 'external-ci' });
+    env.apps.set('bypass-api', {
+      id: 'bypass-api',
+      name: 'bypass-api',
+      type: 'self_hosted',
+      domain: 'api.example.com',
+      policies: [{ decision: 'bypass', include: [{ everyone: {} }] }],
+    });
+    await expect(
+      provisionPlatformAccess(
+        env.client,
+        {
+          ...base,
+          protection: { applicationId: 'external-gate' },
+          serviceToken: { id: 'ci-token', clientId: 'external-ci', clientSecret: 'secret' },
+          publicAccess: {
+            applications: [
+              {
+                key: 'public-api',
+                id: 'bypass-api',
+                name: 'bypass-api',
+                fingerprint: publicAccessFingerprint('api.example.com'),
+              },
+            ],
+            record: () => {},
+          },
+        },
+        fresh(),
+        () => {},
+      ),
+    ).rejects.toThrow('overlap a platform endpoint: bypass-api (bypass-api)');
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
 });

@@ -19,89 +19,102 @@ export function releasePackKey(projectId: string, deploymentId: string): string 
 
 const noop = () => {};
 
+/**
+ * A pack write is dropped when R2 takes no chunk for this long while the writer
+ * waits on it: a chunk it has not taken, or its answer once the body ended.
+ * It is well under `WORKER_UPLOAD_IDLE_MS`, so a stalled pack costs the upload
+ * time but never the attempt.
+ */
+export const RELEASE_PACK_IDLE_MS = 10_000;
+
 /** A pack write in step with an upload body, and whether it was stored. */
 export type ReleasePackWriter = ModuleCopy &
   Readonly<{
-    /** Whether the pack was stored; false once `signal` aborts first. */
-    stored(signal: AbortSignal): Promise<boolean>;
+    /**
+     * Whether the pack was stored. Call it once the body closed or aborted
+     * the copy; it then settles within `RELEASE_PACK_IDLE_MS`.
+     */
+    stored(): Promise<boolean>;
   }>;
 
 /**
  * Write `length` bytes of modules to `key` as an upload body yields them.
- * A failed write drops the pack without failing the body. The write has a
- * fixed length, so a body that stops early stores nothing. The writer has no
- * timer of its own: a write that hangs holds the body, and the upload's idle
- * watchdog (`WORKER_UPLOAD_IDLE_MS`) cuts it and reports a stall on the copy.
+ * A failed or stalled write drops the pack without failing the body. The
+ * write has a fixed length, so a body that stops early stores nothing. A drop
+ * errors the stream the put reads, which ends the put and every write waiting
+ * on it. A put that already has every byte may still land; the pack is a cache.
  */
 export function writeReleasePack(
   bucket: Pick<R2Bucket, 'put'>,
   key: string,
   length: number,
 ): ReleasePackWriter {
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  let body!: TransformStreamDefaultController<Uint8Array>;
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>({
+    start(controller) {
+      body = controller;
+    },
+  });
   const writer = writable.getWriter();
-  let failed = false;
-  const fail = (reason?: unknown) => {
-    if (!failed) {
-      failed = true;
-      writer.abort(reason).catch(noop);
-    }
-  };
-  let settle: () => void = noop;
-  const settled = new Promise<void>((resolve) => {
+  let ended = false;
+  let settle: (stored: boolean) => void = noop;
+  const stored = new Promise<boolean>((resolve) => {
     settle = resolve;
   });
-  const put = bucket.put(key, withKnownLength(readable, length)).then(
-    () => !failed,
-    (error: unknown) => {
-      fail(error);
-      return false;
-    },
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const end = (reason: unknown) => {
+    if (!ended) {
+      ended = true;
+      clearTimeout(timer);
+      settle(false);
+      // Unlike aborting the writer, this also ends a write the put is not reading.
+      body.error(reason);
+    }
+  };
+  // Writes, and the put's answer once the body ended, that R2 has yet to give.
+  let waiting = 0;
+  const idle = () =>
+    end(
+      new DOMException(
+        `The release pack took no chunk for ${RELEASE_PACK_IDLE_MS / 1000} seconds.`,
+        'TimeoutError',
+      ),
+    );
+  const wait = async (step: Promise<unknown>) => {
+    // The limit runs from when R2 last finished a step, not from the last
+    // write queued, so writes that keep arriving cannot keep a stall alive.
+    if (waiting++ === 0) {
+      timer = setTimeout(idle, RELEASE_PACK_IDLE_MS);
+    }
+    try {
+      await step;
+    } catch (error) {
+      end(error);
+    } finally {
+      waiting--;
+      clearTimeout(timer);
+      // Each step R2 finishes restarts the limit for the rest.
+      if (waiting > 0) {
+        timer = setTimeout(idle, RELEASE_PACK_IDLE_MS);
+      }
+    }
+  };
+  // A put that fails reads no more, so it ends the writes still waiting on it.
+  void bucket.put(key, withKnownLength(readable, length)).then(
+    () => settle(true),
+    (error: unknown) => end(error),
   );
-  void put.finally(() => settle());
   return {
-    async write(chunk) {
-      if (failed) {
-        return;
-      }
-      // A put that ended early never reads the rest, so stop waiting for it.
-      const written = await Promise.race([
-        writer.write(chunk).then(
-          () => true,
-          () => false,
-        ),
-        settled.then(() => false),
-      ]);
-      if (!written) {
-        fail(new Error('The release pack write failed.'));
-      }
-    },
+    // Once the pack has ended, both settle at once.
+    write: (chunk) => wait(writer.write(chunk)),
     close() {
-      if (!failed) {
-        writer.close().catch(noop);
-      }
+      writer.close().catch(noop);
+      void wait(stored);
     },
     abort(reason) {
-      fail(reason ?? new Error('The upload body stopped.'));
+      end(reason ?? new Error('The upload body stopped.'));
     },
-    async stored(signal) {
-      if (signal.aborted) {
-        fail(signal.reason);
-        return false;
-      }
-      const abort = () => fail(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-      try {
-        return await Promise.race([
-          put,
-          new Promise<false>((resolve) => {
-            signal.addEventListener('abort', () => resolve(false), { once: true });
-          }),
-        ]);
-      } finally {
-        signal.removeEventListener('abort', abort);
-      }
-    },
+    stored: () => stored,
   };
 }
 

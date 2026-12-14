@@ -20,6 +20,7 @@ import {
   teardownEnv,
   clearTables,
   createTestUser,
+  createTestPreviewProject,
   createTestProject,
   createTestDeployment,
   mockCfApi,
@@ -155,6 +156,36 @@ describe('POST /projects/:id/revalidate', () => {
       );
     },
   );
+
+  it('purges the deployment that a preview project route serves', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestPreviewProject(env.db, user.id, 'preview-revalidate');
+    await createTestDeployment(env.db, project.id, 'live');
+    // The live route still serves an older deployment than the database records.
+    await env.ROUTING.put(
+      `preview:${project.slug}`,
+      JSON.stringify({ projectId: project.id, version: 'dep_routed' }),
+    );
+    const host = `${project.slug}.void.app`;
+    const fetchMock = mockCfApi();
+
+    // Preview projects are revalidated by their tenant through the proxy.
+    const token = await hmacSignState(project.id, env.JWT_SECRET);
+    const response = await app.fetch(
+      new Request(`http://localhost/internal/revalidate/${project.id}`, {
+        method: 'POST',
+        headers: { 'x-void-internal': token, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paths: ['/docs'] }),
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(200);
+    const urls = fetchMock.mock.calls
+      .filter(([url]) => String(url).includes('/purge_cache'))
+      .flatMap(([, options]) => JSON.parse(options!.body as string).files as Array<string>);
+    expect(urls).toContain(`https://${host}/docs?__void_isr=dep_routed`);
+  });
 
   it('returns 401 without auth', async () => {
     const res = await app.fetch(
