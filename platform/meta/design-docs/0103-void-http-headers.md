@@ -1,6 +1,6 @@
 ---
 title: Void HTTP headers and trust levels
-status: proposed
+status: accepted
 created: 2026-12-14
 ---
 
