@@ -58,8 +58,21 @@ const sqlFiles = () =>
     .sort();
 const readMigration = (file: string) => readFileSync(join(migrationsDir(), file), 'utf8');
 
+/**
+ * Wait until the clock is past the newest migration's timestamp. drizzle-kit and `void gen
+ * migration` name files by the second, so two made in the same second would sort by the rest of
+ * their names instead. People don't create two migrations in one second; these tests do.
+ */
+function waitPastNewestMigration(): void {
+  const newest = sqlFiles().at(-1)?.slice(0, 14) ?? '';
+  while (new Date().toISOString().replaceAll(/\D/g, '').slice(0, 14) <= newest) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+
 /** Runs `void db generate` and returns the migration it added, or `undefined`. */
 function generate(): string | undefined {
+  waitPastNewestMigration();
   const before = new Set(sqlFiles());
   printed = voidCli('db', 'generate')
     .replaceAll(/[ \t]+/g, ' ')
@@ -79,17 +92,11 @@ let lastFile = '';
 
 /** Adds a hand-written migration through `void gen migration` and returns its file name. */
 function handWritten(name: string, sql: string): string {
+  waitPastNewestMigration();
   const before = new Set(sqlFiles());
   voidCli('gen', 'migration', name);
   const [file] = sqlFiles().filter((entry) => !before.has(entry));
   writeFileSync(join(migrationsDir(), file), sql);
-  // `void gen migration` moves its timestamp past existing files, so it can be a second ahead
-  // of the clock. Wait out that second: a drizzle-kit migration with the same timestamp could
-  // otherwise sort before it by name. People don't generate two migrations in one second.
-  const stamp = file.slice(0, 14);
-  while (new Date().toISOString().replaceAll(/\D/g, '').slice(0, 14) <= stamp) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-  }
   return file;
 }
 
