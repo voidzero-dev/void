@@ -284,6 +284,9 @@ export function platformLifecycleResumeCommand(
   if ('securityAudits' in args && args.securityAudits) {
     command.push('--security-audits');
   }
+  if ('images' in args && args.images) {
+    command.push('--images');
+  }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
   }
@@ -498,6 +501,7 @@ export async function runInstalledPlatformCommand(
         : {}),
       ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
       ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
+      ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
@@ -509,17 +513,22 @@ export async function runInstalledPlatformCommand(
       installationSlug: deployment.installationSlug,
       zoneName: deployment.application.zoneName,
     };
+    // Recovery replans with these same inputs, so a resumed cutover accepts
+    // exactly the changes the original plan accepted.
+    const planOptions = {
+      includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
+      enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
+      deploymentExecution: runtime.manifest.deploymentExecution === 1,
+      allowRuntimeLogsChange: args.subcommand === 'upgrade',
+      allowStorageLocationChange: args.subcommand === 'upgrade',
+      allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
+    };
     const plan = await withPlatformProgress(`Preparing ${args.subcommand} plan`, () =>
       createPlatformInstallPlan(client, planInput, manifest, {
+        ...planOptions,
         authoritativeProvisionIntents: databaseCheckpointExists,
         repairMissing: args.subcommand === 'repair',
         allowUnverifiedAiGateway: args.plan,
-        includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-        enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
-        deploymentExecution: runtime.manifest.deploymentExecution === 1,
-        allowRuntimeLogsChange: args.subcommand === 'upgrade',
-        allowStorageLocationChange: args.subcommand === 'upgrade',
-        allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
       }),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
@@ -846,13 +855,9 @@ export async function runInstalledPlatformCommand(
       replanWorkers: async (recoveryManifest) =>
         (
           await createPlatformInstallPlan(client, planInput, recoveryManifest, {
-            allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
-            allowRuntimeLogsChange: args.subcommand === 'upgrade',
+            ...planOptions,
             authoritativeProvisionIntents: true,
             repairMissing: true,
-            includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-            enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
-            deploymentExecution: runtime.manifest.deploymentExecution === 1,
           })
         ).actions.filter((action) => action.kind === 'worker'),
       revalidateBeforeWorkerDeploy: (manifest, action) =>
@@ -1565,10 +1570,10 @@ export async function uninstallPlatform(
     );
     const zone = next.resources.find((resource) => resource.key === 'zone');
     if (zone?.state === 'ready') {
-      for (const worker of next.resources.filter(
-        (resource) =>
-          resource.kind === 'worker' && resource.state === 'ready' && workers.has(resource.name),
-      )) {
+      for (const worker of next.resources) {
+        if (worker.kind !== 'worker' || worker.state !== 'ready' || !workers.has(worker.name)) {
+          continue;
+        }
         const missing = await verifyPlatformMutationOwnership(
           client,
           next,
@@ -1704,22 +1709,6 @@ export async function uninstallPlatform(
     const completed = transitionInstallation(next, 'uninstalled', new Date().toISOString());
     await saveRemoteManifest(completed);
     next = completed;
-    writeInstallationManifest(completed);
-    if (!retainData) {
-      removeInstallationRecoverySecrets(next);
-    }
-    removePlatformConnectionForInstallation(next.id);
-    const kept = describeKeptResources(
-      next,
-      next.resources.filter((resource) => resource.state === 'retained'),
-      'Cloudflare resources:',
-      'Access resources:',
-      purgeResources && purgeResourcesHandlesEmailRouting(next),
-    );
-    if (kept.length) {
-      note(kept.join('\n'), pc.bold('Kept resources'));
-    }
-    printSuccess(`Uninstalled ${next.deployment.displayName}.`);
   } catch (error) {
     await stopProjectZeroTrustHold().catch(() => {});
     next = transitionInstallation(next, 'failed', new Date().toISOString());
@@ -1727,6 +1716,23 @@ export async function uninstallPlatform(
     await saveRemoteManifest(next).catch(() => {});
     throw error;
   }
+  // The uninstall is recorded and final, so local cleanup errors surface as themselves.
+  writeInstallationManifest(next);
+  if (!retainData) {
+    removeInstallationRecoverySecrets(next);
+  }
+  removePlatformConnectionForInstallation(next.id);
+  const kept = describeKeptResources(
+    next,
+    next.resources.filter((resource) => resource.state === 'retained'),
+    'Cloudflare resources:',
+    'Access resources:',
+    purgeResources && purgeResourcesHandlesEmailRouting(next),
+  );
+  if (kept.length) {
+    note(kept.join('\n'), pc.bold('Kept resources'));
+  }
+  printSuccess(`Uninstalled ${next.deployment.displayName}.`);
 }
 
 export async function recoverDurablyMarkedProvisionIntents(

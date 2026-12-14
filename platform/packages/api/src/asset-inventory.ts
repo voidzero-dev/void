@@ -40,6 +40,38 @@ export async function findR2Assets(
   return found;
 }
 
+/**
+ * Where a deploy marks a project asset it found damaged and removed. The marker
+ * outlives the deployments that list the asset, so their `asset_hashes` are
+ * no longer evidence that the store has it (design doc 0099).
+ */
+export function revokedAssetsPrefix(projectId: string): string {
+  return `revoked-assets/${projectId}/`;
+}
+
+/** The live deployment's R2 placement, less the assets a deploy removed. */
+export async function liveR2AssetSizes(
+  r2: R2Bucket,
+  projectId: string,
+  assetHashes: string | null,
+): Promise<Map<string, number>> {
+  const sizes = persistedR2AssetSizes(assetHashes);
+  const prefix = revokedAssetsPrefix(projectId);
+  // Markers are never cleared, so read every page.
+  let cursor: string | undefined;
+  while (sizes.size > 0) {
+    const listed = await r2.list({ prefix, cursor });
+    for (const object of listed.objects) {
+      sizes.delete(object.key.slice(prefix.length));
+    }
+    if (!listed.truncated) {
+      break;
+    }
+    cursor = listed.cursor;
+  }
+  return sizes;
+}
+
 /** Active deployment metadata is protected from platform GC until cutover. */
 export function persistedR2AssetSizes(raw: string | null): Map<string, number> {
   const sizes = new Map<string, number>();

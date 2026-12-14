@@ -14,21 +14,16 @@ import { loadLocalEnv } from '../shared/env.ts';
 import { findVoidAuthConfig, loadVoidAuthConfig, projectAuthConfigImporter } from './config.ts';
 import type { ModuleImporter } from './config.ts';
 import { resolveVoidAuthMigrationSchema } from './drizzle.ts';
+import type { VoidAuthMigrationSchema } from './drizzle.ts';
 
-export async function runLocalVoidAuthMigrations(
+/** Resolve the Better Auth tables for the app's auth config, as `vp dev` applies them. */
+export async function resolveLocalVoidAuthMigration(
   root: string,
   dialect: VoidAuthDialect,
-  persistRoot: string,
-  databaseId: string,
   configPath: string | null = findVoidAuthConfig(root),
-  /**
-   * The database to change. Without it, DATABASE_URL from the shell, then from `.env`. An empty
-   * shell value counts as unset.
-   */
   databaseUrl?: string,
-  /** The dev server's runner, so a restarted server sees the current config. */
   importModule?: ModuleImporter,
-): Promise<void> {
+): Promise<{ migrationSchema: VoidAuthMigrationSchema; connectionString: string | undefined }> {
   const authConfig = await loadVoidAuthConfig(
     configPath,
     importModule ?? projectAuthConfigImporter(root),
@@ -47,7 +42,30 @@ export async function runLocalVoidAuthMigrations(
     ...process.env,
     ...(connectionString !== undefined ? { DATABASE_URL: connectionString } : {}),
   } as VoidAuthEnv;
-  const migrationSchema = resolveVoidAuthMigrationSchema(runtime, env);
+  return { migrationSchema: resolveVoidAuthMigrationSchema(runtime, env), connectionString };
+}
+
+export async function runLocalVoidAuthMigrations(
+  root: string,
+  dialect: VoidAuthDialect,
+  persistRoot: string,
+  databaseId: string,
+  configPath: string | null = findVoidAuthConfig(root),
+  /**
+   * The database to change. Without it, DATABASE_URL from the shell, then from `.env`. An empty
+   * shell value counts as unset.
+   */
+  databaseUrl?: string,
+  /** The dev server's runner, so a restarted server sees the current config. */
+  importModule?: ModuleImporter,
+): Promise<void> {
+  const { migrationSchema, connectionString } = await resolveLocalVoidAuthMigration(
+    root,
+    dialect,
+    configPath,
+    databaseUrl,
+    importModule,
+  );
 
   if (dialect === 'sqlite') {
     const { DatabaseSync } = await import('node:sqlite');

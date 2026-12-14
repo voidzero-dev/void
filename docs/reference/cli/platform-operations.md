@@ -69,7 +69,11 @@ void platform system rotate-proxy-tokens [--project <id> | --all]
 
 `materialize-durable-snapshots` copies the code saved for each custom Durable Object release back to the layout that platform releases before the shared Worker module store read. Run it before rolling the platform back to such a release, or rollbacks and cutovers onto Durable Object releases saved since the upgrade fail. Use `--plan` to preview and `--yes` to apply, then pass `nextCursor` as `--cursor` until `complete` is true. Each run copies for up to about four minutes, and a release it does not finish continues on the next run.
 
-`rotate-proxy-tokens` gives projects new platform credentials on their live Worker and the Workers kept for rollback, without a redeploy. Workers kept for rollback whose author can no longer deploy keep the old credentials. Use `--project <id>` for one project or `--all` for every project, with `--plan` to preview and `--yes` to apply. `--plan` alone shows every rotation that is still running. Each run does a bounded batch and the platform finishes the rest in the background; a rotation takes about 6 minutes per project, longer while a deploy is running. Use `--plan` to check progress until nothing is pending or failed. Running `--yes` again with `--project` or `--all` while a rotation is still running starts one more rotation for that project. When a rotation is finished, the previous credentials no longer work. Each rotation starts a new version of the project's live Worker, so WebSocket connections reconnect once.
+Use `rotate-proxy-tokens` to replace a project’s platform credentials without redeploying its code. It updates the live Worker and retained rollback Workers whose author can still deploy. Other retained Workers keep the old credentials.
+
+1. Select `--project <id>` or `--all` and preview with `--plan`.
+2. Apply with `--yes`. The platform starts a batch and finishes outstanding work in the background. Each project usually takes about six minutes, longer during an active deploy. Its live Worker gets a new version and WebSockets reconnect once.
+3. Check progress with `--plan` alone until there are no pending or failed rotations. Applying again while one is in progress schedules another rotation. The previous credentials stop working when rotation finishes.
 
 Use the [platform lifecycle commands](./platform-installation.md#lifecycle-commands) to maintain your installation's Workers.
 

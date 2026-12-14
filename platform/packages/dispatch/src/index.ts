@@ -7,7 +7,11 @@ import {
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
 } from '@void/edge';
-import { clientRevalidateResponse, isEventStreamResponse } from '@void/isr/runtime';
+import {
+  clientRevalidateResponse,
+  isEventStreamResponse,
+  pagesJsonFromCachedHtml,
+} from '@void/isr/runtime';
 import {
   PLATFORM_HEALTH_HOSTNAME_LABEL,
   platformHealthHostname,
@@ -15,6 +19,8 @@ import {
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
 import {
+  domainRouteKey,
+  previewRouteKey,
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
@@ -36,8 +42,12 @@ import {
   isrCacheResponse,
   isrEdgeCacheKey,
   isrEdgeCacheKeyJson,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
+  markPagesJsonCachePolicy,
+  usesCspNonce,
   SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
@@ -191,7 +201,7 @@ function jsonCacheResponse(
       'x-isr-cache': state,
     },
   });
-  markSharedCachePolicy(response.headers);
+  markPagesJsonCachePolicy(response.headers);
   return response;
 }
 
@@ -832,14 +842,17 @@ const dispatcher = {
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    const routingKey = slug ?? `domain:${url.hostname}`;
+    const routingKey = slug ?? domainRouteKey(url.hostname);
 
-    let routingRaw = await env.ROUTING.get(privatePreview ? 'preview:' + routingKey : routingKey, {
-      cacheTtl: 60,
-    });
+    let routingRaw = await env.ROUTING.get(
+      privatePreview ? previewRouteKey(routingKey) : routingKey,
+      {
+        cacheTtl: 60,
+      },
+    );
     let previewRoute = privatePreview;
     if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
-      routingRaw = await env.ROUTING.get('preview:' + routingKey, { cacheTtl: 60 });
+      routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
     if (!routingRaw) {
@@ -1404,21 +1417,26 @@ const dispatcher = {
         // Pages protocol: check JSON edge cache, fall through on miss
         if (isPagesRequest) {
           const jsonCached = await cache.match(jsonCacheKey);
-          if (jsonCached && hasCurrentSharedCachePolicy(jsonCached)) {
-            // A payload rendered by another build carries props this client cannot
-            // render. Fall through so the app answers and reloads the tab, and keep
-            // the entry: it is still right for clients of its own build.
-            if (
-              pagesPayloadFitsBuild(
-                jsonCached.headers.get(PAGES_BUILD_HEADER),
-                request.headers.get(PAGES_BUILD_HEADER),
-              )
-            ) {
-              requestType = 'isr';
-              return meter(clientRevalidateResponse(jsonCached));
+          let jsonEntry =
+            jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
+          if (!jsonEntry) {
+            if (jsonCached) {
+              await cache.delete(jsonCacheKey);
             }
-          } else if (jsonCached) {
-            await cache.delete(jsonCacheKey);
+            jsonEntry = await pagesJsonFromCachedHtml(cache, cacheKey);
+          }
+          // A payload rendered by another build carries props this client cannot
+          // render. Fall through so the app answers and reloads the tab, and keep
+          // the entry: it is still right for clients of its own build.
+          if (
+            jsonEntry &&
+            pagesPayloadFitsBuild(
+              jsonEntry.headers.get(PAGES_BUILD_HEADER),
+              request.headers.get(PAGES_BUILD_HEADER),
+            )
+          ) {
+            requestType = 'isr';
+            return meter(clientRevalidateResponse(jsonEntry));
           }
           // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
         } else {
@@ -1634,10 +1652,9 @@ const dispatcher = {
           if (
             !unlisted &&
             ttl > 0 &&
-            workerResponse.status === 200 &&
+            isSharedCacheableResponse(workerResponse) &&
             (routing.type !== 'framework' || isHtmlResponse(workerResponse)) &&
             !isApiPath(effectiveMissPathname) &&
-            !hasSharedCacheOptOut(workerResponse) &&
             (!missFallbackApplied ||
               isFallbackTargetCacheable(
                 routing.pages,
@@ -2163,12 +2180,11 @@ const dispatcher = {
         // gap, so the gate is correct as both consistency and hardening.)
         if (
           isrTtl > 0 &&
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           routing.ssr &&
           !isApiPath(pathname) &&
           !hasExtension(pathname) &&
           (routing.type !== 'framework' || isHtmlResponse(response)) &&
-          !hasSharedCacheOptOut(response) &&
           (!writebackFallbackApplied ||
             isFallbackTargetCacheable(routing.pages, pathname, response, routing.pathRevalidate))
         ) {
@@ -2686,10 +2702,9 @@ async function revalidateInBackground(
     // extensionless `/graphql`) is not shared-cached and must not overwrite the entry.
     if (
       ttl > 0 &&
-      response.status === 200 &&
+      isSharedCacheableResponse(response) &&
       (routing.type !== 'framework' || isHtmlResponse(response)) &&
       !isApiPath(effectiveBgPathname) &&
-      !hasSharedCacheOptOut(response) &&
       (!fallbackResult.applied ||
         isFallbackTargetCacheable(
           routing.pages,
@@ -2729,6 +2744,8 @@ async function revalidateInBackground(
       !fallbackResult.applied &&
       (ttl === 0 ||
         hasSharedCacheOptOut(response) ||
+        // The page now sends a CSP nonce, so it renders live from here on.
+        usesCspNonce(response.headers) ||
         (routing.type === 'framework' && !isHtmlResponse(response)))
     ) {
       // Evict the stale shared entry ONLY on an AUTHORITATIVE opt-out render of the
@@ -2979,9 +2996,7 @@ function workerAnsweredPath(routing: RoutingEntry, listed: boolean | undefined):
 
 /** Apply the same origin/cached response policy to static reads and writes. */
 function isStaticCacheResponseEligible(response: Response): boolean {
-  return (
-    response.status === 200 && !isEventStreamResponse(response) && !hasSharedCacheOptOut(response)
-  );
+  return isSharedCacheableResponse(response) && !isEventStreamResponse(response);
 }
 
 /** Only entries written under the current shared-cache policy are safe to serve. */

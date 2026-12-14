@@ -2,11 +2,12 @@ import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import type { R2CallBudget } from '../concurrency.ts';
@@ -33,6 +34,7 @@ import {
   consumeStream,
   listR2Objects,
   r2WorkerModule,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -43,7 +45,6 @@ import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
 import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
-  readSnapshotAsset,
   untilAborted,
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
@@ -602,22 +603,18 @@ export async function storeDurableObjectSnapshot(
       await uploadPool(
         copies,
         DURABLE_SNAPSHOT_COPY_CONCURRENCY,
-        async ({ sha256, module, replace }) => {
-          try {
-            checkDeadline();
-            await putDurableSnapshotModule(
-              env.STATIC_ASSETS_R2,
-              workerModuleKey(projectId, sha256),
-              module,
-              sha256,
-              signal,
-              replace,
-            );
-          } catch (error) {
-            controller.abort(error);
-            throw error;
-          }
+        async ({ sha256, module, replace }, _index, copySignal) => {
+          checkDeadline();
+          await putDurableSnapshotModule(
+            env.STATIC_ASSETS_R2,
+            workerModuleKey(projectId, sha256),
+            module,
+            sha256,
+            copySignal,
+            replace,
+          );
         },
+        signal,
       );
     }
     const files: Snapshot['files'] = modules.map((module, index) => ({
@@ -679,8 +676,9 @@ export async function loadStoredWorkerModules(
   >,
   projectId: string,
   deploymentId: string,
+  signal?: AbortSignal,
 ): Promise<Array<WorkerModule>> {
-  return (await loadSnapshot(env, projectId, deploymentId)).modules;
+  return (await loadSnapshot(env, projectId, deploymentId, signal)).modules;
 }
 
 type SnapshotEnv = Pick<
@@ -688,16 +686,22 @@ type SnapshotEnv = Pick<
   'STATIC_ASSETS_R2' | 'PROJECT_SECRET_KEYS_JSON' | 'PROJECT_SECRET_ACTIVE_KEY_VERSION'
 >;
 
+/** The release snapshot. Once `signal` aborts, its read stops and a late body is cancelled. */
 async function readSnapshot(
   env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
+  signal?: AbortSignal,
 ): Promise<Snapshot | undefined> {
-  const object = await env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
-  if (!object) {
+  const bytes = await readR2Bytes(
+    env.STATIC_ASSETS_R2,
+    snapshotKey(projectId, deploymentId),
+    signal,
+  );
+  if (!bytes) {
     return undefined;
   }
-  const credential = JSON.parse(await object.text()) as Credential;
+  const credential = JSON.parse(new TextDecoder().decode(bytes)) as Credential;
   return JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
@@ -706,14 +710,16 @@ async function readSnapshot(
 /**
  * The modules of a release's pack, in pack order, from its version 2
  * snapshot: the upload body wrote the pack from the same module list.
- * Undefined for a release without one; the pack is then not used.
+ * Undefined for a release without one; the pack is then not used. The read
+ * stops once `signal` aborts.
  */
 export async function releasePackEntries(
   env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
+  signal: AbortSignal,
 ): Promise<Array<ReleasePackEntry> | undefined> {
-  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
   if (snapshot?.version !== 2) {
     return undefined;
   }
@@ -731,8 +737,9 @@ async function loadSnapshot(
   env: SnapshotEnv,
   projectId: string,
   deploymentId: string,
+  signal?: AbortSignal,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
-  const snapshot = await readSnapshot(env, projectId, deploymentId);
+  const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
   if (!snapshot) {
     throw new Error('Custom Durable Object release snapshot is missing.');
   }
@@ -929,7 +936,7 @@ async function restoreObject(
         normalizeForCfAssetSession(assetManifest),
       );
       const hashes = [...new Set(session.buckets.flat())];
-      const contentTypes = resolveAssetContentTypes(assetManifest, hashes);
+      const typeOf = resolveAssetTypes(assetManifest, hashes);
       // The upload reads each bucket as it reaches it. Reads end at the
       // release deadline rather than spending the Worker upload's time.
       const controller = new AbortController();
@@ -946,48 +953,31 @@ async function restoreObject(
               Math.max(0, deadline - Date.now()),
             );
       const { signal } = controller;
-      // Once the restore has failed, nothing new starts: no fallback read, and
-      // a read that answers late has its body cancelled rather than read.
-      const read = async (key: string) => {
-        signal.throwIfAborted();
-        const pending = env.STATIC_ASSETS_R2.get(key);
-        let object: R2ObjectBody | null;
-        try {
-          object = await untilAborted(pending, signal);
-        } catch (error) {
-          pending.then((late) => late?.body.cancel()).catch(() => {});
-          throw error;
-        }
-        if (object && signal.aborted) {
-          void object.body.cancel(signal.reason).catch(() => {});
-        }
-        signal.throwIfAborted();
-        if (!object) {
-          return null;
-        }
-        return readSnapshotAsset(object, signal);
-      };
+      const readTimer = assetReadTimer();
       let jwt: string;
       try {
         jwt = await uploadAssetBuckets(
           env.CF_ACCOUNT_ID,
           session.jwt,
           session.buckets,
-          async (hash) => {
-            try {
-              const bytes =
+          async (hash, reads) => {
+            // Once the restore has failed or reached its deadline, nothing new
+            // starts: no fallback read, and a late body is cancelled unread.
+            const stop = AbortSignal.any([signal, reads]);
+            const read = (key: string) => readR2Bytes(env.STATIC_ASSETS_R2, key, stop);
+            const bytes = await readTimer.time(
+              (async () =>
                 (await read(`assets/${projectId}/${hash}`)) ??
-                (await read(`worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`));
-              if (!bytes) {
-                throw new Error('Custom Durable Object release asset is missing.');
-              }
-              return { bytes, contentType: contentTypes.get(hash) ?? 'application/octet-stream' };
-            } catch (error) {
-              // The first failure is the one reported; stop the other reads.
-              controller.abort(error);
-              throw error;
+                (await read(
+                  `worker-bundles/${projectId}/${deploymentId}/durable/assets/${hash}`,
+                )))(),
+            );
+            if (!bytes) {
+              throw new Error('Custom Durable Object release asset is missing.');
             }
+            return { bytes, ...typeOf(hash) };
           },
+          { readTimer },
         );
       } finally {
         clearTimeout(timer);

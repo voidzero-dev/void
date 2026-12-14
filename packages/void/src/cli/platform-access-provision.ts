@@ -12,7 +12,13 @@ import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
 
 type ObjectValue = Record<string, unknown>;
-type AccessResource = {
+/**
+ * One Void-owned Access resource. Its state follows from `pending` and `id`:
+ * pending (create sent, outcome unknown) has no ID; created has an ID and is
+ * still pending; verified is no longer pending. A definite rejection removes
+ * the record, because nothing was created.
+ */
+export type PlatformAccessResource = {
   name: string;
   fingerprint: string;
   id?: string;
@@ -26,7 +32,7 @@ export type PlatformAccessCheckpoint = {
   accountId: string;
   installationId: string;
   nonce: string;
-  resources: Record<string, AccessResource>;
+  resources: Record<string, PlatformAccessResource>;
 };
 export type PlatformAccessProvisionInput = {
   accountId: string;
@@ -331,7 +337,14 @@ export function platformAccessPublicApplication(
 }
 export const PLATFORM_PUBLIC_ACCESS_POLICY = 'Void platform public access';
 
+/** Bookmarks and SaaS apps only link to a hostname; Access does not enforce them there. */
+const LINK_APPLICATION_TYPES = new Set(['bookmark', 'saas']);
+
+/** The public hostnames and paths where an application decides Access. */
 export function platformAccessPublicDestinations(application: ObjectValue): Array<string> {
+  if (LINK_APPLICATION_TYPES.has(String(application.type))) {
+    return [];
+  }
   const destinations = Array.isArray(application.destinations) ? application.destinations : [];
   return [
     ...(typeof application.domain === 'string' ? [application.domain] : []),
@@ -408,6 +421,9 @@ export function platformAccessOverlapsOrigins(
 const UNCERTAIN_APPLICATION_CREATE =
   'platform: An Access application creation has an uncertain outcome. Inspect Cloudflare and connect the existing application; no creation was retried.';
 
+const LOST_SERVICE_TOKEN =
+  'platform: Access service-token creation has an uncertain outcome or its secret was lost. Supply an existing admitted service token; no creation was retried.';
+
 /** A definitive 4xx means the create did not happen, so a retry may not find a hidden duplicate. */
 export function platformAccessCreateRejected(error: unknown): boolean {
   return (
@@ -416,6 +432,108 @@ export function platformAccessCreateRejected(error: unknown): boolean {
     error.status < 500 &&
     ![408, 409, 429].includes(error.status)
   );
+}
+
+/**
+ * Record a create before sending it, so an uncertain outcome is resolved by
+ * name rather than retried. A definite rejection drops the record so the next
+ * run creates the resource again.
+ */
+export async function createPlatformAccessResource(
+  state: PlatformAccessCheckpoint,
+  key: string,
+  resource: Pick<PlatformAccessResource, 'name' | 'fingerprint'>,
+  save: () => void,
+  create: () => Promise<Pick<PlatformAccessResource, 'id' | 'clientId' | 'clientSecret'>>,
+): Promise<PlatformAccessResource & { id: string }> {
+  const recorded: PlatformAccessResource = { ...resource, pending: true };
+  state.resources[key] = recorded;
+  save();
+  try {
+    Object.assign(recorded, await create());
+  } catch (error) {
+    if (platformAccessCreateRejected(error)) {
+      delete state.resources[key];
+      save();
+    }
+    throw error;
+  }
+  save();
+  return recorded as PlatformAccessResource & { id: string };
+}
+
+/** Find what an earlier create with an unknown outcome made, by its unique installation name. */
+export function recoverPlatformAccessResource(
+  recorded: PlatformAccessResource,
+  inventory: ReadonlyArray<ObjectValue>,
+  uncertain: string,
+  save: () => void,
+): asserts recorded is PlatformAccessResource & { id: string } {
+  const matching = inventory.filter((entry) => entry.name === recorded.name);
+  if (matching.length !== 1) {
+    throw new Error(uncertain);
+  }
+  recorded.id = text(matching[0].id, 'resource ID');
+  save();
+}
+
+/** Access rejected a service token Void was given; other errors say nothing about the token. */
+export class PlatformAccessServiceTokenRejectedError extends Error {}
+
+/** An enabled token for this client whose expiry, when set, is a readable future time. */
+function serviceTokenUsable(token: ObjectValue | undefined, clientId: string): boolean {
+  const expiry = token?.expires_at;
+  return (
+    !!token &&
+    token.client_id === clientId &&
+    token.enabled !== false &&
+    (expiry === undefined || expiry === null || Date.parse(String(expiry)) > Date.now())
+  );
+}
+
+/**
+ * Read a public application Void recorded and confirm it is still exactly the
+ * single-hostname Bypass application Void created. Returns its hostname, or
+ * null when it no longer exists.
+ */
+export async function readRecordedPublicApplication(
+  access: PlatformAccessClient,
+  recorded: { id: string; name: string; fingerprint: string },
+): Promise<string | null> {
+  let live: ObjectValue;
+  try {
+    live = object(
+      await access.get(`apps/${encodeURIComponent(recorded.id)}`),
+      'Access application',
+    );
+  } catch (error) {
+    if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+  const destination = live.domain;
+  if (
+    live.id !== recorded.id ||
+    live.name !== recorded.name ||
+    typeof destination !== 'string' ||
+    recorded.fingerprint !==
+      platformAccessFingerprint(
+        platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+      )
+  ) {
+    throw new Error(
+      `platform: The public Access application ${recorded.name} (${recorded.id}) changed since Void created it. Review it in Cloudflare; Void left it in place.`,
+    );
+  }
+  await verifyPublicApplication(
+    access,
+    live,
+    destination,
+    'public application',
+    'single Bypass policy for Everyone that Void created',
+  );
+  return destination;
 }
 
 /** Read reusable policies by ID and check that together they admit only company identities. */
@@ -513,6 +631,7 @@ export async function provisionPlatformAccess(
     ),
   ];
   const state = structuredClone(previous);
+  const persist = () => save(state);
   if (
     state.version !== 1 ||
     state.accountId !== input.accountId ||
@@ -533,13 +652,8 @@ export async function provisionPlatformAccess(
   const { serviceToken } = input;
   if (serviceToken) {
     const token = tokenInventory.find((token) => token.id === serviceToken.id);
-    if (
-      !token ||
-      token.client_id !== serviceToken.clientId ||
-      token.enabled === false ||
-      (typeof token.expires_at === 'string' && Date.parse(token.expires_at) <= Date.now())
-    ) {
-      throw new Error(
+    if (!token || !serviceTokenUsable(token, serviceToken.clientId)) {
+      throw new PlatformAccessServiceTokenRejectedError(
         'platform: The selected Access service token is unavailable, expired, or belongs to another client.',
       );
     }
@@ -584,22 +698,9 @@ export async function provisionPlatformAccess(
         recorded.fingerprint ===
           platformAccessFingerprint(
             platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
-          )
+          ) &&
+        (await readRecordedPublicApplication(client, recorded)) === destination
       ) {
-        const live = object(
-          await client.get(`apps/${encodeURIComponent(recorded.id)}`),
-          'Access application',
-        );
-        if (live.id !== recorded.id || live.name !== recorded.name) {
-          throw new Error('platform: The recorded public Access application changed identity.');
-        }
-        await verifyPublicApplication(
-          client,
-          live,
-          destination,
-          'public application',
-          'single Bypass policy for Everyone that Void created',
-        );
         replacedPublicAccess.push({ ...recorded, destination });
         continue;
       }
@@ -638,69 +739,56 @@ export async function provisionPlatformAccess(
       save(state);
       return found;
     }
-    const desiredHash = platformAccessFingerprint(expected);
-    let checkpoint = state.resources[key];
-    if (checkpoint && checkpoint.fingerprint !== desiredHash) {
+    const fingerprint = platformAccessFingerprint(expected);
+    let checkpoint: PlatformAccessResource | undefined = state.resources[key];
+    if (checkpoint && checkpoint.fingerprint !== fingerprint) {
       throw new Error(
         'platform: Access setup changed after provisioning started. Connect the existing application explicitly rather than overwriting it.',
       );
     }
-    if (checkpoint?.id) {
-      const found = object(
-        await client.get(`apps/${encodeURIComponent(checkpoint.id)}`),
-        'Access application',
-      );
-      if (found.id !== checkpoint.id || found.name !== checkpoint.name) {
-        throw new Error('platform: The recorded Access application changed ownership identity.');
-      }
-      return found;
+    if (checkpoint?.pending && !checkpoint.id) {
+      recoverPlatformAccessResource(checkpoint, inventory, UNCERTAIN_APPLICATION_CREATE, persist);
     }
-    if (checkpoint?.pending) {
-      const matching = inventory.filter((app) => app.name === checkpoint.name);
-      if (matching.length !== 1) {
-        throw new Error(UNCERTAIN_APPLICATION_CREATE);
+    let id = checkpoint?.id;
+    if (!id) {
+      const name =
+        `void-${input.installationId}-${key}`.slice(0, 90) + '-' + state.nonce.slice(0, 16);
+      if (inventory.some((app) => app.name === name)) {
+        throw new Error(
+          'platform: An Access application with this installation identity already exists. Connect it explicitly; no duplicate was created.',
+        );
       }
-      checkpoint.id = text(matching[0].id, 'application ID');
-      save(state);
-      return object(
-        await client.get(`apps/${encodeURIComponent(checkpoint.id)}`),
-        'Access application',
+      const created = await createPlatformAccessResource(
+        state,
+        key,
+        { name, fingerprint },
+        persist,
+        async () => {
+          const created = object(
+            await client.create('apps', { ...expected, name }),
+            'Access application',
+          );
+          const oidc = created.saas_app ? object(created.saas_app, 'OIDC application') : undefined;
+          return {
+            id: text(created.id, 'application ID'),
+            ...(oidc
+              ? {
+                  clientId: text(oidc.client_id, 'OIDC client ID'),
+                  clientSecret:
+                    typeof oidc.client_secret === 'string' ? oidc.client_secret : undefined,
+                }
+              : {}),
+          };
+        },
       );
+      checkpoint = created;
+      id = created.id;
     }
-    const name =
-      `void-${input.installationId}-${key}`.slice(0, 90) + '-' + state.nonce.slice(0, 16);
-    if (inventory.some((app) => app.name === name)) {
-      throw new Error(
-        'platform: An Access application with this installation identity already exists. Connect it explicitly; no duplicate was created.',
-      );
+    const found = object(await client.get(`apps/${encodeURIComponent(id)}`), 'Access application');
+    if (found.id !== id || found.name !== checkpoint?.name) {
+      throw new Error('platform: The recorded Access application changed ownership identity.');
     }
-    checkpoint = { name, fingerprint: desiredHash, pending: true };
-    state.resources[key] = checkpoint;
-    save(state);
-    try {
-      const created = object(
-        await client.create('apps', { ...expected, name }),
-        'Access application',
-      );
-      checkpoint.id = text(created.id, 'application ID');
-      if (created.saas_app) {
-        const oidc = object(created.saas_app, 'OIDC application');
-        checkpoint.clientId = text(oidc.client_id, 'OIDC client ID');
-        checkpoint.clientSecret =
-          typeof oidc.client_secret === 'string' ? oidc.client_secret : undefined;
-      }
-      save(state);
-      return object(
-        await client.get(`apps/${encodeURIComponent(checkpoint.id)}`),
-        'Access application',
-      );
-    } catch (error) {
-      if (platformAccessCreateRejected(error)) {
-        checkpoint.pending = false;
-        save(state);
-      }
-      throw error;
-    }
+    return found;
   };
 
   const completeApplication = (key: string, app: ObjectValue) => {
@@ -766,42 +854,40 @@ export async function provisionPlatformAccess(
     let service = input.serviceToken;
     const tokenKey = 'service-token';
     if (!service) {
+      const name = `void-${input.installationId}-access-probes-${state.nonce.slice(0, 16)}`;
+      const fingerprint = platformAccessFingerprint({ origins });
       let saved = state.resources[tokenKey];
-      if (!saved) {
-        saved = {
-          name: `void-${input.installationId}-access-probes-${state.nonce.slice(0, 16)}`,
-          fingerprint: platformAccessFingerprint({ origins }),
-          pending: true,
-        };
-        state.resources[tokenKey] = saved;
-        save(state);
-        if (tokenInventory.some((token) => token.name === saved.name)) {
+      if (saved?.pending && !saved.id) {
+        recoverPlatformAccessResource(saved, tokenInventory, LOST_SERVICE_TOKEN, persist);
+      }
+      if (!saved?.id) {
+        if (tokenInventory.some((token) => token.name === name)) {
           throw new Error(
             'platform: An Access service token for this installation already exists. Supply its credentials explicitly; no duplicate was created.',
           );
         }
-        const created = object(
-          await client.create('service_tokens', { name: saved.name, duration: '8760h' }),
-          'Access service token',
+        saved = await createPlatformAccessResource(
+          state,
+          tokenKey,
+          { name, fingerprint },
+          persist,
+          async () => {
+            const created = object(
+              await client.create('service_tokens', { name, duration: '8760h' }),
+              'Access service token',
+            );
+            return {
+              id: text(created.id, 'service token ID'),
+              clientId: text(created.client_id, 'service token client ID'),
+              clientSecret: text(created.client_secret, 'service token secret'),
+            };
+          },
         );
-        saved.id = text(created.id, 'service token ID');
-        saved.clientId = text(created.client_id, 'service token client ID');
-        saved.clientSecret = text(created.client_secret, 'service token secret');
-        saved.pending = false;
-        save(state);
       }
       if (!saved.id || !saved.clientId || !saved.clientSecret) {
-        const tokens = await client.list('service_tokens');
-        const found = tokens.filter((token) => token.name === saved.name);
-        if (found.length === 1) {
-          saved.id = text(found[0].id, 'service token ID');
-          save(state);
-        }
-        throw new Error(
-          'platform: Access service-token creation has an uncertain outcome or its secret was lost. Supply an existing admitted service token; no creation was retried.',
-        );
+        throw new Error(LOST_SERVICE_TOKEN);
       }
-      if (saved.fingerprint !== platformAccessFingerprint({ origins })) {
+      if (saved.fingerprint !== fingerprint) {
         throw new Error(
           'platform: The saved Access service token belongs to different platform origins. Connect the intended service token explicitly.',
         );
@@ -925,6 +1011,7 @@ async function recoverPublicAccess(
     ) {
       return;
     }
+    // Not pending and without an ID: the next run creates it again.
     checkpoint.pending = false;
     save(state);
   }
@@ -979,7 +1066,10 @@ export async function verifyPlatformAccessApplication(
       'platform: Access application policies do not match the reviewed company policies.',
     );
   }
-  for (const policy of currentPolicies.filter((policy) => policy.decision === 'non_identity')) {
+  for (const policy of currentPolicies) {
+    if (policy.decision !== 'non_identity') {
+      continue;
+    }
     const includes = Array.isArray(policy.include) ? policy.include : [];
     if (
       !machineId ||

@@ -1,7 +1,7 @@
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { and, eq, or, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { findR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
+import { findR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import {
   computeAssetHash,
   deleteWorkerBundle,
@@ -38,7 +38,12 @@ import { getPlatformSetting } from '../platform-settings.ts';
 import { ensureProjectIngress, projectIngressCleanupJob } from '../project-ingress.ts';
 import { restoreQueueConsumer, snapshotQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import type { QueueConsumerInfo } from '../provisioning/cloudflare-api.ts';
-import { computeDispatchLimits, resolveRoutingUndo } from '../routing.ts';
+import {
+  computeDispatchLimits,
+  isDomainRouteKey,
+  projectRouteKey,
+  resolveRoutingUndo,
+} from '../routing.ts';
 import { deployments } from '../schema.ts';
 import { routingSuspensionReason } from '../suspension.ts';
 import { isWithinLimit } from '../tiers.ts';
@@ -101,6 +106,8 @@ export async function runDeploymentPipeline(input: {
   readonly gitRef: string | null;
   readonly deployBuild: string | undefined;
   readonly workerFiles: Array<WorkerModule>;
+  /** A store deploy's original sources, which the security scan copy keeps with the modules. */
+  readonly originalSources?: WorkerModule;
   /** Deletes the request's Worker upload once the pipeline settles. */
   readonly releaseWorkerInput?: () => Promise<void>;
 }): Promise<Response> {
@@ -127,6 +134,7 @@ export async function runDeploymentPipeline(input: {
     gitRef,
     deployBuild,
     workerFiles,
+    originalSources,
   } = input;
   const planLimits = await resolvePlanLimits(context.get('db'), owner.plan);
 
@@ -473,7 +481,7 @@ export async function runDeploymentPipeline(input: {
               await context.env.ROUTING.delete(key);
             } else {
               let value = undo.value;
-              if (key === project.slug || key.startsWith('domain:')) {
+              if (key === projectRouteKey(project) || isDomainRouteKey(key)) {
                 value = refreshPolicy
                   ? rewriteProjectRouteMetadata(JSON.parse(value) as Record<string, unknown>, {
                       projectId,
@@ -593,7 +601,11 @@ export async function runDeploymentPipeline(input: {
       // legacy entries still require the existing object-store verification.
       const activeR2Sizes =
         currentLiveDeployment?.status === 'live' && currentLiveDeployment.project_id === projectId
-          ? persistedR2AssetSizes(currentLiveDeployment.asset_hashes)
+          ? await liveR2AssetSizes(
+              context.env.STATIC_ASSETS_R2,
+              projectId,
+              currentLiveDeployment.asset_hashes,
+            )
           : new Map<string, number>();
       const declaredSizeByHash = new Map<string, number | null>();
       for (const entry of Object.values(incomingAssetManifest)) {
@@ -855,6 +867,7 @@ export async function runDeploymentPipeline(input: {
           assetsByHash.set(bustHash, {
             bytes: bustBytes,
             contentType: 'text/plain; charset=utf-8',
+            extension: 'txt',
           });
         }
 
@@ -1119,6 +1132,7 @@ export async function runDeploymentPipeline(input: {
           sweepAssetOrphansWithProjectFence,
           projectDomains,
           workerFiles,
+          originalSources,
           migrationsApplied,
           finishOrphanSweep,
           deadline: execution?.deadline,
@@ -1161,6 +1175,7 @@ export async function runDeploymentPipeline(input: {
           project,
           owner,
           securityScanModules: workerFiles,
+          securityScanOriginalSources: originalSources,
         });
       }
     } catch (err) {

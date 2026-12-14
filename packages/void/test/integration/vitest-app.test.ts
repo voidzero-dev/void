@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
@@ -30,9 +31,9 @@ async function runAppTests(root: string, args: Array<string> = []) {
   return { code, output };
 }
 
-function writeTest(root: string, source: string): void {
+function writeTest(root: string, source: string, name = 'app.test.ts'): void {
   mkdirSync(join(root, 'tests'), { recursive: true });
-  writeFileSync(join(root, 'tests/app.test.ts'), source);
+  writeFileSync(join(root, 'tests', name), source);
 }
 
 describe('vp test in a Void app', () => {
@@ -99,6 +100,119 @@ describe('app', () => {
     expect(code, output).toBe(0);
     expect(output).toContain('3 passed');
   });
+
+  it('runs the schema-aware void/db against migrated D1 from void/testing', async () => {
+    writeTest(
+      playground.root,
+      `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { users } from '@schema';
+import { getUser } from 'void/auth';
+import { db, getBookmark } from 'void/db';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv();
+});
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('writes and reads through the app schema', async () => {
+  await t.run(() => db.insert(users).values({ name: 'Ada', email: 'ada@example.com' }));
+  const rows = await t.run(async () => ({
+    names: (await db.select().from(users)).map((row) => row.name),
+    bookmark: getBookmark(),
+  }));
+  expect(rows.names).toEqual(['Ada']);
+  expect(rows.bookmark).toBeTypeOf('string');
+});
+
+it('starts each test with empty tables', async () => {
+  expect(await t.run(() => db.select().from(users))).toEqual([]);
+});
+
+it('sets the user for one run', async () => {
+  const ada = {
+    id: 'u1',
+    name: 'Ada',
+    email: 'ada@example.com',
+    emailVerified: true,
+    image: null,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+  };
+  expect(await t.run(() => getUser()?.id, { user: ada })).toBe('u1');
+  expect(await t.run(() => getUser())).toBeNull();
+});
+`,
+      'testing.test.ts',
+    );
+
+    const { code, output } = await runAppTests(playground.root, ['tests/testing.test.ts']);
+
+    expect(code, output).toBe(0);
+    expect(output).toContain('3 passed');
+    expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
+  });
+});
+
+describe('vp test with rooms in a Void app', () => {
+  let playground: IsolatedPlayground;
+
+  beforeAll(() => {
+    playground = createIsolatedPlayground(repository, 'playground/websockets');
+    writeTest(
+      playground.root,
+      `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
+import { createTestEnv, type TestEnv } from 'void/testing';
+
+let t: TestEnv;
+beforeAll(async () => {
+  t = await createTestEnv({ rooms: true });
+}, 60_000);
+beforeEach(() => t.reset());
+afterAll(() => t.dispose());
+
+it('relays a chat message to everyone in the room', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.send({ type: 'chat.message', text: 'hi' });
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.message', name: 'Ada', text: 'hi' }),
+  );
+});
+
+// onClose broadcasts while workerd still lists the closing socket, and send() throws on it.
+it('tells the room when a member leaves', async () => {
+  const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
+  const ada = await room.connect();
+  const grace = await room.connect();
+  await ada.send({ type: 'chat.join', name: 'Ada' });
+  await ada.close();
+
+  expect(grace.received).toContainEqual(
+    expect.objectContaining({ type: 'chat.system', text: 'Ada left lobby' }),
+  );
+});
+`,
+      'rooms.test.ts',
+    );
+  });
+
+  afterAll(() => {
+    playground?.cleanup();
+  });
+
+  it('runs the app room as a Durable Object', async () => {
+    const { code, output } = await runAppTests(playground.root);
+
+    expect(code, output).toBe(0);
+    // CI forces color, which splits the summary with escape codes.
+    expect(stripVTControlCharacters(output)).toMatch(/2 passed/);
+  }, 120_000);
 });
 
 describe('vp test in a framework app', () => {

@@ -5,7 +5,7 @@ outline: deep
 
 # Redirects
 
-Define URL redirects in [`void.config.ts`](../../reference/config) using the `routing.redirects` field. Keys are source URL patterns, values are destination strings or objects with an explicit status.
+If you move your blog from `/blog` to `/posts`, keep old links working with `routing.redirects` in [`void.config.ts`](../../reference/config). The rule below sends `/blog/hello` to `/posts/hello` with a permanent `301` redirect.
 
 ```ts
 import { defineConfig } from 'void/config';
@@ -25,7 +25,7 @@ export default defineConfig({
 - **Source patterns** start with `/`. `*` matches any characters including `/`.
 - **Destinations** can be strings (default `302`) or objects with `to` and optional `status`. Supported statuses: `301`, `302`, `303`, `307`, `308`.
 - `:splat` in the destination is replaced with the portion of the path matched by `*` in the source pattern.
-- Destination query strings are merged into the `Location` header (the destination's parameters take precedence on per-key conflict). To drop the incoming query, write an explicit reset like `?`.
+- By default, the destination keeps the incoming query. If both URLs set the same key, the destination’s value wins. End the destination with `?` to drop the incoming query.
 - For redirects from a handler, loader, or middleware, use [`c.redirect()`](../../reference/api/rewrites.md#c-rewrite-destination).
 - When multiple rules match, the **first match wins**. Put specific patterns before catch-all patterns.
 - Redirects are evaluated **before** the request reaches the worker, so they short-circuit static asset serving, ISR, and SSR.

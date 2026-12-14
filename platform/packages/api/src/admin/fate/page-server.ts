@@ -32,6 +32,7 @@ export const plansDataView = dataView<PlansRecord>('AdminPlans')({
   aiLogging: true,
   securityCaps: true,
   securityAudits: true,
+  images: true,
   selectedPlanId: true,
 });
 export type AdminPlans = Entity<typeof plansDataView, 'AdminPlans'>;

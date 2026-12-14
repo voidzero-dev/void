@@ -1,6 +1,6 @@
 import { isrCacheKey } from '@void/isr';
 import {
-  hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   resolveRevalidateTtl,
   SHARED_CACHE_POLICY_VERSION,
 } from '@void/isr/core';
@@ -37,7 +37,7 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
@@ -54,6 +54,7 @@ import { collectWorkerModules } from '../worker-modules.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
+import { assetPackKey } from './asset-pack.ts';
 import { clearIsrCache, serializePrerenderHeaders, packIsrValue } from './cache.ts';
 import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
@@ -122,6 +123,7 @@ export async function publishWorkerDeployment(input: {
   ) => Promise<number>;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
+  readonly originalSources?: WorkerModule;
   readonly migrationsApplied: number;
   readonly finishOrphanSweep: () => Promise<void>;
   /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
@@ -157,6 +159,7 @@ export async function publishWorkerDeployment(input: {
     sweepAssetOrphansWithProjectFence,
     projectDomains,
     workerFiles,
+    originalSources,
     migrationsApplied,
     finishOrphanSweep,
   } = input;
@@ -337,7 +340,7 @@ export async function publishWorkerDeployment(input: {
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:
-        // private/no-store/no-cache` — must NOT be warmed: dispatch serves
+        // private/no-store/no-cache`, or a CSP nonce — must NOT be warmed: dispatch serves
         // a HIT without re-checking opt-out, and `serializePrerenderHeaders`
         // strips `Cache-Control`, so the opt-out is only visible HERE,
         // before the write. `x-revalidate` overrides the TTL exactly as
@@ -345,9 +348,8 @@ export async function publishWorkerDeployment(input: {
         // (parity with the dispatch write sites — no partial/redirect body).
         const effectiveTtl = resolveRevalidateTtl(response, ttl);
         if (
-          response.status === 200 &&
+          isSharedCacheableResponse(response) &&
           effectiveTtl > 0 &&
-          !hasSharedCacheOptOut(response) &&
           (manifest.type !== 'framework' ||
             response.headers.get('content-type')?.toLowerCase().split(';', 1)[0]?.trim() ===
               'text/html')
@@ -526,7 +528,7 @@ export async function publishWorkerDeployment(input: {
 
     for (const domain of cutoverDomains) {
       if (domain.status === 'active') {
-        const domainKey = `domain:${domain.hostname}`;
+        const domainKey = domainRouteKey(domain.hostname);
         await putTrackedRouting(domainKey, routingJson);
       }
     }
@@ -570,6 +572,17 @@ export async function publishWorkerDeployment(input: {
   ]).catch(() => {
     // Stale markers are harmless once PostgreSQL is live.
   });
+  // Only the live deployment's asset pack is read (design doc 0099).
+  if (input.previousActiveDeploymentId) {
+    await context.env.STATIC_ASSETS_R2.delete(
+      assetPackKey(projectId, input.previousActiveDeploymentId),
+    ).catch((error: unknown) => {
+      input.logger.warn('retention_cleanup', 'previous_asset_pack_delete_failed', {
+        previousDeploymentId: input.previousActiveDeploymentId,
+        err: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
 
   markPhase('retention_cleanup');
   const retentionLimit = planLimits.retainedDeployments;
@@ -817,7 +830,13 @@ export async function publishWorkerDeployment(input: {
   });
   // After `done`, so the copy of inline modules (≤ 30 s) never delays the deploy
   // result. Before the pipeline releases a CLI upload, which these modules read.
-  await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan, workerFiles);
+  await finishSecurityScanEnqueue(
+    context.env,
+    context.get('db'),
+    securityScan,
+    workerFiles,
+    originalSources,
+  );
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
   await finishOrphanSweep();
 }

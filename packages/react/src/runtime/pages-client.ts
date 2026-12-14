@@ -60,9 +60,10 @@ type ReactComponent = ComponentModule['default'];
 export type ReactPagesConfig = Readonly<{
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  hotPageModule?: (id: string) => ComponentModule | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean }>;
+  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
@@ -312,6 +313,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const readPage = createRouterPageReader();
   const router: VoidRouter = {
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
     get url() {
@@ -406,8 +408,9 @@ const RouteResource = React.memo(function RouteResource({
       },
       () => routeParams,
       () => routeQuery,
+      () => result?.prefetchSignal,
     );
-  }, [outerRouter, pageDataUrl, resource.fetchUrl, resource.hash, routeParams, routeQuery]);
+  }, [outerRouter, pageDataUrl, resource.fetchUrl, resource.hash, routeParams, routeQuery, result]);
 
   // Hooks above run on every render, so a resource with no result keeps the hook count.
   if (!result || !pageData) {
@@ -899,6 +902,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     scrollRestoration: config.scrollRestoration,
     boundaryManifest: config.boundaryManifest,
     dev: config.dev,
+    hotPageModule: config.hotPageModule,
   }).catch((error: unknown) => {
     if (config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length) {
       showTerminalPageError(undefined, { error, dev: config.dev });

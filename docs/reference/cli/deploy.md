@@ -21,9 +21,9 @@ Deploying to a Void platform requires an explicit connection with `void connect 
 A saved project URL or `VOID_API_URL` alone does not establish a connection.
 In fresh CI environments, run `void connect "$VOID_API_URL" --no-login` first.
 
-On a Void platform, an accepted deployment continues if the CLI disconnects. The CLI automatically reconnects to its progress. Pressing Ctrl+C stops observation; use `void project cancel` to request cancellation and `void project status` to inspect the result. If interrupted execution requires recovery, wait for its result before deploying again.
+Once a Void platform accepts a deploy, it continues if the CLI disconnects. The CLI reconnects to show progress. Ctrl+C stops watching. Run `void project cancel` to request cancellation or `void project status` to see what happened.
 
-The CLI reports stalled progress and automatic recovery, and waits up to 30 minutes after acceptance. If it times out, the deployment can continue; check `void project status` before trying another deployment.
+The CLI reports stalls and recovery and waits up to 30 minutes after acceptance. If it times out, check `void project status` and let the current attempt finish before starting another deploy.
 
 For an existing Void Worker, `void deploy` can link the Worker and migrate its root Cloudflare config. Keep the first deployment focused on the existing app. See [Deploy an existing Worker](../../integrations/cloudflare.md#deploy-an-existing-worker) for requirements and the ISR cache choice.
 
@@ -53,7 +53,9 @@ Keep migration files and schema validation in place. This option skips applicati
 
 Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
 
-The progress line numbers each step of the deploy, such as `3/5`, and shows the time so far. The summary at the end shows how long the deploy took and how long each step took. Void records how long each project's last five successful deploys took in `~/.void/deploy-timings.json`. From a project's second deploy, the progress line shows how much is done and about how long is left instead, and the build line shows how long the build usually takes. Deploys to the Void platform also show the bytes uploaded. A Preview is not estimated or recorded. Delete the file to reset the estimates.
+During a deploy, the CLI shows the current step (such as `3/5`) and elapsed time. The final summary includes a time for each step. On a Void platform, you also see the upload size.
+
+From the second deploy of a project, the CLI estimates the remaining time using its last five successful deploys. It also shows the typical build time. Previews do not contribute to estimates or receive one. To reset the estimates, delete `~/.void/deploy-timings.json`.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 

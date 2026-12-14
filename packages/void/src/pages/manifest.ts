@@ -112,6 +112,9 @@ for (const [regex, id, load, chain, pattern] of __voidDynamicRoutes) {
     if (page.prerender === false) {
       flags.push('prerender: false');
     }
+    if (page.clientProps) {
+      flags.push('clientProps: true');
+    }
     if (flags.length > 0) {
       lines.push(`  ${JSON.stringify(page.componentId)}: { ${flags.join(', ')} },`);
     }
@@ -140,7 +143,7 @@ function matchRoute(path) {
 
 const REGEX_SYNTAX = '.*+?^${}()|[]\\';
 
-function escapeRegex(text: string): string {
+export function escapeRegex(text: string): string {
   let literal = '';
   for (const char of text) {
     literal += REGEX_SYNTAX.includes(char) ? '\\' + char : char;

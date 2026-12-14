@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
@@ -7,13 +7,15 @@ import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
-import { assertLinkPrefetchValue } from './prefetch.ts';
+import { escapeRegex } from './manifest.ts';
+import { hotPageModuleCode } from './page-hot.ts';
+import { assertLinkPrefetchValue, DEFAULT_CACHE_FOR } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
-import { scanPages } from './scan.ts';
+import { componentExports, scanPages } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
-import type { PageScanResult } from './types.ts';
+import type { PageDefinition, PageScanResult } from './types.ts';
 
 const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
@@ -73,7 +75,7 @@ export function resolvePrefetchConfig(
   return {
     defaultStrategy,
     hoverDelay: prefetch?.hoverDelay ?? 75,
-    cacheFor: prefetch?.cacheFor ?? '30s',
+    cacheFor: prefetch?.cacheFor ?? DEFAULT_CACHE_FOR,
   };
 }
 
@@ -254,7 +256,41 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   let integrationContexts: Array<string> = [];
   const root = options.root ?? dirname(pagesDir);
   const normalizedPagesDir = normalizePath(pagesDir);
+
+  /** Whether a saved page added or removed its `clientProps` export, which the client manifest records. */
+  function clientPropsChanged(normalizedPath: string): boolean {
+    const page = hotPage(normalizedPath);
+    if (!page || page.componentPath.endsWith('.md')) {
+      return false;
+    }
+    try {
+      const saved = componentExports(readFileSync(normalizedPath, 'utf8'), page.componentPath);
+      // A half-typed save keeps the last scan, and Vite's error overlay.
+      return !saved.parseErrors && saved.clientProps !== Boolean(page.clientProps);
+    } catch {
+      return false;
+    }
+  }
+
   let pendingRescan: Promise<void> | null = null;
+  // Component ids of the pages that run in the browser, by normalized file path.
+  let hotPages: { scan: PageScanResult; pages: Map<string, PageDefinition> } | null = null;
+  /** The page that runs in the browser from this normalized file path. */
+  function hotPage(file: string): PageDefinition | undefined {
+    if (!pageScan) {
+      return undefined;
+    }
+    if (hotPages?.scan !== pageScan) {
+      const pages = pageScan.pages.filter((page) => !page.island);
+      hotPages = {
+        scan: pageScan,
+        pages: new Map(
+          pages.map((page) => [normalizePath(resolve(pagesDir, page.componentPath)), page]),
+        ),
+      };
+    }
+    return hotPages.pages.get(file);
+  }
   async function rescanPages(): Promise<void> {
     pageScan = existsSync(pagesDir)
       ? await scanPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
@@ -323,6 +359,21 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       },
     },
 
+    // Each adapter compiles its pages in an earlier plugin. No hook `order`: a 'post' transform
+    // would run after Vite's import analysis, which must see the acceptExports call.
+    transform: {
+      filter: { id: new RegExp('^' + escapeRegex(normalizedPagesDir) + '/') },
+      handler(code, id) {
+        if (!isDev || this.environment.config.consumer !== 'client') {
+          return undefined;
+        }
+        const componentId = hotPage(id)?.componentId;
+        return componentId === undefined
+          ? undefined
+          : { code: code + hotPageModuleCode(id, componentId), map: null };
+      },
+    },
+
     configureServer(server) {
       async function handlePagesChange(
         path: string,
@@ -335,7 +386,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         ) {
           return;
         }
-        if (event === 'change' && !normalizedPath.endsWith('.md')) {
+        // A saved page that added or removed `clientProps` changes the client route
+        // metadata, which an open tab only reads when it loads.
+        const reload = event === 'change' && clientPropsChanged(normalizedPath);
+        if (event === 'change' && !normalizedPath.endsWith('.md') && !reload) {
           return;
         }
         try {
@@ -355,6 +409,9 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
               env.moduleGraph.invalidateModule(mod);
             }
           }
+        }
+        if (reload) {
+          server.environments.client?.hot.send({ type: 'full-reload' });
         }
       }
 

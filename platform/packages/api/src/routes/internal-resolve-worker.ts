@@ -1,8 +1,11 @@
 import { Hono } from 'hono';
-import { getDeployment, getProject } from '../db.ts';
+import { getDeployment, getProject, getUser } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProxyInternalAuth } from '../internal-proxy-auth.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
+import { resolvePlanLimits } from '../plans.ts';
+import { computeDispatchLimits } from '../routing-limits.ts';
+import type { DeployManifest } from '../types.ts';
 
 const app = new Hono<ApiEnv>();
 
@@ -13,7 +16,10 @@ const app = new Hono<ApiEnv>();
  *
  * POST /internal/resolve-worker/:projectId
  * Returns: { "workerName": "user-<slug>-<deploymentId>", "deploymentId": "...",
- *            "proxyTokenGen": <generation of the token that Worker holds> }
+ *            "proxyTokenGen": <generation of the token that Worker holds>,
+ *            "limits": { cpuMs?, subRequests? } }
+ * `limits` matches the routing entry fetch dispatches with, and is omitted
+ * when the owner's plan sets none.
  * or 409 when the active deployment is static-only.
  */
 app.post('/:projectId', async (context) => {
@@ -45,10 +51,21 @@ app.post('/:projectId', async (context) => {
     );
   }
 
+  const owner = await getUser(context.get('db'), project.user_id);
+  if (!owner) {
+    throw new Error(`project ${project.id} has no owner`);
+  }
+  const manifest = deployment.manifest ? (JSON.parse(deployment.manifest) as DeployManifest) : null;
+  const limits = computeDispatchLimits(
+    await resolvePlanLimits(context.get('db'), owner.plan),
+    manifest?.limits,
+  );
+
   return context.json({
     workerName: getProjectDeploymentWorkerName(project.slug, deployment.id),
     deploymentId: deployment.id,
     proxyTokenGen: deployment.proxy_token_gen,
+    ...(limits ? { limits } : {}),
   });
 });
 

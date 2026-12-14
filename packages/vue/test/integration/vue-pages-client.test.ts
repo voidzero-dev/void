@@ -23,6 +23,8 @@ import {
 } from '../../../../test/pages-client-contract.ts';
 import {
   defineSharedIslandHmrTests,
+  defineSharedClientPropsDevTests,
+  defineSharedPagePrefetchHmrTest,
   defineSharedIslandTests,
 } from '../../../../test/pages-island-contract.ts';
 
@@ -346,10 +348,7 @@ describe('vue-pages client (dev)', () => {
     const original = readFileSync(pageFile, 'utf8');
     // Each block renders a value, so every step can wait for the edit it made.
     const withScripts = original
-      .replace(
-        '<script setup lang="ts">',
-        '<script lang="ts">\nexport const label = "plain-0";\n</script>\n\n<script setup lang="ts">',
-      )
+      .replace('<script lang="ts">', '<script lang="ts">\nexport const label = "plain-0";')
       .replace(
         'const props = defineProps<Props>();',
         'const props = defineProps<Props>();\nconst setupLabel = "setup-0";',
@@ -426,6 +425,22 @@ describe('vue-pages client (dev)', () => {
     counterFile: () => join(fixture.root, 'pages/blog/_Counter.vue'),
     islandFile: () => join(fixture.root, 'pages/blog/index.island.vue'),
     hmrKeepsState: true,
+    prepareHmr: prepareForViteHmr,
+    waitForHmr: waitForViteHmr,
+  });
+
+  defineSharedClientPropsDevTests({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/client-props/[name].vue'),
+    prepareHmr: prepareForViteHmr,
+    waitForHmr: waitForViteHmr,
+  });
+
+  defineSharedPagePrefetchHmrTest({
+    getBase: () => DEV_BASE,
+    getBrowser: () => browser,
+    pageFile: () => join(fixture.root, 'pages/users/[id].vue'),
     prepareHmr: prepareForViteHmr,
     waitForHmr: waitForViteHmr,
   });

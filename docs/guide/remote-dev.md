@@ -5,20 +5,38 @@ outline: deep
 
 # Remote Development
 
-Void normally uses local D1, KV, and R2 through [Miniflare](https://miniflare.dev/). Remote mode lets you run local code against a project deployed to your Void platform, for example to test with existing data or investigate an issue.
-
-Calls such as `db.select()` and `env.KV.get()` use the deployed resources without changing your application code. Writes affect real data, so use a staging project when possible.
+To try a change against staging data, run your app locally and point its D1, KV, and R2 calls at the deployed project. The same `db.select()` now reads the staging database. Writes go there too.
 
 ## Prerequisites
 
-Before enabling remote mode, you need:
-
-1. Connect to your team's platform with `void connect <url>`. It signs you in when needed.
-2. Link a project with `void project link`. Deploy it at least once so its resources exist.
+Run `void connect <platform-address>` to sign in, then `void project link` and select the staging project. Deploy the project at least once so its resources exist.
 
 ## Enabling Remote Mode
 
+### Via environment variable (one-off)
+
+Start the dev server with remote bindings for this session:
+
+```bash
+VOID_REMOTE=1 vite dev
+```
+
+### Checking Remote Mode
+
+Check the terminal before writing to staging. It lists the bindings that use remote data. For an app with D1, KV, and R2, you’ll see:
+
+```
+[void] Remote bindings active
+         DB      → remote D1
+         KV      → remote KV
+         STORAGE → remote R2
+```
+
+If the terminal says it fell back to local bindings, follow the sign-in or project-link instructions and restart the dev server.
+
 ### In `void.config.ts` (persistent)
+
+To use the linked project every time you start the dev server, set `remote` in your config.
 
 ```ts
 import { defineConfig } from 'void/config';
@@ -28,35 +46,19 @@ export default defineConfig({
 });
 ```
 
-### Via environment variable (one-off)
-
-```bash
-VOID_REMOTE=1 vite dev
-```
-
-`VOID_REMOTE=0` disables remote mode even if `void.config.ts` has `remote: true`.
+`VOID_REMOTE=0` switches back to local D1, KV, and R2 for one session.
 
 ## Supported Bindings
 
-| Binding | Local (default)            | Remote              |
-| ------- | -------------------------- | ------------------- |
-| D1      | Local SQLite via Miniflare | Remote D1 database  |
-| KV      | Local file-backed KV       | Remote KV namespace |
-| R2      | Local file-backed R2       | Remote R2 bucket    |
-| AI      | Always proxied             | Always proxied      |
+| Binding                                    | Local (default)                            | Remote                                     |
+| ------------------------------------------ | ------------------------------------------ | ------------------------------------------ |
+| D1                                         | Local SQLite via Miniflare                 | Remote D1 database                         |
+| KV                                         | Local file-backed KV                       | Remote KV namespace                        |
+| R2                                         | Local file-backed R2                       | Remote R2 bucket                           |
+| AI                                         | Always proxied                             | Always proxied                             |
+| [Feature flags](./flags.md#try-it-locally) | Declared fallback without a native binding | Linked project’s flag rules when available |
 
 AI requests use your platform’s account and allowance in both local and remote mode. There is no local AI simulator.
-
-## Checking Remote Mode
-
-When the dev server starts with remote mode active, it prints:
-
-```
-[void] Remote bindings active
-         DB      → remote D1
-         KV      → remote KV
-         STORAGE → remote R2
-```
 
 ## Limitations
 

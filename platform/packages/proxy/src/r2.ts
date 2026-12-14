@@ -1,12 +1,79 @@
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
+import { CLOUDFLARE_API, INVALID_REST_KEY, restObjectUrl } from './cloudflare-rest.ts';
 import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
 
-const CF_API = 'https://api.cloudflare.com/client/v4';
-
 const r2 = new Hono<ProxyEnv>();
+
+// R2 transport fragments can be only a few KiB. Group finite downloads before
+// the stream guard so each delivered block costs one live access check.
+const blockSize = 1024 * 1024;
+
+export function r2DownloadBlocks(body: ReadableStream<unknown>, headers: Headers) {
+  const length = Number(headers.get('content-length'));
+  if (!(length > 0) && !headers.has('etag') && !headers.has('x-void-r2-object')) {
+    return body;
+  }
+  const size = Number.isSafeInteger(length) && length > 0 ? Math.min(blockSize, length) : blockSize;
+  const reader = body.getReader();
+  async function readBytes() {
+    const { done, value } = await reader.read();
+    if (done) {
+      return;
+    }
+    if (!(value instanceof Uint8Array)) {
+      throw new TypeError('Expected R2 response bytes');
+    }
+    return value;
+  }
+  let remainder: Uint8Array | undefined;
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        const first = remainder ?? (await readBytes());
+        if (cancelled) {
+          return;
+        }
+        if (!first) {
+          controller.close();
+          return;
+        }
+        remainder = first.length > size ? first.subarray(size) : undefined;
+        if (first.length >= size) {
+          controller.enqueue(first.subarray(0, size));
+          return;
+        }
+        const buffer = new Uint8Array(size);
+        buffer.set(first);
+        let used = first.length;
+        while (used < size) {
+          const value = await readBytes();
+          if (cancelled) {
+            return;
+          }
+          if (!value) {
+            break;
+          }
+          const count = Math.min(size - used, value.length);
+          buffer.set(value.subarray(0, count), used);
+          used += count;
+          if (count < value.length) {
+            remainder = value.subarray(count);
+          }
+        }
+        controller.enqueue(buffer.subarray(0, used));
+      },
+      cancel(reason) {
+        cancelled = true;
+        return reader.cancel(reason);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
 
 function cfHeaders(token: string) {
   return { Authorization: `Bearer ${token}` };
@@ -44,10 +111,12 @@ r2.post('/get', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    { headers: cfHeaders(context.env.CF_API_TOKEN) },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, { headers: cfHeaders(context.env.CF_API_TOKEN) });
 
   if (cfRes.status === 404) {
     return context.json(null);
@@ -122,17 +191,19 @@ r2.on('POST', ['/put', '/put-conditional'], async (context) => {
     ? Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0))
     : new TextEncoder().encode(String(body.value ?? ''));
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    {
-      method: 'PUT',
-      headers: {
-        ...cfHeaders(context.env.CF_API_TOKEN),
-        'Content-Type': asString(body.contentType) ?? 'application/octet-stream',
-      },
-      body: data,
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    method: 'PUT',
+    headers: {
+      ...cfHeaders(context.env.CF_API_TOKEN),
+      'Content-Type': asString(body.contentType) ?? 'application/octet-stream',
     },
-  );
+    body: data,
+  });
 
   if (!cfRes.ok) {
     return context.json({ error: 'R2 put failed', status: cfRes.status }, 502);
@@ -181,14 +252,21 @@ r2.post('/delete', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
+  // Refuse the whole batch before deleting anything.
+  const urls: Array<string> = [];
   for (const key of keys) {
-    const cfRes = await fetch(
-      `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-      {
-        method: 'DELETE',
-        headers: cfHeaders(context.env.CF_API_TOKEN),
-      },
-    );
+    const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+    if (!url) {
+      return context.json({ error: INVALID_REST_KEY }, 400);
+    }
+    urls.push(url);
+  }
+
+  for (const url of urls) {
+    const cfRes = await fetch(url, {
+      method: 'DELETE',
+      headers: cfHeaders(context.env.CF_API_TOKEN),
+    });
     if (!cfRes.ok && cfRes.status !== 404) {
       return context.json({ error: 'R2 delete failed', status: cfRes.status }, 502);
     }
@@ -247,7 +325,7 @@ r2.post('/list', async (context) => {
   const queryString = params.toString() ? `?${params.toString()}` : '';
 
   const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects${queryString}`,
+    `${CLOUDFLARE_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects${queryString}`,
     { headers: cfHeaders(context.env.CF_API_TOKEN) },
   );
 
@@ -303,13 +381,15 @@ r2.post('/head', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    {
-      method: 'HEAD',
-      headers: cfHeaders(context.env.CF_API_TOKEN),
-    },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    method: 'HEAD',
+    headers: cfHeaders(context.env.CF_API_TOKEN),
+  });
 
   if (cfRes.status === 404) {
     return context.json(null);

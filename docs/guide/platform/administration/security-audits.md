@@ -40,7 +40,9 @@ void platform security policy public
 | All projects           | Every project                                                   |
 | Selected projects only | Only projects whose rule is `always`                            |
 
-The new mode takes effect at each project’s next deployment. Its first scan reviews the whole deployment. A large app is reviewed in parts of up to 25 files, and each later scan, including scans before going public, continues with the files left. Later scans cover changes since the last successful scan. Use `--plan` to preview how many projects a policy affects. To review existing deployments now, [scan live apps](#scan-live-apps).
+Use `--plan` to see how many projects the policy covers. The policy applies on each project’s next deploy. To start sooner, [scan the live apps](#scan-live-apps).
+
+For a first scan, the entire deployment is eligible for review. A large app can take several scans, with up to 25 files reviewed at a time. Subsequent scans cover changes since the last successful scan and pick up files still waiting, including during a scan before going public.
 
 A platform admin can give one project its own rule, from the project's **Security** section in the administrator UI or with `void platform security policy --project <project-id> <inherit|always|never>`:
 
@@ -234,7 +236,9 @@ void platform security limits --scan-input-tokens 10000000 --scan-calls 500 --sc
 | Many scans failed for a platform reason, at most once a day            | Platform administrators                            |
 | Weekly summary, when turned on with `void platform security digest on` | Platform administrators                            |
 
-Emails carry titles, severity, and file paths, never code. A scan that finishes after the mode was set to Off sends no email. Without an [email domain](./email.md) the same information is in the CLI and on the project page, and bypasses still show in the admin pages. To send these events to your own system, set `void platform security webhook <https-url>`: a signed body with ids and counts only, sent even without an email domain. See [Alerts, summary, and webhook](/reference/cli/platform-security#alerts).
+Notification emails include titles, severity and file paths. Source code stays out of the email. Turning the mode Off also suppresses email from scans still finishing.
+
+Without an [email domain](./email.md), read the findings in the CLI or on the project page and see bypasses in the admin pages. To receive events in your own system, configure a [signed webhook](/reference/cli/platform-security#alerts) with `void platform security webhook <https-url>`. It delivers IDs and counts independently of email.
 
 ## Scan before a project goes public {#scan-before-public}
 

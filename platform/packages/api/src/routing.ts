@@ -5,9 +5,11 @@ import { readProjectBrowserRateOverride, writeProjectBrowserRateOverride } from 
 import { getDomainsByProjectIds, getProject } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { domainRouteKey, previewRouteKey } from './routing-records.ts';
 import type { RoutingEntry } from './routing-records.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
+import type { MeteredUsageKind } from './usage-metered.ts';
 import {
   assertRouteBelongsToProject,
   resolveProjectZeroTrustRoutingForPublication,
@@ -16,12 +18,25 @@ import {
 
 export { computeDispatchLimits } from './routing-limits.ts';
 
-/** Older dispatchers never look in this namespace, so rollback cannot publish previews. */
+export { domainRouteKey, isDomainRouteKey } from './routing-records.ts';
+
 export function projectRouteKey(project: {
   slug: string;
-  preview_client_id?: string | null;
+  preview_client_id: string | null;
 }): string {
-  return project.preview_client_id ? 'preview:' + project.slug : project.slug;
+  return project.preview_client_id ? previewRouteKey(project.slug) : project.slug;
+}
+
+/**
+ * A project's route key followed by one route key per given domain. Pass every
+ * domain dispatch may serve the project from, or only the active ones when a
+ * caller deliberately limits itself to those.
+ */
+export function projectRouteKeys(
+  project: { slug: string; preview_client_id: string | null },
+  domains: ReadonlyArray<{ hostname: string }>,
+): Array<string> {
+  return [projectRouteKey(project), ...domains.map((domain) => domainRouteKey(domain.hostname))];
 }
 
 export function sandboxBlockKey(userId: string): string {
@@ -54,7 +69,7 @@ export async function verifyActiveProjectOwner(
 }
 
 /** Per-project monthly-quota blocks the proxy checks before calling a metered service. */
-export type ProjectUsageBlock = 'ai' | 'browser';
+export type ProjectUsageBlock = 'ai' | MeteredUsageKind;
 
 export function projectUsageBlockKey(kind: ProjectUsageBlock, projectId: string): string {
   return `${kind}-block:${projectId}`;
@@ -114,7 +129,7 @@ export async function setProjectBrowserRate(
 }
 
 /**
- * Make a project's usage-policy keys match its counter: the AI and browser
+ * Make a project's usage-policy keys match its counter: the AI and metered usage
  * blocks and its Quick Action rate (its own override, else `planRate`). Unlike
  * the setters above it reads each key and writes only those that differ, so the
  * counter's periodic refresh leaves converged keys alone. Returns the published
@@ -125,15 +140,13 @@ export async function syncProjectUsageKeys(
   db: Db,
   projectId: string,
   expectedOwnerUserId: string,
-  desired: Readonly<{ aiBlocked: boolean; browserBlocked: boolean; planRate: number }>,
+  desired: Readonly<{ blocked: Readonly<Record<ProjectUsageBlock, boolean>>; planRate: number }>,
 ): Promise<number | null> {
   let rate: number | null = null;
   await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
-    const blocks = [
-      ['ai', desired.aiBlocked],
-      ['browser', desired.browserBlocked],
-    ] as const;
-    for (const [kind, blocked] of blocks) {
+    for (const [kind, blocked] of Object.entries(desired.blocked) as Array<
+      [ProjectUsageBlock, boolean]
+    >) {
       const key = projectUsageBlockKey(kind, projectId);
       if (((await routing.get(key)) !== null) !== blocked) {
         await (blocked ? routing.put(key, '1') : routing.delete(key));
@@ -378,7 +391,6 @@ export async function setProjectsRoutingSuspension(
     id: string;
     slug: string;
     user_id: string;
-    preview_client_id?: string | null;
   }>,
   update: RoutingSuspensionUpdate,
 ): Promise<void> {
@@ -403,14 +415,8 @@ export async function setProjectsRoutingSuspension(
         // could escape the suspension entirely.
         const domainMap = await getDomainsByProjectIds(tx, [project.id]);
         const protection = await resolveProjectZeroTrustRoutingForPublication(tx, project.id);
-        const domainKeys = (domainMap.get(project.id) ?? []).map(
-          (domain) => `domain:${domain.hostname}`,
-        );
-        const route = projectRouteKey({
-          slug: project.slug,
-          preview_client_id: current.preview_client_id,
-        });
-        await applyRoutingSuspension(routing, [route, ...domainKeys], update, {
+        const keys = projectRouteKeys(current, domainMap.get(project.id) ?? []);
+        await applyRoutingSuspension(routing, keys, update, {
           id: project.id,
           protection,
         });

@@ -1,13 +1,16 @@
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { revokedAssetsPrefix } from '../asset-inventory.ts';
 import {
+  AssetDigestError,
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
 } from '../assets.ts';
-import type { AssetManifestEntry } from '../assets.ts';
+import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -25,7 +28,6 @@ import {
   storeDurableObjectSnapshot,
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
-import { untilAborted } from '../provisioning/durable-snapshot.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
@@ -53,6 +55,7 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -64,6 +67,7 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
+import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
 import {
   buildWebSocketUploadBindings,
   buildSandboxUploadBindings,
@@ -93,8 +97,6 @@ function uploadTimeoutMessage(
       switch (watchdog.stalledOn()) {
         case 'storage':
           return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
-        case 'copy':
-          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
         default:
           return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
       }
@@ -175,7 +177,7 @@ async function liveReleasePack(
     limitMs,
   );
   try {
-    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -246,7 +248,7 @@ export async function uploadDeploymentWorker(input: {
   readonly workerName: string;
   readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly logger: DeployLogger;
-  readonly assetsByHash: Map<string, Readonly<{ bytes: Uint8Array; contentType: string }>>;
+  readonly assetsByHash: Map<string, AssetEntry>;
   readonly incomingAssetManifest: Record<string, AssetManifestEntry>;
   wfpMirroredManifestDeploymentId: string | null;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
@@ -400,20 +402,53 @@ export async function uploadDeploymentWorker(input: {
     const hashesNeedingBytes = Array.from(new Set(session.buckets.flat())).filter(
       (hash) => !assetsByHash.has(hash),
     );
-    const contentTypes = resolveAssetContentTypes(incomingAssetManifest, hashesNeedingBytes);
-    const loadAsset = async (hash: string) => {
+    const typeOf = resolveAssetTypes(incomingAssetManifest, hashesNeedingBytes);
+    // Keep the requested bytes in one object, and read those the live
+    // release kept from its own (design doc 0099).
+    const sizes = new Map(
+      Object.values(incomingAssetManifest).map((entry) => [entry.hash, entry.size]),
+    );
+    const packKey = assetPackKey(projectId, deployment.id);
+    const pack = writeAssetPack(
+      context.env.STATIC_ASSETS_R2,
+      packKey,
+      hashesNeedingBytes.map((hash) => [hash, sizes.get(hash) ?? 0]),
+    );
+    const baseId = project.active_deployment_id;
+    const baseKey =
+      baseId && baseId !== deployment.id ? assetPackKey(projectId, baseId) : undefined;
+    let base: ReturnType<typeof readAssetPack> | undefined;
+    const fromPack = new Set<string>();
+    const readTimer = assetReadTimer();
+    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
+      const bytes = await readR2Bytes(
+        context.env.STATIC_ASSETS_R2,
+        `assets/${projectId}/${hash}`,
+        signal,
+      );
+      if (!bytes) {
+        throw new StaticAssetDisappearedError([hash]);
+      }
+      return bytes;
+    };
+    const loadAsset = async (hash: string, signal: AbortSignal) => {
       const local = assetsByHash.get(hash);
       if (local) {
         return local;
       }
-      const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-      if (!object) {
-        throw new StaticAssetDisappearedError([hash]);
+      base ??= baseKey
+        ? readAssetPack(context.env.STATIC_ASSETS_R2, baseKey)
+        : Promise.resolve({ fallback: 'missing' as const });
+      const read = await base;
+      const basePack = 'slices' in read ? read : undefined;
+      const slice = basePack?.slices.get(hash);
+      if (slice) {
+        fromPack.add(hash);
       }
-      return {
-        bytes: new Uint8Array(await object.arrayBuffer()),
-        contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-      };
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
+      // The base pack and the copies the new pack holds share one budget.
+      pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
+      return { bytes, ...typeOf(hash) };
     };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
     // to this request.
@@ -424,12 +459,51 @@ export async function uploadDeploymentWorker(input: {
       cached: deployedAssetCount,
     });
 
-    completionJwt = await uploadAssetBuckets(
-      context.env.CF_ACCOUNT_ID,
-      session.jwt,
-      session.buckets,
-      loadAsset,
-    );
+    try {
+      completionJwt = await uploadAssetBuckets(
+        context.env.CF_ACCOUNT_ID,
+        session.jwt,
+        session.buckets,
+        loadAsset,
+        { readTimer },
+      );
+    } catch (error) {
+      if (error instanceof AssetDigestError) {
+        // Remove the bad copy, so the next deploy reads or uploads it again.
+        // A store object is marked first: the live deployment may still list
+        // it, and preflight must ask for it again.
+        const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
+        try {
+          if (bad !== baseKey) {
+            await context.env.STATIC_ASSETS_R2.put(
+              `${revokedAssetsPrefix(projectId)}${error.hash}`,
+              '',
+            );
+          }
+          await context.env.STATIC_ASSETS_R2.delete(bad);
+        } catch (removal) {
+          // The next deploy finds the same bytes and removes them again.
+          throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {
+            cause: removal,
+          });
+        }
+        throw new Error(`${error.message} It was removed from storage. Deploy again.`, {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      pack?.end();
+      const read = await base;
+      logger.info('asset_upload', 'asset_pack', {
+        baseDeploymentId: baseKey ? baseId : null,
+        packHits: fromPack.size,
+        packFallback: read && 'fallback' in read ? read.fallback : null,
+        packWritten: pack !== undefined,
+      });
+      // Drop the base pack before the Worker upload.
+      base = undefined;
+    }
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so
     // asset bytes are not held through the Worker upload.
@@ -668,12 +742,11 @@ export async function uploadDeploymentWorker(input: {
   const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
-  // until one stores it, unless an attempt stalled on it: the pack is only a
-  // cache, so a retry goes without it.
+  // until one stores it. The pack is only a cache: a write that fails or
+  // stalls drops it without failing the attempt.
   const writesPack = !!manifest.durableObjects?.bindings.length;
   const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
   let packStored = false;
-  let packStalled = false;
   // A redeploy reads the modules it shares with the live release from that
   // release's pack, in one read. The pack is a cache: when it differs or
   // stalls, the attempt runs again without it.
@@ -693,7 +766,7 @@ export async function uploadDeploymentWorker(input: {
     const attemptStart = Date.now();
     // A streamed body is sent once, so each attempt reopens the modules.
     const pack: ReleasePackWriter | undefined =
-      writesPack && !packStored && !packStalled
+      writesPack && !packStored
         ? writeReleasePack(
             context.env.STATIC_ASSETS_R2,
             releasePackKey(projectId, deployment.id),
@@ -829,11 +902,10 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       // A body that ended stored the pack, whatever Cloudflare answered.
-      // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
-      // the body ended, or the deadline.
+      // The body has closed or aborted the copy by now, so the pack takes at
+      // most RELEASE_PACK_IDLE_MS more.
       if (pack) {
-        packStored = await pack.stored(watchdog.signal);
-        packStalled ||= watchdog.stalledOn() === 'copy';
+        packStored = await pack.stored();
       }
       watchdog.dispose();
     }

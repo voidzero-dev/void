@@ -193,6 +193,7 @@ describe('per-project token checks', () => {
       workerName: `user-${project.slug}-${deployment.id}`,
       deploymentId: deployment.id,
       proxyTokenGen: 0,
+      limits: { cpuMs: 10, subRequests: 50 },
     });
 
     const prerender = await internalRequest(
@@ -318,6 +319,7 @@ describe('proxy credential on the metadata routes', () => {
         workerName: `user-${project.slug}-${deployment.id}`,
         deploymentId: deployment.id,
         proxyTokenGen: 0,
+        limits: { cpuMs: 10, subRequests: 50 },
       },
       'resolve-resource': { cf_id: 'cf-kv-id' },
       'verify-prerender-build': { ok: true },

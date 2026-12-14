@@ -58,6 +58,47 @@ declare module 'void/routes' {
 }
 
 describe('typed HTTP execution', () => {
+  it("keeps a raw Response's headers over ones middleware set before the handler", async () => {
+    const app = new Hono();
+    app.use(async (c, next) => {
+      c.header('X-A', 'mw');
+      await next();
+    });
+    app.get(
+      '/raw',
+      createHttpRouteHandler(
+        async () => ({ GET: () => new Response('ok', { headers: { 'x-a': 'handler' } }) }),
+        'GET',
+      ),
+    );
+    const response = await app.request('/raw');
+    expect(response.headers.get('x-a')).toBe('handler');
+    await expect(response.text()).resolves.toBe('ok');
+  });
+
+  it('calls a wrapper around an exported composed handler', async () => {
+    const app = new Hono();
+    const composed = defineHandler(
+      async (_c, next) => {
+        await next();
+      },
+      (c) => c.text('traced'),
+    );
+    const traced = new Proxy(composed, {
+      apply(target, _thisArg, [c]: [CloudContext]) {
+        c.header('Server-Timing', 'app;dur=1');
+        return target(c);
+      },
+    });
+    app.get(
+      '/traced',
+      createHttpRouteHandler(async () => ({ GET: traced }), 'GET'),
+    );
+    const response = await app.request('/traced');
+    expect(response.headers.get('server-timing')).toBe('app;dur=1');
+    await expect(response.text()).resolves.toBe('traced');
+  });
+
   it('keeps directory denials out of the native asset fallback', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);
@@ -1953,6 +1994,45 @@ describe('typed client asset tags', () => {
     expect(islandTags.css).toContain('/markdown.css');
     expect(islandTags.preloads).not.toContain('/md.js');
     expect(binding).toHaveBeenCalledTimes(1);
+  });
+
+  it('preloads the active route chunks and their static imports with the entry graph', async () => {
+    const manifest = {
+      entry: { file: 'entry.js', imports: ['shared'], dynamicImports: ['layout', 'page', 'other'] },
+      shared: { file: 'shared.js' },
+      layout: { file: 'layout.js', imports: ['entry', 'shared', 'ui'] },
+      page: { file: 'page.js', imports: ['ui', 'chart'], dynamicImports: ['lazy'] },
+      ui: { file: 'ui.js' },
+      chart: { file: 'chart.js', css: ['chart.css'] },
+      lazy: { file: 'lazy.js' },
+      other: { file: 'other.js', imports: ['other-dep'] },
+      'other-dep': { file: 'other-dep.js' },
+    };
+    const loadManifest = async () => manifest;
+    const options = {
+      entryId: 'entry',
+      entryUrl: '/entry',
+      pageCssKeys: { example: ['layout', 'page'] },
+    };
+    const request = new Request('https://app.test/page');
+    const pages = await createClientAssetTags({ ...options, kind: 'pages' }, loadManifest)(
+      request,
+      {},
+      'example',
+    );
+    expect(pages.preloads).toBe(
+      ['layout.js', 'page.js', 'shared.js', 'ui.js', 'chart.js']
+        .map((file) => `<link rel="modulepreload" href="/${file}">`)
+        .join('\n'),
+    );
+    expect(pages.css).toBe('<link rel="stylesheet" href="/chart.css">');
+    // Island pages and layouts never run on the client.
+    const islands = await createClientAssetTags({ ...options, kind: 'islands' }, loadManifest)(
+      request,
+      {},
+      'example',
+    );
+    expect(islands.preloads).toBe('<link rel="modulepreload" href="/shared.js">');
   });
 
   it('keeps a stalled manifest fetch from blocking later requests', async () => {

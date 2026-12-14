@@ -14,6 +14,7 @@
   <output data-testid="scroll-page">{page}</output>
   <button onclick={() => action("/scroll-restoration?anchor")}>Redirect to anchor</button>
   <Form form={anchorForm}><button type="submit">Submit to anchor</button></Form>
+  <Link href="/scroll-restoration?page=late#late-details">Late anchor</Link>
   {#each rows as row (row)}
     <section id={row === 60 ? "details" : undefined} data-testid={`scroll-row-${row}`} style="height: 120px">
       <h2 style="margin: 0">Row {row}</h2>
