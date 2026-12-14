@@ -128,6 +128,23 @@ type RoutingPluginOptions = {
   assetWorkerBypass?: boolean;
 };
 
+/**
+ * The email `getAccessIdentity()` returns on the dev server. Only the dev route module reads it,
+ * so a production build or a Void platform never sees it.
+ */
+function readDevAccessEmail(): string | undefined {
+  const value = process.env.VOID_DEV_ACCESS_EMAIL?.trim();
+  if (!value) {
+    return undefined;
+  }
+  if (!/^[!-?A-~]+@[!-?A-~]+$/.test(value)) {
+    throw new Error(
+      `VOID_DEV_ACCESS_EMAIL must be an email address, such as dev@example.com. Received ${JSON.stringify(value)}.`,
+    );
+  }
+  return value;
+}
+
 function resolveAuthClientFramework(config: import('vite').ResolvedConfig) {
   return (['react', 'vue', 'svelte', 'solid'] as const).find((framework) =>
     config.plugins.some((plugin) => plugin.name === `void-${framework}:pages`),
@@ -785,6 +802,7 @@ export function routingPlugin(
       // `vite preview` reports `command: 'serve'` but runs the built bundle,
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
+      compileOptions.devAccessEmail = compileOptions.dev ? readDevAccessEmail() : undefined;
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;

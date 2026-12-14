@@ -102,7 +102,7 @@ Responses that vary by request headers, such as `Vary: Accept-Language` or `Vary
 
 ## Cache bypass
 
-Requests with `Cookie`, `Authorization`, or Cloudflare Access's `Cf-Access-Jwt-Assertion` header bypass the ISR cache.
+Requests with `Cookie`, `Authorization`, Cloudflare Access's `Cf-Access-Jwt-Assertion` header, or a Void platform's `Void-Access-Email` or `Void-Access-Sub` header bypass the ISR cache.
 
 Requests for other formats, such as `Accept: text/event-stream` or `Accept: text/markdown`, run your handler on each request.
 
