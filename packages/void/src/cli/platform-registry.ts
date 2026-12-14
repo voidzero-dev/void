@@ -1,14 +1,18 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
+  fstatSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { hostname } from 'node:os';
 import { parsePlatformInstallationManifest } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
@@ -156,30 +160,106 @@ function readRegistry(directory: string): PlatformConnectionRegistry {
   }
 }
 
-function withRegistryLock<T>(directory: string, operation: () => T): T {
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const lockPath = join(directory, '.registry.lock');
+type LockFile = Readonly<{ contents: string; stats: BigIntStats }>;
+
+/**
+ * Hold `path` by creating it exclusively. A lock that `isStale` judges abandoned is taken over,
+ * and the release removes only the lock this call created.
+ */
+function acquireLockFile(
+  path: string,
+  contents: string,
+  isStale: (lock: LockFile) => boolean,
+  busy: () => Error,
+): () => void {
+  for (;;) {
+    let descriptor: number;
+    try {
+      descriptor = openSync(path, 'wx', 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+      const lock = readLockFile(path);
+      if (lock && !isStale(lock)) {
+        throw busy();
+      }
+      if (lock) {
+        removeLockFile(path, lock.stats.ino);
+      }
+      continue;
+    }
+    writeFileSync(descriptor, contents);
+    const { ino } = fstatSync(descriptor, { bigint: true });
+    let released = false;
+    return () => {
+      if (released) {
+        return;
+      }
+      released = true;
+      closeSync(descriptor);
+      removeLockFile(path, ino);
+    };
+  }
+}
+
+function readLockFile(path: string): LockFile | null {
   let descriptor: number;
   try {
-    descriptor = openSync(lockPath, 'wx', 0o600);
+    descriptor = openSync(path, 'r');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-      throw error;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
     }
-    const age = Date.now() - statSync(lockPath).mtimeMs;
-    if (age < 10 * 60 * 1000) {
-      throw new Error('platform: Another process is updating the platform registry.', {
-        cause: error,
-      });
-    }
-    rmSync(lockPath, { force: true });
-    descriptor = openSync(lockPath, 'wx', 0o600);
+    throw error;
   }
+  try {
+    // Read through one descriptor so the contents and identity describe the same file.
+    return {
+      stats: fstatSync(descriptor, { bigint: true }),
+      contents: readFileSync(descriptor, 'utf8'),
+    };
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
+/**
+ * Remove the lock at `path` only if it is still file `ino`. Another process may have replaced
+ * it since it was read. Renaming claims whichever file is there in one step, so two processes
+ * can't both remove the same lock, and a claimed replacement is linked back.
+ */
+function removeLockFile(path: string, ino: bigint): void {
+  const claimed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    renameSync(path, claimed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+  try {
+    if (statSync(claimed, { bigint: true }).ino !== ino) {
+      linkSync(claimed, path);
+    }
+  } finally {
+    rmSync(claimed, { force: true });
+  }
+}
+
+function withRegistryLock<T>(directory: string, operation: () => T): T {
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const release = acquireLockFile(
+    join(directory, '.registry.lock'),
+    '',
+    ({ stats }) => Date.now() - Number(stats.mtimeMs) >= 10 * 60 * 1000,
+    () => new Error('platform: Another process is updating the platform registry.'),
+  );
   try {
     return operation();
   } finally {
-    closeSync(descriptor);
-    rmSync(lockPath, { force: true });
+    release();
   }
 }
 
@@ -197,60 +277,36 @@ export function acquirePlatformLifecycleLock(
   }
   const lockDirectory = join(directory, 'locks');
   mkdirSync(lockDirectory, { recursive: true, mode: 0o700 });
-  const lockPath = join(lockDirectory, `${accountId}-${installationSlug}.lock`);
-  const acquire = (): number => {
+  return acquireLockFile(
+    join(lockDirectory, `${accountId}-${installationSlug}.lock`),
+    `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString() })}\n`,
+    isLifecycleLockStale,
+    () =>
+      new Error(
+        `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
+      ),
+  );
+}
+
+/** A same-host owner is stale once its process is gone; another host's after two hours. */
+function isLifecycleLockStale({ contents, stats }: LockFile): boolean {
+  const limit = 2 * 60 * 60 * 1000;
+  let owner: { host?: unknown; pid?: unknown; startedAt?: unknown };
+  try {
+    owner = JSON.parse(contents) as typeof owner;
+  } catch {
+    return Date.now() - Number(stats.mtimeMs) > limit;
+  }
+  if (owner.host === hostname() && typeof owner.pid === 'number') {
     try {
-      const descriptor = openSync(lockPath, 'wx', 0o600);
-      writeFileSync(
-        descriptor,
-        `${JSON.stringify({ host: hostname(), pid: process.pid, startedAt: new Date().toISOString() })}\n`,
-      );
-      return descriptor;
+      process.kill(owner.pid, 0);
+      return false;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw error;
-      }
-      let stale = false;
-      try {
-        const owner = JSON.parse(readFileSync(lockPath, 'utf8')) as {
-          host?: unknown;
-          pid?: unknown;
-          startedAt?: unknown;
-        };
-        if (owner.host === hostname() && typeof owner.pid === 'number') {
-          try {
-            process.kill(owner.pid, 0);
-          } catch (ownerError) {
-            stale = (ownerError as NodeJS.ErrnoException).code === 'ESRCH';
-          }
-        } else {
-          const startedAt =
-            typeof owner.startedAt === 'string' ? Date.parse(owner.startedAt) : Number.NaN;
-          stale = Number.isFinite(startedAt) && Date.now() - startedAt > 2 * 60 * 60 * 1000;
-        }
-      } catch {
-        stale = Date.now() - statSync(lockPath).mtimeMs > 2 * 60 * 60 * 1000;
-      }
-      if (!stale) {
-        throw new Error(
-          `platform: Another lifecycle operation is active for ${installationSlug} in account ${accountId}.`,
-          { cause: error },
-        );
-      }
-      rmSync(lockPath, { force: true });
-      return acquire();
+      return (error as NodeJS.ErrnoException).code === 'ESRCH';
     }
-  };
-  const descriptor = acquire();
-  let released = false;
-  return () => {
-    if (released) {
-      return;
-    }
-    released = true;
-    closeSync(descriptor);
-    rmSync(lockPath, { force: true });
-  };
+  }
+  const startedAt = typeof owner.startedAt === 'string' ? Date.parse(owner.startedAt) : Number.NaN;
+  return Number.isFinite(startedAt) && Date.now() - startedAt > limit;
 }
 
 export function listPlatformConnections(
