@@ -38,7 +38,8 @@ describe('auth state', () => {
         expect(getSession()).toBe(state);
       });
     });
-    withAuthState({ user: null, state: null }, () => {
+    // Each request starts signed out, whatever the last one set.
+    withRuntimeEnv({}, () => {
       expect(getUser()).toBeNull();
     });
 
@@ -64,8 +65,10 @@ describe('auth state', () => {
     vi.resetModules();
     const reader = await import('../../src/runtime/auth/index.ts');
 
-    await writer.withAuthState({ user, state }, async () => {
-      expect(reader.getUser()).toBe(user);
-    });
+    await withRuntimeEnv({}, () =>
+      writer.withAuthState({ user, state }, async () => {
+        expect(reader.getUser()).toBe(user);
+      }),
+    );
   });
 });

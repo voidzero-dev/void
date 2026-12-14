@@ -15,8 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, extname, relative, toSlash } from 'pathslash';
 import { build } from 'vite';
 import { findEnvFile } from '../codegen/env-types.ts';
-import { getDatabaseDialect, readConfig } from '../config.ts';
-import type { DatabaseDialect } from '../config.ts';
+import { readConfig } from '../config.ts';
 import type { MigrationPlanBundle } from '../migrations/plan.ts';
 import { voidDbBundlerPlugin } from '../plugin-drizzle.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -128,7 +127,7 @@ export async function generateWrapper(
     const tmpDir = join(root, '.void', 'handlers');
     mkdirSync(tmpDir, { recursive: true });
     const config = readConfig(root);
-    const handlersSource = generateHandlersSource(root, features, getDatabaseDialect(config));
+    const handlersSource = generateHandlersSource(root, features);
     const handlersEntry = join(tmpDir, 'handlers.ts');
     writeFileSync(handlersEntry, handlersSource);
 
@@ -852,21 +851,13 @@ function generateWrapperSource(
   return lines.join('\n');
 }
 
-function generateHandlersSource(
-  root: string,
-  features: WrapperFeatures,
-  dialect: DatabaseDialect,
-): string {
+function generateHandlersSource(root: string, features: WrapperFeatures): string {
   const lines: Array<string> = [];
   const paths = readProjectPaths(root);
-  // PostgreSQL and MySQL jobs run each event in Void's request scope, as a Void app's do, so
-  // void/db keeps one pool for the event instead of opening one for each query. D1 jobs keep
-  // their reads on the primary: in a request scope, void/db reads D1 through a replica-capable
-  // session.
-  const scoped = dialect !== 'sqlite';
-  if (scoped) {
-    lines.push(`import { withRuntimeEnv } from ${JSON.stringify(envModuleFile)};`);
-  }
+  // Each cron run and queue batch runs as one request, as a Void app's do, so request locals and
+  // afterResponse() work and void/db keeps one PostgreSQL or MySQL pool for the event instead of
+  // opening one for each query. D1 reads stay on the primary, as in the framework's requests.
+  lines.push(`import { withFrameworkRequest } from ${JSON.stringify(envModuleFile)};`);
   // The app's entry loads env.ts when the Worker starts, and the copy of `void/env` that
   // registers it publishes its `_prepareEnv`. Jobs bundle their own copy apart from the app, so
   // they prepare the env through that one, and their reads serve the values it resolved.
@@ -881,12 +872,7 @@ function generateHandlersSource(
       lines.push(`import cronHandler${i} from "${absPath}";`);
     }
 
-    lines.push(
-      '',
-      scoped
-        ? 'async function __runScheduled(controller, env, ctx) {'
-        : 'export async function handleScheduled(controller, env, ctx) {',
-    );
+    lines.push('', 'async function __runScheduled(controller, env, ctx) {');
     if (prepareEnv) {
       lines.push(prepareEnv);
     }
@@ -912,14 +898,10 @@ function generateHandlersSource(
       '  const errors = results.filter(result => result.status === "rejected").map(result => result.reason);',
       '  if (errors.length) throw new AggregateError(errors, "Scheduled jobs failed");',
       '}',
+      'export function handleScheduled(controller, env, ctx) {',
+      '  return withFrameworkRequest(env, () => __runScheduled(controller, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "cron " + controller.cron });',
+      '}',
     );
-    if (scoped) {
-      lines.push(
-        'export function handleScheduled(controller, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runScheduled(controller, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "cron " + controller.cron });',
-        '}',
-      );
-    }
   }
 
   // Queue handlers
@@ -939,9 +921,7 @@ function generateHandlersSource(
         cloudflareNames && queueNames.map((name) => cloudflareQueueName(name, cloudflareNames)),
       ),
       '',
-      scoped
-        ? 'async function __runQueue(batch, env, ctx) {'
-        : 'export async function handleQueue(batch, env, ctx) {',
+      'async function __runQueue(batch, env, ctx) {',
     );
     if (prepareEnv) {
       lines.push(prepareEnv);
@@ -969,15 +949,13 @@ function generateHandlersSource(
         `      return;`,
       );
     }
-    lines.push('  }', '}');
-    if (scoped) {
-      lines.push(
-        'export function handleQueue(batch, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runQueue(batch, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "queue " + batch.queue });',
-        '}',
-      );
-    }
-    lines.push(`
+    lines.push(
+      '  }',
+      '}',
+      'export function handleQueue(batch, env, ctx) {',
+      '  return withFrameworkRequest(env, () => __runQueue(batch, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "queue " + batch.queue });',
+      '}',
+      `
 export async function handleQueueRelay(payload, env, ctx) {
   if (!payload || typeof payload.queue !== "string" || !Array.isArray(payload.messages) ||
     payload.messages.some(m => !m || typeof m.id !== "string" || typeof m.timestamp !== "string" || !Number.isFinite(Date.parse(m.timestamp)))) {
@@ -1005,7 +983,8 @@ export async function handleQueueRelay(payload, env, ctx) {
     ok = false;
   }
   return { ok, ...(decisions.size ? { decisions: Object.fromEntries(decisions) } : {}) };
-}`);
+}`,
+    );
   }
 
   return lines.join('\n');

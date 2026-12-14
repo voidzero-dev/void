@@ -624,10 +624,15 @@ export function createRoutingRuntime(
         return;
       }
       // Node targets have no Worker entry around the app, so the app opens each request.
-      const response = await openRequest({ label: `${c.req.method} ${c.req.path}` }, async () => {
-        await run();
-        return c.res;
-      });
+      const invocation = { label: `${c.req.method} ${c.req.path}` };
+      const response = await openRequest(
+        invocation,
+        async () => {
+          await run();
+          return c.res;
+        },
+        true,
+      );
       if (response !== c.res) {
         c.res = response;
       }

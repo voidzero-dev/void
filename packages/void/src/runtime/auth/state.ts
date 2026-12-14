@@ -1,4 +1,4 @@
-import { ensureRequest, peekRequestLocal, requestLocal } from '../request-local.ts';
+import { peekRequestLocal, requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
 import type { AuthState, AuthUser } from './index.ts';
 
@@ -21,10 +21,8 @@ export function readAuthState(): AuthContextStore | undefined {
   return peekRequestLocal(authState);
 }
 
-/** Run `fn` with `store` as the signed-in user, opening a request when there is none. */
+/** Set `store` as this request's signed-in user, then run `fn`. Throws outside a request. */
 export function withAuthState<T>(store: AuthContextStore, fn: () => T): T {
-  return ensureRequest(() => {
-    authState.set(store);
-    return fn();
-  });
+  authState.set(store);
+  return fn();
 }

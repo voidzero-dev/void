@@ -1,7 +1,7 @@
 import { parseSync } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getRawRuntimeEnv } from '../../src/runtime/env/raw.ts';
-import { getRuntimeRequestResource, withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
+import { getRuntimeRequestResource, withFrameworkRequest } from '../../src/runtime/env/runtime.ts';
 import {
   injectSvelteKitBuildHooks,
   injectSvelteKitHooks,
@@ -42,7 +42,7 @@ export async function get_hooks ( ) {
     });
     const load = vi.fn(async (id: string) => {
       if (id === 'void/_env') {
-        return { withRuntimeEnv };
+        return { withFrameworkRequest };
       }
       if (id === '/trigger.js') {
         return { handleDevTrigger: dispatch };
@@ -109,7 +109,7 @@ export async function get_hooks ( ) {
       });
       const load = vi.fn(async (id: string) => {
         if (id === '/void/env.mjs') {
-          return { withRuntimeEnv };
+          return { withFrameworkRequest };
         }
         if (id === 'cloudflare:workers') {
           return { env };

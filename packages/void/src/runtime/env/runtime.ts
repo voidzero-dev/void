@@ -42,14 +42,36 @@ export function getRuntimeRequestResource<T>(
 }
 
 /**
- * Run an entry point (fetch, cron, queue, email, Durable Object call) as one request.
- * Inside an existing request, such as a rewrite, only the env changes. `invocation`
- * supplies the `waitUntil` that after-response callbacks run in.
+ * Run one of Void's entry points (fetch, cron, queue, email, Durable Object call) as one
+ * request. Inside an existing request, such as a rewrite, only the env changes.
+ * `invocation` supplies the `waitUntil` that after-response callbacks run in.
  */
 export function withRuntimeEnv<T>(env: unknown, fn: () => T, invocation?: RequestInvocation): T {
+  return enterRequest(env, fn, invocation ?? {}, true);
+}
+
+/**
+ * @internal Run a framework's request (Astro, SvelteKit, Nuxt, React Router, TanStack
+ * Start, vinext) or a framework app's cron or queue batch as one request. Void doesn't
+ * carry D1 bookmarks for these, so `void/db` reads D1 from the primary.
+ */
+export function withFrameworkRequest<T>(
+  env: unknown,
+  fn: () => T,
+  invocation?: RequestInvocation,
+): T {
+  return enterRequest(env, fn, invocation ?? {}, false);
+}
+
+function enterRequest<T>(
+  env: unknown,
+  fn: () => T,
+  invocation: RequestInvocation,
+  sharesD1Session: boolean,
+): T {
   const resolved = asEnv(env);
   const run = resolved ? () => envContext.run(resolved, fn) : fn;
-  return getRequestScope() ? run() : openRequest(invocation ?? {}, run);
+  return getRequestScope() ? run() : openRequest(invocation, run, sharesD1Session);
 }
 
 /**

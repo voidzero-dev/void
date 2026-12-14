@@ -151,14 +151,14 @@ One request is one invocation of your Worker or one of its Durable Objects:
 | Prerendering at build                                               | Each prerendered page.                                     | Before the build moves on.                          |
 | [`testEnv.run()`](./testing.md#request-state)                       | One per `run()`.                                           | Before `run()` resolves.                            |
 
-Framework Workers such as Astro, SvelteKit and Nuxt get one request per incoming request too.
+Framework apps such as Astro, SvelteKit, Nuxt, React Router, TanStack Start and vinext get one request per incoming request, cron run and queue batch too. Their `void/db` reads D1 from the primary, since Void carries no [D1 bookmark](./database/d1.md#read-replication) for them.
 
 ## Outside a request {#outside-a-request}
 
 `.get()`, `.set()` and `afterResponse()` throw when no request is running, such as at module top level, in `void.config.ts` or in a build script:
 
 ```txt
-Error: requestLocal.get() ran outside a request. Request locals exist while Void handles an HTTP request, cron run, queue batch, email, WebSocket message or Durable Object call. In tests, call it inside testEnv.run().
+Error: requestLocal.get() ran outside a request. Requests begin when Void receives an HTTP request, cron run, queue batch, email, WebSocket message or Durable Object call. In tests, call it inside testEnv.run().
 ```
 
 An error at the line that's wrong is easier to fix than a value that's quietly missing. `getUser()` and `getSession()` from `void/auth` still return `null` outside a request.

@@ -45,6 +45,12 @@ type ScopePhase =
 export type RuntimeRequestScope = {
   resources: Map<object, unknown>;
   invocation: RequestInvocation;
+  /**
+   * Void handles the whole request, including D1 bookmarks, so `void/db` may read D1
+   * through one replica-capable session for it. A framework's request reads the primary.
+   * `db/session.ts` is the only reader.
+   */
+  sharesD1Session: boolean;
   phase: ScopePhase;
   callbacks: Array<AfterResponseCallback>;
   running: Set<Promise<void>>;
@@ -68,8 +74,8 @@ shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
 /**
- * Entry points Void generates pass their own `waitUntil`. Framework wrappers
- * (SvelteKit, Nuxt, Astro) have none in reach, so workerd's request-bound one is used.
+ * Entry points pass their own `waitUntil` where they can reach one. Nuxt's handler and
+ * SvelteKit's prerender have none, so workerd's request-bound one is used.
  */
 let platformWaitUntil: ((promise: Promise<unknown>) => void) | undefined;
 if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
@@ -93,7 +99,7 @@ function keepAlive(scope: RuntimeRequestScope, work: Promise<unknown>): void {
 const WAIT_UNTIL_CUTOFF_MS = 30_000;
 
 const OUTSIDE_REQUEST_HINT =
-  'Request locals exist while Void handles an HTTP request, cron run, queue batch, email, ' +
+  'Requests begin when Void receives an HTTP request, cron run, queue batch, email, ' +
   'WebSocket message or Durable Object call. In tests, call it inside testEnv.run().';
 
 function requireScope(caller: string): RuntimeRequestScope {
@@ -185,10 +191,11 @@ export function markDevRequests(): void {
   shared[DEV_REQUESTS_SYMBOL] = true;
 }
 
-function createScope(invocation: RequestInvocation): RuntimeRequestScope {
+function createScope(invocation: RequestInvocation, sharesD1Session: boolean): RuntimeRequestScope {
   return {
     resources: new Map(),
     invocation,
+    sharesD1Session,
     phase: 'handling',
     callbacks: [],
     running: new Set(),
@@ -200,8 +207,12 @@ function createScope(invocation: RequestInvocation): RuntimeRequestScope {
  * @internal Run `fn` as a new request. A `Response` result gets its body tracked when
  * callbacks are waiting, and callbacks run through the invocation's `waitUntil`.
  */
-export function openRequest<T>(invocation: RequestInvocation, fn: () => T): T {
-  const scope = createScope(invocation);
+export function openRequest<T>(
+  invocation: RequestInvocation,
+  fn: () => T,
+  sharesD1Session: boolean,
+): T {
+  const scope = createScope(invocation, sharesD1Session);
   let result: T;
   try {
     result = requestScopeStorage.run(scope, fn);
@@ -222,18 +233,13 @@ export function openRequest<T>(invocation: RequestInvocation, fn: () => T): T {
   return settleRequest(scope, result);
 }
 
-/** @internal Run `fn` in the current request, or in a new one when there is none. */
-export function ensureRequest<T>(fn: () => T): T {
-  return requestScopeStorage.getStore() ? fn() : openRequest({}, fn);
-}
-
 /**
  * @internal Run `fn` as a new request, even inside another, and wait for its
  * callbacks. Rejects with the handler's error, else the first callback failure.
  */
 export async function runRequestToCompletion<T>(fn: () => T | Promise<T>): Promise<T> {
   const failures: Array<unknown> = [];
-  const scope = createScope({ onCallbackError: (error) => failures.push(error) });
+  const scope = createScope({ onCallbackError: (error) => failures.push(error) }, true);
   let outcome: { value: T } | { error: unknown };
   try {
     outcome = { value: await requestScopeStorage.run(scope, fn) };
