@@ -46,11 +46,28 @@ import {
 import { localhostRedirectResponse } from '../html-redirect.ts';
 import { authMiddleware } from '../middleware/auth.ts';
 import { githubConnections, githubInstallations, oauthAccounts, projects } from '../schema.ts';
-import type { GitHubConnection, GitHubInstallation } from '../types.ts';
+import type { GitHubConnection } from '../types.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
+
+// Installation ids and repo names from the caller are interpolated into GitHub
+// API paths that are then called with an installation or user token. Validate
+// them where they enter so a value such as `../../orgs/x` or `a/b?per_page=1`
+// can never change which endpoint receives that token.
+const GITHUB_INSTALLATION_ID_PATTERN = /^[1-9][0-9]*$/;
+// `owner/name`: owners are logins (letters, digits, `-`, and `_` for managed
+// users); repo names also allow `.`. `.` and `..` are reserved names.
+const GITHUB_REPO_FULL_NAME_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/;
+
+function isGitHubInstallationId(value: string): boolean {
+  return GITHUB_INSTALLATION_ID_PATTERN.test(value);
+}
+
+function isGitHubRepoFullName(value: string): boolean {
+  return GITHUB_REPO_FULL_NAME_PATTERN.test(value);
+}
 
 function publicGitHubConnection(connection: GitHubConnection) {
   const { authorized_by_user_id: authorizationProvenance, ...result } = connection;
@@ -58,13 +75,29 @@ function publicGitHubConnection(connection: GitHubConnection) {
   return result;
 }
 
-// RFC 0074 link flow. The signed `state` carried through the GitHub
-// App user-authorization redirect lives 10 minutes (the human takes the
-// browser detour). The `link_code` minted by the public callback and handed
+// RFC 0074 link flow. The signed `state` carried through a GitHub
+// App install or user-authorization redirect lives 10 minutes (the human takes
+// the browser detour). The `link_code` minted by the public callback and handed
 // back to the initiator's localhost lives 5 minutes (a tight machine-to-machine
 // turnaround), mirroring the CLI auth-code TTL in `routes/auth.ts`.
 const LINK_STATE_TTL_MS = 10 * 60 * 1000;
 const LINK_CODE_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * The signed `state` minted by `GET /github/install-url` and verified by the
+ * public `GET /github/callback`. It binds the initiating Void user and their
+ * GitHub account id. The callback still proves against GitHub that this account
+ * owns a personal installation, or can see an organization installation (which
+ * yields only a membership), so the state alone grants nothing.
+ * `purpose` keeps a state minted for another flow from being accepted here, and
+ * `exp` bounds how long a leaked state stays usable.
+ */
+type InstallState = {
+  purpose: 'install';
+  userId: string;
+  githubAccountId: string;
+  exp: number;
+};
 
 /**
  * The signed `state` minted by `GET /github/link-url` and verified by the public
@@ -185,11 +218,11 @@ type ConnectGrant = {
 };
 
 /**
- * Mirror the EXACT `${btoa(JSON.stringify(payload))}.${signature}` scheme the
- * install-url + `/callback` already use (signed with `JWT_SECRET`).
+ * Sign a state or code payload as `${btoa(JSON.stringify(payload))}.${signature}`
+ * (HMAC with `JWT_SECRET`).
  */
 async function signLinkPayload(
-  payload: LinkState | LinkCode | JoinState | JoinCode | ConnectState | ConnectGrant,
+  payload: InstallState | LinkState | LinkCode | JoinState | JoinCode | ConnectState | ConnectGrant,
   secret: string,
 ): Promise<string> {
   const encoded = btoa(JSON.stringify(payload));
@@ -406,13 +439,9 @@ async function getCallerGitHubAccountId(db: Db, userId: string): Promise<string 
  */
 function deriveAccountFromRepositories(
   owner: { login?: string; id?: number; type?: string } | undefined,
-): { login: string; id: string; type: GitHubInstallation['account_type'] } | null {
+): { login: string; id: string; type: string | undefined } | null {
   if (owner && typeof owner.login === 'string' && typeof owner.id === 'number') {
-    return {
-      login: owner.login,
-      id: String(owner.id),
-      type: owner.type === 'Organization' ? 'Organization' : 'User',
-    };
+    return { login: owner.login, id: String(owner.id), type: owner.type };
   }
   return null;
 }
@@ -426,9 +455,9 @@ export const githubRoutes = new Hono<ApiEnv>()
   .use('*', capabilityMiddleware('managedBuilds'))
 
   // Begin a GitHub App install — return the install URL the dashboard opens.
-  // State binds the caller's user id, their GitHub account id, and a nonce so
-  // the public callback can resolve the user AND verify (against GitHub) that
-  // they own the installation, without a session.
+  // State binds the caller's user id and their GitHub account id so the public
+  // callback can resolve the user AND verify (against GitHub) that they own the
+  // installation, without a session.
   .get('/install-url', authMiddleware, async (context) => {
     const slug = context.env.GITHUB_APP_SLUG;
     if (typeof slug !== 'string' || slug === '') {
@@ -446,14 +475,15 @@ export const githubRoutes = new Hono<ApiEnv>()
       return context.json({ error: 'github_identity_required' }, 403);
     }
 
-    const stateData = JSON.stringify({
-      userId: user.id,
-      githubAccountId,
-      nonce: crypto.randomUUID(),
-    });
-    const stateEncoded = btoa(stateData);
-    const signature = await hmacSignState(stateEncoded, context.env.JWT_SECRET);
-    const state = `${stateEncoded}.${signature}`;
+    const state = await signLinkPayload(
+      {
+        purpose: 'install',
+        userId: user.id,
+        githubAccountId,
+        exp: Date.now() + LINK_STATE_TTL_MS,
+      },
+      context.env.JWT_SECRET,
+    );
 
     const url = `https://github.com/apps/${slug}/installations/new?state=${encodeURIComponent(state)}`;
     return context.json({ url });
@@ -892,8 +922,14 @@ export const githubRoutes = new Hono<ApiEnv>()
     if (!installationId) {
       return context.json({ error: 'installationId is required' }, 400);
     }
+    if (!isGitHubInstallationId(installationId)) {
+      return context.json({ error: 'invalid installationId' }, 400);
+    }
     if (!repoFullName) {
       return context.json({ error: 'repoFullName is required' }, 400);
+    }
+    if (!isGitHubRepoFullName(repoFullName)) {
+      return context.json({ error: 'invalid repoFullName' }, 400);
     }
     const codeChallenge = readCodeChallengeQuery(context);
     if (codeChallenge instanceof Response) {
@@ -1000,53 +1036,40 @@ export const githubRoutes = new Hono<ApiEnv>()
     }
 
     const installationId = context.req.query('installation_id');
-    const state = context.req.query('state');
+    const stateParam = context.req.query('state');
     // Present only when the App has "Request user authorization (OAuth) during
     // installation" enabled. Used to authorize org installs (see below).
     const code = context.req.query('code');
 
-    if (!state) {
+    if (!stateParam) {
       return context.json({ error: 'missing state' }, 400);
     }
-
-    // Verify the state HMAC (same scheme as auth.ts).
-    const dotIndex = state.lastIndexOf('.');
-    if (dotIndex === -1) {
+    const state = await verifyLinkPayload<InstallState>(stateParam, context.env.JWT_SECRET);
+    // A state without `githubAccountId` cannot prove ownership; reject it
+    // rather than binding unverifiably.
+    if (
+      !state ||
+      state.purpose !== 'install' ||
+      typeof state.exp !== 'number' ||
+      Date.now() >= state.exp ||
+      typeof state.userId !== 'string' ||
+      state.userId === '' ||
+      typeof state.githubAccountId !== 'string' ||
+      state.githubAccountId === ''
+    ) {
       return context.json({ error: 'invalid state' }, 400);
     }
-    const stateEncoded = state.slice(0, dotIndex);
-    const signature = state.slice(dotIndex + 1);
-    const valid = await hmacVerifyState(stateEncoded, signature, context.env.JWT_SECRET);
-    if (!valid) {
-      return context.json({ error: 'invalid state signature' }, 400);
-    }
-
-    let userId: string;
-    let stateGitHubAccountId: string;
-    try {
-      const parsed = JSON.parse(atob(stateEncoded)) as {
-        userId?: unknown;
-        githubAccountId?: unknown;
-      };
-      if (typeof parsed.userId !== 'string' || parsed.userId === '') {
-        return context.json({ error: 'invalid state' }, 400);
-      }
-      // A state without `githubAccountId` cannot prove ownership; reject it
-      // rather than binding unverifiably.
-      if (typeof parsed.githubAccountId !== 'string' || parsed.githubAccountId === '') {
-        return context.json({ error: 'invalid state' }, 400);
-      }
-      userId = parsed.userId;
-      stateGitHubAccountId = parsed.githubAccountId;
-    } catch {
-      return context.json({ error: 'invalid state' }, 400);
-    }
+    const userId = state.userId;
+    const stateGitHubAccountId = state.githubAccountId;
 
     // `setup_action` is `'install'` on a fresh install, `'update'` when the
     // user edits repo selection. Either way `installation_id` must be present;
     // its absence means the user cancelled.
     if (!installationId) {
       return context.json({ error: 'missing installation_id' }, 400);
+    }
+    if (!isGitHubInstallationId(installationId)) {
+      return context.json({ error: 'invalid installation_id' }, 400);
     }
 
     // Mint an installation token and read the installation's repositories. The
@@ -1071,22 +1094,21 @@ export const githubRoutes = new Hono<ApiEnv>()
       account = { login: resolved.login, id: resolved.accountId, type: resolved.type };
     }
 
-    // Installation visibility check. Two paths, in order:
+    // Installation ownership check:
     //
-    // 1. User-authorization-on-install (preferred; supports BOTH personal and
-    //    org installs). When the App has "Request user authorization (OAuth)
-    //    during installation" enabled, GitHub appends a `code` to this
-    //    callback. We exchange it for a transient USER-to-server token and
-    //    confirm `installation_id` is in the user's visible installations
-    //    (`GET /user/installations`). For an organization this proves only that
-    //    the caller may join the installation; repository authority is proven
-    //    later with the caller's token. The token is transient and discarded.
+    // 1. User-authorization-on-install. When the App has "Request user
+    //    authorization (OAuth) during installation" enabled, GitHub appends a
+    //    `code` to this callback. We exchange it for a transient USER-to-server
+    //    token, confirm `installation_id` is in the user's visible installations
+    //    (`GET /user/installations`) and that the code-holder is the initiator
+    //    bound into the state. For an organization this proves only that the
+    //    caller may join the installation; repository authority is proven later
+    //    with the caller's token. The token is transient and discarded.
     //
-    // 2. Personal account-id match (fallback; personal installs only). When no
-    //    `code` is present (App not configured for user-auth-on-install), the
-    //    installation's GitHub account must equal the personal GitHub id bound
-    //    into the signed state at /install-url. Org installs without a code
-    //    still 403 here — the safe default. Enabling org support is an
+    // 2. Personal account-id match (every personal install, with or without a
+    //    `code`). The installation's GitHub account must equal the personal
+    //    GitHub id bound into the signed state at /install-url. Org installs
+    //    without a code 403 — the safe default. Enabling org support is an
     //    ops/config item: turn on user-auth-on-install on the GitHub App and
     //    set GITHUB_APP_CLIENT_ID / GITHUB_APP_CLIENT_SECRET.
     //
@@ -1121,22 +1143,24 @@ export const githubRoutes = new Hono<ApiEnv>()
         ? await authorizeInstallViaUserToken(context.env, code, installationId)
         : { authorized: false, callerAccountId: null };
 
-    if (authResult.authorized) {
-      // Token path: the person who completed the OAuth code must BE the user who
-      // initiated the install (whose GitHub account id is in the signed state).
-      // This still allows org installs — the state encodes the INITIATOR's
-      // account id, not the org's, and the user-token path already proved they
-      // can access the org installation.
-      if (
-        authResult.callerAccountId === null ||
-        authResult.callerAccountId !== stateGitHubAccountId
-      ) {
-        return context.json({ error: 'installation does not belong to the caller' }, 403);
-      }
-    } else if (account.id !== stateGitHubAccountId) {
-      // Fallback path (no usable code / app-user OAuth not configured): require
-      // the installation's own account to match the caller's stored GitHub
-      // account id.
+    // One rule per account type. An organization installation needs the token
+    // path's proof that the initiator (the state's account) can see it, and only
+    // ever yields a membership, never ownership. A personal installation belongs
+    // to its own account alone: GitHub also lists it in `GET /user/installations`
+    // for collaborators on its repositories, so visibility is not ownership.
+    // When a code was used, its holder must still be the initiator. Any other
+    // account type (an enterprise, or one GitHub adds later) is refused rather
+    // than treated as personal.
+    const codeHolderIsInitiator = authResult.callerAccountId === stateGitHubAccountId;
+    const accountType = account.type;
+    if (accountType !== 'Organization' && accountType !== 'User') {
+      return context.json({ error: 'installation does not belong to the caller' }, 403);
+    }
+    const ownsInstallation =
+      accountType === 'Organization'
+        ? authResult.authorized && codeHolderIsInitiator
+        : account.id === stateGitHubAccountId && (!authResult.authorized || codeHolderIsInitiator);
+    if (!ownsInstallation) {
       return context.json({ error: 'installation does not belong to the caller' }, 403);
     }
 
@@ -1164,14 +1188,11 @@ export const githubRoutes = new Hono<ApiEnv>()
       // the person who completed a fresh installation, as a TTL membership. The
       // project connect gate consequently requires a fresh per-repo OAuth grant
       // for every organization path.
-      if (account.type === 'Organization') {
-        if (!authResult.authorized || authResult.callerAccountId === null) {
-          return { kind: 'conflict' as const };
-        }
+      if (accountType === 'Organization') {
         const revokedAtMs = await getInstallationRevocationAt(
           tx,
           installationId,
-          authResult.callerAccountId,
+          stateGitHubAccountId,
         );
         if (revokedAtMs !== null && revokedAtMs >= proofIatMs) {
           return { kind: 'revoked' as const };
@@ -1181,7 +1202,7 @@ export const githubRoutes = new Hono<ApiEnv>()
           userId: null,
           accountLogin: account.login,
           accountId: account.id,
-          accountType: account.type,
+          accountType,
           repositories,
           repositorySelection,
           refreshMembership: true,
@@ -1189,7 +1210,7 @@ export const githubRoutes = new Hono<ApiEnv>()
         await upsertGitHubInstallationMember(tx, {
           installationId,
           userId,
-          githubAccountId: authResult.callerAccountId,
+          githubAccountId: stateGitHubAccountId,
           ttlSeconds: MEMBERSHIP_TTL_SECONDS,
         });
         return { kind: 'member' as const };
@@ -1218,7 +1239,7 @@ export const githubRoutes = new Hono<ApiEnv>()
         userId,
         accountLogin: account.login,
         accountId: account.id,
-        accountType: account.type,
+        accountType,
         repositories,
         // Record GitHub's `repository_selection` so an `all`-repos install is
         // recognized without waiting for a webhook to flip it. The webhook
@@ -1291,8 +1312,14 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
     if (typeof body.installationId !== 'string' || body.installationId === '') {
       return context.json({ error: 'installationId is required' }, 400);
     }
+    if (!isGitHubInstallationId(body.installationId)) {
+      return context.json({ error: 'invalid installationId' }, 400);
+    }
     if (typeof body.repoFullName !== 'string' || body.repoFullName === '') {
       return context.json({ error: 'repoFullName is required' }, 400);
+    }
+    if (!isGitHubRepoFullName(body.repoFullName)) {
+      return context.json({ error: 'invalid repoFullName' }, 400);
     }
     if (
       body.buildExecutor !== undefined &&
