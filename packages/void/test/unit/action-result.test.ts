@@ -10,7 +10,7 @@ import {
   isVoidActionError,
   submitAction,
 } from '../../src/pages/client.ts';
-import type { VoidRouter } from '../../src/pages/client.ts';
+import type { VisitOptions, VoidRouter } from '../../src/pages/client.ts';
 
 declare module 'void/routes' {
   interface PageActionMap {
@@ -55,6 +55,16 @@ function stubLocation(pathname: string, search = '') {
   vi.stubGlobal('window', { location: { pathname, search } });
 }
 
+/**
+ * The visit a submit made, without the result callback every submit adds, so a test can still
+ * compare the rest of the options exactly.
+ */
+function submitted(visit: VoidRouter['visit'], index = 0): Array<unknown> {
+  const [url, options] = vi.mocked(visit).mock.calls[index] ?? [];
+  const { _onActionResult: _internal, ...rest } = options ?? {};
+  return [url, rest];
+}
+
 beforeEach(() => stubLocation('/'));
 afterEach(() => vi.unstubAllGlobals());
 
@@ -84,6 +94,40 @@ describe('action result handling', () => {
       expect(result.error.status).toBe(422);
       expect(result.error.body).toEqual({ errors: { name: 'Required' } });
     }
+  });
+
+  it('asks the visit for a page action result', async () => {
+    const visit = vi.fn(async () => ({ props: {} }));
+
+    await submitAction(routerWithVisit(visit), '/users', { method: 'POST', data: {} });
+
+    expect(visit).toHaveBeenCalledWith(
+      '/users',
+      expect.objectContaining({ _onActionResult: expect.any(Function) }),
+    );
+  });
+
+  it('returns the action result the visit published', async () => {
+    const router = routerWithVisit(
+      vi.fn(async (_url: string, options: VisitOptions) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      }),
+    );
+
+    const result = await submitAction(router, '/users', { method: 'POST', data: {} });
+
+    expect(result).toEqual({ ok: true, pageData: undefined, result: { remaining: 2 } });
+  });
+
+  it('reports no result when the action rendered a page', async () => {
+    const pageData = { component: 'users', props: {} };
+    const router = routerWithVisit(vi.fn(async () => pageData));
+
+    const result = await submitAction(router, '/users', { method: 'POST', data: {} });
+
+    expect(result).toEqual({ ok: true, pageData });
+    expect('result' in result).toBe(false);
   });
 
   it.each([
@@ -215,10 +259,13 @@ describe('action result handling', () => {
       data: { name: 'Alice' },
     });
 
-    expect(visit).toHaveBeenCalledWith('/users', {
-      method: 'POST',
-      data: { name: 'Alice' },
-    });
+    expect(submitted(visit)).toEqual([
+      '/users',
+      {
+        method: 'POST',
+        data: { name: 'Alice' },
+      },
+    ]);
   });
 
   it('allows explicitly disabling scroll preservation', async () => {
@@ -230,10 +277,13 @@ describe('action result handling', () => {
       preserveScroll: false,
     });
 
-    expect(visit).toHaveBeenCalledWith('/users', {
-      preserveScroll: false,
-      method: 'POST',
-    });
+    expect(submitted(visit)).toEqual([
+      '/users',
+      {
+        preserveScroll: false,
+        method: 'POST',
+      },
+    ]);
   });
 });
 
@@ -347,10 +397,13 @@ describe('the page query', () => {
 
     await submitAction(routerWithVisit(visit), url, { method: 'POST' });
 
-    expect(visit).toHaveBeenCalledWith(requested, {
-      method: 'POST',
-      ...(preserved === undefined ? {} : { _preservedQuery: preserved }),
-    });
+    expect(submitted(visit)).toEqual([
+      requested,
+      {
+        method: 'POST',
+        ...(preserved === undefined ? {} : { _preservedQuery: preserved }),
+      },
+    ]);
   });
 
   it('keeps encoded parameters as the page sent them', async () => {
@@ -359,10 +412,13 @@ describe('the page query', () => {
 
     await submitAction(routerWithVisit(visit), '/items?vote&tag=z', { method: 'POST' });
 
-    expect(visit).toHaveBeenCalledWith('/items?vote&tag=z&q=a+b%26c', {
-      method: 'POST',
-      _preservedQuery: 'q=a+b%26c',
-    });
+    expect(submitted(visit)).toEqual([
+      '/items?vote&tag=z&q=a+b%26c',
+      {
+        method: 'POST',
+        _preservedQuery: 'q=a+b%26c',
+      },
+    ]);
   });
 
   it('leaves the URL alone on a page without a query', async () => {
@@ -371,7 +427,7 @@ describe('the page query', () => {
 
     await submitAction(routerWithVisit(visit), '/items?vote', { method: 'POST' });
 
-    expect(visit).toHaveBeenCalledWith('/items?vote', { method: 'POST' });
+    expect(submitted(visit)).toEqual(['/items?vote', { method: 'POST' }]);
   });
 
   it('adds the page query to an action() call on the current page', async () => {
