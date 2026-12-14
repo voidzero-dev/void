@@ -68,7 +68,9 @@ function createRoutingDb(ownerId?: string): Parameters<typeof setProjectsRouting
   if (ownerId) {
     vi.spyOn(dbModule, 'getProject').mockResolvedValue({
       id: 'proj_a',
+      slug: 'slug-a',
       user_id: ownerId,
+      preview_client_id: null,
     } as Awaited<ReturnType<typeof dbModule.getProject>>);
   }
   return {
@@ -481,7 +483,7 @@ describe('applyRoutingSuspension', () => {
 });
 
 describe('setProjectsRoutingSuspension', () => {
-  it('uses the authoritative private namespace when an input snapshot omits preview identity', async () => {
+  it('suspends a preview project under its preview route key from the locked row', async () => {
     const { store, kv } = createKvStore({
       'preview:preview-app': JSON.stringify({ projectId: 'proj_a', privatePreview: true }),
     });

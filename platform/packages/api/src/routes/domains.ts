@@ -21,6 +21,7 @@ import {
   getCustomHostnameByHostname,
 } from '../provisioning/cloudflare-api.ts';
 import type { CustomHostnameInfo } from '../provisioning/cloudflare-api.ts';
+import { domainRouteKey } from '../routing.ts';
 import type { DomainVerificationData } from '../schema.ts';
 import { ZeroTrustUnavailableError } from '../zero-trust/errors.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
@@ -359,7 +360,7 @@ const app = new Hono<ApiEnv>()
           `Failed to delete custom hostname: ${err instanceof Error ? err.message : String(err)}`,
         );
       });
-      await context.env.ROUTING.delete(`domain:${domain.hostname}`).catch((err: unknown) => {
+      await context.env.ROUTING.delete(domainRouteKey(domain.hostname)).catch((err: unknown) => {
         warnings.push(
           `Failed to delete routing entry: ${err instanceof Error ? err.message : String(err)}`,
         );
