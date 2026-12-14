@@ -160,6 +160,8 @@ function applicationConfigurationDrift(
     application.name !== spec.name ||
     application.type !== 'self_hosted' ||
     application.session_duration !== '12h' ||
+    // Cloudflare defaults it on; only an explicit false (a dashboard change) is drift.
+    application.http_only_cookie_attribute === false ||
     !sameDestinations(application, specDestinations(spec), spec.publicHealthHostname) ||
     idpsDrifted ||
     !samePolicies(application.policies, spec.policies)
@@ -368,6 +370,9 @@ export class ZeroTrustCloudflareClient {
           : { type: 'public', uri },
       ),
       session_duration: '12h',
+      // A project's own scripts must not read the Access token: it is valid on every project
+      // behind the same application.
+      http_only_cookie_attribute: true,
       ...(spec.allowedIdentityProviderIds
         ? {
             allowed_idps: [...spec.allowedIdentityProviderIds],
