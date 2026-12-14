@@ -340,6 +340,7 @@ describe('project route membership capabilities', () => {
       available: false,
       platformStatus: 'not_configured',
       protectNewProjects: false,
+      publicApproval: 'project',
       publicGate: false,
       publicRequest: null,
       lastBypass: null,

@@ -73,6 +73,7 @@ const PROTECTED_CONFIGURATION: ZeroTrustConfigureInput = {
   identityProviderIds: ['idp-1'],
   policyIds: ['policy-1'],
   protectNewProjects: true,
+  publicApproval: 'project' as const,
   existingProjects: 'protected',
 };
 
@@ -512,6 +513,7 @@ describe('project Zero Trust reconciliation', () => {
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-1'],
       protectNewProjects: true,
+      publicApproval: 'project' as const,
       existingProjects: 'public',
     });
     expect(initial).toMatchObject({
@@ -584,6 +586,7 @@ describe('project Zero Trust reconciliation', () => {
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-1'],
       protectNewProjects: true,
+      publicApproval: 'project' as const,
       existingProjects: 'public',
     });
 
@@ -625,6 +628,7 @@ describe('project Zero Trust reconciliation', () => {
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-2'],
       protectNewProjects: false,
+      publicApproval: 'project' as const,
     });
 
     expect(await getProjectZeroTrustState(env.db, protectedProject.id)).toMatchObject({

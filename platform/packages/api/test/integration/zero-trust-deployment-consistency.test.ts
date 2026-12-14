@@ -161,6 +161,7 @@ async function fixture(type: RouteType, initiallyProtected: boolean) {
     identityProviderIds: ['idp-1'],
     policyIds: ['policy-1'],
     protectNewProjects: initiallyProtected,
+    publicApproval: 'project' as const,
     existingProjects: initiallyProtected ? 'protected' : 'public',
   });
   const sourceRaw = (await env.ROUTING.get(project.slug))!;

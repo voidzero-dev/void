@@ -64,6 +64,7 @@ function configurationInput(existingProjects: 'protected' | 'public' = 'protecte
     identityProviderIds: ['idp-1'],
     policyIds: ['policy-1'],
     protectNewProjects: true,
+    publicApproval: 'project' as const,
     existingProjects,
   };
 }

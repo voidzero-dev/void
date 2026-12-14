@@ -6,6 +6,7 @@ import { eq } from 'drizzle-orm';
 import { vi } from 'vite-plus/test';
 import type { ApiEnv } from '../../src/env.ts';
 import { projectZeroTrust, securityFindings } from '../../src/schema.ts';
+import type { ZeroTrustConfigureInput } from '../../src/zero-trust/configuration.ts';
 import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts';
 import { setProjectZeroTrustProtection } from '../../src/zero-trust/project.ts';
 import { createTestDeployment, createTestProject, createTestUser } from './helpers.ts';
@@ -24,11 +25,13 @@ function gateBindings(env: TestEnv): ApiEnv['Bindings'] {
     PLATFORM_INSTALLATION_ID: 'installation-test',
   } as unknown as ApiEnv['Bindings'];
 }
-const gateZeroTrustInput = {
+export const gateZeroTrustInput: ZeroTrustConfigureInput = {
   apiToken: 'access-management-token',
   identityProviderIds: ['idp-1'],
   policyIds: ['policy-1'],
   protectNewProjects: true,
+  // The scan gate suites ask as project owners; approval has its own suite.
+  publicApproval: 'project',
   existingProjects: 'public' as const,
 };
 
@@ -92,12 +95,21 @@ function gateAccessApi() {
 
 export type GateSetup = Awaited<ReturnType<typeof setupGate>>;
 
-/** A protected project with a live deployment, the gate on (or off with `gateOn: false`). */
-export async function setupGate(env: TestEnv, options: { gateOn?: boolean } = {}) {
+/**
+ * A protected project with a live deployment, the gate on (or off with `gateOn: false`).
+ * `zeroTrust` changes the configure input.
+ */
+export async function setupGate(
+  env: TestEnv,
+  options: { gateOn?: boolean; zeroTrust?: Partial<ZeroTrustConfigureInput> } = {},
+) {
   const cloudflare = gateAccessApi();
   vi.stubGlobal('fetch', cloudflare.fetcher);
   const platform = gateBindings(env);
-  await configurePlatformZeroTrust(platform, env.db, gateZeroTrustInput);
+  await configurePlatformZeroTrust(platform, env.db, {
+    ...gateZeroTrustInput,
+    ...options.zeroTrust,
+  });
   await saveSecurityPolicy(env, {
     publicGate: options.gateOn ?? true,
     entitlement: freshEntitlement(),
