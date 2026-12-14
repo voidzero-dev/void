@@ -350,8 +350,8 @@ export const live = defineLiveStream({
 `onSubscribe` runs only when a reader subscribes. To take access away from a reader who is already subscribed, for example when you remove them from a shared document, update your permission data first and then call `revoke()` with the topic and the connection owner:
 
 ```ts
-import { deleteMembership } from './db/members';
 // src/members.ts
+import { deleteMembership } from './db/members';
 import { live } from './live';
 
 export async function removeMember(docId: string, userId: string): Promise<void> {
@@ -418,6 +418,6 @@ export const live = defineLiveStream({
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. Raw HTTP clients must resubscribe after reconnecting.
 
-Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted.
+Each event carries a `cursor`. A raw HTTP client can resubscribe with `resume` set to the last cursor it saw. The result then has `missed: true` when the topic published since, or when Void can't tell, for example after the topic restarted. When `revoke()` removes a subscription, its connection receives a `revoked` event whose data is `{ subscriptionId, topic, code: 'REVOKED' }`.
 
 For replay, store events in your application and use `eventId` and `lastEventId` to resume. Void does not store events or manage client state.

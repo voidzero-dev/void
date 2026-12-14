@@ -1249,6 +1249,110 @@ describe('live topic parts, revoke and resume', () => {
     expect(parseData(await readFrame(connections[0].reader))).toMatchObject({ data: { n: 1 } });
   });
 
+  it('keeps a resubscribed subscription live when a publish lands while it replaces the old one', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    let publishDuringUnregister = false;
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          publishDuringUnregister &&
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          publishDuringUnregister = false;
+          return harness
+            .publish('app', 'post:12', { n: 1 }, PARTS_LIMITS)
+            .then(() => harness.stub(name).fetch(request));
+        }
+        return undefined;
+      },
+    });
+    const connection = await openConnection(harness, 'connection-resubscribe');
+    expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
+
+    publishDuringUnregister = true;
+    expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
+    expect(parseData(await withTimeout(readFrame(connection.reader)))).toMatchObject({
+      data: { n: 1 },
+    });
+
+    await harness.publish('app', 'post:12', { n: 2 }, PARTS_LIMITS);
+    expect(parseData(await withTimeout(readFrame(connection.reader)))).toMatchObject({
+      data: { n: 2 },
+    });
+  });
+
+  it('answers REVOKED to a resubscribe the revoke reached while it replaced the old one', async () => {
+    const topicKey = await topicDigest('app', 'doc:9');
+    let revokeDuringUnregister = false;
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          revokeDuringUnregister &&
+          name === `live:app:topic:${topicKey}` &&
+          new URL(request.url).pathname === '/unregister'
+        ) {
+          revokeDuringUnregister = false;
+          return stream
+            .withEnv(harness.env)
+            .revoke('doc:9', 'user:1')
+            .then(() => harness.stub(name).fetch(request));
+        }
+        return undefined;
+      },
+    });
+    const connection = await openConnection(harness, 'connection-revoke-resubscribe');
+    expect((await connection.control([subscribe('doc:9')]))[0].ok).toBe(true);
+
+    revokeDuringUnregister = true;
+    expect((await connection.control([subscribe('doc:9')], Date.now() - 5))[0]).toMatchObject({
+      ok: false,
+      error: { code: 'REVOKED' },
+    });
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(0);
+  });
+
+  it('refuses a subscribe to a full topic without checking every connection again', async () => {
+    let checks = 0;
+    const harness = createHarness({
+      fetch(_name, request) {
+        if (new URL(request.url).pathname === '/check') {
+          checks++;
+        }
+        return undefined;
+      },
+    });
+    const limits = { ...LIMITS, maxSubscriptionsPerTopic: 768 };
+    await openConnections(harness, 768, limits);
+    const extra = await openConnection(harness, 'connection-refused', 'user:1', limits);
+
+    expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
+      error: { code: 'TOPIC_FULL' },
+    });
+    // The root looks for stale rows among its own 256 connections, at most once a minute.
+    expect(checks).toBeLessThanOrEqual(256);
+    checks = 0;
+    expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
+      error: { code: 'TOPIC_FULL' },
+    });
+    expect(checks).toBe(0);
+  });
+
+  it('gives a slot freed in a part to the next subscriber before opening a new part', async () => {
+    const harness = createHarness();
+    const connections = await openConnections(harness, 512);
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
+
+    await connections[300].control([{ kind: 'unsubscribe', id: 'card' }]);
+    const late = await openConnection(harness, 'connection-late-part');
+    expect((await late.control([subscribe('post:12')]))[0].ok).toBe(true);
+
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(256);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:2`)).toBe(0);
+  });
+
   it('tells a resumed subscription whether the topic published since its cursor', async () => {
     const harness = createHarness();
     const connection = await openConnection(harness, 'connection-resume');
@@ -1283,6 +1387,16 @@ describe('live topic parts, revoke and resume', () => {
     expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: { n: 1 } });
   });
 });
+
+/** Fails instead of hanging when a frame never arrives. */
+function withTimeout<T>(promise: Promise<T>, ms = 2000): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error(`no frame within ${ms} ms`)), ms);
+    }),
+  ]);
+}
 
 function subscribe(topic: string, extra: Record<string, unknown> = {}) {
   return { kind: 'subscribe' as const, id: 'card', topic, ...extra };
