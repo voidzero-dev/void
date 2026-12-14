@@ -1,6 +1,6 @@
 <script>
   import { untrack, getContext, setContext } from 'svelte';
-  import { clientPageError, showTerminalPageError } from 'void/pages-client';
+  import { reportPageError, showTerminalPageError } from 'void/pages-client';
   let {
     boundary,
     generation = 0,
@@ -13,6 +13,7 @@
   } = $props();
   const escalate = getContext('__void_boundary_escalate');
   let Fallback = $state(null);
+  let pageError = $state.raw(null);
   let loadRequest = $state.raw(null);
   let escalated = $state(null);
   let hasEscalated = $state(false);
@@ -40,6 +41,7 @@
       hasEscalated = false;
       loadRequest = null;
       Fallback = null;
+      pageError = null;
       untrack(() => resetBoundary());
     }
   });
@@ -74,6 +76,7 @@
     if (terminal) {
       showTerminalPageError(url, { error, dev });
     } else {
+      pageError = reportPageError(error, dev);
       onFailure?.();
       loadRequest = boundary;
     }
@@ -86,12 +89,12 @@
   {:else}
     {@render children?.()}
   {/if}
-  {#snippet failed(error)}
+  {#snippet failed()}
     {#if boundary}
       <!-- Failed-snippet async errors need an explicit route to the parent. -->
       <svelte:boundary onerror={forward}>
-        {#if Fallback}
-          <Fallback error={clientPageError(error, dev)} />
+        {#if Fallback && pageError}
+          <Fallback error={pageError} />
         {/if}
       </svelte:boundary>
     {/if}

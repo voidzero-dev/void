@@ -1,5 +1,7 @@
 import { isVoidActionError } from './action-result.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
+import { newPageErrorId } from './page-error.ts';
+import { pageFallbackDevDetail, pageFallbackMarkup, PAGE_FALLBACK_STYLE } from './page-fallback.ts';
 import type { PageError } from './types.ts';
 import { isSameOrigin } from './url.ts';
 
@@ -37,14 +39,48 @@ export function pageBoundarySlots<Component>(
     }));
 }
 
-export function clientPageError(error: unknown, dev = false): PageError {
+function clientPageError(error: unknown, dev: boolean): PageError {
+  const stack = dev && error instanceof Error && error.stack ? { stack: error.stack } : undefined;
+  // An action error is the server's answer, rethrown by the action call.
   if (isVoidActionError(error)) {
-    return { status: error.status, message: error.message };
+    return {
+      status: error.status,
+      message: error.message,
+      id: newPageErrorId(),
+      origin: 'server',
+      ...stack,
+    };
   }
   return {
     status: 500,
     message: dev && error instanceof Error ? error.message : 'Internal Server Error',
+    id: newPageErrorId(),
+    origin: 'browser',
+    ...stack,
   };
+}
+
+const reportedErrors = new WeakMap<object, PageError>();
+
+/**
+ * Builds the `PageError` for a failure caught in the browser and passes the failure to
+ * `reportError()`, with the id on it as `pageErrorId`, so the reference on the error page
+ * matches what the app's reporting sees. Reports each error object once.
+ */
+export function reportPageError(error: unknown, dev = false): PageError {
+  // A thrown primitive cannot carry the id, so it is reported as the cause of an Error.
+  const reported: object =
+    typeof error === 'object' && error !== null
+      ? error
+      : new Error(String(error), { cause: error });
+  let pageError = reportedErrors.get(reported);
+  if (!pageError) {
+    pageError = clientPageError(error, dev);
+    reportedErrors.set(reported, pageError);
+    (reported as { pageErrorId?: string }).pageErrorId = pageError.id;
+    reportError(reported);
+  }
+  return pageError;
 }
 
 export type TerminalPageErrorOptions = {
@@ -52,49 +88,18 @@ export type TerminalPageErrorOptions = {
   error?: unknown;
   /** Show the failure's message and stack on the page. */
   dev?: boolean;
+  /** Completes the dev panel's "<file> ..." line. Defaults to a render failure. */
+  stage?: string;
 };
-
-/**
- * Marks the terminal screen. Void's dev client reloads the page when a module changes
- * while it is shown, since the framework root it replaced cannot take updates.
- */
-export const TERMINAL_PAGE_ERROR_ATTRIBUTE = 'data-void-page-error';
-
-/** What the dev terminal screen shows for a failure, or null in production or without one. */
-export function terminalPageErrorDetail(
-  error: unknown,
-  dev: boolean | undefined,
-): { message: string; stack?: string } | null {
-  if (!dev || error === undefined || error === null) {
-    return null;
-  }
-  try {
-    if (!(error instanceof Error)) {
-      return { message: String(error) };
-    }
-    const message = error.message ? `${error.name}: ${error.message}` : error.name;
-    // V8 starts the stack with the message, which the screen already shows.
-    const stack =
-      typeof error.stack === 'string' && error.stack.startsWith(message)
-        ? error.stack.slice(message.length).replace(/^\n/, '')
-        : error.stack;
-    return typeof stack === 'string' && stack ? { message, stack } : { message };
-  } catch {
-    // Diagnostics must not prevent the terminal recovery links from rendering.
-    return null;
-  }
-}
 
 /** Terminal recovery cannot depend on the failed adapter, imports, or component tree. */
 export function showTerminalPageError(
   url: string = window.location.href,
-  { error, dev }: TerminalPageErrorOptions = {},
+  { error, dev = false, stage = 'threw during render' }: TerminalPageErrorOptions = {},
 ): void {
-  if (error !== undefined) {
-    // Adapters that hand failures here (React's onUncaughtError, Vue's errorHandler)
-    // replace the framework's own reporting.
-    console.error(error);
-  }
+  // Adapters that hand failures here (React's onUncaughtError, Vue's errorHandler)
+  // replace the framework's own reporting.
+  const pageError = error === undefined ? clientPageError(error, dev) : reportPageError(error, dev);
   const target = new URL(url, window.location.href);
   if (!isSameOrigin(target, window.location.origin)) {
     throw new Error('Invalid error page destination');
@@ -104,43 +109,31 @@ export function showTerminalPageError(
   } catch {
     /* Keep the recovery links usable if history is unavailable. */
   }
-  const main = document.createElement('main');
-  main.setAttribute(TERMINAL_PAGE_ERROR_ATTRIBUTE, '');
-  const heading = document.createElement('h1');
-  heading.textContent = 'Something went wrong';
-  // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-  main.appendChild(heading);
-  const detail = terminalPageErrorDetail(error, dev);
-  if (detail) {
-    const message = document.createElement('p');
-    message.textContent = detail.message;
-    message.style.cssText = 'font-weight:600;white-space:pre-wrap';
-    // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-    main.appendChild(message);
-    if (detail.stack) {
-      const stack = document.createElement('pre');
-      stack.textContent = detail.stack;
-      stack.style.cssText =
-        'overflow:auto;font-size:0.85em;padding:1rem;background:rgba(127,127,127,0.12)';
-      // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-      main.appendChild(stack);
-    }
-    const hint = document.createElement('p');
-    hint.textContent = 'The page reloads when you save a fix.';
-    // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-    main.appendChild(hint);
+  const style = document.createElement('style');
+  // A strict CSP lets an inline style apply only with the page's nonce.
+  const nonce = document.querySelector<HTMLElement>('[nonce]')?.nonce;
+  if (nonce) {
+    style.nonce = nonce;
   }
-  for (const [label, href] of [
-    ['Try again', target.href],
-    ['Go home', '/'],
-  ]) {
-    const link = document.createElement('a');
-    link.textContent = label;
-    link.href = href;
-    link.style.marginRight = '1rem';
-    // oxlint-disable-next-line unicorn/prefer-dom-node-append -- Workers types give append a different signature.
-    main.appendChild(link);
+  style.textContent = `body{margin:0}${PAGE_FALLBACK_STYLE}`;
+  const template = document.createElement('template');
+  template.innerHTML = pageFallbackMarkup({
+    status: pageError.status,
+    origin: pageError.origin,
+    id: pageError.id,
+    url: target.href,
+    time: new Date(),
+    ...(dev && error !== undefined && { dev: pageFallbackDevDetail(error, stage) }),
+  });
+  for (const button of template.content.querySelectorAll('[data-void-copy]')) {
+    button.addEventListener('click', () => {
+      void navigator.clipboard.writeText(pageError.id).then(() => {
+        const label = button.querySelector('[data-void-copy-label]');
+        if (label) {
+          label.textContent = 'Copied';
+        }
+      });
+    });
   }
-  main.style.cssText = 'font-family:system-ui,sans-serif;padding:2rem';
-  document.body.replaceChildren(main);
+  document.body.replaceChildren(style, template.content);
 }

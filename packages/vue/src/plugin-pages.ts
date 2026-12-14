@@ -389,6 +389,8 @@ function generateClientEntry(
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
+    // A boundary stops propagation so outer boundaries keep their content, then calls this.
+    app.provide("__void_app_error_handler", handleAppError);
     app.config.errorHandler = (error, ...args) => {
       if (!handleAppError || boundaryManifest.plans[currentPageId] ||
           pageBoundarySlots(boundaryManifest, currentPageId, components).length) {

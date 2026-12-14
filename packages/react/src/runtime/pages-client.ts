@@ -933,6 +933,13 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       config.boundaryManifest && Object.keys(config.boundaryManifest.plans).length
         ? {
             onRecoverableError,
+            // Void's boundaries report what they catch through reportError(). React would
+            // log it a second time.
+            onCaughtError: (error: unknown, info: { errorBoundary?: unknown }) => {
+              if (!(info.errorBoundary instanceof PageErrorBoundary)) {
+                console.error(error);
+              }
+            },
             onUncaughtError: (error: unknown) => {
               const resource = terminalResource;
               if (resource) {
