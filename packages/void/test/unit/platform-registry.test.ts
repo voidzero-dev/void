@@ -262,6 +262,101 @@ describe('platform registry', () => {
       expect(readdirSync(join(directory, 'locks'))).toEqual([]);
     });
 
+    describe('with a takeover guard', () => {
+      const busy =
+        'platform: Another lifecycle operation is active for example in account account_123.';
+
+      // Runs each step after the next stat call, in turn.
+      function afterStats(...steps: Array<() => void>): void {
+        const [step, ...rest] = steps;
+        race.afterStat = step
+          ? () => {
+              afterStats(...rest);
+              step();
+            }
+          : null;
+      }
+
+      // Sets up a stale lifecycle lock, and runs `steps` once this process has judged it stale.
+      function staleLifecycleLock(...steps: Array<() => void>) {
+        const directory = temporaryRegistry();
+        const lockPath = lifecycleLockPath(directory);
+        const crashed = owner(deadPid);
+        writeFileSync(lockPath, crashed);
+        const kill = process.kill.bind(process);
+        let judged = false;
+        vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+          if (pid !== deadPid) {
+            return kill(pid, signal);
+          }
+          if (!judged) {
+            judged = true;
+            afterStats(...steps);
+          }
+          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        });
+        return { crashed, directory, guardPath: `${lockPath}.takeover`, lockPath };
+      }
+
+      function crashedGuard(guardPath: string): void {
+        writeFileSync(guardPath, '');
+        const minuteAgo = new Date(Date.now() - 60 * 1000);
+        utimesSync(guardPath, minuteAgo, minuteAgo);
+      }
+
+      function replaceGuard(guardPath: string, contents: string): void {
+        rmSync(guardPath);
+        writeFileSync(guardPath, contents);
+      }
+
+      it('keeps the guard of a takeover that replaced a crashed guard', () => {
+        // While this process reads the crashed guard, another removes it and starts a takeover.
+        const { crashed, directory, guardPath, lockPath } = staleLifecycleLock(() =>
+          replaceGuard(guardPath, 'other takeover\n'),
+        );
+        crashedGuard(guardPath);
+
+        expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
+          busy,
+        );
+        expect(readFileSync(guardPath, 'utf8')).toBe('other takeover\n');
+        expect(readFileSync(lockPath, 'utf8')).toBe(crashed);
+        expect(readdirSync(join(directory, 'locks')).sort()).toEqual([
+          'account_123-example.lock',
+          'account_123-example.lock.takeover',
+        ]);
+      });
+
+      it('keeps a guard created while it put back a newer guard', () => {
+        // While this process reads the crashed guard, another removes it and starts a takeover.
+        // While this process checks the guard it moved aside, a third one creates a guard.
+        const { directory, guardPath } = staleLifecycleLock(
+          () => replaceGuard(guardPath, 'second takeover\n'),
+          () => writeFileSync(guardPath, 'third takeover\n'),
+        );
+        crashedGuard(guardPath);
+
+        expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
+          busy,
+        );
+        expect(readFileSync(guardPath, 'utf8')).toBe('third takeover\n');
+      });
+
+      it('releases only its own guard', () => {
+        // After this process creates its guard, another process replaces it.
+        const { directory, guardPath, lockPath } = staleLifecycleLock(
+          () => {},
+          () => replaceGuard(guardPath, 'other takeover\n'),
+        );
+
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(readFileSync(guardPath, 'utf8')).toBe('other takeover\n');
+        release();
+      });
+    });
+
     it.each(Object.keys(replace) as Array<keyof typeof replace>)(
       'releases only its own lifecycle lock, replaced by %s',
       (replacement) => {
