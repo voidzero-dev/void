@@ -1,0 +1,215 @@
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+
+const apiUrl = 'https://platform.example.test';
+
+const state = vi.hoisted(() => ({
+  home: '',
+  failure: null as 'read' | 'delete' | null,
+  passwords: new Map<string, string>(),
+}));
+
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => state.home,
+}));
+
+// The keyring contract: null when no entry exists, false when there was nothing to delete, and
+// a throw when the credential store itself cannot be used (locked or unavailable).
+vi.mock('@napi-rs/keyring', () => ({
+  Entry: class {
+    readonly account: string;
+
+    constructor(service: string, account: string) {
+      this.account = `${service}:${account}`;
+    }
+
+    getPassword() {
+      if (state.failure === 'read') {
+        throw new Error('The user name or passphrase you entered is not correct');
+      }
+      return state.passwords.get(this.account) ?? null;
+    }
+
+    setPassword(password: string) {
+      state.passwords.set(this.account, password);
+    }
+
+    deletePassword() {
+      if (state.failure === 'delete') {
+        throw new Error('The user name or passphrase you entered is not correct');
+      }
+      return state.passwords.delete(this.account);
+    }
+  },
+}));
+
+const directories: Array<string> = [];
+const originalPath = process.env.PATH;
+const originalPlatform = process.platform;
+let stdout: Array<string> = [];
+
+function temporaryDirectory(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  directories.push(directory);
+  return directory;
+}
+
+async function setup() {
+  const { platformCredentialAccount, savePlatformConnection } =
+    await import('../../src/cli/platform-registry.ts');
+  savePlatformConnection({
+    accountId: null,
+    apiUrl,
+    applicationDomain: 'apps.example.test',
+    displayName: 'Example',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: null,
+  });
+  const { runAccountCommand } = await import('../../src/cli/account-cmd.ts');
+  return {
+    account: `dev.void.cli:${platformCredentialAccount(apiUrl)}`,
+    run: (subcommand: 'logout' | 'token' | 'whoami') =>
+      runAccountCommand(state.home, { subcommand }),
+  };
+}
+
+function output(): string {
+  return stripVTControlCharacters(stdout.join(''));
+}
+
+beforeEach(() => {
+  state.home = temporaryDirectory('void-account-home-');
+  state.failure = null;
+  state.passwords.clear();
+  stdout = [];
+  process.env.VOID_PLATFORM_REGISTRY_DIR = join(state.home, 'registry');
+  process.env.VOID_API_URL = apiUrl;
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    stdout.push(String(chunk));
+    return true;
+  });
+  vi.resetModules();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  Object.defineProperty(process, 'platform', { value: originalPlatform });
+  process.env.PATH = originalPath;
+  delete process.env.VOID_API_URL;
+  delete process.env.VOID_PLATFORM_REGISTRY_DIR;
+  delete process.env.VOID_TOKEN;
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+describe.skipIf(process.platform === 'win32')('void account token', () => {
+  function fakeXclip(): string {
+    const bin = temporaryDirectory('void-fake-xclip-');
+    // Like the real xclip, serve the selection from a background child that inherits stdio.
+    writeFileSync(
+      join(bin, 'xclip'),
+      [
+        '#!/bin/sh',
+        'printf "%s" "$*" > "$(dirname "$0")/args"',
+        'cat > "$(dirname "$0")/input"',
+        '(sleep 3; : > "$(dirname "$0")/background-exited") &',
+        '',
+      ].join('\n'),
+    );
+    chmodSync(join(bin, 'xclip'), 0o755);
+    return bin;
+  }
+
+  it('returns while the clipboard owner keeps running in the background', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.VOID_TOKEN = 'secret-token';
+    const bin = fakeXclip();
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    const { run } = await setup();
+
+    await run('token');
+
+    expect(existsSync(join(bin, 'background-exited'))).toBe(false);
+    expect(readFileSync(join(bin, 'args'), 'utf8')).toBe('-selection clipboard');
+    expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('secret-token');
+    expect(output()).toContain('✓ Token copied to clipboard.');
+  }, 10_000);
+
+  it('warns when no clipboard tool is installed', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.VOID_TOKEN = 'secret-token';
+    process.env.PATH = temporaryDirectory('void-empty-path-');
+    const { run } = await setup();
+
+    await run('token');
+
+    expect(output()).toContain('Could not copy to clipboard.');
+    expect(output()).not.toContain('Token copied');
+  });
+});
+
+describe('void account logout', () => {
+  it('removes the saved token', async () => {
+    const { account, run } = await setup();
+    state.passwords.set(account, 'saved-token');
+
+    await run('logout');
+
+    expect(state.passwords.has(account)).toBe(false);
+    expect(output()).toContain('✓ Logged out.');
+  });
+
+  it('says so when no token was saved', async () => {
+    const { run } = await setup();
+
+    await run('logout');
+
+    expect(output()).toContain('Not logged in.');
+    expect(output()).not.toContain('Logged out.');
+  });
+
+  it('fails when the keychain cannot delete the saved token', async () => {
+    const { account, run } = await setup();
+    state.passwords.set(account, 'saved-token');
+    state.failure = 'delete';
+
+    await expect(run('logout')).rejects.toThrow(
+      'keychain: The system keychain is locked or unavailable (The user name or passphrase you entered is not correct). Unlock it, or set one up, and try again.',
+    );
+    expect(state.passwords.get(account)).toBe('saved-token');
+    expect(output()).not.toContain('Not logged in.');
+  });
+});
+
+describe('saved token reads', () => {
+  it('fail when the keychain cannot be read, instead of reporting no login', async () => {
+    const { run } = await setup();
+    state.failure = 'read';
+
+    await expect(run('whoami')).rejects.toThrow(
+      'keychain: The system keychain is locked or unavailable (The user name or passphrase you entered is not correct). Unlock it, or set one up, and try again.',
+    );
+  });
+
+  it('fall back to a legacy config token when the keychain cannot be read', async () => {
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(state.home, '.void'));
+    writeFileSync(
+      join(state.home, '.void', 'config.json'),
+      JSON.stringify({ tokens: { [apiUrl]: 'legacy-token' } }),
+    );
+    const { account } = await setup();
+    state.passwords.set(account, 'unreadable-token');
+    state.failure = 'read';
+    const { getToken } = await import('../../src/cli/auth.ts');
+
+    expect(getToken(state.home)).toBe('legacy-token');
+    expect(state.passwords.get(account)).toBe('unreadable-token');
+  });
+});

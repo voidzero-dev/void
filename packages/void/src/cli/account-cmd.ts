@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import type { AccountArgs } from './account-args.ts';
 import { getToken, removeToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
@@ -40,15 +40,16 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
         log.error('Login failed. Run `void account login` to try again.');
         process.exit(1);
       }
-      const platform = process.platform;
-      const cmd =
-        platform === 'darwin'
-          ? 'pbcopy'
-          : platform === 'win32'
-            ? 'clip'
-            : 'xclip -selection clipboard';
+      const [command, ...commandArgs] =
+        process.platform === 'darwin'
+          ? ['pbcopy']
+          : process.platform === 'win32'
+            ? ['clip']
+            : ['xclip', '-selection', 'clipboard'];
       try {
-        execSync(cmd, { input: token });
+        // xclip keeps serving the selection from a background child that inherits its stdio.
+        // Piped output would never reach end-of-file, so give the tool nothing to hold open.
+        execFileSync(command, commandArgs, { input: token, stdio: ['pipe', 'ignore', 'ignore'] });
         printSuccess('Token copied to clipboard.');
       } catch {
         log.warn('Could not copy to clipboard. Run `void account token` again.');
