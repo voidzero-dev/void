@@ -641,7 +641,10 @@ async function cleanupBestEffortResources(
   );
 
   // Queue routing KV entries
-  for (const q of resources.filter((r) => r.type === 'queue')) {
+  for (const q of resources) {
+    if (q.type !== 'queue') {
+      continue;
+    }
     cleanup.push(
       ...cleanupJobsForResource(projectId, q).filter((job) => job.kind === 'routing-key'),
     );

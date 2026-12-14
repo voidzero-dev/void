@@ -1680,7 +1680,8 @@ async function tail(): Promise<Result> {
               `${sanitizeTerminalLogText(prefix)} - ${log.outcome ?? 'unknown'} @ ${new Date(Number(log.eventTimestamp)).toLocaleString()}\n`,
             );
             if (Array.isArray(log.logs)) {
-              for (const line of log.logs.map(object)) {
+              for (const entry of log.logs) {
+                const line = object(entry);
                 const message = Array.isArray(line.message) ? line.message.join(' ') : '';
                 process.stdout.write(
                   `  (${line.level ?? 'log'}) ${sanitizeTerminalLogText(message)}\n`,
@@ -1688,7 +1689,8 @@ async function tail(): Promise<Result> {
               }
             }
             if (Array.isArray(log.exceptions)) {
-              for (const exception of log.exceptions.map(object)) {
+              for (const entry of log.exceptions) {
+                const exception = object(entry);
                 process.stderr.write(
                   `  ${sanitizeTerminalLogText(`${exception.name ?? 'Error'}: ${exception.message ?? ''}`)}\n`,
                 );

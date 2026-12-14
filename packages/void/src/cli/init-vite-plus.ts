@@ -75,7 +75,12 @@ export function configureVitePlusScaffold(
     ...edit,
     value: edit.value === VITE_PLUS_CORE ? core : edit.value,
   }));
-  for (const file of new Set(edits.map((edit) => edit.file))) {
+  const seen = new Set<string>();
+  for (const { file } of edits) {
+    if (seen.has(file)) {
+      continue;
+    }
+    seen.add(file);
     const fileEdits = edits.filter((edit) => edit.file === file);
     if (file === 'package.json') {
       // The caller writes package.json.

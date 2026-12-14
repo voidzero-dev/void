@@ -1,10 +1,20 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
-import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { log } from '../../src/cli/output.ts';
 import { listInstallationManifests } from '../../src/cli/platform-registry.ts';
 import {
+  findSavedPlatformInstallPlan,
   listSavedPlatformInstallPlans,
   removeSavedPlatformInstallPlan,
   savePlatformInstallChoices,
@@ -35,6 +45,7 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'void-saved-plans-'));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -126,18 +137,66 @@ describe('saved platform install choices', () => {
     }
   });
 
-  it('reports a corrupt or mismatched plan with its local path', () => {
-    savePlatformInstallChoices(argumentsFor(), 'Account', directory);
+  it('reports a corrupt plan it was asked for with its local path', () => {
+    const saved = savePlatformInstallChoices(argumentsFor(), 'Account', directory);
     const path = join(directory, readdirSync(directory)[0]);
-    const value = JSON.parse(readFileSync(path, 'utf8')) as { arguments: Array<string> };
-    value.arguments[value.arguments.indexOf('account')] = 'another-account';
-    writeFileSync(path, JSON.stringify(value));
-    expect(() => listSavedPlatformInstallPlans(directory)).toThrow(
-      `Invalid saved installation plan ${toSlash(path)}: Plan identity`,
-    );
     writeFileSync(path, '{');
-    expect(() => listSavedPlatformInstallPlans(directory)).toThrow(
-      `Invalid saved installation plan ${toSlash(path)}`,
-    );
+    expect(() =>
+      findSavedPlatformInstallPlan(saved.args.account, saved.args.name, directory),
+    ).toThrow(`platform: Invalid saved installation plan ${toSlash(path)}: `);
+  });
+
+  describe('listing', () => {
+    const jsonError = (text: string) => () => {
+      try {
+        JSON.parse(text);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error('expected invalid JSON');
+    };
+    type PlanCorruption = [
+      name: string,
+      corrupt: (path: string) => void,
+      reason: (path: string) => string,
+    ];
+    const unreadable: PlanCorruption = [
+      'an unreadable',
+      (path) => chmodSync(path, 0o000),
+      (path) => `EACCES: permission denied, open '${path}'`,
+    ];
+    const corruptions: Array<PlanCorruption> = [
+      [
+        'mismatched',
+        (path) => {
+          const value = JSON.parse(readFileSync(path, 'utf8')) as { arguments: Array<string> };
+          value.arguments[value.arguments.indexOf('account')] = 'another-account';
+          writeFileSync(path, JSON.stringify(value));
+        },
+        () => 'Plan identity does not match its file.',
+      ],
+      ['truncated', (path) => writeFileSync(path, '{'), jsonError('{')],
+      ['empty', (path) => writeFileSync(path, ''), jsonError('')],
+      ['an invalid', (path) => writeFileSync(path, '[]'), () => 'Expected an installation plan.'],
+      // Windows has no POSIX read permission to remove, and root reads any file.
+      ...(process.platform === 'win32' || process.getuid?.() === 0 ? [] : [unreadable]),
+    ];
+
+    it.each(corruptions)('skips %s plan with a warning naming the file', (_, corrupt, reason) => {
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+      savePlatformInstallChoices(argumentsFor(), 'Account', directory);
+      const path = join(directory, readdirSync(directory)[0]);
+      const other = savePlatformInstallChoices(
+        argumentsFor({ accountId: 'other-account' }),
+        'Other',
+        directory,
+      );
+      corrupt(path);
+
+      expect(listSavedPlatformInstallPlans(directory).map((plan) => plan.id)).toEqual([other.id]);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        `Skipped invalid saved installation plan ${toSlash(path)}: ${reason(toSlash(path))}`,
+      );
+    });
   });
 });

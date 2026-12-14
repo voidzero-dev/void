@@ -86,12 +86,12 @@ Only same-origin GET links to a page prefetch, including URLs that [`routing.rew
 
 Prefetching loads the page code and runs the loader unless [`clientProps`](#client-props) supplies the props. If the page exports a [client `prefetch`](../../guide/pages-routing/loaders.md#prefetching-client-data), Void calls it using the matched page, params and query. A rewrite to the same destination shares that entry.
 
-| Trigger            | When the client `prefetch` runs                                                                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Another prefetch   | After `cacheFor` expires, even if the previous call is pending. A rejected call can retry immediately.                                                       |
-| Visit              | At the start of the visit unless a recent prefetch covers it. A `Link` uses its own `cacheFor`. With `'0s'`, the next visit consumes the entry as it starts. |
-| `router.refresh()` | Every refresh, alongside the loader.                                                                                                                         |
-| Form action        | The action clears prefetched data and client prefetch entries. The next prefetch or visit can start fresh.                                                   |
+| Trigger            | When the client `prefetch` runs                                                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Another prefetch   | After `cacheFor` expires, even if the previous call is pending. A rejected call can retry immediately.                                              |
+| Visit              | At the start of the visit unless a recent prefetch covers it. A `Link` uses its own `cacheFor`. With `'0s'`, only the next visit can use the entry. |
+| `router.refresh()` | Every refresh, alongside the loader.                                                                                                                |
+| Form action        | The action clears prefetched data and client prefetch entries. The next prefetch or visit can start fresh.                                          |
 
 The page `prefetch` uses Void's route match in the browser, before the server runs middleware. If middleware redirects or rewrites the request, the prefetch has already run for the page the browser matched.
 
@@ -111,6 +111,8 @@ function prefetchAnchor(anchor: HTMLAnchorElement) {
 Following a prefetched link reuses its data when ready. If it is still loading, navigation starts a separate request so [deferred props](../../guide/pages-routing/loaders.md#deferred-props) can stream without delaying the page. A loader that calls [`c.isPrefetch()`](./types.md#c-isclientnavigation-c-isprefetch) opts out: its navigation runs the loader again.
 
 Set `cacheFor` in milliseconds or as a duration such as `'5m'`. To show cached data while refreshing it in the background, use a pair such as `['30s', '5m']`: the page stays fresh for 30 seconds and can be reused for up to 5 minutes.
+
+With `cacheFor="0s"`, the next visit consumes the prefetch. If nobody follows the link, Void discards the loader data and client prefetch after the app’s `prefetch.cacheFor` expires. For a pair, Void uses the second duration. If the app also sets `'0s'`, Void uses its built-in 30-second default for unused entries.
 
 Prefetched page data stays in the tab's memory until a reload. `cacheFor` alone decides how long it lasts, whatever `Cache-Control` the response sends, so pages for signed-in users are reused too. Error responses aren't kept. Any non-GET navigation clears the cache, and so does signing in or out with the Void [auth client](../../guide/auth.md#4-sign-out).
 
@@ -140,9 +142,15 @@ export function usePageCachePolicy() {
 }
 ```
 
+### Keeping prefetched data alive
+
+A page’s `prefetch` receives a `signal`. Use it to release resources held for a future visit. For example, if your cache returns a release function, register it with `signal.addEventListener('abort', release, { once: true })`.
+
+The page can read the same signal from `router.prefetchSignal`, even while the context loads. It’s absent on a full load and when the server renders a different destination. An unused prefetch expires with its freshness window, or with the app’s expiry window for a one-shot prefetch. A visit using either can keep it alive until the page leaves. Flushing, replacing or rejecting the entry also aborts the signal. Avoid passing it to a fetch that another reader still needs.
+
 ### Prefetch context {#prefetch-context}
 
-A page's client `prefetch` receives `{ params, query, url, context }`. To pass app-wide values in `context`, such as your data client, set `prefetch.context` to a module path relative to the project root:
+A page's client `prefetch` receives `{ params, query, url, context, signal }`. To pass app-wide values in `context`, such as your data client, set `prefetch.context` to a module path relative to the project root:
 
 ```ts
 // vite.config.ts
@@ -171,6 +179,8 @@ export default function prefetchContext() {
   return { queryClient };
 }
 ```
+
+The factory receives `{ prefetchScope }`, a stable identity for the router. Integrations can use it as a WeakMap key to look up a client registered with `router.prefetchScope`. Each browser router has a separate scope.
 
 The browser loads the module and calls the function the first time a page's `prefetch` runs. Every later call receives the same value. The function may be async; Void awaits it once. If loading the module or calling the function fails, that `prefetch` call fails and the next one tries again. Without any context module, `context` is an empty object.
 

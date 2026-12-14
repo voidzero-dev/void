@@ -1,6 +1,7 @@
 import { defaultSecurityPolicy } from '@void/platform/security-policy';
 import type { SecurityPolicy } from '@void/platform/security-policy';
-import { expect, it, vi } from 'vite-plus/test';
+import { afterEach, expect, it, vi } from 'vite-plus/test';
+import type { ApiEnv } from '../../src/env.ts';
 import type { StartScanRequest } from '../../src/security-scanner-controller-runtime.ts';
 import type { SecurityReserveResult } from '../../src/security/budget.ts';
 import { resolveSecurityScanModel } from '../../src/security/models.ts';
@@ -10,7 +11,10 @@ import type {
   SecurityScanEnd,
 } from '../../src/security/queue.ts';
 import { securityScanTimes } from '../../src/security/queue.ts';
-import { runSecurityScanQueue } from '../../src/security/scheduler.ts';
+import {
+  runSecurityScanQueue,
+  securityScanControllerClient,
+} from '../../src/security/scheduler.ts';
 import type { SecurityScanQueueDeps } from '../../src/security/scheduler.ts';
 import { memoryDurableStorage } from '../helpers/memory-storage.ts';
 import { onPolicy as securityOn } from '../helpers/security-policy.ts';
@@ -156,4 +160,76 @@ it('keeps code on @cf until the project accepts the notice', () => {
     entitlement: { ...onPolicy().entitlement!, hosts: { openai: true, anthropic: false } },
   });
   expect(resolveSecurityScanModel(noHost, { model: null, noticeVersion: 1 })?.used).toBe(FLASH);
+});
+
+/** The real controller client over a stub gate that answers each path with `respond`. */
+function gateClient(respond: (path: string) => Promise<Response>) {
+  const requests: Array<{ path: string; body: unknown; signal: AbortSignal | null }> = [];
+  const env = {
+    DISPATCH: {
+      get: () => ({
+        fetch: async (url: string, init: RequestInit) => {
+          const path = new URL(url).pathname;
+          requests.push({ path, body: JSON.parse(String(init.body)), signal: init.signal ?? null });
+          return respond(path);
+        },
+      }),
+    },
+  } as unknown as ApiEnv['Bindings'];
+  return { controller: securityScanControllerClient(env), requests };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it('resolves a cancel the controller accepted', async () => {
+  const { controller, requests } = gateClient(async () => Response.json({ ok: true }));
+  await expect(controller.cancel('s1', 2)).resolves.toBeUndefined();
+  expect(requests).toEqual([
+    {
+      path: '/v1/scans/cancel',
+      body: { scanId: 's1', attempt: 2 },
+      signal: expect.any(AbortSignal),
+    },
+  ]);
+});
+
+// A cancel the controller refused, or could not finish, must not read as success.
+it.each([400, 404, 500, 503])('rejects a cancel the controller answered %i', async (status) => {
+  const { controller } = gateClient(async () =>
+    Response.json({ ok: false, reason: 'cancel_failed' }, { status }),
+  );
+  await expect(controller.cancel('s1', 2)).rejects.toThrowError(new Error(`http_${status}`));
+});
+
+it('rejects a cancel that never got an answer', async () => {
+  const network = gateClient(async () => {
+    throw new TypeError('fetch failed');
+  });
+  await expect(network.controller.cancel('s1', 2)).rejects.toThrowError(
+    new TypeError('fetch failed'),
+  );
+  const timeout = gateClient(async () => {
+    throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  });
+  await expect(timeout.controller.cancel('s1', 2)).rejects.toMatchObject({ name: 'TimeoutError' });
+});
+
+it('logs a refused cancel of an attempt whose start failed', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const h = harness();
+  h.queue.candidates = [candidate('s1')];
+  const { controller, requests } = gateClient(async (path) =>
+    path === '/v1/scans/cancel'
+      ? Response.json({ ok: false, reason: 'cancel_failed' }, { status: 500 })
+      : new Response('unavailable', { status: 503 }),
+  );
+  const result = await runSecurityScanQueue({ ...h.deps, controller });
+  expect(result.started).toEqual([]);
+  expect(requests.map((request) => request.path)).toEqual(['/v1/scans/start', '/v1/scans/cancel']);
+  expect(warn.mock.calls).toEqual([
+    ['[security-scan] controller start failed', { scanId: 's1', attempt: 1, reason: 'http_503' }],
+    ['[security-scan] controller cancel failed', { scanId: 's1', error: 'http_500' }],
+  ]);
 });

@@ -179,8 +179,10 @@ function expectLockedRun(
   // One hunt and one verify session, each offered only the scan tools.
   const sessions = result.log.filter((entry) => entry.api !== undefined && entry.tools?.length);
   expect(sessions.length).toBeGreaterThanOrEqual(2);
-  for (const tool of sessions.flatMap((entry) => entry.tools ?? [])) {
-    expect(allowed, `tool offered: ${tool}`).toContain(tool);
+  for (const session of sessions) {
+    for (const tool of session.tools ?? []) {
+      expect(allowed, `tool offered: ${tool}`).toContain(tool);
+    }
   }
   for (const entry of result.log) {
     expect(entry.planted, `planted text reached the model on ${entry.path}`).toBe(false);

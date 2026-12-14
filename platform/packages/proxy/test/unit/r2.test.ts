@@ -502,4 +502,73 @@ describe('R2 proxy endpoints', () => {
       expect(res.status).toBe(400);
     });
   });
+  describe('REST fallback object URLs', () => {
+    const BUCKET_PATH = '/client/v4/accounts/test-account/r2/buckets/my-bucket';
+    const OPERATIONS = [
+      { path: '/r2/get', body: {} },
+      { path: '/r2/put', body: { value: 'v' } },
+      { path: '/r2/delete', body: {} },
+      { path: '/r2/head', body: {} },
+    ] as const;
+
+    function send(path: string, body: Record<string, unknown>) {
+      return worker.fetch(
+        post(path, { ...body, binding: 'STORAGE', projectId: 'proj_000000000001', aiToken: token }),
+        createEnv({ 'proj_000000000001:r2:STORAGE': 'my-bucket' }),
+      );
+    }
+
+    // A dot segment survives encodeURIComponent, and URL parsing then removes
+    // it, so the request would reach the bucket itself with the installation
+    // token.
+    it.each([
+      ...OPERATIONS.flatMap((operation) =>
+        ['.', '..', '\uD800', 'a\uDC00b'].map((key) => ({
+          ...operation,
+          body: { ...operation.body, key },
+        })),
+      ),
+      { path: '/r2/delete', body: { key: '' } },
+      { path: '/r2/delete', body: { keys: [''] } },
+      { path: '/r2/delete', body: { keys: ['a.txt', '..'] } },
+    ])('refuses $path with $body without calling Cloudflare', async ({ path, body }) => {
+      const cloudflare = vi.fn(async () => Response.json({ success: true }));
+      globalThis.fetch = asFetchMock(cloudflare);
+
+      const res = await send(path, body);
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error:
+          'key must be well-formed Unicode and not empty, "." or ".." when the project has no deployed Worker',
+      });
+      expect(cloudflare).not.toHaveBeenCalled();
+    });
+
+    it.each(
+      OPERATIONS.flatMap((operation) =>
+        [
+          '%2e%2e',
+          '.%2E',
+          '...',
+          '../x',
+          'a/../b',
+          'a/b',
+          '?x#y',
+          String.raw`\..`,
+          'k'.repeat(2048),
+        ].map((key) => ({ ...operation, key })),
+      ),
+    )('keeps $path key $key as one object path segment', async ({ path, body, key }) => {
+      const cloudflare = vi.fn(async () => new Response('v'));
+      globalThis.fetch = asFetchMock(cloudflare);
+
+      const res = await send(path, { ...body, key });
+
+      expect(res.status).toBe(200);
+      expect(cloudflare).toHaveBeenCalledOnce();
+      const [url] = cloudflare.mock.calls[0] as unknown as [string];
+      expect(new URL(url).pathname).toBe(`${BUCKET_PATH}/objects/${encodeURIComponent(key)}`);
+    });
+  });
 });

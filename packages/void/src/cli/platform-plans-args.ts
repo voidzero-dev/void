@@ -52,7 +52,10 @@ export function parsePlatformPlansArgs(args: ReadonlyArray<string>): PlatformPla
       `platform: ${action || 'config plans'} ${needsTarget ? 'requires' : 'does not accept'} a plan ID.`,
     );
   }
-  for (const id of [target, values.get('copy'), values.get('replacement')].filter(Boolean)) {
+  for (const id of [target, values.get('copy'), values.get('replacement')]) {
+    if (!id) {
+      continue;
+    }
     parsePlatformPlanId(id);
   }
   if (flags.has('plan') && flags.has('yes')) {
