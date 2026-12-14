@@ -513,17 +513,22 @@ export async function runInstalledPlatformCommand(
       installationSlug: deployment.installationSlug,
       zoneName: deployment.application.zoneName,
     };
+    // Recovery replans with these same inputs, so a resumed cutover accepts
+    // exactly the changes the original plan accepted.
+    const planOptions = {
+      includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
+      enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
+      deploymentExecution: runtime.manifest.deploymentExecution === 1,
+      allowRuntimeLogsChange: args.subcommand === 'upgrade',
+      allowStorageLocationChange: args.subcommand === 'upgrade',
+      allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
+    };
     const plan = await withPlatformProgress(`Preparing ${args.subcommand} plan`, () =>
       createPlatformInstallPlan(client, planInput, manifest, {
+        ...planOptions,
         authoritativeProvisionIntents: databaseCheckpointExists,
         repairMissing: args.subcommand === 'repair',
         allowUnverifiedAiGateway: args.plan,
-        includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-        enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
-        deploymentExecution: runtime.manifest.deploymentExecution === 1,
-        allowRuntimeLogsChange: args.subcommand === 'upgrade',
-        allowStorageLocationChange: args.subcommand === 'upgrade',
-        allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
       }),
     );
     assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
@@ -850,13 +855,9 @@ export async function runInstalledPlatformCommand(
       replanWorkers: async (recoveryManifest) =>
         (
           await createPlatformInstallPlan(client, planInput, recoveryManifest, {
-            allowFirstApiHostname: args.subcommand === 'upgrade' && !!args.controlPlaneDomain,
-            allowRuntimeLogsChange: args.subcommand === 'upgrade',
+            ...planOptions,
             authoritativeProvisionIntents: true,
             repairMissing: true,
-            includeEmailGateway: runtime.manifest.artifacts.emailGateway !== undefined,
-            enableSandbox: runtime.manifest.safetyProtocols.sandboxDrain >= 3,
-            deploymentExecution: runtime.manifest.deploymentExecution === 1,
           })
         ).actions.filter((action) => action.kind === 'worker'),
       revalidateBeforeWorkerDeploy: (manifest, action) =>
