@@ -212,16 +212,28 @@ remains visible when that account's login no longer exists.
 ### Removing someone's access
 
 With invited/allowlisted or company signup, Void checks admission again each
-time someone signs in. An account keeps signing in while something still
-admits it: a company rule, Access company signup, an invitation, or an
-allowlist entry. An identity grant for any login linked to the account counts.
-When nothing admits the account any more, Void refuses the login and ends all
-of the account's sessions, including CLI logins and connected-app access.
+time someone signs in. Void checks the account, not just the login in use. An
+account keeps signing in while anything still admits it: a company rule, Access
+company signup, an invitation, or an allowlist entry. Email and GitHub entries
+match the account's saved email and GitHub login. Identity entries match any
+login linked to the account.
+
+A company login only trusts people in its required groups or Workspace domains.
+Someone who leaves those is refused at their next sign-in through it, unless
+another entry still admits the account. When nothing admits the account any more,
+Void refuses the login and ends all of the account's sessions, including CLI
+logins and connected-app access. Project deploy tokens the account created are
+revoked too.
 
 The check runs when the person signs in, so sessions they already have keep
 working until they sign in again or the sessions expire. To end them right
 away, [suspend the account](./operations.md). Administrators are not checked
 again. Change an administrator's role in **People** first.
+
+On a platform upgraded from a release before sign-in sessions, logins made
+before the upgrade have no session to end. They keep working until you enable
+or disable a login method under **Authentication**, or turn on Access
+protection. After that, only logins with a session work.
 
 ## Connected apps
 

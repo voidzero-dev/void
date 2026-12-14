@@ -155,6 +155,7 @@ export class PlatformOidcProvider {
     return { url: url.href, verifier, nonce };
   }
 
+  /** Verifies the identity only; `loginRestrictionFailure` applies the method's domain or group rule. */
   async exchange(input: {
     callback: URL;
     redirectUri: string;
@@ -215,25 +216,6 @@ export class PlatformOidcProvider {
       Array.isArray(claims.groups) && claims.groups.every((group) => typeof group === 'string')
         ? claims.groups
         : [];
-    if (
-      this.configuration.allowedDomains.length &&
-      (typeof claims.hd !== 'string' ||
-        !this.configuration.allowedDomains.includes(claims.hd.toLowerCase()))
-    ) {
-      throw new LoginFailure(
-        'google_domain_not_allowed',
-        'This Google account does not belong to an allowed Workspace domain.',
-      );
-    }
-    if (
-      this.configuration.requiredGroups.length &&
-      !this.configuration.requiredGroups.some((group) => groups.includes(group))
-    ) {
-      throw new LoginFailure(
-        'oidc_group_not_allowed',
-        'This identity does not belong to an allowed group.',
-      );
-    }
     const email =
       typeof claims.email === 'string' && claims.email.length <= 320 ? claims.email : null;
     return {
@@ -246,6 +228,7 @@ export class PlatformOidcProvider {
       email,
       emailVerified: email !== null && claims.email_verified === true,
       groups,
+      ...(typeof claims.hd === 'string' ? { hostedDomain: claims.hd.toLowerCase() } : {}),
     };
   }
 }

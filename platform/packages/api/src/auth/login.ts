@@ -27,7 +27,7 @@ import {
 import { exchangeCodeForToken, getGitHubAuthorizeUrl, getGitHubUser } from './github.ts';
 import { resolvePlatformLogin } from './identities.ts';
 import { verifyJwt } from './jwt.ts';
-import { LoginFailure, loginFailureHint } from './login-failure.ts';
+import { LoginFailure, loginFailureHint, loginRestrictionFailure } from './login-failure.ts';
 import { linkTestedIdentity, requireRecentAuthentication } from './management.ts';
 import type { AuthenticationActor } from './management.ts';
 import { PlatformOidcProvider } from './oidc.ts';
@@ -36,7 +36,7 @@ import { createCodeChallenge } from './pkce.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
 import { validateRecoveryTest } from './recovery.ts';
 import { isAllowedRedirect, isLocalhostRedirect, isAuthorizationRedirect } from './redirects.ts';
-import { createHumanSession, validateHumanSession } from './sessions.ts';
+import { validateHumanSession } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 const COOKIE = 'void_platform_auth';
@@ -614,6 +614,11 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
         clientSecret: secret,
       });
     }
+    // Sign-in applies the method's rule during admission, where a refusal also ends sessions.
+    const restriction = loginRestrictionFailure(revision.configuration, identity);
+    if (restriction && attempt.purpose !== 'login' && attempt.purpose !== 'admin') {
+      throw restriction;
+    }
     if (attempt.purpose === 'bootstrap') {
       if (!saved.bootstrapCredentialHash || !saved.bootstrapInstallationId) {
         throw new Error('Missing setup authority');
@@ -758,7 +763,7 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       );
     }
     const audience = attempt.purpose === 'admin' ? 'admin' : 'api';
-    const { user } = await resolvePlatformLogin(
+    const { user, token, session } = await resolvePlatformLogin(
       db,
       context.env,
       {
@@ -770,14 +775,6 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       identity,
       currentCompany,
     );
-    const { token, session } = await createHumanSession(db, context.env.JWT_SECRET, {
-      userId: user.id,
-      connectionId: connection.id,
-      revision: attempt.revision,
-      generation: attempt.generation,
-      audience,
-      companyIdentity: currentCompany,
-    });
     await preserveLegacyLoginEffects(db, {
       connectionKind: connection.kind,
       userId: user.id,

@@ -1,5 +1,9 @@
-import { companyLoginsWithoutMembership, parsePlatformAdmissionPolicy } from '@void/platform';
-import { and, eq } from 'drizzle-orm';
+import {
+  companyLoginsWithoutMembership,
+  isPlatformSignupAllowed,
+  parsePlatformAdmissionPolicy,
+} from '@void/platform';
+import { and, eq, isNull } from 'drizzle-orm';
 import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -8,9 +12,10 @@ import {
   platformCompanyIdentities,
   platformLoginIdentities,
   platformLoginTests,
+  projectDeployCredentials,
   users,
 } from '../schema.ts';
-import { getAllowlist, isSignupAllowed } from '../signup-allowlist.ts';
+import { getAllowlist } from '../signup-allowlist.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import type { User } from '../types.ts';
 import {
@@ -21,10 +26,11 @@ import {
   readLoginConnection,
   readLoginRevision,
 } from './configuration.ts';
+import { loginRestrictionFailure } from './login-failure.ts';
 import type { PlatformOidcIdentity } from './oidc.ts';
 import { updateUserRevokingInheritedDestinations } from './profile.ts';
-import { revokeUserSessions } from './sessions.ts';
-import type { CompanyIdentity } from './sessions.ts';
+import { createHumanSession, revokeUserSessions } from './sessions.ts';
+import type { CompanyIdentity, PlatformHumanSession } from './sessions.ts';
 
 /** Link the independently verified company identity, never infer it from a GitHub email. */
 export async function bindCompanyIdentity(
@@ -66,10 +72,59 @@ export async function bindCompanyIdentity(
   }
 }
 
-/** Only invoke with a freshly verified external identity and browser-bound login attempt. */
+type SignupAllowlist = Awaited<ReturnType<typeof getAllowlist>>;
+
+/**
+ * Whether a signup grant still admits an existing account: through the login in use, the account's
+ * verified email or GitHub login, or the subject of any login linked to it.
+ */
+function accountGranted(
+  allowlist: SignupAllowlist,
+  user: User,
+  current: Parameters<typeof isPlatformSignupAllowed>[0],
+  linked: ReadonlyArray<{ connection_id: string; subject: string }>,
+): boolean {
+  return [
+    current,
+    {
+      provider: user.provider,
+      login: user.login,
+      email: user.email,
+      connectionId: '',
+      subject: '',
+    },
+    ...linked.map((login) => ({
+      provider: '',
+      login: '',
+      email: null,
+      connectionId: login.connection_id,
+      subject: login.subject,
+    })),
+  ].some((candidate) => isPlatformSignupAllowed(candidate, allowlist));
+}
+
+/** A refused account keeps nothing: its sessions end, and so do the CI credentials it issued. */
+async function revokeRefusedAccount(db: Db, userId: string): Promise<void> {
+  await revokeUserSessions(db, userId);
+  await db
+    .update(projectDeployCredentials)
+    .set({ revoked_at: new Date().toISOString() })
+    .where(
+      and(
+        eq(projectDeployCredentials.issued_by, userId),
+        isNull(projectDeployCredentials.revoked_at),
+      ),
+    );
+}
+
+/**
+ * Only invoke with a freshly verified external identity and browser-bound login attempt. Decides
+ * admission, then starts the session in the same transaction, so a concurrent refusal cannot be
+ * outlived by a session it did not see.
+ */
 export async function resolvePlatformLogin(
   db: Db,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
+  env: Pick<ApiEnv['Bindings'], 'JWT_SECRET' | 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
   attempt: {
     connectionId: string;
     revision: number;
@@ -78,7 +133,9 @@ export async function resolvePlatformLogin(
   },
   identity: PlatformOidcIdentity,
   companyIdentity?: CompanyIdentity,
-): Promise<{ user: User; created: boolean }> {
+): Promise<{ user: User; created: boolean; token: string; session: PlatformHumanSession }> {
+  // Read before taking the settings lock; KV is not part of the transaction anyway.
+  const allowlist = await getAllowlist(env.ROUTING);
   const result = await db.transaction(async (transaction) => {
     await lockPlanCatalog(transaction);
     const settings = await lockAuthSettings(transaction);
@@ -137,49 +194,62 @@ export async function resolvePlatformLogin(
       connection.kind === 'github' || connection.kind === 'google'
         ? connection.kind
         : `oidc:${connection.id}`;
+    // The login method's own group or Workspace domain rule; failing it also ends its trust.
+    const restriction = loginRestrictionFailure(revision.configuration, identity);
     const admission = parsePlatformAdmissionPolicy(settings.admission);
-    const trusted = admission.mode === 'company' && admission.connections.includes(connection.id);
+    const trusted =
+      !restriction && admission.mode === 'company' && admission.connections.includes(connection.id);
     // A policy saved before the membership rule may trust a login that cannot admit anyone.
     const unadmitted =
       companyLoginsWithoutMembership(admission, [revision.configuration], settings.protection)
         .length > 0;
-    const allowlist = admission.mode === 'public' ? [] : await getAllowlist(env.ROUTING);
-    const granted = isSignupAllowed(
-      connection.kind,
-      identity.login,
-      identity.emailVerified ? identity.email : null,
-      allowlist,
-      connection.id,
-      identity.subject,
-    );
-    const admitted = (existing: boolean) =>
+    const current = {
+      provider: connection.kind,
+      login: identity.login,
+      email: identity.emailVerified ? identity.email : null,
+      connectionId: connection.id,
+      subject: identity.subject,
+    };
+    const policyAdmits = (trustedLogin: boolean) =>
       admission.mode === 'public' ||
       (admission.mode === 'company' &&
-        // Existing accounts keep a group-less login an older policy trusts until it is fixed.
-        ((trusted && (existing || !unadmitted)) ||
-          (admission.access && !!settings.protection && !!companyIdentity))) ||
-      granted;
-    if (user && user.role !== 'admin' && !admitted(true)) {
-      // A grant for another of the account's logins still admits it.
-      const linked = await transaction
-        .select()
-        .from(platformLoginIdentities)
-        .where(eq(platformLoginIdentities.user_id, user.id));
-      if (
-        !allowlist.some(
-          (entry) =>
-            entry.type === 'identity' &&
-            linked.some(
-              (login) =>
-                login.connection_id === entry.connectionId && login.subject === entry.subject,
+        (trustedLogin || (admission.access && !!settings.protection && !!companyIdentity)));
+    if (user) {
+      // Decision 6: an account that joined through a group-less login an older policy trusts keeps
+      // signing in through that login until an administrator fixes the policy.
+      const joinedHere = user.provider === primaryProvider && user.provider_id === identity.subject;
+      const admitted =
+        user.role === 'admin' ||
+        policyAdmits(trusted && (!unadmitted || joinedHere)) ||
+        accountGranted(
+          allowlist,
+          user,
+          current,
+          await transaction
+            .select()
+            .from(platformLoginIdentities)
+            .where(eq(platformLoginIdentities.user_id, user.id)),
+        );
+      if (!admitted) {
+        await revokeRefusedAccount(transaction, user.id);
+        return {
+          refused:
+            restriction ??
+            new AuthenticationConfigurationError(
+              'This account is no longer approved to use the platform. Ask an administrator for access.',
+              'admission_revoked',
+              403,
             ),
-        )
-      ) {
-        await revokeUserSessions(transaction, user.id);
-        return { refused: true as const };
+        };
       }
-    }
-    if (!user) {
+      if (restriction) {
+        // Another grant still admits the account; only this login method refuses it.
+        throw restriction;
+      }
+    } else {
+      if (restriction) {
+        throw restriction;
+      }
       // Matching email is not proof of control of an existing platform account.
       if (
         identity.emailVerified &&
@@ -191,7 +261,7 @@ export async function resolvePlatformLogin(
           'identity_link_required',
         );
       }
-      if (!admitted(false)) {
+      if (!policyAdmits(trusted && !unadmitted) && !isPlatformSignupAllowed(current, allowlist)) {
         throw new AuthenticationConfigurationError(
           unadmitted
             ? `Company signup through ${revision.configuration.label} needs a required group. An administrator can add one in its settings under Authentication.`
@@ -250,15 +320,19 @@ export async function resolvePlatformLogin(
       login: identity.login,
       expires_at: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
     });
-    return { refused: false as const, user, created, primaryProvider };
+    const { token, session } = await createHumanSession(transaction, env.JWT_SECRET, {
+      userId: user.id,
+      connectionId: connection.id,
+      revision: attempt.revision,
+      generation: attempt.generation,
+      audience: attempt.audience,
+      companyIdentity,
+    });
+    return { refused: null, user, created, primaryProvider, token, session };
   });
   if (result.refused) {
-    // Thrown after the transaction commits, so the session revocation stays.
-    throw new AuthenticationConfigurationError(
-      'This account is no longer approved to use the platform. Ask an administrator for access.',
-      'admission_revoked',
-      403,
-    );
+    // Thrown after the transaction commits, so the revocation stays.
+    throw result.refused;
   }
   if (
     !result.created &&
@@ -273,5 +347,10 @@ export async function resolvePlatformLogin(
       identity.email,
     );
   }
-  return { user: result.user, created: result.created };
+  return {
+    user: result.user,
+    created: result.created,
+    token: result.token,
+    session: result.session,
+  };
 }
