@@ -122,6 +122,54 @@ describe('uploadPool', () => {
     expect(work.started).toEqual([0, 1]);
   });
 
+  it('aborts the signal of the calls in flight with the first failure', async () => {
+    const signals: Array<AbortSignal> = [];
+    const failure = new Error('item 0 failed');
+    const pool = track(
+      uploadPool([0, 1, 2], 2, (item, _index, signal) => {
+        signals.push(signal);
+        if (item === 0) {
+          return Promise.reject(failure);
+        }
+        // Honours its signal, as a read given it does.
+        return new Promise<void>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }),
+    );
+    await flush();
+    expect(signals).toHaveLength(2);
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[1].reason).toBe(failure);
+    expect(pool.settled).toBe('rejected');
+    expect(pool.error).toBe(failure);
+  });
+
+  it("aborts the signal of the calls in flight with the caller's reason", async () => {
+    const controller = new AbortController();
+    const signals: Array<AbortSignal> = [];
+    const pool = track(
+      uploadPool(
+        [0, 1, 2],
+        2,
+        (_item, _index, signal) => {
+          signals.push(signal);
+          return new Promise<void>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        },
+        controller.signal,
+      ),
+    );
+    await flush();
+    const reason = new Error('caller gave up');
+    controller.abort(reason);
+    await flush();
+    expect(signals.map((signal): unknown => signal.reason)).toEqual([reason, reason]);
+    expect(pool.settled).toBe('rejected');
+    expect(pool.error).toBe(reason);
+  });
+
   it('starts nothing when the signal has already aborted', async () => {
     const controller = new AbortController();
     controller.abort(new Error('caller gave up'));

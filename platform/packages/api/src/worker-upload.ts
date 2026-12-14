@@ -244,31 +244,45 @@ export async function streamSha256(
 }
 
 /**
- * The bytes of the R2 object at `key`, or null when it is missing. R2 calls
- * take no signal, so once `signal` aborts the read stops here: a body being
- * read is cancelled, and one that arrives later is cancelled unread.
+ * `bucket.get(key)`, until `signal` aborts. R2 calls take no signal, so a
+ * body that answers after the abort is cancelled unread.
  */
-export async function readR2Bytes(
+export async function getR2Object(
   bucket: Pick<R2Bucket, 'get'>,
   key: string,
-  signal: AbortSignal,
-): Promise<Uint8Array | null> {
-  signal.throwIfAborted();
+  signal: AbortSignal | undefined,
+): Promise<R2ObjectBody | null> {
+  signal?.throwIfAborted();
   const pending = bucket.get(key);
+  if (!signal) {
+    return pending;
+  }
   let stop = noop;
   const aborted = new Promise<never>((_resolve, reject) => {
     stop = () => reject(signal.reason);
     signal.addEventListener('abort', stop, { once: true });
   });
-  let object: R2ObjectBody | null;
   try {
-    object = await Promise.race([pending, aborted]);
+    return await Promise.race([pending, aborted]);
   } catch (error) {
     pending.then((late) => late?.body.cancel()).catch(noop);
     throw error;
   } finally {
     signal.removeEventListener('abort', stop);
   }
+}
+
+/**
+ * The bytes of the R2 object at `key`, or null when it is missing. Once
+ * `signal` aborts the read stops: a body being read is cancelled, and one
+ * that arrives later is cancelled unread.
+ */
+export async function readR2Bytes(
+  bucket: Pick<R2Bucket, 'get'>,
+  key: string,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array | null> {
+  const object = await getR2Object(bucket, key, signal);
   if (!object) {
     return null;
   }
@@ -278,6 +292,9 @@ export async function readR2Bytes(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   });
+  if (offset !== bytes.length) {
+    throw new Error(`The R2 object ${key} ended before its recorded size.`);
+  }
   return bytes;
 }
 

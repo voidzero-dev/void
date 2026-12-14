@@ -65,37 +65,41 @@ export class R2CallBudget {
 }
 
 /**
- * Runs `fn` over `items`, `concurrency` at a time. After the first failure, or once
- * `signal` aborts, no new item starts. It settles only once every call it started
- * has, so the caller never moves on while one still runs, then rejects with the
- * first failure or the signal's reason.
+ * Runs `fn` over `items`, `concurrency` at a time. The first failure, or
+ * `signal` aborting, aborts the signal every call is given, and no new item
+ * starts. It settles only once every call it started has, so the caller never
+ * moves on while one still runs, then rejects with the first failure or the
+ * signal's reason. A call that honours its signal ends with its siblings.
  */
 export async function uploadPool<T, Result>(
   items: ReadonlyArray<T>,
   concurrency: number,
-  fn: (item: T, index: number) => Promise<Result>,
+  fn: (item: T, index: number, signal: AbortSignal) => Promise<Result>,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
+  const failed = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, failed.signal]) : failed.signal;
   let nextIndex = 0;
   let failure: { error: unknown } | undefined;
   async function worker() {
-    while (!failure && nextIndex < items.length) {
-      if (signal?.aborted) {
-        failure = { error: signal.reason };
-        return;
-      }
+    while (!stop.aborted && nextIndex < items.length) {
       const index = nextIndex++;
       try {
-        await fn(items[index], index);
+        await fn(items[index], index, stop);
       } catch (error) {
         failure ??= { error };
+        failed.abort(error);
       }
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
   if (failure) {
     throw failure.error;
+  }
+  if (nextIndex < items.length) {
+    // Without a failure, only the caller's signal leaves items unstarted.
+    signal?.throwIfAborted();
   }
 }
 

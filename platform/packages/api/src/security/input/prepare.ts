@@ -22,7 +22,7 @@ import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
 import { retainedOriginalSourcesHash, workerModuleKey } from '../../worker-modules.ts';
-import { WorkerModuleIntegrityError } from '../../worker-upload.ts';
+import { WorkerModuleIntegrityError, getR2Object, readR2Bytes } from '../../worker-upload.ts';
 import { errorMessage } from '../../zero-trust/errors.ts';
 import {
   pokeSecurityScanScheduler,
@@ -289,8 +289,13 @@ async function loadContext(db: Db, scanId: string, attempt: number) {
   };
 }
 
-async function readBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+/** Reads `stream` to its end; once `signal` aborts, the read stops and the stream is cancelled. */
+async function readBytes(
+  stream: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const read = signal ? stream.pipeThrough(new TransformStream(), { signal }) : stream;
+  return new Uint8Array(await new Response(read).arrayBuffer());
 }
 
 /** A head module as the snapshot lists it; its bytes are not kept once read. */
@@ -311,7 +316,7 @@ type ModuleSource = Readonly<{
   sha256?: string;
   /** Its key in the scan snapshot, when it is read from there (nothing to copy). */
   key?: string;
-  read(charge: (bytes: number) => void): Promise<Uint8Array>;
+  read(charge: (bytes: number) => void, signal: AbortSignal): Promise<Uint8Array>;
 }>;
 
 /**
@@ -339,8 +344,9 @@ async function readR2Module(
   key: string,
   name: string,
   charge: (bytes: number) => void,
+  signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const object = await r2.get(key);
+  const object = await getR2Object(r2, key, signal);
   if (!object) {
     throw new SecurityInputMissing(`module ${name} is missing`);
   }
@@ -350,7 +356,7 @@ async function readR2Module(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>);
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, signal);
   charge(bytes.length - object.size);
   return bytes;
 }
@@ -380,15 +386,15 @@ async function readModules(
   await uploadPool(
     sources,
     R2_CONCURRENCY,
-    async (source, index) => {
-      const bytes = await source.read(charge);
+    async (source, index, reads) => {
+      const bytes = await source.read(charge, reads);
       const sha256 = source.sha256 ?? sha256Hex(bytes);
       const key = copyTo === null ? source.key : `${copyTo}modules/${index}`;
       if (key === undefined) {
         throw new Error(`The scan snapshot has no key for module ${source.name}.`);
       }
       if (copyTo !== null) {
-        signal?.throwIfAborted();
+        reads.throwIfAborted();
         await r2.put(key, bytes);
       }
       modules[index] = { name: source.name, type: source.type, size: bytes.length, key, sha256 };
@@ -462,7 +468,7 @@ async function loadHeadModules(
       r2,
       entries.map((entry) => ({
         ...entry,
-        read: (charge) => readR2Module(r2, entry.key, entry.name, charge),
+        read: (charge, reads) => readR2Module(r2, entry.key, entry.name, charge, reads),
       })),
       null,
       signal,
@@ -497,13 +503,13 @@ async function loadHeadModules(
       type: module.type,
       size: module.size ?? null,
       sha256: module.digest,
-      read: (charge) => readR2Module(r2, module.key, module.name, charge),
+      read: (charge, reads) => readR2Module(r2, module.key, module.name, charge, reads),
     }));
   } else if (scan.bundleStored) {
     // The release outlives the deploy input, including when audits were off at deploy time.
     let stored;
     try {
-      stored = await loadStoredWorkerModules(env, scan.projectId, scan.deploymentId);
+      stored = await loadStoredWorkerModules(env, scan.projectId, scan.deploymentId, signal);
       const hash = await retainedOriginalSourcesHash(r2, scan.projectId, scan.deploymentId, stored);
       if (hash) {
         originalSources = { key: workerModuleKey(scan.projectId, hash), size: null, sha256: hash };
@@ -518,11 +524,11 @@ async function loadHeadModules(
       type: module.type,
       size: module.size,
       ...(module.sha256 === undefined ? {} : { sha256: module.sha256 }),
-      async read(charge) {
+      async read(charge, reads) {
         charge(module.size);
         let bytes: Uint8Array;
         try {
-          bytes = await readBytes(await module.open());
+          bytes = await readBytes(await module.open(), reads);
         } catch (error) {
           if (error instanceof WorkerModuleIntegrityError) {
             throw new SecurityInputMissing(`stored module ${module.name}: ${error.message}`);
@@ -667,13 +673,13 @@ async function loadBaseSnapshot(
   await uploadPool(
     unhashed,
     R2_CONCURRENCY,
-    async (index) => {
-      const object = missing ? null : await r2.get(entries[index].key);
-      if (!object) {
+    async (index, _index, reads) => {
+      const bytes = missing ? null : await readR2Bytes(r2, entries[index].key, reads);
+      if (!bytes) {
         missing = true;
         return;
       }
-      hashes[index] = sha256Hex(await readBytes(object.body as ReadableStream<Uint8Array>));
+      hashes[index] = sha256Hex(bytes);
     },
     signal,
   );
@@ -720,11 +726,12 @@ async function readAsset(
   env: SecurityInputEnv,
   projectId: string,
   hash: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const key = `assets/${projectId}/${hash}`;
-  const object = await env.STATIC_ASSETS_R2.get(key);
-  if (object) {
-    return decoder.decode(await readBytes(object.body as ReadableStream<Uint8Array>));
+  const bytes = await readR2Bytes(env.STATIC_ASSETS_R2, key, signal);
+  if (bytes) {
+    return decoder.decode(bytes);
   }
   const stored = await env.STATIC_ASSETS.get(key, 'arrayBuffer');
   return stored ? decoder.decode(stored) : null;
@@ -765,8 +772,8 @@ async function loadAssets(
   await uploadPool(
     [...chosen],
     R2_CONCURRENCY,
-    async (asset) => {
-      texts.set(asset, await readAsset(env, projectId, asset.hash));
+    async (asset, _index, reads) => {
+      texts.set(asset, await readAsset(env, projectId, asset.hash, reads));
     },
     signal,
   );
