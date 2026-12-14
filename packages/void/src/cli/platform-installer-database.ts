@@ -181,12 +181,28 @@ export function platformDatabaseClientUrl(databaseUrl: string): string {
   return url.toString();
 }
 
+/**
+ * pg reports a dropped connection as an 'error' event on the pool for an idle
+ * client and on the client itself while checked out. Node exits on an
+ * unhandled 'error', so every pool listens on both. The query in flight
+ * already rejects with the error, and a later query on the dead client fails,
+ * so the step that used the connection still reports it.
+ */
+export async function createPlatformDatabasePool(databaseUrl: string): Promise<Pool> {
+  const { Pool } = await import('pg');
+  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  pool.on('error', () => {});
+  pool.on('connect', (client) => {
+    client.on('error', () => {});
+  });
+  return pool;
+}
+
 async function withPlatformDatabasePool<T>(
   databaseUrl: string,
   run: (pool: Pool) => Promise<T>,
 ): Promise<T> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  const pool = await createPlatformDatabasePool(databaseUrl);
   try {
     return await run(pool);
   } finally {
@@ -222,11 +238,7 @@ export async function acquirePlatformDatabaseLifecycleLock(
   installationId: string,
   ownershipNonce: string,
 ): Promise<PlatformDatabaseLifecycleLock> {
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
-  // pg emits 'error' on the pool for an idle client and on a checked-out client
-  // when the server drops its socket. Without listeners Node exits the process.
-  pool.on('error', () => {});
+  const pool = await createPlatformDatabasePool(databaseUrl);
   const client = await pool.connect();
   // The lock holds this client for the whole lifecycle command, which can stay
   // idle for minutes while Workers deploy. Keep the first error and fail the

@@ -22,10 +22,8 @@ import {
 } from './platform-auth.ts';
 import { PlatformCloudflareClient } from './platform-cloudflare.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
-import {
-  acquirePlatformDatabaseLifecycleLockConnection,
-  platformDatabaseClientUrl,
-} from './platform-installer.ts';
+import { createPlatformDatabasePool } from './platform-installer-database.ts';
+import { acquirePlatformDatabaseLifecycleLockConnection } from './platform-installer.ts';
 import { resolvePlatformInstallDatabaseUrl } from './platform-lifecycle.ts';
 import {
   selectAuthoritativePlatformManifest,
@@ -72,8 +70,7 @@ export async function runPlatformAuthRecovery(args: PlatformConfigArgs): Promise
     manifest.account.id,
     manifest.deployment.installationSlug,
   );
-  const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: platformDatabaseClientUrl(databaseUrl), max: 1 });
+  const pool = await createPlatformDatabasePool(databaseUrl);
   try {
     const db = await pool.connect();
     try {
