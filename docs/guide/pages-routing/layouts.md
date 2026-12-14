@@ -277,9 +277,10 @@ declare module 'void' {
 
 export default defineMiddleware(async (c, next) => {
   const user = getUser();
-  const page = c.isPageRequest();
+  const page = c.isPageRequest(); // a page's loader or action, or the not-found page
   const [banner, sidebar] = await Promise.all([
     page ? getBanner() : null,
+    // Client navigations keep the layout they have, so they skip it.
     page && user && !c.isClientNavigation() ? getSidebar(user.id) : null,
   ]);
   c.set('shared', { auth: { user }, banner, sidebar });
