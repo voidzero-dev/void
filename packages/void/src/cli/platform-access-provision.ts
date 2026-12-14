@@ -688,6 +688,10 @@ export async function provisionPlatformAccess(
         !input.protection.applicationId &&
         !others.length &&
         hostnames.has(destination) &&
+        recorded.fingerprint ===
+          platformAccessFingerprint(
+            platformAccessPublicApplication(destination, PLATFORM_PUBLIC_ACCESS_POLICY),
+          ) &&
         (await readRecordedPublicApplication(client, recorded)) === destination
       ) {
         replacedPublicAccess.push({ ...recorded, destination });
@@ -1000,7 +1004,8 @@ async function recoverPublicAccess(
     ) {
       return;
     }
-    delete state.resources.protection;
+    // Not pending and without an ID: the next run creates it again.
+    checkpoint.pending = false;
     save(state);
   }
   const missing = applications.filter(
