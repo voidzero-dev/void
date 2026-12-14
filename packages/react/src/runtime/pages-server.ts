@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ComponentType } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import { renderToReadableStream } from 'react-dom/server';
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
@@ -153,4 +153,22 @@ export async function renderReactPage({
 </body>
 </html>`),
   ]);
+}
+
+/**
+ * @internal The generated island renderer's HTML for a page. Islands render to a string,
+ * but React's legacy `renderToString` ignores `nonce`, so hoisted `<style precedence>`
+ * tags would ship without it. The stream API takes it; waiting for `allReady` keeps the
+ * output a complete string.
+ */
+export async function renderReactIslandHtml(
+  element: ReactElement,
+  nonce: string | undefined,
+): Promise<string> {
+  const stream = await renderToReadableStream(
+    React.createElement(NonceContext.Provider, { value: nonce }, element),
+    { nonce: nonce ? { script: nonce, style: nonce } : undefined },
+  );
+  await stream.allReady;
+  return new Response(stream).text();
 }

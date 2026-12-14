@@ -37,6 +37,26 @@ function handler<T>(hook: Hook<T>): T {
   return hook;
 }
 
+/**
+ * The CSS a page's `useNonce()` style holds. `>` and `&` must reach the browser as written:
+ * it doesn't decode entities inside `<style>`, so an escaped rule would break.
+ */
+export const USE_NONCE_CSS =
+  '.csp-use-nonce > b { color: green; } .csp-use-nonce { & i { color: blue; } }';
+
+/**
+ * The page's own `<style>`: it carries the nonce, and its CSS is written raw, so `>` and `&`
+ * reach the browser unescaped.
+ */
+function expectUseNonceStyle(html: string, nonce: string): void {
+  const style =
+    /<style\b([^>]*)>((?:(?!<\/style>)[\s\S])*csp-use-nonce(?:(?!<\/style>)[\s\S])*)<\/style>/.exec(
+      html,
+    );
+  expect(style?.[1]).toContain(`nonce="${nonce}"`);
+  expect(style?.[2]).toBe(USE_NONCE_CSS);
+}
+
 export type PagesCspFramework = {
   /** The adapter package, which the fixture lives in so its dependencies resolve. */
   packageDir: string;
@@ -47,9 +67,13 @@ export type PagesCspFramework = {
   resolve?: UserConfig['resolve'];
   /**
    * `pages/index.<extension>`. It renders the `title` prop, may read the deferred `later`, and
-   * renders a `<style>` with `useNonce()` whose rule names `.csp-use-nonce`.
+   * renders a `<style>` with `useNonce()` holding {@link USE_NONCE_CSS}.
    */
   page: string;
+  /** The adapter's islands plugins, for `pages/index.island.<extension>`. */
+  islandsPlugin: (pagesDir: string) => Array<PluginOption> | ReadonlyArray<PluginOption>;
+  /** `pages/index.island.<extension>`: a `<style>` with `useNonce()` holding {@link USE_NONCE_CSS}. */
+  islandPage: string;
   /** Text of an inline script the framework emits itself, to show it was covered. */
   frameworkScript?: string;
 };
@@ -109,8 +133,7 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       expect(csp.match(/'nonce-/g)).toHaveLength(2);
       expect(html).toContain('window.__head = 1');
       // The page's own style carries the nonce useNonce() returned on the server.
-      const pageStyle = /<style\b[^>]*>[^<]*csp-use-nonce/.exec(html)?.[0];
-      expect(pageStyle).toContain(`nonce="${nonce}"`);
+      expectUseNonceStyle(html, nonce);
       // Vite's preload helper and useNonce() read it in the browser, in dev and production.
       expect(html).toContain(`<meta property="csp-nonce" nonce="${nonce}">`);
       if (framework.frameworkScript) {
@@ -135,6 +158,51 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       );
       expectNonced(html, nonce);
       expect(csp.includes(`style-src 'self' 'nonce-${nonce}'`)).toBe(mode === 'dev');
+    });
+  });
+
+  describe('island page', () => {
+    let root: string;
+    let close: () => Promise<void>;
+    let renderIslandPage: (
+      pageObj: Record<string, unknown>,
+      assetTags: { css: string; preloads: string; body: string; nonce?: string },
+    ) => Promise<string>;
+
+    beforeAll(async () => {
+      root = createPackageFixtureDir(framework.packageDir, '.tmp-csp-island-');
+      const pagesDir = join(root, 'pages');
+      mkdirSync(pagesDir, { recursive: true });
+      writeFileSync(join(pagesDir, `index.island.${framework.extension}`), framework.islandPage);
+      const server = await createServer({
+        root,
+        configFile: false,
+        cacheDir: join(root, '.vite'),
+        logLevel: 'silent',
+        appType: 'custom',
+        server: { middlewareMode: true, hmr: false, ws: false },
+        resolve: framework.resolve,
+        plugins: [...framework.vitePlugins(), ...framework.islandsPlugin(pagesDir)],
+      });
+      close = () => server.close();
+      await server.pluginContainer.buildStart({});
+      ({ renderIslandPage } = (await server.ssrLoadModule('virtual:void-islands-renderer')) as {
+        renderIslandPage: typeof renderIslandPage;
+      });
+    });
+
+    afterAll(async () => {
+      await close?.();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it("gives the page's useNonce() style the nonce, with its CSS raw", async () => {
+      const nonce = 'cmVuZGVyLWlzbGFuZA==';
+      const html = await renderIslandPage(
+        { component: 'index', props: {}, params: {}, shared: {}, errors: {} },
+        { css: '', preloads: '', body: '', nonce },
+      );
+      expectUseNonceStyle(html, nonce);
     });
   });
 }
