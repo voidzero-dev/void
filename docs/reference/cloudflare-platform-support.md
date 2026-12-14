@@ -33,12 +33,12 @@ See https://void.cloud/reference/cloudflare-platform-support for each key.
 Move `vars` to [`worker.vars`](./config.md#worker), which works on both. `analytics_engine_datasets` works only on direct Cloudflare deploys, so deploy with `--platform cloudflare` or remove it.
 
 ::: info Upgrading
-Earlier releases deployed with a warning and dropped these keys, so code reading their bindings failed at runtime. Deploys that printed "Void platform deploys ignore …" now stop until you move or remove those keys.
+Earlier releases deployed with a warning and dropped these keys, so code reading their bindings failed at runtime. Deploys that printed "Void platform deploys ignore …" now stop until you move or remove those keys. Configs written by `void migrate` often declare `DB` and `KV` bindings. If the app doesn't use one, remove its entry. If it does, set [`inference.bindings`](./config.md#inference-bindings) so the platform provides it.
 :::
 
 ## Statuses
 
-- **Supported**: the platform applies the setting as written.
+- **Supported**: the deploy accepts the setting. The notes say when it has no effect on a platform.
 - **Proxied**: the platform binds the name to its own proxy, which meters usage and keeps projects apart.
 - **Per project**: the platform provides one resource of this kind for your project, under the name Void infers. Other entries stop the deploy once the app is packaged.
 - **Refused**: `void deploy` stops before building.
@@ -53,7 +53,7 @@ A key not listed here is refused.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | `$schema`                      | Supported          | Editor tooling only.                                                                                               |
 | `access`                       | Refused            |                                                                                                                    |
-| `account_id`                   | Refused            | The platform deploys to its own Cloudflare account.                                                                |
+| `account_id`                   | Supported          | Used by direct deploys. A Void platform deploys to its own account.                                                |
 | `addresses`                    | Refused            |                                                                                                                    |
 | `agent_memory`                 | Refused            |                                                                                                                    |
 | `ai`                           | Refused            | Use [`void/ai`](../guide/ai.md). Its requests go through the platform proxy.                                       |

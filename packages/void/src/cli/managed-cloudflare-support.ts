@@ -1,7 +1,7 @@
 /**
  * How a Void platform deploy treats each `cloudflare` key in `void.config.ts`.
  *
- * - `supported`: the platform applies the setting as written.
+ * - `supported`: the deploy accepts the setting. The note says when it has no effect on a platform.
  * - `proxied`: the platform binds the name to its own proxy, which meters and isolates each project.
  * - `per-project`: the platform provides one resource of this kind per project, under the name
  *   Void infers. Other entries are refused.
@@ -22,9 +22,11 @@ export type ManagedCloudflareKeySupport = {
 const SUPPORT = {
   $schema: { status: 'supported', note: 'Editor tooling only.' },
   access: { status: 'refused' },
+  // Void tells users to pin it, and migrated Wrangler configs carry it. It addresses only the
+  // native destination, so refusing it would block dual-target apps for no runtime gain.
   account_id: {
-    status: 'refused',
-    note: 'The platform deploys to its own Cloudflare account.',
+    status: 'supported',
+    note: 'Used by direct deploys. A Void platform deploys to its own account.',
   },
   addresses: { status: 'refused' },
   agent_memory: { status: 'refused' },

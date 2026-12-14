@@ -220,6 +220,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
         inference: { bindings: { db: true, kv: true, storage: 'FILES' } },
         cloudflare: {
           $schema: 'node_modules/wrangler/config-schema.json',
+          account_id: 'acc123',
           name: 'myapp',
           compatibility_date: '2026-02-24',
           compatibility_flags: ['nodejs_als'],
