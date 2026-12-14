@@ -2,6 +2,9 @@ import { parse, stringify, unflatten } from 'devalue';
 import type { Context } from 'hono';
 import { escapeScriptJson } from './script-json.ts';
 
+/** Logs a page failure as one structured line with its error id, for adapters' server renderers. */
+export { logPageError } from './page-error-log.ts';
+
 type AppRequest = Context['req'];
 let appSetups: WeakMap<AppRequest, Promise<unknown>> | undefined;
 

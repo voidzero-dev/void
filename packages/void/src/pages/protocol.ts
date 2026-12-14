@@ -603,8 +603,6 @@ function isRecoverableHttpException(error: unknown): error is HTTPException {
   );
 }
 
-export { logPageError };
-
 export function isPageResponseError(error: unknown): error is Pick<HTTPException, 'getResponse'> {
   return (
     !!error &&

@@ -3,9 +3,8 @@ import type { ComponentType } from 'react';
 import { renderToReadableStream } from 'react-dom/server';
 import { createSsrRouter, idleNavigationState } from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
-import { logPageError } from 'void/pages-protocol';
 import type { PageObject } from 'void/pages-protocol';
-import { serializePageData } from 'void/pages-server';
+import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
