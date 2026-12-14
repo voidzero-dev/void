@@ -170,6 +170,8 @@ export const postsTouch = sqliteTrigger('posts_touch', {
 
 Export each trigger from your schema, as you do tables. `NEW` and `OLD` refer to the row being written, with your table's columns. Run `void db generate`, then rename a post: its `updated_at` changes.
 
+Columns render without their table name. In a correlated subquery, `${posts.authorId} = ${counts.authorId}` therefore names the inner table's column on both sides; write the outer side as `${NEW.authorId}`.
+
 | Option   | Value                                                         |
 | -------- | ------------------------------------------------------------- |
 | `on`     | The table the trigger watches                                 |
@@ -185,7 +187,13 @@ A package can return triggers for your tables. Export them from your schema:
 
 ```ts
 // db/schema.ts
+import { integer, sqliteTable, text } from 'void/schema-d1';
 import { eventTriggers } from 'your-events-package';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+});
 
 export const [postInserted, postUpdated, postDeleted] = eventTriggers(posts, {
   topic: 'post',
