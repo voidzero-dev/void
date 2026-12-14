@@ -15,6 +15,8 @@ export type CacheForResult = {
 
 export type CacheForInput = number | string | [string, string];
 
+export const DEFAULT_CACHE_FOR = '30s';
+
 function isLinkPrefetchStrategy(value: unknown): value is LinkPrefetchStrategy {
   return (LINK_PREFETCH_STRATEGIES as ReadonlyArray<unknown>).includes(value);
 }
@@ -82,6 +84,14 @@ export type CacheEntry = {
 
 export class PrefetchCache {
   private readonly entries = new Map<string, CacheEntry>();
+  readonly singleUseTimeout: number;
+
+  constructor(defaultCacheFor?: CacheForResult) {
+    // Bound abandoned one-shot entries even when the app default is itself '0s'.
+    const expires = defaultCacheFor?.expires ?? 0;
+    this.singleUseTimeout =
+      expires > 0 && Number.isFinite(expires) ? expires : parseCacheFor(DEFAULT_CACHE_FOR).expires;
+  }
 
   private key(url: string, method = 'GET'): string {
     return `${method}:${url}`;
@@ -96,8 +106,8 @@ export class PrefetchCache {
     if (!entry) {
       return null;
     }
-    if (Date.now() >= entry.expiresAt && !entry.singleUse) {
-      this.entries.delete(this.key(url, method));
+    if (!this.isUsable(entry)) {
+      this.flush(url, method);
       return null;
     }
     return entry;
@@ -108,7 +118,7 @@ export class PrefetchCache {
   }
 
   isUsable(entry: CacheEntry): boolean {
-    return Date.now() < entry.expiresAt || entry.singleUse;
+    return Date.now() < entry.expiresAt;
   }
 
   set(url: string, method: string, response: Promise<unknown>, ttl: CacheForResult): void {
@@ -118,16 +128,20 @@ export class PrefetchCache {
     if (existing && this.isUsable(existing)) {
       return;
     }
+    if (existing?.timer) {
+      clearTimeout(existing.timer);
+    }
 
     const now = Date.now();
     const singleUse = ttl.stale === 0 && ttl.expires === 0;
+    const expires = singleUse ? this.singleUseTimeout : ttl.expires;
     const entry: CacheEntry = {
       url,
       method,
       response,
       pending: true,
       staleAt: now + ttl.stale,
-      expiresAt: now + ttl.expires,
+      expiresAt: now + expires,
       singleUse,
       timer: null,
     };
@@ -138,8 +152,8 @@ export class PrefetchCache {
       () => {},
     );
 
-    if (!singleUse && ttl.expires > 0) {
-      entry.timer = setTimeout(() => this.entries.delete(k), ttl.expires);
+    if (expires > 0) {
+      entry.timer = setTimeout(() => this.entries.delete(k), expires);
     }
 
     this.entries.set(k, entry);

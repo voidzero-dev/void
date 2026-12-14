@@ -9,7 +9,7 @@ import {
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
-import { setProjectsRoutingSuspension } from './routing.ts';
+import { projectRouteKeys, setProjectsRoutingSuspension } from './routing.ts';
 import type { RoutingTextStore } from './routing.ts';
 import { platformSettings } from './schema.ts';
 import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
@@ -318,12 +318,10 @@ async function backfillRouteOwners(
         // Resolve both route keys and values behind the same fence as deploy,
         // protection changes, domain activation, transfer, and deletion.
         const domainMap = await getDomainsByProjectIds(tx, [current.id]);
-        const keys = [
-          current.slug,
-          ...(domainMap.get(current.id) ?? [])
-            .filter((domain) => domain.status === 'active')
-            .map((domain) => `domain:${domain.hostname}`),
-        ];
+        const keys = projectRouteKeys(
+          current,
+          (domainMap.get(current.id) ?? []).filter((domain) => domain.status === 'active'),
+        );
         let protection: Awaited<
           ReturnType<typeof resolveProjectZeroTrustRoutingForPublication>
         > | null = null;

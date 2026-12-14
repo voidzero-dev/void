@@ -27,7 +27,10 @@ it('applies 0065 on top of 0064 without touching existing columns', async () => 
   expect(journal.find((entry) => entry.idx === 65)?.tag).toBe(MIGRATION);
   const db = new PGlite();
   try {
-    for (const entry of journal.filter((entry) => entry.idx < 65)) {
+    for (const entry of journal) {
+      if (entry.idx >= 65) {
+        break;
+      }
       await db.exec(readMigration(entry.tag));
     }
     const catalog = async () =>
@@ -87,7 +90,10 @@ it('applies 0070 so a scan can record Selected projects only, and keeps the upgr
   });
   const db = new PGlite();
   try {
-    for (const entry of journal.filter((entry) => entry.idx < 70)) {
+    for (const entry of journal) {
+      if (entry.idx >= 70) {
+        break;
+      }
       await db.exec(readMigration(entry.tag));
     }
     await db.exec(

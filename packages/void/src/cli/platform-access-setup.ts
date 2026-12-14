@@ -7,6 +7,7 @@ import { note, pc } from './output.ts';
 import {
   PlatformAccessClient,
   PlatformAccessPolicyRejectedError,
+  PlatformAccessServiceTokenRejectedError,
   platformAccessIdentityProvider,
   platformAccessNonce,
   provisionPlatformAccess,
@@ -554,8 +555,10 @@ export async function preparePlatformAccessSetup(input: {
   spec = parsePlatformAccessSetupSpec(spec);
   input.save({ accessSetupSpecJson: JSON.stringify(spec) });
   const accountId = spec.accountId ?? input.plan.account.id;
-  const credential =
-    process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken;
+  const environmentToken = process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN;
+  const credential = environmentToken || input.checkpoint.accessManagementToken;
+  // Prompted credentials are saved only once provisioning has used them successfully.
+  let promptedToken: string | undefined;
   let management = credential
     ? new PlatformCloudflareClient(credential, { apiBase: input.client.apiBaseUrl })
     : input.client;
@@ -571,7 +574,7 @@ export async function preparePlatformAccessSetup(input: {
       !(error instanceof PlatformCloudflareApiError) ||
       ![401, 403].includes(error.status) ||
       !process.stdin.isTTY ||
-      credential
+      environmentToken
     ) {
       throw error;
     }
@@ -579,9 +582,8 @@ export async function preparePlatformAccessSetup(input: {
       `Your current token lacks the required Access permissions for account ${accountId}. Create a token for that account using the permissions in the setup guide.`,
     );
     console.log(accessSetupGuide());
-    const token = platformPromptAnswer(await password({ message: 'Access setup API token:' }));
-    input.save({ accessManagementToken: token });
-    management = new PlatformCloudflareClient(token, { apiBase: input.client.apiBaseUrl });
+    promptedToken = platformPromptAnswer(await password({ message: 'Access setup API token:' }));
+    management = new PlatformCloudflareClient(promptedToken, { apiBase: input.client.apiBaseUrl });
     client = new PlatformAccessClient(management, accountId);
     await client.get('organizations');
     providers = await client.list('identity_providers');
@@ -650,6 +652,7 @@ export async function preparePlatformAccessSetup(input: {
         clientSecret: secretReference(spec.serviceToken.clientSecretEnv),
       }
     : undefined;
+  let promptedServiceToken = false;
   if (!serviceToken && spec.mode === 'existing' && input.protection) {
     if (input.checkpoint.accessExistingServiceTokenJson) {
       serviceToken = JSON.parse(input.checkpoint.accessExistingServiceTokenJson) as NonNullable<
@@ -670,7 +673,7 @@ export async function preparePlatformAccessSetup(input: {
           await password({ message: 'Access service token client secret:' }),
         ),
       };
-      input.save({ accessExistingServiceTokenJson: JSON.stringify(serviceToken) });
+      promptedServiceToken = true;
     }
   }
   if (spec.mode === 'existing' && input.protection && !serviceToken) {
@@ -761,6 +764,14 @@ export async function preparePlatformAccessSetup(input: {
       input.save({ accessProvisioningJson: JSON.stringify(state) });
     },
   ).catch((error: unknown): never => {
+    // A saved token Access no longer accepts would fail every resume; ask again instead.
+    if (
+      error instanceof PlatformAccessServiceTokenRejectedError &&
+      !spec.serviceToken &&
+      input.checkpoint.accessExistingServiceTokenJson
+    ) {
+      input.save({ accessExistingServiceTokenJson: '' });
+    }
     if (!(error instanceof PlatformAccessPolicyRejectedError)) {
       throw error;
     }
@@ -780,6 +791,12 @@ export async function preparePlatformAccessSetup(input: {
       { cause: error },
     );
   });
+  if (promptedToken) {
+    input.save({ accessManagementToken: promptedToken });
+  }
+  if (promptedServiceToken) {
+    input.save({ accessExistingServiceTokenJson: JSON.stringify(serviceToken) });
+  }
   if (result.credentials) {
     const accessCredentialsJson = JSON.stringify(result.credentials);
     input.save({ accessCredentialsJson });

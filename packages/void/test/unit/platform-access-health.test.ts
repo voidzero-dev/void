@@ -8,6 +8,7 @@ import {
   ensurePlatformAccessHealthChecks,
   platformAccessHealthTargets,
   platformPublicAccessTargets,
+  platformRetiredPublicAccess,
   verifyPlatformAccessHealthChecks,
 } from '../../src/cli/platform-access-health.ts';
 import {
@@ -253,11 +254,7 @@ describe('protected platform health checks', () => {
       return original(path, init);
     });
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toThrow('denied');
-    expect(
-      JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
-        platformAccessHealthTargets(input.plan)[0].key
-      ],
-    ).toMatchObject({ pending: false });
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources).toEqual({});
     request.mockImplementation(original);
     await ensurePlatformAccessHealthChecks(input);
     expect(env.apps.size).toBe(1);
@@ -762,5 +759,261 @@ describe('platform hostnames under account Default-Deny', () => {
     });
     await ensurePlatformAccessHealthChecks(input);
     expect(env.apps.size).toBe(0);
+  });
+
+  it.each(['bookmark', 'saas'])(
+    'creates the public application when only a %s app points at the hostname',
+    async (type) => {
+      const { env, input, plan } = publicInstall();
+      const apiHost = new URL(plan.apiUrl).hostname;
+      const link = { id: 'link', name: 'Platform API', type, domain: apiHost };
+      env.apps.set(link.id, link);
+      // A bookmark or SaaS app only links to the hostname, so it holds no hostname.
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+        async (path, init) => {
+          if (init?.method !== 'POST') {
+            return env.transport.request(path, init);
+          }
+          env.apps.delete(link.id);
+          try {
+            return await env.transport.request(path, init);
+          } finally {
+            env.apps.set(link.id, link);
+          }
+        },
+      );
+      await ensurePlatformAccessHealthChecks(input);
+      // Resuming must not count the link as a second application on the hostname.
+      await ensurePlatformAccessHealthChecks(input);
+      expect(
+        [...env.apps.values()]
+          .flatMap((app) => (app.domain === apiHost ? [String(app.type)] : []))
+          .sort(),
+      ).toEqual([type, 'self_hosted'].sort());
+    },
+  );
+
+  it('leaves a hostname alone when an application of another type holds it', async () => {
+    const { env, input, plan } = publicInstall();
+    const apiHost = new URL(plan.apiUrl).hostname;
+    env.apps.set('ssh', { id: 'ssh', name: 'Platform SSH', type: 'ssh', domain: apiHost });
+    await ensurePlatformAccessHealthChecks(input);
+    expect([...env.apps.values()].filter((app) => app.domain === apiHost)).toHaveLength(1);
+  });
+
+  it('reports every platform application that could not be created', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const failing = [input.plan.apiUrl, input.plan.proxyUrl].map((url) => new URL(url).hostname);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { domain?: string }) : {};
+        if (init?.method === 'POST' && failing.includes(String(body.domain))) {
+          throw new PlatformCloudflareApiError(`Cloudflare API error: ${body.domain}`, 500);
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    const error = await ensurePlatformAccessHealthChecks(input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    // The CLI prints the message, so it must name each failure.
+    expect((error as Error).message).toBe(
+      [
+        'platform: Access reconciliation failed:',
+        ...failing.map((hostname) => `- Cloudflare API error: ${hostname}`),
+      ].join('\n'),
+    );
+    expect((error as AggregateError).errors.map((entry: Error) => entry.message).sort()).toEqual(
+      failing.map((hostname) => `Cloudflare API error: ${hostname}`).sort(),
+    );
+  });
+
+  it('reports one rejected credential once, as the original error', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const denied = new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method === 'POST') {
+          throw denied;
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
+  });
+
+  it('reports a rejected credential as itself alongside other failures', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const apiHost = new URL(input.plan.apiUrl).hostname;
+    const denied = new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { domain?: string };
+          throw body.domain === apiHost
+            ? denied
+            : new PlatformCloudflareApiError(`Cloudflare API error: ${body.domain}`, 500);
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
+  });
+
+  /**
+   * An installed public platform whose upgrade moves the API to a domain. The
+   * moving upgrade itself runs against the old recorded endpoints; `after` is
+   * the next run, once the installation recorded the new endpoints.
+   */
+  async function moving() {
+    const { env, input, plan } = publicInstall();
+    await ensurePlatformAccessHealthChecks(input);
+    const completedAt = new Date().toISOString();
+    const manifest = recordInstallationStep(
+      {
+        ...input.manifest,
+        resources: [
+          {
+            configHash: 'hash',
+            id: plan.deployment.resources.apiWorker,
+            key: 'api-worker',
+            kind: 'worker' as const,
+            name: plan.deployment.resources.apiWorker,
+            ownership: 'created' as const,
+            state: 'ready' as const,
+          },
+        ],
+        endpoints: { apiUrl: plan.apiUrl, proxyUrl: plan.proxyUrl, dashboardUrl: null },
+      },
+      { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+      completedAt,
+    );
+    const key = platformPublicAccessTargets(plan).find((target) => target.label === 'API')!.key;
+    const recorded = () =>
+      JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[key] as
+        | { id: string; name: string; fingerprint: string }
+        | undefined;
+    const app = env.apps.get(recorded()!.id)!;
+    const moved = { ...plan, apiUrl: 'https://platform.example.com' };
+    const during = { ...input, manifest, plan: moved };
+    const after = {
+      ...during,
+      manifest: { ...manifest, endpoints: { ...manifest.endpoints, apiUrl: moved.apiUrl } },
+    };
+    return { env, input, during, after, key, recorded, app };
+  }
+
+  it('removes the old hostname application only after the platform moved off it', async () => {
+    const { env, during, after, recorded, app } = await moving();
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(during);
+    expect(domains(env)).toContain('platform.example.com');
+    expect(env.apps.has(String(app.id))).toBe(true);
+    await ensurePlatformAccessHealthChecks(after);
+    expect(env.apps.has(String(app.id))).toBe(false);
+    expect(recorded()).toBeUndefined();
+  });
+
+  it('removes the old hostname application when the upgrade is rerun with a token', async () => {
+    const { env, during, after, recorded, app } = await moving();
+    // The new domain is exempt, so the moving upgrade needed no token.
+    env.organization.deny_unmatched_requests_exempted_zone_names = ['example.com'];
+    await ensurePlatformAccessHealthChecks(during);
+    expect(platformRetiredPublicAccess(after)).toEqual([[expect.any(String), recorded()]]);
+    const notices: Array<string> = [];
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks({ ...after, notify: (m) => notices.push(m) });
+    expect(notices).toEqual([
+      `Void could not remove its public Access applications for hostnames the platform no longer uses: ${String(app.name)} (${String(app.id)}). Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
+    ]);
+    expect(env.calls).toEqual([]);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(after);
+    expect(env.apps.has(String(app.id))).toBe(false);
+    expect(recorded()).toBeUndefined();
+  });
+
+  it.each(['id', 'name', 'fingerprint', 'policy'] as const)(
+    'leaves a retired public application in place when its %s changed',
+    async (change) => {
+      const { env, input, after, key, recorded, app } = await moving();
+      const id = String(app.id);
+      if (change === 'id') {
+        const original = env.transport.request;
+        vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+          async (path, init) => {
+            const result = await original(path, init);
+            return path.endsWith(`/apps/${id}`) && !init?.method
+              ? { ...(result as object), id: 'replacement' }
+              : result;
+          },
+        );
+      }
+      if (change === 'name') {
+        app.name = 'Operator renamed';
+      }
+      if (change === 'fingerprint') {
+        const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+        state.resources[key].fingerprint = 'other';
+        input.checkpoint.accessHealthProvisioningJson = JSON.stringify(state);
+      }
+      if (change === 'policy') {
+        app.policies = [{ decision: 'allow', include: [{ everyone: {} }] }];
+      }
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      env.calls.length = 0;
+      await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
+        change === 'policy'
+          ? 'does not match the single Bypass policy for Everyone'
+          : `changed since Void created it`,
+      );
+      expect(env.apps.has(id)).toBe(true);
+      expect(env.calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+      expect(recorded()?.id).toBe(id);
+    },
+  );
+
+  it('forgets a retired application that was already deleted', async () => {
+    const { env, input, after, recorded, app } = await moving();
+    env.apps.delete(String(app.id));
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(after);
+    expect(recorded()).toBeUndefined();
+    expect(input.checkpoint.accessHealthProvisioningJson).not.toContain(String(app.id));
+  });
+
+  it('removes a retired application whose create outcome was never recorded', async () => {
+    const { env, input, after, key, recorded, app } = await moving();
+    const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+    state.resources[key] = { ...state.resources[key], pending: true, id: undefined };
+    input.checkpoint.accessHealthProvisioningJson = JSON.stringify(state);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(after);
+    expect(env.apps.has(String(app.id))).toBe(false);
+    expect(recorded()).toBeUndefined();
+  });
+
+  it('stops when several applications carry a retired create name', async () => {
+    const { env, input, after, key, recorded, app } = await moving();
+    const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+    state.resources[key] = { ...state.resources[key], pending: true, id: undefined };
+    input.checkpoint.accessHealthProvisioningJson = JSON.stringify(state);
+    env.apps.set('twin', { ...structuredClone(app), id: 'twin', domain: 'other.example.com' });
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    env.calls.length = 0;
+    await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
+      `Several Access applications are named ${String(app.name)}`,
+    );
+    expect(env.calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(recorded()).toMatchObject({ pending: true });
+  });
+
+  it('keeps the record of a retired application whose deletion failed', async () => {
+    const { env, after, recorded, app } = await moving();
+    env.failDelete(String(app.id), 500);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
+      'Cloudflare API error: delete failed',
+    );
+    expect(recorded()?.id).toBe(app.id);
   });
 });
