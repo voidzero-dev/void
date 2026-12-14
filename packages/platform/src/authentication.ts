@@ -465,7 +465,7 @@ export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
   enabledConnections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
-  stored: PlatformAdmissionSettings | null,
+  stored: PlatformAdmissionSettings | null = null,
 ): void {
   if (policy.mode !== 'company') {
     return;
