@@ -72,9 +72,10 @@ For `--yes`, also pin `expectedIdentity` with the exact `issuer` and `subject` i
 the file. A successful browser login is still required. Use `--plan` to preview
 the affected administrator and connection before starting recovery.
 
-Recovery refuses a login method that a company signup rule trusts but that
-cannot qualify for it, such as OIDC without a group. If you cannot add a
-restriction to the method, close signup in the same step by adding
+Recovery refuses a replacement for a method that a company signup rule trusts if
+the replacement drops the restriction the method had, such as the group of an
+OIDC login. If you cannot keep the restriction, close signup in the same step by
+adding
 `"admission": {"mode": "restricted"}` to the file. After recovery, only invited
 or allowlisted people can join until you change the signup rule. Recovery cannot
 open signup.
@@ -151,10 +152,11 @@ it are refused unless you invited or allowlisted them, or Access company signup
 admits them. **People → Access** shows a notice naming the method, with a link
 to its settings where you add the group.
 
-Upgrades and other settings changes keep working. Void checks the rule when you
-save a signup rule and when you enable or recover a method the rule trusts, so
-enabling that method again without a group is refused. Add a group as shown
-above, or save a signup rule that no longer trusts that method.
+Void checks such a policy again only when admission changes: when you save a
+different signup rule, or when a method the rule trusts loses its group or
+Workspace domains. Upgrades, renewing a setup code, recovery and other changes
+keep working. To fix the policy, add a group as shown above, or save a signup
+rule that no longer trusts that method.
 
 With invited/allowlisted signup selected, let a teammate join with GitHub by adding their login to the allowlist:
 
