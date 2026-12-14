@@ -86,8 +86,9 @@ const LINK_CODE_TTL_MS = 5 * 60 * 1000;
 /**
  * The signed `state` minted by `GET /github/install-url` and verified by the
  * public `GET /github/callback`. It binds the initiating Void user and their
- * GitHub account id; the callback still proves against GitHub that this account
- * owns or can see the installation, so the state alone grants nothing.
+ * GitHub account id. The callback still proves against GitHub that this account
+ * owns a personal installation, or can see an organization installation (which
+ * yields only a membership), so the state alone grants nothing.
  * `purpose` keeps a state minted for another flow from being accepted here, and
  * `exp` bounds how long a leaked state stays usable.
  */
@@ -1097,22 +1098,21 @@ export const githubRoutes = new Hono<ApiEnv>()
       account = { login: resolved.login, id: resolved.accountId, type: resolved.type };
     }
 
-    // Installation visibility check. Two paths, in order:
+    // Installation ownership check:
     //
-    // 1. User-authorization-on-install (preferred; supports BOTH personal and
-    //    org installs). When the App has "Request user authorization (OAuth)
-    //    during installation" enabled, GitHub appends a `code` to this
-    //    callback. We exchange it for a transient USER-to-server token and
-    //    confirm `installation_id` is in the user's visible installations
-    //    (`GET /user/installations`). For an organization this proves only that
-    //    the caller may join the installation; repository authority is proven
-    //    later with the caller's token. The token is transient and discarded.
+    // 1. User-authorization-on-install. When the App has "Request user
+    //    authorization (OAuth) during installation" enabled, GitHub appends a
+    //    `code` to this callback. We exchange it for a transient USER-to-server
+    //    token, confirm `installation_id` is in the user's visible installations
+    //    (`GET /user/installations`) and that the code-holder is the initiator
+    //    bound into the state. For an organization this proves only that the
+    //    caller may join the installation; repository authority is proven later
+    //    with the caller's token. The token is transient and discarded.
     //
-    // 2. Personal account-id match (fallback; personal installs only). When no
-    //    `code` is present (App not configured for user-auth-on-install), the
-    //    installation's GitHub account must equal the personal GitHub id bound
-    //    into the signed state at /install-url. Org installs without a code
-    //    still 403 here — the safe default. Enabling org support is an
+    // 2. Personal account-id match (every personal install, with or without a
+    //    `code`). The installation's GitHub account must equal the personal
+    //    GitHub id bound into the signed state at /install-url. Org installs
+    //    without a code 403 — the safe default. Enabling org support is an
     //    ops/config item: turn on user-auth-on-install on the GitHub App and
     //    set GITHUB_APP_CLIENT_ID / GITHUB_APP_CLIENT_SECRET.
     //
@@ -1147,22 +1147,19 @@ export const githubRoutes = new Hono<ApiEnv>()
         ? await authorizeInstallViaUserToken(context.env, code, installationId)
         : { authorized: false, callerAccountId: null };
 
-    if (authResult.authorized) {
-      // Token path: the person who completed the OAuth code must BE the user who
-      // initiated the install (whose GitHub account id is in the signed state).
-      // This still allows org installs — the state encodes the INITIATOR's
-      // account id, not the org's, and the user-token path already proved they
-      // can access the org installation.
-      if (
-        authResult.callerAccountId === null ||
-        authResult.callerAccountId !== stateGitHubAccountId
-      ) {
-        return context.json({ error: 'installation does not belong to the caller' }, 403);
-      }
-    } else if (account.id !== stateGitHubAccountId) {
-      // Fallback path (no usable code / app-user OAuth not configured): require
-      // the installation's own account to match the caller's stored GitHub
-      // account id.
+    // Token path: the person who completed the OAuth code must BE the user who
+    // initiated the install (whose GitHub account id is in the signed state).
+    if (authResult.authorized && authResult.callerAccountId !== stateGitHubAccountId) {
+      return context.json({ error: 'installation does not belong to the caller' }, 403);
+    }
+    // An organization installation needs the token path's visibility proof; it
+    // only ever yields a membership, never ownership. A personal installation
+    // belongs to its own account alone, whichever path ran: GitHub also lists it
+    // in `GET /user/installations` for collaborators on its repositories, so
+    // visibility is not ownership.
+    const ownsInstallation =
+      account.type === 'Organization' ? authResult.authorized : account.id === stateGitHubAccountId;
+    if (!ownsInstallation) {
       return context.json({ error: 'installation does not belong to the caller' }, 403);
     }
 

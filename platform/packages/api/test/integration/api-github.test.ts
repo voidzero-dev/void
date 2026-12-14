@@ -3517,7 +3517,9 @@ describe('GET /github/callback', () => {
       await expectRejected(await mintInstallState(user.id, '5151', { purpose: 'link' }));
     });
 
-    it('rejects a tampered state', async () => {
+    // Coverage, not a regression guard: the HMAC check already rejected this
+    // before the state gained a purpose and an expiry.
+    it('still rejects a tampered state', async () => {
       const victim = await createTestUser(env.db, 'victim', 'github', '4040');
       const attacker = await createTestUser(env.db, 'attacker', 'github', '5151');
       mockInstallationRepos({ login: 'attacker', id: 5151, type: 'User' });
@@ -3787,6 +3789,42 @@ describe('GET /github/callback', () => {
     ).toBe(true);
   });
 
+  // GET /user/installations also lists a personal installation to collaborators
+  // on its repositories. Seeing the installation is not owning it: a personal
+  // installation may only be adopted by its own account.
+  it('does not let a collaborator adopt a personal installation via a user-auth code', async () => {
+    const collaborator = await createTestUser(env.db, 'collaborator', 'github', '5151');
+    // The webhook recorded the owner's installation without a linked Void user.
+    await upsertGitHubInstallation(env.db, {
+      installationId: '6060',
+      userId: null,
+      accountLogin: 'owner-a',
+      accountId: '4040',
+      accountType: 'User',
+      repositories: [{ full_name: 'owner-a/app', id: 1 }],
+    });
+    const { calls } = mockUserAuthInstall({
+      owner: { login: 'owner-a', id: 4040, type: 'User' },
+      userInstallationIds: [6060],
+      callerAccountId: 5151,
+    });
+    const state = await mintInstallState(collaborator.id, '5151');
+
+    const res = await app.fetch(
+      new Request(
+        `http://localhost/github/callback?installation_id=6060&code=valid-install-code&state=${encodeURIComponent(state)}`,
+      ),
+      { ...env, ...GITHUB_APP_ENV, ...GITHUB_APP_USER_OAUTH_ENV },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(calls.userInstallations).toBe(true);
+    const persisted = await getGitHubInstallation(env.db, '6060');
+    expect(persisted?.user_id).toBeNull();
+    expect(await getTestGitHubInstallationMembers(env.db, '6060')).toHaveLength(0);
+  });
+
   // (b): a code is present but GET /user/installations does NOT include the
   // installation_id (the user cannot manage it). The user-token path fails and
   // the org account id (9001) does not match the caller's personal id (7777),
@@ -3914,8 +3952,8 @@ describe('GET /github/callback', () => {
   // The install-callback membership backstop is Organization-only. A
   // DIFFERENT Void user (A) reaching an existing PERSONAL (account_type='User')
   // install owned by someone else (B), even on the PROVEN user-token path
-  // (authResult.authorized), is a non-shareable collision — a personal install has
-  // no member_removed revocation path. It must fall through to the conflict 403 and
+  // (authResult.authorized), is not the install's account — a personal install has
+  // no member_removed revocation path. It must 403 on the ownership check and
   // mint NO membership. Contrast with the Organization backstop above, which grants.
   it('403s and grants NO membership when a different user hits a personal (User) install on the user-token path', async () => {
     const userB = await createTestUser(env.db, 'personalowner', 'github', '5555');
@@ -3948,9 +3986,9 @@ describe('GET /github/callback', () => {
       { ...env, ...GITHUB_APP_ENV, ...GITHUB_APP_USER_OAUTH_ENV },
     );
 
-    // Conflict 403 — not shareable.
+    // Ownership 403 — not shareable.
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('installation already linked to another user');
+    expect(await res.text()).toContain('installation does not belong to the caller');
 
     // NO membership row minted for A (or anyone) on this personal install.
     const members = await env.db
