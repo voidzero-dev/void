@@ -723,9 +723,13 @@ describe('installed platform upgrade', () => {
     );
   });
 
-  it('replans an interrupted storage location upgrade with the same inputs', async () => {
+  it.each([
+    ['storage location', { storageLocation: 'apac' }],
+    ['runtime logs', { runtimeLogs: 'minimal' }],
+    ['storage location and runtime logs', { storageLocation: 'automatic', runtimeLogs: 'minimal' }],
+  ] as const)('replans an interrupted %s upgrade with the same inputs', async (_, change) => {
     // Recovering a cutover that staged a new Worker replans through the real
-    // planner, which must accept the storage location the upgrade is applying.
+    // planner, which must accept every change the upgrade is applying.
     const actual = await vi.importActual<typeof import('../../src/cli/platform-plan.ts')>(
       '../../src/cli/platform-plan.ts',
     );
@@ -770,7 +774,7 @@ describe('installed platform upgrade', () => {
       plan: false,
       runtime: '',
       yes: true,
-      storageLocation: 'apac',
+      ...change,
     });
 
     expect(replanned!.map((action) => `${action.kind}:${action.key}:${action.action}`)).toEqual([
