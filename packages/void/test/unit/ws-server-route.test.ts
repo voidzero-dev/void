@@ -53,6 +53,8 @@ it.each([
   ['/chat/general', 'room=general'],
   ['/chat/caf%C3%A9', 'room=café'],
   ['/chat/a%2Fb', 'room=a/b'],
+  ['/chat/100%25', 'room=100%'],
+  ['/chat/%00', 'room=\u0000'],
   ['/files/docs/read%20me', 'path=docs/read me'],
 ])('forwards %s to instance %s', async (path, instance) => {
   const { upgrade, instances } = createApp();
