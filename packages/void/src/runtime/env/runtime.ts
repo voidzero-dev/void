@@ -58,7 +58,8 @@ export function withRuntimeEnv<T>(env: unknown, fn: () => T, invocation?: Reques
  * reuses the outer request's database client or session.
  */
 export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T | Promise<T>): Promise<T> {
-  return runRequestToCompletion(() => envContext.run(env, fn));
+  // Await inside the env: `fn` can return a lazy thenable, such as a Drizzle query.
+  return runRequestToCompletion(() => envContext.run(env, async () => fn()));
 }
 
 export function withRuntimeBindings<T>(env: unknown, fn: () => T): T {

@@ -1,7 +1,7 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Auth, BetterAuthOptions, Session, User } from 'better-auth';
 import type { Context, Env } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { readAuthState } from './state.ts';
 
 /**
  * Filled in by the generated `.void/auth.d.ts` with the user and session types
@@ -56,36 +56,30 @@ export type VoidAuthConfig =
   | BetterAuthOptions
   | ((ctx: VoidAuthConfigContext) => BetterAuthOptions);
 
-/**
- * Shared AsyncLocalStorage that holds the authenticated Better Auth state for the
- * current request.
- *
- * Stored on `globalThis` under a `Symbol.for` key so duplicate module loads
- * (e.g. once by void's bundled runtime and once by Vite's SSR module runner
- * when user code imports from `void/auth`) share a single ALS instance. Without
- * this, the middleware writes to one instance and `getUser()` reads another,
- * always returning null.
- */
-type AuthContextStore = { user: AuthUser | null; state: AuthState | null };
-const AUTH_CONTEXT_SYMBOL: unique symbol = Symbol.for('void.authContext.v1');
-type GlobalWithAuthContext = {
-  [AUTH_CONTEXT_SYMBOL]?: AsyncLocalStorage<AuthContextStore>;
+/** @deprecated The shape of the deprecated `authContext`. */
+export type AuthContextView = {
+  getStore(): { user: AuthUser | null; state: AuthState | null } | undefined;
 };
-const globalWithAuthContext = globalThis as GlobalWithAuthContext;
-export const authContext: AsyncLocalStorage<AuthContextStore> =
-  globalWithAuthContext[AUTH_CONTEXT_SYMBOL] ??
-  (globalWithAuthContext[AUTH_CONTEXT_SYMBOL] = new AsyncLocalStorage<AuthContextStore>());
+
+/**
+ * @deprecated For your own per-request state, use `requestLocal()` from `void`. For the
+ * signed-in user, use `getUser()` or `getSession()`. `authContext` will be removed in the
+ * next minor release.
+ */
+export const authContext: AuthContextView = { getStore: readAuthState };
 
 export function defineAuth<T extends VoidAuthConfig>(config: T): T {
   return config;
 }
 
+/** The signed-in user for the current request, or `null` (also outside a request). */
 export function getUser(): AuthUser | null {
-  return authContext.getStore()?.user ?? null;
+  return readAuthState()?.user ?? null;
 }
 
+/** The current request's session and user, or `null` (also outside a request). */
 export function getSession(): AuthState | null {
-  return authContext.getStore()?.state ?? null;
+  return readAuthState()?.state ?? null;
 }
 
 /** Returns the instance created by Void's auth middleware for this request. */

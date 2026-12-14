@@ -6,6 +6,7 @@ import { getSession, getUser } from '../../src/runtime/auth/index.ts';
 import type { AuthState } from '../../src/runtime/auth/index.ts';
 import { db, getBookmark, setSession, sql } from '../../src/runtime/db/index.ts';
 import { kv } from '../../src/runtime/kv/index.ts';
+import { afterResponse, requestLocal } from '../../src/runtime/request-local.ts';
 import { storage } from '../../src/runtime/storage/index.ts';
 import { createTestEnv } from '../../src/testing/index.ts';
 import type { TestEnv } from '../../src/testing/index.ts';
@@ -143,6 +144,34 @@ export const GET = () => Response.json({ db, kv, storage });
     expect(typeof first.bookmark).toBe('string');
     expect(second).toBeNull();
     expect(() => setSession('first-primary')).toThrow(/requires Void's request scope/);
+  });
+
+  it('waits for afterResponse callbacks and rethrows their failure', async () => {
+    const t = await start(project(NOTES_MIGRATIONS));
+    const held = requestLocal<Array<string>>(() => []);
+    const published: Array<string> = [];
+    const result = await t.run(async () => {
+      held.get().push('post:12');
+      afterResponse(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+        published.push(...held.get());
+      });
+      return 'saved';
+    });
+    expect(result).toBe('saved');
+    expect(published).toEqual(['post:12']);
+    // Each run() starts from a fresh local.
+    await expect(t.run(() => held.get())).resolves.toEqual([]);
+
+    await expect(
+      t.run(() => {
+        afterResponse(() => {
+          throw new Error('flush failed');
+        });
+      }),
+    ).rejects.toThrow('flush failed');
   });
 
   it('gives a nested run() its own request scope and env', async () => {
