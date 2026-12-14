@@ -288,6 +288,32 @@ describe('account usage query bounds', () => {
     ).rejects.toThrow('AI usage query failed: not authorized to access aiGatewayRequests');
   });
 
+  it('aborts the request in flight when another batch fails, and reports the failure', async () => {
+    const intervals = Array.from({ length: AI_USAGE_BATCH_SIZE * 2 }, () => ({
+      start: since,
+      end: until,
+    }));
+    const signals: Array<AbortSignal> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      const signal = init!.signal!;
+      signals.push(signal);
+      if (signals.length === 1) {
+        // Answers only when aborted, as a request in flight does.
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      }
+      return new Response('upstream error', { status: 500 });
+    });
+    await expect(
+      sumAiUsageForWindows('account-1', apiToken, 'void', jwtSecret, [
+        { projectId: 'one', intervals },
+      ]),
+    ).rejects.toThrow('AI usage query failed with HTTP 500');
+    expect(signals).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+  });
+
   it.each([
     ['a missing alias', () => ({}), 'invalid request data'],
     [

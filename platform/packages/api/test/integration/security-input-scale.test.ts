@@ -251,6 +251,48 @@ describe('scan input of a Worker with many modules', () => {
   });
 });
 
+describe('scan input reads stopped by the caller', () => {
+  it.each([
+    ['a module', '', /^deployment-inputs\/.*\/0$/],
+    ['the original sources', '{"version":3}', /^worker-modules\//],
+  ])(
+    'cancels %s body that holds its next bytes when the deadline passes',
+    async (_, sources, held) => {
+      await stagedScan({ 'index.js': 'export default {}' }, sources || undefined);
+      const r2 = env.STATIC_ASSETS_R2;
+      let cancelled = false;
+      const bucket = {
+        head: (key: string) => r2.head(key),
+        put: (key: string, value: Parameters<R2Bucket['put']>[1]) => r2.put(key, value),
+        list: (options?: R2ListOptions) => r2.list(options),
+        get: async (key: string) => {
+          const object = await r2.get(key);
+          if (!object || !held.test(key)) {
+            return object;
+          }
+          // The first bytes arrive, then nothing more.
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('export'));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          });
+          return Object.assign(object, { body });
+        },
+      } as unknown as R2Bucket;
+      const scanEnv = { ...securityBindings(env), STATIC_ASSETS_R2: bucket };
+
+      const signal = AbortSignal.timeout(100);
+      await expect(prepareSecurityScanInput(scanEnv, env.db, 'ss_many', 1, signal)).rejects.toThrow(
+        signal.reason as Error,
+      );
+      expect(cancelled).toBe(true);
+    },
+  );
+});
+
 describe('first review of a large app', () => {
   it('reviews 194 files and the deploy config in 8 scans of at most 25 files', async () => {
     const { projectId, deploymentId } = await stagedScan(manyFileModules(194));

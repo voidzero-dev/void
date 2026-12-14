@@ -417,7 +417,7 @@ async function storeWorkerUploadUrls(
       STORED_MODULE_CHECK_MS,
     );
     try {
-      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object]) => {
+      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object], _, failed) => {
         // An object too large for any module needs no read.
         if (
           object.size <= CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES &&
@@ -431,7 +431,7 @@ async function storeWorkerUploadUrls(
           sha256,
           object,
           CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
-          deadline.signal,
+          AbortSignal.any([deadline.signal, failed]),
         );
         if (check === 'missing') {
           missing.push([sha256, module]);
