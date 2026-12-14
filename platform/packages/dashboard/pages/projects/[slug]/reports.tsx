@@ -43,14 +43,22 @@ function Notices({ notices }: { notices: Props['notices'] }) {
   );
 }
 
+/** "3 of 10 left", or "no limit" when the platform administrator set none (0). */
+function leftText(left: number | null, limit: number): string {
+  return left === null || limit === 0 ? 'no limit' : `${left} of ${limit} left`;
+}
+
 function UsageLine({ usage }: { usage: Usage }) {
   const reports = usage.reports === 0 ? 'no report limit' : `${usage.reports} reports`;
+  const runs =
+    usage.runsPerDay === 0
+      ? 'no limit on runs a day'
+      : `up to ${usage.runsPerDay.toLocaleString('en-US')} runs a day across all projects`;
   return (
     <p className="dashboard-description">
-      Owner’s plan ({usage.plan}): {reports}, runs {usage.tiers.join(', ')}, up to{' '}
-      {usage.runsPerDay.toLocaleString('en-US')} runs a day across all projects. Previews left this
-      hour: {usage.previewsLeft} of {usage.previewsPerHour}. Submits left: {usage.submitsLeft} of{' '}
-      {usage.submitsPerHour}.
+      Owner’s plan ({usage.plan}): {reports}, runs {usage.tiers.join(', ')}, {runs}. Previews this
+      hour: {leftText(usage.previewsLeft, usage.previewsPerHour)}. Submits this hour:{' '}
+      {leftText(usage.submitsLeft, usage.submitsPerHour)}.
     </p>
   );
 }
@@ -386,8 +394,10 @@ function ReportDetail({
               </select>
             </label>
             <p className="dashboard-description">
-              A preview runs the saved revision now, returns at most 100 rows and uses one of the
-              owner’s {usage.previewsPerHour} previews per hour ({usage.previewsLeft} left).
+              A preview runs the saved revision now and returns at most 100 rows.
+              {usage.previewsPerHour === 0
+                ? ' The owner’s plan has no preview limit.'
+                : ` It uses one of the owner’s ${usage.previewsPerHour} previews per hour (${usage.previewsLeft ?? 0} left).`}
             </p>
             <button type="submit">Preview</button>
           </form>

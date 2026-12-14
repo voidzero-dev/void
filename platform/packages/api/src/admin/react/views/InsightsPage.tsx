@@ -456,7 +456,11 @@ export function ownerUsageText(owner: Tier2OwnerUsage): string {
     owner.caps.reports === 0
       ? `${owner.reports} running reports (no limit)`
       : `${owner.reports} of ${owner.caps.reports} running reports`;
-  return `${owner.login} (${owner.plan}): ${reports} · ${formatNumber(owner.runsPerDay)} of ${formatNumber(owner.caps.runsPerDay)} runs a day · tiers ${owner.caps.tiers.join(', ')}`;
+  const runs =
+    owner.caps.runsPerDay === 0
+      ? `${formatNumber(owner.runsPerDay)} runs a day (no limit)`
+      : `${formatNumber(owner.runsPerDay)} of ${formatNumber(owner.caps.runsPerDay)} runs a day`;
+  return `${owner.login} (${owner.plan}): ${reports} · ${runs} · tiers ${owner.caps.tiers.join(', ')}`;
 }
 
 function ReportsSection({

@@ -283,8 +283,6 @@ type InsightsTickDeps = Readonly<{
   db(): Db;
   /** The last Tier 2 poke (a route or the hourly cron); the lane reads Postgres after one. */
   tier2PokedAt?: number | null;
-  /** Self-hosted installs take other default Tier 2 caps. */
-  selfHosted?: boolean;
 }>;
 
 type InsightsTickResult = Readonly<{
@@ -1095,7 +1093,6 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         ordinaryPeak: ladder.peak,
         dataset: deps.dataset,
         minimal,
-        selfHosted: deps.selfHosted === true,
         tickRoom: () => cap.cap - report.calls,
         take,
         query,
@@ -1580,7 +1577,6 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         query: (sql) => queryInsightsAnalytics(this.env, budget, sql),
         db: () => createDb(this.env.HYPERDRIVE.connectionString),
         tier2PokedAt: (await this.ctx.storage.get<number>(TIER2_POKE_KEY)) ?? null,
-        selfHosted: isSelfHostedPlatform(this.env),
       });
       await this.ctx.storage.put(STATE_KEY, result.state);
       if (queued.length > 0) {

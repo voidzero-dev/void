@@ -77,7 +77,6 @@ import type {
   CustomReportListBody,
   CustomReportSqlError,
 } from '../analytics/custom-reports/views.ts';
-import { isSelfHostedPlatform } from '../analytics/insights/capacity.ts';
 import type { InsightTier } from '../analytics/insights/capacity.ts';
 import { REPORT_SQL_MAX_BYTES } from '../analytics/report-sql/index.ts';
 import type { CompileReportResult } from '../analytics/report-sql/index.ts';
@@ -322,7 +321,7 @@ app.get(
     const [reports, last, owner, previews, submits] = await Promise.all([
       listReports(db, granted.project.id),
       latestRunsFor(db, granted.project.id),
-      requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env)),
+      requireOwnerCaps(db, granted.owner.id),
       ownerQuotaUsed(db, granted.owner.id, 'preview', now),
       ownerQuotaUsed(db, granted.owner.id, 'submit', now),
     ]);
@@ -462,7 +461,7 @@ app.post(
         sqlErrors(revision.void_sql, compiled),
       );
     }
-    const owner = await requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env));
+    const owner = await requireOwnerCaps(db, granted.owner.id);
     const allowed = await takeOwnerQuota(db, {
       ownerId: granted.owner.id,
       kind: 'preview',
@@ -541,7 +540,7 @@ app.post(
 app.post(
   '/:id/reports/:rid/submit',
   handleReport('settings', async (context, report, db, granted) => {
-    const owner = await requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env));
+    const owner = await requireOwnerCaps(db, granted.owner.id);
     const updated = await submitReport(db, {
       report,
       userId: context.get('user').id,

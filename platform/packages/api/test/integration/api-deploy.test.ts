@@ -814,8 +814,8 @@ describe('POST /projects/:id/deploy', () => {
     expect(dpl?.status).toBe('live');
   });
 
-  it('asks the Insights scheduler for a deploy boost when a paid project goes live', async () => {
-    // A free owner gets none: requestInsightsDeployBoost in insights-dims.test.ts.
+  it('asks the Insights scheduler for a deploy boost when a project goes live', async () => {
+    // A plan with the boost turned off gets none: requestInsightsDeployBoost in insights-dims.test.ts.
     const boosts: Array<unknown> = [];
     const insightsScheduler = schedulerNamespace(async (url, init) => {
       boosts.push({ url, body: JSON.parse(String(init?.body)) });

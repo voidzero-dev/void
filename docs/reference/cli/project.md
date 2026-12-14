@@ -363,7 +363,7 @@ void project reports submit agent-files
 | `create`  | Saves a new report as a draft. The SQL must compile.                                              |
 | `edit`    | Saves a new draft or renames the report. The approved version keeps running until you submit.     |
 | `check`   | Compiles a file and lists its columns, without reading data.                                      |
-| `preview` | Runs the draft once and prints at most 100 rows. Counts toward your previews per hour.            |
+| `preview` | Runs the draft once and prints at most 100 rows. Counts toward a preview limit, if one is set.    |
 | `submit`  | Sends the draft for an estimate. The platform then starts it or asks an administrator to approve. |
 | `pause`   | Stops the scheduled runs. `resume` starts them again if your plan still has room.                 |
 | `delete`  | Deletes the report and its stored results. Needs `--yes`.                                         |
@@ -372,7 +372,7 @@ void project reports submit agent-files
 | Flag                | Purpose                                                                          | Default            |
 | ------------------- | -------------------------------------------------------------------------------- | ------------------ |
 | `--file <path>`     | The `.sql` file, at most 8 KiB.                                                  |                    |
-| `--tier <tier>`     | How often it runs: `5m`, `15m`, `30m`, `1h` or `1d`. Your plan may allow fewer.  | `1h`               |
+| `--tier <tier>`     | How often it runs: `5m`, `15m`, `30m`, `1h` or `1d`. An admin may allow fewer.   | `1h`               |
 | `--window <window>` | Rows it reads, such as `24h` or `30d`, up to `90d`. A preview reads up to `24h`. | `7d`, preview `1h` |
 | `--rename <name>`   | `edit`: the new name.                                                            |                    |
 | `--format <format>` | `export`: `csv` or `json`.                                                       | `csv`              |

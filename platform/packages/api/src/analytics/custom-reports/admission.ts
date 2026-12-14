@@ -16,8 +16,8 @@ import type { Admission } from './store.ts';
 type AdmissionEnv = Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>;
 
 /** The owner's plan and caps; a 404 refusal when the owner is gone. */
-export async function requireOwnerCaps(db: DbOrTx, ownerId: string, selfHosted: boolean) {
-  const owner = await readOwnerTier2Caps(db, ownerId, selfHosted);
+export async function requireOwnerCaps(db: DbOrTx, ownerId: string) {
+  const owner = await readOwnerTier2Caps(db, ownerId);
   if (!owner) {
     throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
   }
@@ -32,7 +32,7 @@ export async function admitReport(
 ): Promise<Admission> {
   const selfHosted = isSelfHostedPlatform(env);
   const [owner, capacity, shards] = await Promise.all([
-    requireOwnerCaps(db, input.ownerId, selfHosted),
+    requireOwnerCaps(db, input.ownerId),
     readInsightsCapacity(db, selfHosted),
     schedulerShards(env),
   ]);

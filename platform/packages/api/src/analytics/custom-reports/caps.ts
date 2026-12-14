@@ -1,18 +1,20 @@
 /**
  * Tier 2 caps (design doc 0101 "Phase 8 as built", plan decision D16).
  *
- * Per OWNER, across all of their projects, because hosted plans have no
- * project-count limit. Stored in `platform_settings['plans:insights-caps']`
- * as `{ <planId>: { reports, tiers, runsPerDay, previewsPerHour,
- * submitsPerHour, boost } }`, read whenever a cap is checked. A plan without
- * an entry (or a field that is missing or invalid) takes the default below.
+ * Void has no built-in per-owner limits: a platform administrator sets them
+ * per plan. Per OWNER, across all of their projects, because hosted plans
+ * have no project-count limit. Stored in
+ * `platform_settings['plans:insights-caps']` as `{ <planId>: { reports,
+ * tiers, runsPerDay, previewsPerHour, submitsPerHour, boost } }`, read
+ * whenever a cap is checked. A plan without an entry (or a field that is
+ * missing or invalid) takes the default below, on hosted and self-hosted
+ * platforms alike.
  *
- *   plan              reports  tiers             runs/day  previews/h  submits/h  boost
- *   free (hosted)     2        1h, 1d            48        10          5          no
- *   solo (hosted)     5        15m, 30m, 1h, 1d  500       20          10         yes
- *   pro (hosted)      20       all 5             2,000     40          20         yes
- *   other (hosted)    0 = ∞    all 5             2,000     40          20         yes
- *   any (self-hosted) 0 = ∞    all 5             2,000     40          20         yes
+ *   plan   reports  tiers  runs/day  previews/h  submits/h  boost
+ *   any    0        all 5  0         0           0          yes
+ *
+ * 0 means no limit in every number field. The platform-wide Tier 2 share and
+ * daily cap ('insights:capacity') still apply to every owner.
  */
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
@@ -26,8 +28,11 @@ export type Tier2Caps = Readonly<{
   /** Reports that may run at once; 0 = no limit. */
   reports: number;
   tiers: ReadonlyArray<InsightTier>;
+  /** Scheduled runs a day; 0 = no limit. */
   runsPerDay: number;
+  /** Previews an hour; 0 = no limit. */
   previewsPerHour: number;
+  /** Submits an hour; 0 = no limit. */
   submitsPerHour: number;
   /** Deploy boost of the Insights path lists after a deploy goes live. */
   boost: boolean;
@@ -65,44 +70,19 @@ export const MAX_ROW_CAP = 10_000;
 /** Units the Tier 2 share leaves for retries and splits (plan "capacity"). */
 const TIER2_HEADROOM = 10;
 
-const UNLIMITED: Tier2Caps = {
+/** The caps of a plan the setting holds no entry for: no limit. */
+export const DEFAULT_TIER2_CAPS: Tier2Caps = {
   reports: 0,
   tiers: INSIGHT_TIERS,
-  runsPerDay: 2000,
-  previewsPerHour: 40,
-  submitsPerHour: 20,
+  runsPerDay: 0,
+  previewsPerHour: 0,
+  submitsPerHour: 0,
   boost: true,
 };
 
-const HOSTED_DEFAULTS = new Map<string, Tier2Caps>([
-  [
-    'free',
-    {
-      reports: 2,
-      tiers: ['1h', '1d'],
-      runsPerDay: 48,
-      previewsPerHour: 10,
-      submitsPerHour: 5,
-      boost: false,
-    },
-  ],
-  [
-    'solo',
-    {
-      reports: 5,
-      tiers: ['15m', '30m', '1h', '1d'],
-      runsPerDay: 500,
-      previewsPerHour: 20,
-      submitsPerHour: 10,
-      boost: true,
-    },
-  ],
-  ['pro', { ...UNLIMITED, reports: 20 }],
-]);
-
-/** The caps a plan has when the setting holds no entry for it. */
-export function defaultTier2Caps(planId: string, selfHosted: boolean): Tier2Caps {
-  return selfHosted ? UNLIMITED : (HOSTED_DEFAULTS.get(planId) ?? UNLIMITED);
+/** Whether `used + more` stays within `limit`, where a limit of 0 means no limit. */
+export function withinLimit(limit: number, used: number, more = 1): boolean {
+  return limit === 0 || used + more <= limit;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -137,10 +117,9 @@ function parseTier2Caps(value: unknown, fallback: Tier2Caps): Tier2Caps {
 }
 
 /** The caps of `planId` from a stored setting value. */
-export function tier2CapsFor(stored: unknown, planId: string, selfHosted: boolean): Tier2Caps {
-  const fallback = defaultTier2Caps(planId, selfHosted);
+export function tier2CapsFor(stored: unknown, planId: string): Tier2Caps {
   const entry = isRecord(stored) && Object.hasOwn(stored, planId) ? stored[planId] : undefined;
-  return entry === undefined ? fallback : parseTier2Caps(entry, fallback);
+  return entry === undefined ? DEFAULT_TIER2_CAPS : parseTier2Caps(entry, DEFAULT_TIER2_CAPS);
 }
 
 /** The raw stored setting: one entry per plan, each read by `tier2CapsFor`. */
@@ -153,14 +132,13 @@ export async function readStoredTier2Caps(db: DbOrTx): Promise<Record<string, un
 export async function readOwnerTier2Caps(
   db: DbOrTx,
   ownerId: string,
-  selfHosted: boolean,
 ): Promise<{ plan: string; caps: Tier2Caps } | null> {
   const result = await db.execute<{ plan: string; value: unknown }>(sql`
     SELECT u.plan, s.value FROM users u
     LEFT JOIN platform_settings s ON s.key = ${INSIGHTS_CAPS_SETTING}
     WHERE u.id = ${ownerId}`);
   const row = result.rows[0];
-  return row ? { plan: row.plan, caps: tier2CapsFor(row.value, row.plan, selfHosted) } : null;
+  return row ? { plan: row.plan, caps: tier2CapsFor(row.value, row.plan) } : null;
 }
 
 /** Saves one plan's caps, keeping the other entries. */

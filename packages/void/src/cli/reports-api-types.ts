@@ -53,15 +53,18 @@ type ReportRevision = {
   note: string | null;
 };
 
+/** The owner's limits, set per plan by a platform administrator; 0 = no limit. */
 export type ReportUsage = {
   plan: string;
   reports: number;
   tiers: Array<InsightTier>;
   runsPerDay: number;
   previewsPerHour: number;
-  previewsLeft: number;
+  /** `null` when there is no limit. */
+  previewsLeft: number | null;
   submitsPerHour: number;
-  submitsLeft: number;
+  /** `null` when there is no limit. */
+  submitsLeft: number | null;
 };
 
 export type ReportListBody = { reports: Array<ReportSummary>; usage: ReportUsage };

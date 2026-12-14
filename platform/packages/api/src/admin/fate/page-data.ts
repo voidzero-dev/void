@@ -543,7 +543,7 @@ export async function loadPlansPage(context: AdminContext, path: string) {
     throw new OperatorError(404, 'Plan not found.');
   }
   const planIds = data.catalog.plans.map((plan) => plan.id);
-  const insightsCaps = await loadPlanInsightsCaps(context.get('db'), context.env, planIds);
+  const insightsCaps = await loadPlanInsightsCaps(context.get('db'), planIds);
   return {
     id: path,
     ...data,

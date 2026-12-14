@@ -112,7 +112,6 @@ type Tier2LaneDeps = Readonly<{
   ordinaryPeak: number;
   dataset: string;
   minimal: boolean;
-  selfHosted: boolean;
   /** Calls the tick may still make under its own cap. */
   tickRoom: () => number;
   /** Takes one scheduled unit (and counts it in the tick); false stops the lane. */
@@ -384,10 +383,7 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
   const capsByOwner = new Map<string, Tier2Caps | null>();
   const capsOf = async (ownerId: string) => {
     if (!capsByOwner.has(ownerId)) {
-      capsByOwner.set(
-        ownerId,
-        (await readOwnerTier2Caps(db, ownerId, deps.selfHosted))?.caps ?? null,
-      );
+      capsByOwner.set(ownerId, (await readOwnerTier2Caps(db, ownerId))?.caps ?? null);
     }
     return capsByOwner.get(ownerId) ?? null;
   };

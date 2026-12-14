@@ -89,10 +89,19 @@ function runText(run: ReportRunSummary | null): string {
     : `${when}, ${run.status}`;
 }
 
+/** "left 9/10", or "no limit" when the platform administrator set none (0). */
+function leftText(left: number | null, limit: number): string {
+  return left === null || limit === 0 ? 'no limit' : `left ${left}/${limit}`;
+}
+
 function usageLine(usage: ReportUsage): string {
-  const reports = usage.reports === 0 ? 'any number of reports' : `${usage.reports} reports`;
+  const reports = usage.reports === 0 ? 'no report limit' : `${usage.reports} reports`;
+  const runs =
+    usage.runsPerDay === 0
+      ? 'no limit on runs a day'
+      : `${usage.runsPerDay.toLocaleString('en-US')} runs a day`;
   return cleanLine(
-    `Plan ${usage.plan}: ${reports} at ${usage.tiers.join(', ')} · ${usage.runsPerDay.toLocaleString('en-US')} runs a day · previews left ${usage.previewsLeft}/${usage.previewsPerHour} this hour · submits left ${usage.submitsLeft}/${usage.submitsPerHour}`,
+    `Plan ${usage.plan}: ${reports} at ${usage.tiers.join(', ')} · ${runs} · previews ${leftText(usage.previewsLeft, usage.previewsPerHour)} this hour · submits ${leftText(usage.submitsLeft, usage.submitsPerHour)}`,
   );
 }
 

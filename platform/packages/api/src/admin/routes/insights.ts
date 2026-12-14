@@ -79,6 +79,11 @@ function wholeNumber(form: Form, name: string, min: number, max: number): number
   return value;
 }
 
+/** A per-owner limit field: empty means 0, and 0 means no limit. */
+function limitNumber(form: Form, name: string, max: number): number {
+  return text(form, name).trim() === '' ? 0 : wholeNumber(form, name, 0, max);
+}
+
 function audited(
   context: AdminContext,
   action: string,
@@ -294,17 +299,13 @@ app.post('/caps', async (context) => {
     throw invalid('Allow at least one tier.');
   }
   const db = context.get('db');
-  const fallback = tier2CapsFor(
-    await readStoredTier2Caps(db),
-    planId,
-    isSelfHostedPlatform(context.env),
-  );
+  const fallback = tier2CapsFor(await readStoredTier2Caps(db), planId);
   const caps = {
-    reports: wholeNumber(form, 'reports', 0, 10_000),
+    reports: limitNumber(form, 'reports', 10_000),
     tiers,
-    runsPerDay: wholeNumber(form, 'runsPerDay', 0, 1_000_000),
-    previewsPerHour: wholeNumber(form, 'previewsPerHour', 0, 10_000),
-    submitsPerHour: wholeNumber(form, 'submitsPerHour', 0, 10_000),
+    runsPerDay: limitNumber(form, 'runsPerDay', 1_000_000),
+    previewsPerHour: limitNumber(form, 'previewsPerHour', 10_000),
+    submitsPerHour: limitNumber(form, 'submitsPerHour', 10_000),
     // The Plans form posts boostField with its checkbox, which sends nothing when unticked.
     boost:
       text(form, 'boostField') === 'yes' || form.boost !== undefined

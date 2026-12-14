@@ -238,9 +238,14 @@ const CAP_FIELDS = [
   ['submitsPerHour', 'Submits per hour'],
 ] as const;
 
+/** `0` (or an empty field) is no limit. */
+function limitText(value: number): string {
+  return value === 0 ? 'No limit' : value.toLocaleString('en-US');
+}
+
 /**
  * Per-owner custom report caps of each plan ('plans:insights-caps'). Each form saves one
- * plan; a plan without a saved entry shows its defaults.
+ * plan. Void sets no limits: a plan without a saved entry has none.
  */
 function InsightsCapsSection({
   plans,
@@ -253,8 +258,8 @@ function InsightsCapsSection({
     <SectionStack id="plans:insights-caps" aria-label="Insights caps">
       <h2>Insights caps</h2>
       <p>
-        Custom report limits for each owner on a plan, across all their projects. Reports 0 means no
-        limit.
+        Custom report limits for each owner on a plan, across all their projects. Void sets no
+        limits by default. Leave a field empty or enter 0 for no limit.
       </p>
       {plans.map((plan) => {
         const entry = caps.find((item) => item.planId === plan.id);
@@ -271,8 +276,14 @@ function InsightsCapsSection({
           >
             <h3>
               {plan.name} <code>{plan.id}</code>
-              {entry.saved ? '' : ' (defaults)'}
+              {entry.saved ? '' : ' (no limits set)'}
             </h3>
+            <p>
+              Now:{' '}
+              {CAP_FIELDS.map(([name, label]) => `${label} ${limitText(entry.caps[name])}`).join(
+                ' · ',
+              )}
+            </p>
             <input type="hidden" name="planId" value={plan.id} />
             <input type="hidden" name="boostField" value="yes" />
             <div className="void-admin-plan-fields">
@@ -281,9 +292,8 @@ function InsightsCapsSection({
                   key={name}
                   label={label}
                   name={name}
-                  initialValue={entry.caps[name]}
+                  initialValue={entry.caps[name] === 0 ? null : entry.caps[name]}
                   min={0}
-                  required
                 />
               ))}
             </div>

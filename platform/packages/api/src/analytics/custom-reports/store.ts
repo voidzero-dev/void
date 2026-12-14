@@ -33,6 +33,7 @@ import {
   isInsightTier,
   tier2LoadPer5Min,
   tier2Share,
+  withinLimit,
 } from './caps.ts';
 import type { Tier2Caps } from './caps.ts';
 import { isAsciiAlnum, nextRunAt } from './result.ts';
@@ -387,7 +388,8 @@ export async function deleteReport(db: DbOrTx, report: CustomReportRow): Promise
 
 /**
  * Takes one preview or submit from the owner's hourly quota, counted across
- * all of their projects. False when the quota is used up.
+ * all of their projects. False when the quota is used up; a limit of 0 means
+ * no limit, and the use is still recorded.
  */
 export async function takeOwnerQuota(
   db: DbOrTx,
@@ -397,7 +399,10 @@ export async function takeOwnerQuota(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`void:tier2-quota:${input.ownerId}`}, 0))`,
     );
-    if ((await ownerQuotaUsed(tx, input.ownerId, input.kind, input.now)) >= input.limit) {
+    if (
+      input.limit > 0 &&
+      (await ownerQuotaUsed(tx, input.ownerId, input.kind, input.now)) >= input.limit
+    ) {
       return false;
     }
     await tx.insert(customReportOwnerEvents).values({
@@ -558,14 +563,14 @@ export async function checkAdmission(db: DbOrTx, input: AdmissionInput): Promise
   }
   const all = await runnableReports(db, sql`r.id <> ${input.reportId}`);
   const owned = all.filter((report) => report.ownerId === input.ownerId);
-  if (caps.reports > 0 && owned.length + 1 > caps.reports) {
+  if (!withinLimit(caps.reports, owned.length)) {
     return refuse(
       'plan_reports',
       `The owner's plan runs at most ${caps.reports} custom reports across all projects.`,
     );
   }
   const ownerRuns = owned.reduce((sum, report) => sum + TIER_RUNS_PER_DAY[report.tier], 0);
-  if (ownerRuns + TIER_RUNS_PER_DAY[input.tier] > caps.runsPerDay) {
+  if (!withinLimit(caps.runsPerDay, ownerRuns, TIER_RUNS_PER_DAY[input.tier])) {
     return refuse(
       'plan_runs',
       `The owner's plan allows ${caps.runsPerDay} custom report runs a day across all projects; ${ownerRuns} are planned.`,
@@ -604,9 +609,9 @@ export async function enforceOwnerCaps(
   let runs = 0;
   for (const report of owned) {
     const fits =
-      (caps.reports === 0 || kept < caps.reports) &&
+      withinLimit(caps.reports, kept) &&
       caps.tiers.includes(report.tier) &&
-      runs + TIER_RUNS_PER_DAY[report.tier] <= caps.runsPerDay;
+      withinLimit(caps.runsPerDay, runs, TIER_RUNS_PER_DAY[report.tier]);
     if (fits) {
       kept++;
       runs += TIER_RUNS_PER_DAY[report.tier];

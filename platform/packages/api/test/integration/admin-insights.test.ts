@@ -19,7 +19,7 @@ import { HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.
 import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsState, InsightsTickReport } from '../../src/analytics/insights/scheduler.ts';
 import { app } from '../../src/index.ts';
-import { getPlatformSetting } from '../../src/platform-settings.ts';
+import { getPlatformSetting, setPlatformSetting } from '../../src/platform-settings.ts';
 import { customReports, insightCore, operatorEvents } from '../../src/schema.ts';
 import { adminFetch, memoryScheduler, seedReport, seedRun } from './custom-reports-harness.ts';
 import {
@@ -224,6 +224,9 @@ describe('/admin/insights', () => {
 
 describe('/admin/insights/reports', () => {
   it('lists pending revisions with their SQL, estimate and owner usage, and approved reports', async () => {
+    await setPlatformSetting(env.db, INSIGHTS_CAPS_SETTING, {
+      free: { reports: 2, tiers: ['1h', '1d'], runsPerDay: 48 },
+    });
     const owner = await createTestUser(env.db, 'report-owner', 'github', undefined, 'free');
     const project = await createTestProject(env.db, owner.id, 'docs-site');
     const pending = await seedReport(env.db, project.id, {
@@ -239,8 +242,8 @@ describe('/admin/insights/reports', () => {
     expect(html).toContain('SELECT status, count() AS hits FROM requests GROUP BY status');
     expect(html).toContain('Compiled SQL');
     expect(html).toContain('24 runs a day · 1,200 stored rows read (2,400 requests) · 310 ms');
-    // The hosted free plan allows 2 running reports at 1h or 1d.
-    expect(html).toContain('report-owner (free): 1 of 2 running reports');
+    // The administrator allowed the free plan 2 running reports at 1h or 1d.
+    expect(html).toContain('report-owner (free): 1 of 2 running reports · 24 of 48 runs a day');
     expect(html).toContain('tiers 1h, 1d');
     expect(html).toContain(
       `action="/admin/insights/reports/${pending.id}/revisions/${pending.revisionId}/approve"`,
@@ -279,6 +282,11 @@ describe('Plans: Insights caps', () => {
     expect(html).toContain('Insights caps');
     expect(html).toContain('action="/admin/insights/caps"');
     expect(html).toContain('name="planId" value="free"');
+    // Void sets no limits: every plan starts with none until an administrator saves some.
+    expect(html).toContain('Leave a field empty or enter 0 for no limit.');
+    expect(html).toContain('(no limits set)');
+    expect(html).toContain('Running reports No limit');
+    expect(html).not.toContain('(defaults)');
 
     const response = await post('/admin/insights/caps', {
       planId: 'free',
@@ -297,7 +305,7 @@ describe('Plans: Insights caps', () => {
     expect(await getPlatformSetting(env.db, INSIGHTS_CAPS_SETTING)).toMatchObject({
       free: { reports: 3, runsPerDay: 72, tiers: ['15m', '1d'], boost: false },
     });
-    // The next usage read of a free owner uses the saved caps, not the plan defaults.
+    // The next usage read of a free owner uses the saved caps.
     const owner = await createTestUser(env.db, 'caps-owner', 'github', undefined, 'free');
     const project = await createTestProject(env.db, owner.id);
     const list = await app.fetch(
@@ -311,8 +319,30 @@ describe('Plans: Insights caps', () => {
       tiers: ['15m', '1d'],
       runsPerDay: 72,
       previewsPerHour: 2,
+      previewsLeft: 2,
       submitsPerHour: 1,
+      submitsLeft: 1,
     });
+    expect(await page('/admin/config/plans')).toContain('Running reports 3 · Runs per day 72');
+
+    // An empty field or 0 saves no limit.
+    const cleared = await post('/admin/insights/caps', {
+      planId: 'free',
+      boostField: 'yes',
+      boost: 'yes',
+      reports: '',
+      runsPerDay: '0',
+      previewsPerHour: '',
+      submitsPerHour: '  ',
+      'tier:1h': 'yes',
+    });
+    expect(cleared.status).toBe(302);
+    expect(await getPlatformSetting(env.db, INSIGHTS_CAPS_SETTING)).toMatchObject({
+      free: { reports: 0, runsPerDay: 0, previewsPerHour: 0, submitsPerHour: 0, boost: true },
+    });
+    expect(await page('/admin/config/plans')).toContain(
+      'Running reports No limit · Runs per day No limit · Previews per hour No limit · Submits per hour No limit',
+    );
   });
 });
 
@@ -339,7 +369,10 @@ describe('project Insights section', () => {
     expect(html).toContain('2 request rows · 0 list rows · 0 30d/90d lists');
     expect(html).toContain('status codes');
     expect(html).toContain('ok · ');
-    expect(html).toContain('report-owner (free): 1 of 2 running reports');
+    // No limits until an administrator sets some.
+    expect(html).toContain(
+      'report-owner (free): 1 running reports (no limit) · 24 runs a day (no limit) · tiers 5m, 15m, 30m, 1h, 1d',
+    );
     expect(html).toContain(`action="/admin/insights/reports/${report.id}/pause"`);
     expect(html).toContain('name="back" value="project"');
 

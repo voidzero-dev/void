@@ -210,9 +210,37 @@ describe('reports loader and page', () => {
     expect(html).toContain('<span class="insights-badge">Active</span>');
     expect(html).toContain('<span class="insights-badge">Estimating</span>');
     expect(html).toContain('(missed its slot)');
-    expect(html).toContain('Previews left this hour: 8 of 10');
+    expect(html).toContain('Previews this hour: 8 of 10 left');
     expect(html).toContain('href="/projects/acme-web/reports?new=1"');
     expect(html).toContain('aria-current="page">Reports</a>');
+  });
+
+  it('shows no limit when the platform administrator set none', async () => {
+    stubApi(
+      apiRoutes({
+        [`GET ${REPORTS}`]: () =>
+          Response.json({
+            reports: [summary()],
+            usage: {
+              plan: 'free',
+              reports: 0,
+              tiers: ['5m', '15m', '30m', '1h', '1d'],
+              runsPerDay: 0,
+              previewsPerHour: 0,
+              previewsLeft: null,
+              submitsPerHour: 0,
+              submitsLeft: null,
+            } satisfies CustomReportListBody['usage'],
+          }),
+      }),
+    );
+    const html = render(await load());
+    expect(html).toContain(
+      'Owner’s plan (free): no report limit, runs 5m, 15m, 30m, 1h, 1d, no limit on runs a day.',
+    );
+    expect(html).toContain('Previews this hour: no limit.');
+    expect(html).toContain('Submits this hour:');
+    expect(html).not.toContain('of 0');
   });
 
   it('shows a report with its newest result, flags, export links and runs', async () => {

@@ -184,6 +184,31 @@ describe('void project reports', () => {
     );
   });
 
+  it('shows no limit when the platform administrator set none', async () => {
+    const root = linkedProject({ slug: 'shop' });
+    platform((url) =>
+      url.pathname === '/projects/project_1/reports'
+        ? Response.json({
+            reports: [summary()],
+            usage: {
+              plan: 'free',
+              reports: 0,
+              tiers: ['5m', '15m', '30m', '1h', '1d'],
+              runsPerDay: 0,
+              previewsPerHour: 0,
+              previewsLeft: null,
+              submitsPerHour: 0,
+              submitsLeft: null,
+            },
+          } satisfies ReportListBody)
+        : undefined,
+    );
+    const lines = (await run(root, [])).split('\n').map((line) => line.trimEnd());
+    expect(lines).toContain(
+      'Plan free: no report limit at 5m, 15m, 30m, 1h, 1d · no limit on runs a day · previews no limit this hour · submits no limit',
+    );
+  });
+
   it('creates a report from a .sql file and prints every compile error with its position', async () => {
     const root = linkedProject({ slug: 'shop' });
     writeFileSync(join(root, 'q.sql'), 'SELECT path,\n  count( AS hits FROM requests');

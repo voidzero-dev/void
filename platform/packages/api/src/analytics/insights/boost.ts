@@ -10,14 +10,13 @@ import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { INSIGHTS_CAPS_SETTING, tier2CapsFor } from '../custom-reports/caps.ts';
 import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
-import { isSelfHostedPlatform } from './capacity.ts';
 import { insightsScheduler } from './scheduler.ts';
 import type { BoostDecision } from './scheduler.ts';
 
 /**
  * Asks the scheduler for a boost of `projectId`. Best effort: a missing
- * binding, a free plan, any failure or a scheduler slower than 2 s only skips
- * the boost, so a deploy never waits long on Insights.
+ * binding, a plan with the boost turned off, any failure or a scheduler slower
+ * than 2 s only skips the boost, so a deploy never waits long on Insights.
  */
 export async function requestInsightsDeployBoost(
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>,
@@ -34,8 +33,8 @@ export async function requestInsightsDeployBoost(
       LEFT JOIN platform_settings s ON s.key = ${INSIGHTS_CAPS_SETTING}
       WHERE p.id = ${projectId}`);
     const owner = result.rows[0];
-    // The `boost` field of the owner's plan: by default hosted free plans have none.
-    if (!owner || !tier2CapsFor(owner.caps, owner.plan, isSelfHostedPlatform(env)).boost) {
+    // The `boost` field of the owner's plan: on unless an administrator turned it off.
+    if (!owner || !tier2CapsFor(owner.caps, owner.plan).boost) {
       return null;
     }
     const decision = await boundedSchedulerCall(async (signal) => {

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
-  defaultTier2Caps,
+  DEFAULT_TIER2_CAPS,
   formatWindow,
   parseWindowText,
   tier2CapsFor,
   tier2Share,
+  withinLimit,
 } from '../../src/analytics/custom-reports/caps.ts';
 import {
   buildSnapshot,
@@ -18,36 +19,51 @@ import { compileReport } from '../../src/analytics/report-sql/index.ts';
 import type { CompiledReport } from '../../src/analytics/report-sql/index.ts';
 
 describe('Tier 2 caps', () => {
-  it('uses the plan defaults: free gets 2 reports at 1h or 1d and no boost', () => {
-    expect(defaultTier2Caps('free', false)).toMatchObject({
-      reports: 2,
-      tiers: ['1h', '1d'],
-      runsPerDay: 48,
-      boost: false,
-    });
-    expect(defaultTier2Caps('solo', false).tiers).toEqual(['15m', '30m', '1h', '1d']);
-    expect(defaultTier2Caps('pro', false)).toMatchObject({ reports: 20, runsPerDay: 2000 });
-    // Every self-hosted plan is unlimited in count and allows every tier.
-    expect(defaultTier2Caps('free', true)).toMatchObject({
+  it('sets no limit on any plan until an administrator saves one', () => {
+    const none = {
       reports: 0,
       tiers: ['5m', '15m', '30m', '1h', '1d'],
+      runsPerDay: 0,
+      previewsPerHour: 0,
+      submitsPerHour: 0,
       boost: true,
-    });
+    };
+    expect(DEFAULT_TIER2_CAPS).toEqual(none);
+    for (const plan of ['free', 'solo', 'pro', 'team']) {
+      expect(tier2CapsFor({}, plan), plan).toEqual(none);
+    }
+    expect(tier2CapsFor('not an object', 'free')).toEqual(none);
   });
 
   it('reads stored entries field by field and ignores bad fields', () => {
     const stored = {
-      free: { reports: 3, tiers: ['1d', 'weekly'], runsPerDay: -1, boost: 'yes' },
+      free: {
+        reports: 3,
+        tiers: ['1d', 'weekly'],
+        runsPerDay: -1,
+        previewsPerHour: 4,
+        boost: 'yes',
+      },
       constructor: { reports: 9 },
     };
-    expect(tier2CapsFor(stored, 'free', false)).toMatchObject({
+    expect(tier2CapsFor(stored, 'free')).toEqual({
       reports: 3,
       tiers: ['1d'],
-      runsPerDay: 48,
-      boost: false,
+      runsPerDay: 0,
+      previewsPerHour: 4,
+      submitsPerHour: 0,
+      boost: true,
     });
-    expect(tier2CapsFor(stored, 'pro', false).reports).toBe(20);
-    expect(tier2CapsFor('not an object', 'free', false).reports).toBe(2);
+    expect(tier2CapsFor(stored, 'pro')).toEqual(DEFAULT_TIER2_CAPS);
+  });
+
+  it('treats a limit of 0 as no limit', () => {
+    expect(withinLimit(0, 1_000_000)).toBe(true);
+    expect(withinLimit(0, 0, 288)).toBe(true);
+    expect(withinLimit(2, 1)).toBe(true);
+    expect(withinLimit(2, 2)).toBe(false);
+    expect(withinLimit(48, 24, 24)).toBe(true);
+    expect(withinLimit(48, 24, 25)).toBe(false);
   });
 
   it('gives Tier 2 only what the Insights peak, the boost and the headroom leave', () => {

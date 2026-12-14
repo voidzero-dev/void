@@ -78,7 +78,6 @@ export type Tier2ActiveEntry = {
 export async function readTier2OwnerUsage(
   db: DbOrTx,
   ownerIds: ReadonlyArray<string>,
-  selfHosted: boolean,
 ): Promise<Map<string, Tier2OwnerUsage>> {
   if (ownerIds.length === 0) {
     return new Map();
@@ -102,7 +101,7 @@ export async function readTier2OwnerUsage(
       const tiers = (listed ?? []).filter(isInsightTier);
       const usage = {
         ...row,
-        caps: tier2CapsFor(stored, row.plan, selfHosted),
+        caps: tier2CapsFor(stored, row.plan),
         reports: tiers.length,
         runsPerDay: tiers.reduce((sum, tier) => sum + TIER_RUNS_PER_DAY[tier], 0),
       };
@@ -112,10 +111,7 @@ export async function readTier2OwnerUsage(
 }
 
 /** Revisions waiting for an administrator, oldest submit first. */
-export async function readTier2Queue(
-  db: DbOrTx,
-  selfHosted: boolean,
-): Promise<Array<Tier2QueueEntry>> {
+export async function readTier2Queue(db: DbOrTx): Promise<Array<Tier2QueueEntry>> {
   const result = await db.execute<
     Omit<Tier2QueueEntry, 'tier' | 'owner'> & { tier: string; ownerId: string }
   >(sql`
@@ -130,11 +126,7 @@ export async function readTier2Queue(
     WHERE r.state = 'pending'
     ORDER BY rv.submitted_at NULLS LAST, r.id
     LIMIT 200`);
-  const owners = await readTier2OwnerUsage(
-    db,
-    [...new Set(result.rows.map((row) => row.ownerId))],
-    selfHosted,
-  );
+  const owners = await readTier2OwnerUsage(db, [...new Set(result.rows.map((row) => row.ownerId))]);
   return result.rows.flatMap(({ ownerId, tier, ...row }) => {
     const owner = owners.get(ownerId);
     return owner && isInsightTier(tier) ? [{ ...row, tier, owner }] : [];
@@ -249,10 +241,7 @@ export async function loadInsightsAdminPage(context: AdminContext, path: string)
     ]);
     return { ...base, status, capacity };
   }
-  const [queue, active] = await Promise.all([
-    readTier2Queue(db, selfHosted),
-    readActiveCustomReports(db),
-  ]);
+  const [queue, active] = await Promise.all([readTier2Queue(db), readActiveCustomReports(db)]);
   return { ...base, queue, active };
 }
 
@@ -286,7 +275,6 @@ export type ProjectInsights = {
 
 export async function loadProjectInsights(
   db: DbOrTx,
-  env: { PLATFORM_INSTALLATION_ID?: string },
   project: Readonly<{ id: string; user_id: string }>,
 ): Promise<ProjectInsights> {
   const [stored, reports, owners] = await Promise.all([
@@ -320,7 +308,7 @@ export async function loadProjectInsights(
       WHERE r.project_id = ${project.id}
       ORDER BY r.name
       LIMIT 200`),
-    readTier2OwnerUsage(db, [project.user_id], isSelfHostedPlatform(env)),
+    readTier2OwnerUsage(db, [project.user_id]),
   ]);
   const row = stored.rows[0];
   return {
@@ -334,14 +322,12 @@ export async function loadProjectInsights(
 /** Every plan's Tier 2 caps (saved values over the defaults), for the Plans page. */
 export async function loadPlanInsightsCaps(
   db: DbOrTx,
-  env: { PLATFORM_INSTALLATION_ID?: string },
   planIds: ReadonlyArray<string>,
 ): Promise<Array<{ planId: string; caps: Tier2Caps; saved: boolean }>> {
   const stored = await readStoredTier2Caps(db);
-  const selfHosted = isSelfHostedPlatform(env);
   return planIds.map((planId) => ({
     planId,
-    caps: tier2CapsFor(stored, planId, selfHosted),
+    caps: tier2CapsFor(stored, planId),
     saved: Object.hasOwn(stored, planId),
   }));
 }

@@ -73,16 +73,22 @@ export type CustomReportRevisionBody = {
   createdAt: string;
 };
 
+/** The owner's limits, set per plan by a platform administrator. 0 = no limit. */
 export type CustomReportUsage = {
   plan: string;
   /** Reports that may run at once across the owner's projects; 0 = no limit. */
   reports: number;
   tiers: Array<InsightTier>;
+  /** Scheduled runs a day across the owner's projects; 0 = no limit. */
   runsPerDay: number;
+  /** 0 = no limit. */
   previewsPerHour: number;
-  previewsLeft: number;
+  /** Previews left this hour; `null` when there is no limit. */
+  previewsLeft: number | null;
+  /** 0 = no limit. */
   submitsPerHour: number;
-  submitsLeft: number;
+  /** Submits left this hour; `null` when there is no limit. */
+  submitsLeft: number | null;
 };
 
 /** `GET /projects/:id/reports`. */
@@ -230,8 +236,9 @@ export function usageBody(
     tiers: [...caps.tiers],
     runsPerDay: caps.runsPerDay,
     previewsPerHour: caps.previewsPerHour,
-    previewsLeft: Math.max(0, caps.previewsPerHour - previewsUsed),
+    previewsLeft:
+      caps.previewsPerHour === 0 ? null : Math.max(0, caps.previewsPerHour - previewsUsed),
     submitsPerHour: caps.submitsPerHour,
-    submitsLeft: Math.max(0, caps.submitsPerHour - submitsUsed),
+    submitsLeft: caps.submitsPerHour === 0 ? null : Math.max(0, caps.submitsPerHour - submitsUsed),
   };
 }

@@ -12,6 +12,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
 import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
 import { defaultInsightsCapacity } from '../../src/analytics/insights/capacity.ts';
@@ -26,6 +27,7 @@ import {
 import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsScheduler, InsightsState } from '../../src/analytics/insights/scheduler.ts';
 import { app } from '../../src/index.ts';
+import { setPlatformSetting } from '../../src/platform-settings.ts';
 import {
   customReportOwnerEvents,
   customReportRevisions,
@@ -238,6 +240,11 @@ async function owner(plan = 'pro', role: 'user' | 'admin' = 'user') {
   );
   const project = await createTestProject(env.db, user.id);
   return { user, project };
+}
+
+/** Per-plan limits, as a platform administrator saves them on the Plans page. */
+async function setPlanCaps(caps: Record<string, Record<string, number | boolean | Array<string>>>) {
+  await setPlatformSetting(env.db, INSIGHTS_CAPS_SETTING, caps);
 }
 
 async function createReport(
@@ -463,6 +470,9 @@ describe('per-owner caps', () => {
   it('counts previews and submits per owner across projects; another owner is unaffected', async () => {
     fakeAnalytics();
     const h = harness();
+    await setPlanCaps({
+      free: { reports: 2, tiers: ['1h', '1d'], previewsPerHour: 10, submitsPerHour: 5 },
+    });
     const { user, project } = await owner('free');
     const reports = [await createReport(h, user.jwt, project.id)];
     for (let index = 1; index < 12; index++) {
@@ -501,9 +511,10 @@ describe('per-owner caps', () => {
     expect((await act(h, second.user.jwt, theirs, 'preview')).status).toBe(200);
   });
 
-  it('auto-approves within the plan and queues the third report of a free owner', async () => {
+  it('auto-approves within the administrator’s limits and queues the report over them', async () => {
     fakeAnalytics();
     const h = harness();
+    await setPlanCaps({ free: { reports: 2, tiers: ['1h', '1d'] } });
     const { user, project } = await owner('free');
     const states: Array<string> = [];
     for (let index = 0; index < 3; index++) {
@@ -515,7 +526,7 @@ describe('per-owner caps', () => {
     }
     expect(states).toEqual(['active', 'active', 'pending']);
 
-    // A 5m tier is not on the free plan: refused at submit.
+    // A 5m tier is not allowed on the plan: refused at submit.
     const fast = await createReport(h, user.jwt, project.id, {
       name: 'fast',
       sql: STATUS_SQL,
@@ -523,6 +534,73 @@ describe('per-owner caps', () => {
       window: '24h',
     });
     expect((await act(h, user.jwt, fast, 'submit')).status).toBe(422);
+  });
+
+  it('sets no per-owner limits until an administrator saves some', async () => {
+    fakeAnalytics();
+    const h = harness();
+    const { user, project } = await owner('free');
+    const states: Array<string> = [];
+    for (let index = 0; index < 4; index++) {
+      const projectId = index === 0 ? project.id : (await createTestProject(env.db, user.id)).id;
+      const report = await createReport(h, user.jwt, projectId, {
+        name: `status-${index}`,
+        sql: STATUS_SQL,
+        tier: index === 3 ? '5m' : '1h',
+        window: '24h',
+      });
+      expect((await act(h, user.jwt, report, 'submit')).status).toBe(200);
+      expect((await act(h, user.jwt, report, 'preview')).status).toBe(200);
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+      states.push((await reportRow(report.id)).state);
+    }
+    expect(states).toEqual(['active', 'active', 'active', 'active']);
+
+    const list = await call(h, user.jwt, 'GET', `/projects/${project.id}/reports`);
+    expect((await list.json<{ usage: unknown }>()).usage).toEqual({
+      plan: 'free',
+      reports: 0,
+      tiers: ['5m', '15m', '30m', '1h', '1d'],
+      runsPerDay: 0,
+      previewsPerHour: 0,
+      previewsLeft: null,
+      submitsPerHour: 0,
+      submitsLeft: null,
+    });
+  });
+
+  it('treats a 0 limit as no limit and enforces the runs a day an administrator sets', async () => {
+    fakeAnalytics();
+    const h = harness();
+    await setPlanCaps({
+      free: { reports: 0, previewsPerHour: 0, submitsPerHour: 0, runsPerDay: 0 },
+      solo: { runsPerDay: 24 },
+    });
+    const { user, project } = await owner('free');
+    for (let index = 0; index < 3; index++) {
+      const report = await createReport(h, user.jwt, project.id, {
+        name: `status-${index}`,
+        sql: STATUS_SQL,
+      });
+      expect((await act(h, user.jwt, report, 'preview')).status).toBe(200);
+      expect((await act(h, user.jwt, report, 'submit')).status).toBe(200);
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+      expect((await reportRow(report.id)).state).toBe('active');
+    }
+
+    // 24 runs a day fits one 1h report; the second waits for an administrator.
+    const capped = await owner('solo');
+    const states: Array<string> = [];
+    for (let index = 0; index < 2; index++) {
+      const report = await createReport(h, capped.user.jwt, capped.project.id, {
+        name: `status-${index}`,
+        sql: STATUS_SQL,
+      });
+      expect((await act(h, capped.user.jwt, report, 'submit')).status).toBe(200);
+      await h.tick(HOUR + (17 + 5 * index) * MINUTE_MS);
+      states.push((await reportRow(report.id)).state);
+    }
+    expect(states).toEqual(['active', 'pending']);
   });
 
   it('resumes a report without waiting on a scheduler that never answers the Tier 2 poke', async () => {
@@ -585,6 +663,7 @@ describe('per-owner caps', () => {
   it('pauses the newest reports after a plan downgrade', async () => {
     fakeAnalytics();
     const h = harness();
+    await setPlanCaps({ free: { reports: 2 } });
     const { user, project } = await owner('pro');
     const reports: Array<ReportRef> = [];
     for (let index = 0; index < 3; index++) {

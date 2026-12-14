@@ -140,7 +140,7 @@ Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min`, `max` and `quan
 
 The dashboard's **Reports** tab does the same: write the query, check and preview it, submit it, then read the latest result and download it as CSV or JSON.
 
-Your plan sets how many reports may run across all your projects, how often, and how many previews and submits you get each hour. `void project reports` lists your reports with these limits. A report that fails 5 runs in a row pauses; run `void project reports resume <name>` after fixing it. Results are kept for 91 days. Editing a report saves a new draft. The approved version keeps running until you submit the new one. [CLI options](/reference/cli/project#void-project-reports)
+Void sets no limits on custom reports. A platform administrator can limit, for each plan, how many reports may run across all your projects, how often, and how many previews and submits you get each hour. `void project reports` lists your reports with these limits, or "no limit" when none is set. A report that fails 5 runs in a row pauses; run `void project reports resume <name>` after fixing it. Results are kept for 91 days. Editing a report saves a new draft. The approved version keeps running until you submit the new one. [CLI options](/reference/cli/project#void-project-reports)
 
 Members with the reader role can see and export reports. Creating, previewing, submitting, pausing and deleting need the settings permission. On a platform with [minimal runtime logs](#platforms-that-record-no-paths), queries can't read `path`, `page_path`, `referrer_host` or `user_agent`, and earlier results that used them are hidden.
 

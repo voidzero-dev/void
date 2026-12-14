@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.ts';
 import { requestInsightsDeployBoost } from '../../src/analytics/insights/boost.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
 import { rebuildProjectLists, writeDimsRecords } from '../../src/analytics/insights/dims-writer.ts';
@@ -16,6 +17,7 @@ import { buildDims } from '../../src/analytics/insights/lists.ts';
 import type { DimsRecord } from '../../src/analytics/insights/lists.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache, readInsightList } from '../../src/analytics/insights/read.ts';
+import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { insightCore, insightDims, insightLists } from '../../src/schema.ts';
 import {
   captureQueries,
@@ -534,9 +536,11 @@ describe('new projects and deploy boosts', () => {
     expect(h.state().newProjects).toEqual([]);
   });
 
-  it('boosts a paid project after a deploy: D5 for that project every 15 minutes, 2 per owner per hour', async () => {
+  it('boosts a project after a deploy unless its plan turns the boost off: D5 every 15 minutes, 2 per owner per hour', async () => {
     const paid = await project('pro');
     const free = await project('free');
+    // An administrator turned the boost off for the free plan; pro has no entry.
+    await setPlatformSetting(env.db, INSIGHTS_CAPS_SETTING, { free: { boost: false } });
     const fake = fakeAnalytics();
     const h = harness();
     // Older history, so the new-project pass stays out of this test.
@@ -557,10 +561,13 @@ describe('new projects and deploy boosts', () => {
     // Admitted boosts wait in their own queue until the next tick takes them.
     const status = await h.scheduler.fetch(new Request('https://insights-scheduler/status'));
     expect(await status.json()).toMatchObject({ boosts: 1 });
-    // Self-hosted installs boost every plan.
+    // Self-hosted installs follow the same setting.
     expect(
       await requestInsightsDeployBoost(h.bound({ PLATFORM_INSTALLATION_ID: 'i' }), env.db, free.id),
-    ).toEqual({ ok: true });
+    ).toBeNull();
+    // Without the administrator's entry every plan boosts.
+    await setPlatformSetting(env.db, INSIGHTS_CAPS_SETTING, {});
+    expect(await requestInsightsDeployBoost(bindings, env.db, free.id)).toEqual({ ok: true });
 
     fake.events.push({
       project: paid.id,

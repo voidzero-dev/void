@@ -79,7 +79,7 @@ Query families, each one cross-project query per shard:
 | D13 | Extend `GET /projects/:id/analytics` with `?report=`. `host` is served from rollups; `path` keeps today's live code path. Only Tier 2 routes are new.                                                     |
 | D14 | Retention: 1d rows 91 days; Tier 2 snapshots 91 days by window age.                                                                                                                                       |
 | D15 | Tier 2: the compiler is the security boundary; approval is only a cost gate. Hosted auto-approves within caps; self-hosted needs an admin unless auto-approve is on (default off).                        |
-| D16 | Tier 2 caps count per owner across all projects (free 2 reports, 1h/1d; solo 5; pro 20; self-hosted and custom unlimited count, 2,000 runs/day).                                                          |
+| D16 | No built-in per-owner limits: platform admins set Tier 2 caps per plan, counted per owner across all projects. Unset or 0 = no limit, hosted and self-hosted. Platform capacity still applies.            |
 | D17 | Phase 0 spike before production code (this document).                                                                                                                                                     |
 | D18 | Capacity is planned on the peak of any 310 s window from the job plan. Catch-up and backfill use their own lane, ≤20 per 5 min.                                                                           |
 | D19 | Preview requests carry double10 = 1 and are left out of CORE, D4 and D5. Deploys lists only production deployment IDs.                                                                                    |
@@ -315,7 +315,7 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - New projects: found at each 15-minute CORE run (first `insight_core` row under 2 h old),
   then D1-D4 over the current hour with an IN list of up to 400 (800 tracked).
 - Boost: `requestInsightsDeployBoost` runs after each production go-live (static, worker and
-  recovered cutovers). Hosted free plans get none; self-hosted installs boost every plan. The
+  recovered cutovers). Every plan gets one unless an admin turned `boost` off for it. The
   scheduler admits 2 boosts per owner per hour and spends at most `boostCap` calls per window.
   The call is bounded at 2 s, like the Tier 2 poke, so a slow DO never holds up a deploy.
   An admitted boost waits under its own DO storage key (`insights:boost-queue`) until the
@@ -414,10 +414,11 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
 - Preview: compile, then the owner's hourly quota, then one unit of the 300 user window,
   at most 24h and 100 rows. Kept 24 h for counting; only the newest 3 per report keep
   their rows.
-- Caps: `plans:insights-caps` per plan id, field by field over the defaults (hosted free:
-  2 reports, 1h/1d, 48 runs/day, 10 previews and 5 submits/hour, no boost; solo: 5,
-  15m-1d, 500; pro: 20, all tiers, 2000; other hosted plans and every self-hosted plan:
-  any number, all tiers). The deploy boost now reads `caps.boost`.
+- Caps: `plans:insights-caps` per plan id, field by field over the defaults. Void sets no
+  per-owner limits (D16): every plan, hosted or self-hosted, defaults to any number of
+  reports, all tiers, and no runs/day, preview or submit limit (0 = no limit), boost on.
+  Admins set limits on the Plans page; the platform-wide Tier 2 share, `tier2PerDay` and
+  the scheduled window still bound everyone. The deploy boost reads `caps.boost`.
 - Tier 2 lane in `runInsightsTick`: after the boost lane, before catch-up. It runs only
   after a poke (submit, resume, admin approve, hourly cron) or when `dueAt` has come, so a
   quiet tick opens no Postgres connection. Share = min(`tier2Per5Min`, window − ordinary
@@ -501,8 +502,9 @@ automated test covers them. Run them on staging before release:
 - Phase 5: the current released CLI renders the overview and prints "platform is busy" only
   while held back (the tests check the `stale` field on the API, not a released build).
 - Phase 7: a coworker's custom report matches a hand-written AE query.
-- Phase 8: one owner with 100 projects cannot pass the per-owner runs/day (tests cover
-  previews, submits and admission of a third free report).
+- Phase 8: one owner with 100 projects cannot pass the per-owner runs/day an admin sets
+  (tests set the caps and cover previews, submits, runs/day and admission over the report
+  limit; with no setting, every plan has no limit).
 
 ## Risks still open
 
