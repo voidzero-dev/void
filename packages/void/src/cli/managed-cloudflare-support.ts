@@ -164,7 +164,7 @@ const SUPPORT = {
   pipelines: { status: 'refused' },
   placement: {
     status: 'supported',
-    note: "Smart Placement only: `mode` 'smart' or 'off', and `hint`.",
+    note: 'Smart Placement only: `mode` (`smart` or `off`) and `hint`.',
     fields: ['mode', 'hint'],
     fieldValues: { mode: ['smart', 'off'] },
   },

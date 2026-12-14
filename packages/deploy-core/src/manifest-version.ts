@@ -29,7 +29,7 @@ export const IMAGES_MANIFEST_VERSION = 9;
 
 /**
  * The first version that can carry Smart Placement, a subrequest limit, a version metadata
- * binding, a named assets binding and a named Workers AI binding.
+ * binding and a named Workers AI binding.
  */
 export const WORKER_SETTINGS_MANIFEST_VERSION = 10;
 

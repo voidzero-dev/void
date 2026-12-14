@@ -554,7 +554,7 @@ const app = new Hono<ApiEnv>()
       originalSources: true,
       flagship: getPlatformCapabilities(context.env).flagship === true,
       images: getPlatformCapabilities(context.env).images === true,
-      // Manifest v10: placement, subrequest limits, version metadata and named assets and AI bindings.
+      // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
       workersAi: getPlatformCapabilities(context.env).ai === true,
       migrationProtocolVersion: 2,

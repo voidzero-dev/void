@@ -64,7 +64,7 @@ On a platform the binding is undefined, so check for `env.EVENTS` before using i
 - **Proxied**: the platform binds the name to its own proxy, which meters usage and keeps projects apart.
 - **Per project**: the platform provides one resource of this kind for your project, under the name Void infers. Other entries stop the deploy once the app is packaged.
 - **Native only**: ignored on platforms. These keys don't change what your code receives, so the app can keep them for `--platform cloudflare`. `void deploy` prints the platform's equivalent, such as `void domain add` for `routes`.
-- **Refused**: `void deploy` stops before building. So does a field a supported key doesn't list, such as `placement.region`. For keys Void's build sets on every target, such as `build`, the error says direct deploys ignore them too.
+- **Refused**: `void deploy` stops before building. So does a field a supported key doesn't list, such as `placement.region`, or a value it doesn't accept, such as `placement.mode: 'targeted'`. For keys Void's build sets on every target, such as `build`, the error says direct deploys ignore them too.
 
 A key not listed here is refused.
 
@@ -133,7 +133,7 @@ A key not listed here is refused.
 | `otlp`                         | Refused            |                                                                                                                                                                                                                                   |
 | `pages_build_output_dir`       | Refused            |                                                                                                                                                                                                                                   |
 | `pipelines`                    | Refused            |                                                                                                                                                                                                                                   |
-| `placement`                    | Supported          | Smart Placement only: `mode` 'smart' or 'off', and `hint`.                                                                                                                                                                        |
+| `placement`                    | Supported          | Smart Placement only: `mode` (`smart` or `off`) and `hint`.                                                                                                                                                                       |
 | `preserve_file_names`          | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                                                                                                                               |
 | `preview_urls`                 | Native only        | The platform gives every project its own URL.                                                                                                                                                                                     |
 | `previews`                     | Refused            |                                                                                                                                                                                                                                   |
