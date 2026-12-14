@@ -50,11 +50,10 @@ export async function verifyApprovedAssets(input: {
           throw new Error('Approved asset has conflicting sizes.');
         }
         const verified = await computeAssetStreamHashes(
-          (object.body as ReadableStream<Uint8Array>).pipeThrough(new TransformStream(), {
-            signal: reads,
-          }),
+          object.body as ReadableStream<Uint8Array>,
           paths,
           size,
+          reads,
         );
         if (verified.size !== size || verified.hashes.some((value) => value !== hash)) {
           differs = true;

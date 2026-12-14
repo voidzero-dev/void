@@ -298,7 +298,12 @@ export async function readR2Bytes(
   return bytes;
 }
 
-/** Cancel the upstream reader directly so a stalled read releases its connection in workerd. */
+/**
+ * Reads `stream` chunk by chunk. When `signal` aborts or `onChunk` throws,
+ * the reader is cancelled directly, so a stalled read stops and releases its
+ * connection: in workerd a signal given to pipeThrough or pipeTo does not stop
+ * a pending read.
+ */
 export async function consumeStream(
   stream: ReadableStream<Uint8Array>,
   signal: AbortSignal | undefined,
@@ -320,10 +325,35 @@ export async function consumeStream(
       }
       onChunk(value);
     }
+  } catch (error) {
+    void reader.cancel(error).catch(noop);
+    // workerd rejects the pending read with a copy of the reason, not the reason itself.
+    signal?.throwIfAborted();
+    throw error;
   } finally {
     signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
+}
+
+/** The bytes of `stream` to its end. Once `signal` aborts, the stream is cancelled. */
+export async function readStreamBytes(
+  stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal | undefined,
+): Promise<Uint8Array> {
+  const chunks: Array<Uint8Array> = [];
+  let size = 0;
+  await consumeStream(stream, signal, (chunk) => {
+    chunks.push(chunk);
+    size += chunk.byteLength;
+  });
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
 
 /**

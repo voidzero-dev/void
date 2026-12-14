@@ -22,7 +22,12 @@ import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
 import { retainedOriginalSourcesHash, workerModuleKey } from '../../worker-modules.ts';
-import { WorkerModuleIntegrityError, getR2Object, readR2Bytes } from '../../worker-upload.ts';
+import {
+  WorkerModuleIntegrityError,
+  getR2Object,
+  readR2Bytes,
+  readStreamBytes,
+} from '../../worker-upload.ts';
 import { errorMessage } from '../../zero-trust/errors.ts';
 import {
   pokeSecurityScanScheduler,
@@ -289,15 +294,6 @@ async function loadContext(db: Db, scanId: string, attempt: number) {
   };
 }
 
-/** Reads `stream` to its end; once `signal` aborts, the read stops and the stream is cancelled. */
-async function readBytes(
-  stream: ReadableStream<Uint8Array>,
-  signal?: AbortSignal,
-): Promise<Uint8Array> {
-  const read = signal ? stream.pipeThrough(new TransformStream(), { signal }) : stream;
-  return new Uint8Array(await new Response(read).arrayBuffer());
-}
-
 /** A head module as the snapshot lists it; its bytes are not kept once read. */
 type HeadModule = SnapshotModule & { sha256: string };
 
@@ -356,7 +352,7 @@ async function readR2Module(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, signal);
+  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, signal);
   charge(bytes.length - object.size);
   return bytes;
 }
@@ -439,7 +435,7 @@ async function readOriginalSources(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>);
+  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, undefined);
   charge(bytes.length - object.size);
   const sha256 = sha256Hex(bytes);
   if (source.sha256 !== null && sha256 !== source.sha256) {
@@ -528,7 +524,7 @@ async function loadHeadModules(
         charge(module.size);
         let bytes: Uint8Array;
         try {
-          bytes = await readBytes(await module.open(), reads);
+          bytes = await readStreamBytes(await module.open(), reads);
         } catch (error) {
           if (error instanceof WorkerModuleIntegrityError) {
             throw new SecurityInputMissing(`stored module ${module.name}: ${error.message}`);
