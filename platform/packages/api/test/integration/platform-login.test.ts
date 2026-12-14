@@ -854,6 +854,21 @@ describe('configured platform login routes', () => {
       const review = await adminForm('/policy', fields);
       expect(review.status).toBe(200);
       expect(await review.text()).toContain('This signup policy leaves nothing that admits');
+      // The Authentication page saves the same policy through its own form.
+      const authReview = await app.fetch(
+        new Request(`${origin}/admin/config/auth/admission`, {
+          method: 'POST',
+          headers: {
+            Cookie: browserAdminCookie,
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams(fields).toString(),
+        }),
+        env,
+      );
+      expect(authReview.status).toBe(200);
+      expect(await authReview.text()).toContain('href="/admin/config/auth"');
       expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
         mode: 'public',
       });

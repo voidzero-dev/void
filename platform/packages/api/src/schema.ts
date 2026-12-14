@@ -252,6 +252,8 @@ export const platformLoginIdentities = pgTable(
       .references(() => platformLoginConnections.id),
     issuer: text('issuer').notNull(),
     subject: text('subject').notNull(),
+    /** The provider username last seen at this login, so GitHub grants match every linked GitHub login. */
+    login: text('login'),
     last_authenticated_at: timestamp('last_authenticated_at', {
       mode: 'string',
       withTimezone: true,
