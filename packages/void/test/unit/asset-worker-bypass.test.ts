@@ -154,6 +154,144 @@ describe('resolveAssetWorkerBypass', () => {
       chunks.map((file) => '/' + file),
     );
   });
+
+  it('appends eligible public files after chunks without adding _headers entries', () => {
+    const bypass = resolveAssetWorkerBypass(
+      facts({
+        publicFiles: ['robots.txt', 'favicon.ico', 'img/logo.png'],
+      }),
+    );
+    expect(bypass).toEqual({
+      runWorkerFirst: [
+        '/**',
+        '!/assets/chunk-12345678.js',
+        '!/assets/main-abcdefgh.js',
+        '!/favicon.ico',
+        '!/robots.txt',
+        '!/img/logo.png',
+      ],
+      headers: `${GENERATED_ASSET_HEADERS_MARKER}
+/assets/chunk-12345678.js
+  Cache-Control: public, max-age=31536000, immutable
+/assets/main-abcdefgh.js
+  Cache-Control: public, max-age=31536000, immutable
+`,
+    });
+  });
+
+  it('excludes HTML, edge config, chunks, non-plain, too-long, and route-matched public files', () => {
+    const longFile = 'a'.repeat(99);
+    const maxLenFile = 'b'.repeat(98);
+    const bypass = resolveAssetWorkerBypass(
+      facts({
+        authEnabled: true,
+        patterns: ['/', '/api/users/:id', '/blog/:slug', '/docs/:path{.+}'],
+        publicFiles: [
+          'favicon.ico',
+          'index.html',
+          'about.HTM',
+          '_headers',
+          '_redirects',
+          'assets/main-abcdefgh.js',
+          'my icon.png',
+          longFile,
+          maxLenFile,
+          'blog/post.png',
+          'docs/nested/guide.png',
+          '__void/info.txt',
+          'api/auth/logo.png',
+        ],
+      }),
+    );
+    expect(bypass?.runWorkerFirst).toEqual([
+      '/**',
+      '!/assets/chunk-12345678.js',
+      '!/assets/main-abcdefgh.js',
+      '!/' + maxLenFile,
+      '!/favicon.ico',
+    ]);
+  });
+
+  it('keeps public files on the Worker when a root param or wildcard route matches them', () => {
+    const withSlug = resolveAssetWorkerBypass(
+      facts({
+        patterns: ['/', '/:slug'],
+        publicFiles: ['favicon.ico', 'img/logo.png'],
+      }),
+    );
+    expect(withSlug?.runWorkerFirst).toEqual([
+      '/**',
+      '!/assets/chunk-12345678.js',
+      '!/assets/main-abcdefgh.js',
+      '!/img/logo.png',
+    ]);
+
+    const withWildcard = resolveAssetWorkerBypass(
+      facts({
+        patterns: ['/', '/*'],
+        publicFiles: ['favicon.ico', 'img/logo.png'],
+      }),
+    );
+    expect(withWildcard).toBeNull();
+  });
+
+  it('orders public files shallowest first, then alphabetically, and caps at 100 rules', () => {
+    const bypass = resolveAssetWorkerBypass(
+      facts({
+        publicFiles: ['a/b/c.png', 'z/icon.png', 'robots.txt', 'a/icon.png', 'favicon.ico'],
+      }),
+    );
+    expect(bypass?.runWorkerFirst).toEqual([
+      '/**',
+      '!/assets/chunk-12345678.js',
+      '!/assets/main-abcdefgh.js',
+      '!/favicon.ico',
+      '!/robots.txt',
+      '!/a/icon.png',
+      '!/z/icon.png',
+      '!/a/b/c.png',
+    ]);
+
+    const full = resolveAssetWorkerBypass(
+      facts({
+        clientAssets: clientAssets(files(99)),
+        publicFiles: ['favicon.ico', 'robots.txt'],
+      }),
+    );
+    expect(full?.runWorkerFirst).toHaveLength(100);
+    expect(full?.runWorkerFirst).not.toContain('!/favicon.ico');
+
+    const partial = resolveAssetWorkerBypass(
+      facts({
+        clientAssets: clientAssets(files(98)),
+        publicFiles: ['z/deep.png', 'robots.txt', 'favicon.ico'],
+      }),
+    );
+    expect(partial?.runWorkerFirst).toHaveLength(100);
+    expect(partial?.runWorkerFirst.at(-1)).toBe('!/favicon.ico');
+  });
+
+  it('bypasses eligible public files with null headers when there are no chunks', () => {
+    const bypass = resolveAssetWorkerBypass(
+      facts({
+        clientAssets: [],
+        publicFiles: ['favicon.ico', 'robots.txt'],
+      }),
+    );
+    expect(bypass).toEqual({
+      runWorkerFirst: ['/**', '!/favicon.ico', '!/robots.txt'],
+      headers: null,
+    });
+
+    expect(
+      resolveAssetWorkerBypass(
+        facts({
+          clientAssets: [],
+          publicFiles: ['index.html'],
+        }),
+      ),
+    ).toBeNull();
+  });
 });
 
 describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
@@ -321,11 +459,23 @@ describe('resolveAssetWorkerBypass for output: "static" Pages builds', () => {
 });
 
 describe('isAssetBypassRule', () => {
-  it('recognises only /** followed by negative rules in the assets folder', () => {
+  it('recognises only /** followed by negative rules in the assets folder or known public files', () => {
     expect(isAssetBypassRule(['/**', '!/assets/a-12345678.js'], '/assets/')).toBe(true);
+    expect(
+      isAssetBypassRule(
+        ['/**', '!/assets/a-12345678.js', '!/favicon.ico', '!/img/logo.png'],
+        '/assets/',
+        ['favicon.ico', 'img/logo.png'],
+      ),
+    ).toBe(true);
+    expect(isAssetBypassRule(['/**', '!/favicon.ico'], 'assets', ['favicon.ico'])).toBe(true);
+    expect(isAssetBypassRule(['/**', '!/favicon.ico'], '', ['favicon.ico'])).toBe(true);
+    expect(isAssetBypassRule(['/**', '!/favicon.ico'], 'assets')).toBe(false);
     expect(isAssetBypassRule(['/**'], 'assets')).toBe(false);
     expect(isAssetBypassRule(['/**', '/x'], 'assets')).toBe(false);
-    expect(isAssetBypassRule(['/**', '!/other/a-12345678.js'], 'assets')).toBe(false);
+    expect(isAssetBypassRule(['/**', '!/other/a-12345678.js'], 'assets', ['favicon.ico'])).toBe(
+      false,
+    );
     expect(isAssetBypassRule(['/api/*', '!/assets/a-12345678.js'], 'assets')).toBe(false);
     expect(isAssetBypassRule(true, 'assets')).toBe(false);
   });

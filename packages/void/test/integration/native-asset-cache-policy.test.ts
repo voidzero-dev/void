@@ -521,14 +521,21 @@ describe('native asset Worker bypass in real Workers', () => {
     bypassDirectory = mkdtempSync(join(tmpdir(), 'void-native-asset-bypass-'));
     const assets = join(bypassDirectory, 'client');
     mkdirSync(join(assets, 'static', 'nested'), { recursive: true });
+    mkdirSync(join(assets, 'img'), { recursive: true });
     for (const file of ['client-abcdefgh.js', 'client.js', 'nested/chunk-abcdefgh.js']) {
       writeFileSync(join(assets, 'static', file), 'export const value = 1;');
     }
+    writeFileSync(join(assets, 'favicon.ico'), new Uint8Array([0, 0, 1, 0]));
+    writeFileSync(join(assets, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+    writeFileSync(join(assets, 'img', 'logo.png'), new Uint8Array([137, 80, 78, 71]));
+    writeFileSync(join(assets, 'unlisted.txt'), 'unlisted');
     const chunks = ['static/client-abcdefgh.js', 'static/nested/chunk-abcdefgh.js'];
+    const publicFiles = ['favicon.ico', 'robots.txt', 'img/logo.png'];
     const plan = resolveAssetWorkerBypass(
       bypassFacts({
         assetsDir: 'static',
         clientAssets: chunks.map((file) => ({ file, chunk: true })),
+        publicFiles,
       }),
     )!;
     writeFileSync(join(assets, '_headers'), plan.headers!);
@@ -537,6 +544,9 @@ describe('native asset Worker bypass in real Workers', () => {
       '/**',
       '!/static/client-abcdefgh.js',
       '!/static/nested/chunk-abcdefgh.js',
+      '!/favicon.ico',
+      '!/robots.txt',
+      '!/img/logo.png',
     ]);
     bypass = new Miniflare(
       convertV4MiniflareOptions({
@@ -594,11 +604,35 @@ describe('native asset Worker bypass in real Workers', () => {
   });
 
   it('still sends other paths to the Worker', async () => {
-    for (const path of ['/', '/api/x', '/static']) {
+    for (const path of ['/', '/api/x', '/static', '/unlisted.txt']) {
       const response = await bypass!.dispatchFetch(`https://app.test${path}`);
-      expect(response.headers.get('x-void-worker')).toBe('1');
+      expect(response.headers.get('x-void-worker'), path).toBe('1');
       await response.arrayBuffer();
     }
+  });
+
+  it('serves listed public files without starting the Worker and keeps default revalidation', async () => {
+    for (const path of ['/favicon.ico', '/robots.txt', '/img/logo.png']) {
+      const response = await bypass!.dispatchFetch(`https://app.test${path}`);
+      expect(response.status, path).toBe(200);
+      expect(response.headers.has('x-void-worker'), path).toBe(false);
+      expect(response.headers.get('cache-control'), path).toBe(
+        'public, max-age=0, must-revalidate',
+      );
+      await response.arrayBuffer();
+    }
+  });
+
+  it('keeps favicon.ico on the Worker when a /:slug route matches it', () => {
+    const plan = resolveAssetWorkerBypass(
+      bypassFacts({
+        assetsDir: 'static',
+        patterns: ['/', '/:slug'],
+        clientAssets: [{ file: 'static/client-abcdefgh.js', chunk: true }],
+        publicFiles: ['favicon.ico', 'img/logo.png'],
+      }),
+    );
+    expect(plan?.runWorkerFirst).toEqual(['/**', '!/static/client-abcdefgh.js', '!/img/logo.png']);
   });
 });
 

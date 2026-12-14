@@ -38,7 +38,7 @@ A tab opened before a deploy may request a JavaScript chunk after the new versio
 
 ### Native Cloudflare deployments
 
-For apps that use Void routing, `void deploy --platform cloudflare` gives fingerprinted JavaScript, CSS, fonts, and other emitted assets in `build.assetsDir` immutable caching. In static Pages builds, assets served directly beyond Cloudflare's 100-rule `_headers` limit keep normal revalidation. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Framework integrations use their own asset configuration and `_headers` file.
+For apps that use Void routing, `void deploy --platform cloudflare` gives fingerprinted JavaScript, CSS, fonts, and other emitted assets in `build.assetsDir` immutable caching. In static Pages builds, assets served directly beyond Cloudflare's 100-rule `_headers` limit keep normal revalidation. Files copied from `public/`, files with stable filenames, and rewritten URLs keep normal revalidation, and explicit `Cache-Control` rules take precedence. Non-HTML files copied from `public/` (such as `favicon.ico` and `robots.txt`) are also served directly by Cloudflare without starting the Worker when the app has no middleware, header, redirect, or fallback rules and no matching route. Framework integrations use their own asset configuration and `_headers` file.
 
 Use [Custom Headers](./headers) to choose a cache policy for other files. Apply immutable caching only to URLs that change whenever their content changes.
 
@@ -73,7 +73,7 @@ You can override caching headers or add your own for any static asset path using
 
 ## Navigation and middleware
 
-Void serves static files directly unless application code needs to handle the request first. API requests reach your Worker. Apps with middleware, routes outside `/api`, Pages, or SSR run application code before serving fallback HTML.
+Void serves static files directly unless application code needs to handle the request first. API requests reach your Worker. Apps with middleware, routes outside `/api`, Pages, or SSR run application code before serving fallback HTML. On native Cloudflare deployments without middleware or custom header, redirect, or fallback rules, fingerprinted chunks and non-HTML files copied from `public/` (such as `favicon.ico` and `robots.txt`) skip the Worker unless a route matches their path.
 
 SPAs serve `index.html` for unmatched HTML navigation so client-side routing works. For a static site with a `404.html` page, set [`routing.notFound`](../../reference/config.md#routing-notfound):
 

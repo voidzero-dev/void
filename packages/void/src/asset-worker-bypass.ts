@@ -24,6 +24,7 @@
  * all hashed chunks.
  */
 
+import { matchPattern, matchSegmentPattern } from '@void/edge';
 import { VOID_INTERNAL_WORKER_FIRST } from './asset-routing.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
 import { parseRouteSegment } from './shared/route-segment.ts';
@@ -64,6 +65,8 @@ export type AssetWorkerBypassFacts = {
   assetsDir: string;
   /** Fingerprinted files the manifest marks immutable, relative to the client root. */
   clientAssets: Array<ClientAsset>;
+  /** Files copied from Vite's `publicDir`, relative to the client root with forward slashes. */
+  publicFiles?: Array<string>;
   /**
    * For an `output: "static"` Pages build, the patterns with server code:
    * routes, WebSockets, and pages that have a server module or parameters.
@@ -142,16 +145,37 @@ function fitsHeaderPath(file: string): boolean {
  * rebuild of only the client still finds it, because the Worker build that
  * would write `['/**']` again did not run.
  */
-export function isAssetBypassRule(runWorkerFirst: unknown, assetsDir: string): boolean {
+export function isAssetBypassRule(
+  runWorkerFirst: unknown,
+  assetsDir: string,
+  publicFiles?: ReadonlyArray<string>,
+): boolean {
   const dir = normalizeAssetsDir(assetsDir);
+  let publicRules: Set<string> | null = null;
+  if (publicFiles && publicFiles.length > 0) {
+    publicRules = new Set();
+    for (const file of publicFiles) {
+      if (isPlainPath(file)) {
+        publicRules.add('!/' + file);
+      }
+    }
+    if (publicRules.size === 0) {
+      publicRules = null;
+    }
+  }
   return (
-    dir !== null &&
+    (dir !== null || publicRules !== null) &&
     Array.isArray(runWorkerFirst) &&
     runWorkerFirst.length > 1 &&
     runWorkerFirst[0] === '/**' &&
     runWorkerFirst
       .slice(1)
-      .every((rule) => typeof rule === 'string' && rule.startsWith('!/' + dir + '/'))
+      .every(
+        (rule) =>
+          typeof rule === 'string' &&
+          ((dir !== null && rule.startsWith('!/' + dir + '/')) ||
+            (publicRules !== null && publicRules.has(rule))),
+      )
   );
 }
 
@@ -189,33 +213,98 @@ export function resolveAssetWorkerBypass(facts: AssetWorkerBypassFacts): AssetWo
   );
 }
 
-/** One negative rule per hashed chunk, so only those files skip the Worker. */
+function pathDepth(file: string): number {
+  let depth = 0;
+  for (let i = 0; i < file.length; i++) {
+    if (file[i] === '/') {
+      depth++;
+    }
+  }
+  return depth;
+}
+
+function comparePublicFiles(a: string, b: string): number {
+  return pathDepth(a) - pathDepth(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+function patternMatchesPath(pattern: string, urlPath: string): boolean {
+  return (
+    matchPattern(pattern, urlPath) ||
+    matchSegmentPattern(pattern, urlPath) ||
+    (pattern.endsWith('/*') && urlPath === pattern.slice(0, -2))
+  );
+}
+
+function selectEligiblePublicFiles(
+  publicFiles: ReadonlyArray<string> | undefined,
+  chunkFiles: ReadonlySet<string>,
+  patterns: ReadonlyArray<string>,
+): Array<string> {
+  if (!publicFiles || publicFiles.length === 0) {
+    return [];
+  }
+  const eligible = new Set<string>();
+  for (const file of publicFiles) {
+    if (
+      !isPlainPath(file) ||
+      /\.html?$/i.test(file) ||
+      file === '_headers' ||
+      file === '_redirects' ||
+      chunkFiles.has(file) ||
+      eligible.has(file)
+    ) {
+      continue;
+    }
+    const urlPath = '/' + file;
+    if (patterns.some((pattern) => patternMatchesPath(pattern, urlPath))) {
+      continue;
+    }
+    eligible.add(file);
+  }
+  return [...eligible].sort(comparePublicFiles);
+}
+
+/** One negative rule per hashed chunk and eligible public file, so only those files skip the Worker. */
 function resolveHashedFileBypass(
   facts: AssetWorkerBypassFacts,
   assetsDir: string | null,
   files: Array<string>,
 ): AssetWorkerBypass | null {
-  if (!assetsDir || !isPlainPath(assetsDir)) {
-    return null;
-  }
   const patterns = [
     ...facts.patterns,
     // Void's own Worker paths. They are not in the route scan.
     ...VOID_INTERNAL_WORKER_FIRST,
     ...(facts.authEnabled ? AUTH_PATTERNS : []),
   ];
-  if (patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir))) {
-    return null;
-  }
-  const rules = ['/**', ...files.map((file) => '!/' + file)];
   if (
-    files.length === 0 ||
-    files.some((file) => !isPlainPath(file)) ||
-    !fitsRunWorkerFirstLimits(rules)
+    files.length > 0 &&
+    (!assetsDir ||
+      !isPlainPath(assetsDir) ||
+      patterns.some((pattern) => patternCanReachUnder(pattern, assetsDir)) ||
+      files.some((file) => !isPlainPath(file)))
   ) {
     return null;
   }
-  return { runWorkerFirst: rules, headers: renderGeneratedAssetHeaders(files) };
+  const rules = ['/**', ...files.map((file) => '!/' + file)];
+  if (!fitsRunWorkerFirstLimits(rules)) {
+    return null;
+  }
+  for (const file of selectEligiblePublicFiles(facts.publicFiles, new Set(files), patterns)) {
+    if (rules.length >= MAX_RUN_WORKER_FIRST_RULES) {
+      break;
+    }
+    const rule = '!/' + file;
+    if (fitsRunWorkerFirstLimits([rule])) {
+      rules.push(rule);
+    }
+  }
+  if (rules.length === 1) {
+    return null;
+  }
+  return {
+    runWorkerFirst: rules,
+    headers: files.length > 0 ? renderGeneratedAssetHeaders(files) : null,
+  };
 }
 
 /**

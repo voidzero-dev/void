@@ -1524,6 +1524,38 @@ describe('routingPlugin native asset Worker bypass', () => {
     expect(readFileSync(headersPath(root), 'utf8')).toContain(`/${CHUNK}\n`);
   });
 
+  it('excludes public/ files from the Worker without adding _headers and recognises them on watch rebuild', async () => {
+    const root = createBuildRoot();
+    mkdirSync(join(root, 'public', 'img'), { recursive: true });
+    writeFileSync(join(root, 'public', 'favicon.ico'), 'ico');
+    writeFileSync(join(root, 'public', 'robots.txt'), 'User-agent: *\n');
+    writeFileSync(join(root, 'public', 'img', 'logo.png'), 'png');
+    await runClientBuild(root);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual([
+      '/**',
+      `!/${CHUNK}`,
+      '!/favicon.ico',
+      '!/robots.txt',
+      '!/img/logo.png',
+    ]);
+    const headers = readFileSync(headersPath(root), 'utf8');
+    expect(headers).toContain(`/${CHUNK}\n`);
+    expect(headers).not.toContain('favicon.ico');
+    expect(headers).not.toContain('robots.txt');
+    expect(headers).not.toContain('img/logo.png');
+
+    // Client-only watch rebuild still recognises the earlier bypass with public files.
+    writeEarlierRule(root, ['/**', '!/assets/old-12345678.js', '!/favicon.ico']);
+    await runClientBuild(root);
+    expect(JSON.parse(wranglerText(root)).assets.run_worker_first).toEqual([
+      '/**',
+      `!/${CHUNK}`,
+      '!/favicon.ico',
+      '!/robots.txt',
+      '!/img/logo.png',
+    ]);
+  });
+
   it('sends every path to the Worker again when a client-only rebuild is not eligible', async () => {
     const root = createBuildRoot();
     writeEarlierRule(root);

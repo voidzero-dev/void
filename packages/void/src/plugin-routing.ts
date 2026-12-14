@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -71,6 +79,52 @@ import {
   SSR_CLIENT_ENTRY_RELATIVE_PATHS,
 } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
+
+const MAX_PUBLIC_FILES_SCAN = 500;
+
+/** Walk Vite's `publicDir` breadth-first and return relative forward-slash file paths. */
+function collectPublicFiles(dir: string | null): Array<string> {
+  if (dir === null || !existsSync(dir)) {
+    return [];
+  }
+  const files: Array<string> = [];
+  const queue: Array<{ abs: string; rel: string }> = [{ abs: dir, rel: '' }];
+  try {
+    for (let i = 0; i < queue.length && files.length < MAX_PUBLIC_FILES_SCAN; i++) {
+      const { abs, rel } = queue[i];
+      const entries = readdirSync(abs, { withFileTypes: true }).sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+      );
+      for (const entry of entries) {
+        const entryRel = rel ? `${rel}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          if (queue.length < MAX_PUBLIC_FILES_SCAN) {
+            queue.push({ abs: join(abs, entry.name), rel: entryRel });
+          }
+        } else if (entry.isFile()) {
+          files.push(entryRel);
+          if (files.length >= MAX_PUBLIC_FILES_SCAN) {
+            break;
+          }
+        } else if (entry.isSymbolicLink()) {
+          try {
+            if (statSync(join(abs, entry.name)).isFile()) {
+              files.push(entryRel);
+              if (files.length >= MAX_PUBLIC_FILES_SCAN) {
+                break;
+              }
+            }
+          } catch {
+            // Ignore broken symlinks.
+          }
+        }
+      }
+    }
+  } catch {
+    return [];
+  }
+  return files;
+}
 
 const VIRTUAL_ROUTES_ID = 'virtual:void-routes';
 const VIRTUAL_CLIENT_WORKER_ID = 'virtual:void-client-worker';
@@ -612,10 +666,11 @@ export function routingPlugin(
       return null;
     }
     const { pages } = scan.pages;
+    const publicFiles = collectPublicFiles(publicDir);
     // A client-only watch rebuild finds what an earlier bypass wrote instead of
     // the Worker build's rule, which is always `['/**']` for a Pages app.
     const workerBuildRule =
-      pages.length > 0 || isAssetBypassRule(assets.run_worker_first, assetsDir)
+      pages.length > 0 || isAssetBypassRule(assets.run_worker_first, assetsDir, publicFiles)
         ? ['/**']
         : assets.run_worker_first;
     const routePatterns = [...scan.routes, ...(scan.websockets ?? [])].map(
@@ -648,6 +703,7 @@ export function routingPlugin(
       ],
       assetsDir,
       clientAssets,
+      publicFiles,
       serverPatterns:
         output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
