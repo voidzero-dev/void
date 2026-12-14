@@ -16,6 +16,7 @@ printf '%s' "$ACCESS_API_TOKEN" | void platform zero-trust configure \
   --policies <id[,id...]> \
   [--existing-projects <protected|public>] \
   [--protect-new-projects] \
+  [--public-approval <admin|project>] \
   --token-stdin \
   --yes
 void platform zero-trust reconcile
@@ -47,7 +48,12 @@ Mutations support `--plan`, `--yes`, and `--timeout`; use `--plan` instead of
 `--yes` to inspect this change without applying it. The Access management token
 is accepted only on standard input. Zero Trust uses the Cloudflare account that
 hosts the platform. Omit `--protect-new-projects` to make new projects public
-by default. `--existing-projects` is required when you enable Zero Trust and
+by default. `--public-approval admin` lets only installation administrators make
+a protected project public; a project owner or administrator opens a request
+instead. `status` lists the requests waiting for approval: approve one with
+`project-public` or reject it with `project-protect`. Omit `--public-approval` to
+keep the saved choice; the first configuration uses `admin`. See
+[Approve Public Projects](../../guide/platform/administration/zero-trust.md#approve-public-projects). `--existing-projects` is required when you enable Zero Trust and
 rejected once it is enabled; later configuration changes keep each project's
 protection. `status` reports saved state; `--check` also compares it with
 Cloudflare Access. Large changes run in steps: `configure`, `reconcile`, and
