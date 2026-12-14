@@ -1,9 +1,10 @@
 /**
- * The two calls the Tier 2 routes make to the `InsightsScheduler` Durable
+ * The calls the Tier 2 routes and admin pages make to the `InsightsScheduler` Durable
  * Object, without importing the Durable Object module itself (the dashboard
  * type-checks these routes through `api.ts`).
  */
 import type { ApiEnv } from '../../env.ts';
+import { isRecord } from './caps.ts';
 
 /** Every call from a route or a deploy to the scheduler gives up after this. */
 export const SCHEDULER_CALL_TIMEOUT_MS = 2000;
@@ -65,24 +66,34 @@ export async function pokeTier2(env: SchedulerEnv): Promise<void> {
   }
 }
 
-/** Shards the scheduler holds now, or 1 when it cannot be asked. */
-export async function schedulerShards(env: SchedulerEnv): Promise<number> {
+/**
+ * The scheduler's `GET /status` object, or `null` when it is not bound, answers an
+ * error or anything else, or is slow. Throws when the call fails. A Durable Object call, not a
+ * Cloudflare API read, so it spends no read budget.
+ */
+export async function fetchSchedulerStatus(
+  env: SchedulerEnv,
+): Promise<Record<string, unknown> | null> {
   const target = stub(env);
   if (!target) {
-    return 1;
+    return null;
   }
-  try {
-    const body = await boundedSchedulerCall(async (signal) => {
-      const response = await target.fetch('https://insights-scheduler/status', { signal });
-      return response.json<{ shards?: unknown }>();
-    });
-    return body !== null &&
-      typeof body.shards === 'number' &&
-      Number.isInteger(body.shards) &&
-      body.shards > 0
-      ? body.shards
-      : 1;
-  } catch {
-    return 1;
-  }
+  return boundedSchedulerCall(async (signal) => {
+    const response = await target.fetch('https://insights-scheduler/status', { signal });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    const body: unknown = await response.json();
+    return isRecord(body) ? body : null;
+  });
+}
+
+/** Shards the scheduler holds now, or 1 when it cannot be asked. */
+export async function schedulerShards(env: SchedulerEnv): Promise<number> {
+  const shards = await fetchSchedulerStatus(env).then(
+    (body) => body?.shards,
+    () => null,
+  );
+  return typeof shards === 'number' && Number.isInteger(shards) && shards > 0 ? shards : 1;
 }

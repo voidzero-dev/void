@@ -9,7 +9,7 @@ import { PlatformApiError } from './client.ts';
 import type { PlatformClient } from './client.ts';
 import { cleanBlock, cleanLine, formatRelativeTime } from './output.ts';
 import type { ProjectReportsArgs } from './project-reports-args.ts';
-import { resolveTarget } from './project-security.ts';
+import { print, resolveTarget } from './project-security.ts';
 import type {
   ReportCell,
   ReportRunBody,
@@ -18,21 +18,13 @@ import type {
   ReportSummary,
   ReportUsage,
 } from './reports-api-types.ts';
-import { displayWidth, fit, padEnd } from './text-width.ts';
+import { displayWidth, fit, tableRow } from './text-width.ts';
 
 const CELL_WIDTH = 48;
 /** Rows a terminal table shows; export gives all of them. */
 const TABLE_ROWS = 50;
 /** The platform takes at most 8 KiB of SQL. */
 const MAX_SQL_BYTES = 8 * 1024;
-
-function print(args: { json: boolean }, value: unknown, lines: Array<string>): void {
-  if (args.json) {
-    console.log(JSON.stringify(value));
-  } else {
-    console.log(['', ...lines, ''].join('\n'));
-  }
-}
 
 function cellText(cell: ReportCell): string {
   if (cell === null) {
@@ -61,14 +53,7 @@ export function resultTable(
     Math.max(displayWidth(text), ...shown.map((row) => displayWidth(row[index]))),
   );
   const line = (cells: ReadonlyArray<string>) =>
-    cells
-      .map((text, index) =>
-        columns[index].type === 'number'
-          ? ' '.repeat(Math.max(0, widths[index] - displayWidth(text))) + text
-          : padEnd(text, widths[index]),
-      )
-      .join('  ')
-      .trimEnd();
+    tableRow(cells, widths, (index) => columns[index].type === 'number');
   const lines = [line(header), ...shown.map(line)];
   if (rows.length === 0) {
     lines.push('(no rows)');
@@ -128,12 +113,10 @@ function compileErrors(error: unknown): Array<ReportSqlError> | null {
       return null;
     }
     return body.errors.filter(
-      (entry): entry is ReportSqlError =>
-        entry !== null &&
-        typeof entry === 'object' &&
-        typeof (entry as ReportSqlError).message === 'string' &&
-        typeof (entry as ReportSqlError).line === 'number' &&
-        typeof (entry as ReportSqlError).column === 'number',
+      (entry: Partial<ReportSqlError> | null): entry is ReportSqlError =>
+        typeof entry?.message === 'string' &&
+        typeof entry.line === 'number' &&
+        typeof entry.column === 'number',
     );
   } catch {
     return null;
@@ -181,9 +164,7 @@ async function saveWith<T>(file: string, save: () => Promise<T>): Promise<T> {
     if (errors && errors.length > 0) {
       throw new Error(
         ['project: The report SQL does not compile:', ...sqlErrorLines(file, errors)].join('\n'),
-        {
-          cause: error,
-        },
+        { cause: error },
       );
     }
     throw error;

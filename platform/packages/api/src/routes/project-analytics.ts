@@ -8,7 +8,6 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { readInsightsBody } from '../analytics/insights/report-read.ts';
 import { INSIGHT_REPORTS, isInsightReport } from '../analytics/insights/report-types.ts';
-import type { InsightReportName } from '../analytics/insights/report-types.ts';
 import {
   EMPTY_VISIT_ROWS,
   VISIT_BREAKDOWN_DEFAULT_LIMIT,
@@ -462,11 +461,10 @@ const projectAnalytics = new Hono<ApiEnv>()
     const access = context.get('projectAccess');
     const projectId = access.project.id;
 
-    const reportParam = context.req.query('report') || null;
-    if (reportParam !== null && !isInsightReport(reportParam)) {
+    const report = context.req.query('report') || null;
+    if (report !== null && !isInsightReport(report)) {
       return context.json(badParam('report', `Use one of ${INSIGHT_REPORTS.join(', ')}.`), 400);
     }
-    const report: InsightReportName | null = reportParam;
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
       return filters;

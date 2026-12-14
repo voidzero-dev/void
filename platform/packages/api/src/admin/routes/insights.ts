@@ -54,11 +54,13 @@ import { customReports, projects } from '../../schema.ts';
 import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 
-export const INSIGHTS_HOME = '/admin/insights';
-export const INSIGHTS_REPORTS = '/admin/insights/reports';
+const INSIGHTS_HOME = '/admin/insights';
+const INSIGHTS_REPORTS = '/admin/insights/reports';
 
 type Form = Record<string, string | File | Array<string | File>>;
 type AdminContext = Context<ApiEnv>;
+
+const invalid = (message: string) => new OperatorError(400, message, 'invalid_argument');
 
 /** Longest rejection note kept on the revision. */
 const NOTE_MAX = 2000;
@@ -72,21 +74,9 @@ function wholeNumber(form: Form, name: string, min: number, max: number): number
   const raw = text(form, name).trim();
   const value = Number(raw);
   if (raw === '' || !Number.isSafeInteger(value) || value < min || value > max) {
-    throw new OperatorError(
-      400,
-      `${name} must be a whole number from ${min} to ${max}.`,
-      'invalid_argument',
-    );
+    throw invalid(`${name} must be a whole number from ${min} to ${max}.`);
   }
   return value;
-}
-
-/** Rethrows a custom report refusal as the operator error the admin pages render. */
-function rethrow(error: unknown): never {
-  if (error instanceof CustomReportError) {
-    throw new OperatorError(error.status, error.message, error.code);
-  }
-  throw error;
 }
 
 function audited(
@@ -100,7 +90,11 @@ function audited(
     try {
       await run();
     } catch (error) {
-      rethrow(error);
+      // A custom report refusal becomes the operator error the admin pages render.
+      if (error instanceof CustomReportError) {
+        throw new OperatorError(error.status, error.message, error.code);
+      }
+      throw error;
     }
     const location = typeof redirect === 'string' ? redirect : redirect();
     return { response: context.redirect(location), succeeded: true };
@@ -127,11 +121,7 @@ async function reportWithOwner(
 function readTier(form: Form, name: string): InsightTier {
   const value = text(form, name);
   if (!isInsightTier(value)) {
-    throw new OperatorError(
-      400,
-      `${name} must be one of ${INSIGHT_TIERS.join(', ')}.`,
-      'invalid_argument',
-    );
+    throw invalid(`${name} must be one of ${INSIGHT_TIERS.join(', ')}.`);
   }
   return value;
 }
@@ -147,13 +137,6 @@ for (const path of ['/', '/reports']) {
   app.get(path, (context) => renderFateListPage(context, 'insights'));
 }
 
-/** Pause and resume go back to the project page they were posted from, else to the queue. */
-function pauseReturn(form: Form, report: CustomReportRow): string {
-  return text(form, 'back') === 'project'
-    ? `/admin/projects/${encodeURIComponent(report.project_id)}#insights`
-    : INSIGHTS_REPORTS;
-}
-
 app.post('/reports/:rid/revisions/:revId/approve', async (context) => {
   const reportId = context.req.param('rid');
   const revisionId = context.req.param('revId');
@@ -161,7 +144,7 @@ app.post('/reports/:rid/revisions/:revId/approve', async (context) => {
   const tier = readTier(form, 'tier');
   const windowSeconds = parseWindowText(text(form, 'window').trim());
   if (windowSeconds === null) {
-    throw new OperatorError(400, 'window must look like 24h, 7d or 30d.', 'invalid_argument');
+    throw invalid('window must look like 24h, 7d or 30d.');
   }
   const rowCap = wholeNumber(form, 'rowCap', 1, MAX_ROW_CAP);
   const db = context.get('db');
@@ -192,11 +175,7 @@ app.post('/reports/:rid/revisions/:revId/reject', async (context) => {
   const form = (await context.req.parseBody()) as Form;
   const note = text(form, 'note').trim();
   if (note.length === 0 || note.length > NOTE_MAX) {
-    throw new OperatorError(
-      400,
-      `Write a note of 1 to ${NOTE_MAX} characters for the owner.`,
-      'invalid_argument',
-    );
+    throw invalid(`Write a note of 1 to ${NOTE_MAX} characters for the owner.`);
   }
   const db = context.get('db');
   return audited(
@@ -216,52 +195,43 @@ app.post('/reports/:rid/revisions/:revId/reject', async (context) => {
   );
 });
 
-app.post('/reports/:rid/pause', async (context) => {
-  const reportId = context.req.param('rid');
-  const form = (await context.req.parseBody()) as Form;
-  const db = context.get('db');
-  let back = INSIGHTS_REPORTS;
-  return audited(
-    context,
-    `insights/reports/${reportId}/pause`,
-    {},
-    () => back,
-    async () => {
-      const { report } = await reportWithOwner(db, reportId);
-      back = pauseReturn(form, report);
-      await pauseReport(db, report, 'admin');
-    },
-  );
-});
-
-app.post('/reports/:rid/resume', async (context) => {
-  const reportId = context.req.param('rid');
-  const form = (await context.req.parseBody()) as Form;
-  const db = context.get('db');
-  let back = INSIGHTS_REPORTS;
-  return audited(
-    context,
-    `insights/reports/${reportId}/resume`,
-    {},
-    () => back,
-    async () => {
-      const { report, ownerId } = await reportWithOwner(db, reportId);
-      back = pauseReturn(form, report);
-      await resumeReport(db, {
-        report,
-        asAdmin: true,
-        now: Date.now(),
-        admission: async () =>
-          admitReport(context.env, db, {
-            reportId: report.id,
-            ownerId,
-            tier: report.tier as InsightTier,
-          }),
-      });
-      await pokeTier2(context.env);
-    },
-  );
-});
+for (const action of ['pause', 'resume'] as const) {
+  app.post(`/reports/:rid/${action}`, async (context) => {
+    const reportId = context.req.param('rid');
+    const form = (await context.req.parseBody()) as Form;
+    const db = context.get('db');
+    let back = INSIGHTS_REPORTS;
+    return audited(
+      context,
+      `insights/reports/${reportId}/${action}`,
+      {},
+      () => back,
+      async () => {
+        const { report, ownerId } = await reportWithOwner(db, reportId);
+        // Back to the project page the action was posted from, else to the queue.
+        if (text(form, 'back') === 'project') {
+          back = `/admin/projects/${encodeURIComponent(report.project_id)}#insights`;
+        }
+        if (action === 'pause') {
+          await pauseReport(db, report, 'admin');
+          return;
+        }
+        await resumeReport(db, {
+          report,
+          asAdmin: true,
+          now: Date.now(),
+          admission: async () =>
+            admitReport(context.env, db, {
+              reportId: report.id,
+              ownerId,
+              tier: report.tier as InsightTier,
+            }),
+        });
+        await pokeTier2(context.env);
+      },
+    );
+  });
+}
 
 /** Number fields of 'insights:capacity' the settings form posts, with their ranges. */
 const CAPACITY_NUMBERS = [
@@ -295,7 +265,7 @@ app.post('/settings', async (context) => {
   // The reader drops anything out of range; refuse instead of saving a silent default.
   for (const [name] of CAPACITY_NUMBERS) {
     if (capacity[name] !== body[name]) {
-      throw new OperatorError(400, `${name} is out of range for this window.`, 'invalid_argument');
+      throw invalid(`${name} is out of range for this window.`);
     }
   }
   if (
@@ -303,11 +273,7 @@ app.post('/settings', async (context) => {
     capacity.dimsTier.d1d4 !== d1d4 ||
     capacity.dimsTier.d5 !== d5
   ) {
-    throw new OperatorError(
-      400,
-      'CORE runs every 5m, 15m, 30m or 1h; lists every 15m, 30m or 1h.',
-      'invalid_argument',
-    );
+    throw invalid('CORE runs every 5m, 15m, 30m or 1h; lists every 15m, 30m or 1h.');
   }
   return audited(context, 'insights/settings', { ...body, d1d4, d5 }, INSIGHTS_HOME, async () => {
     await setPlatformSetting(context.get('db'), INSIGHTS_CAPACITY_SETTING, capacity);
@@ -321,11 +287,11 @@ app.post('/caps', async (context) => {
   const form = (await context.req.parseBody()) as Form;
   const planId = text(form, 'planId').trim();
   if (planId.length === 0 || planId.length > 64) {
-    throw new OperatorError(400, 'Choose a plan.', 'invalid_argument');
+    throw invalid('Choose a plan.');
   }
   const tiers = INSIGHT_TIERS.filter((tier) => text(form, `tier:${tier}`) === 'yes');
   if (tiers.length === 0) {
-    throw new OperatorError(400, 'Allow at least one tier.', 'invalid_argument');
+    throw invalid('Allow at least one tier.');
   }
   const db = context.get('db');
   const fallback = tier2CapsFor(

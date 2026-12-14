@@ -1,6 +1,6 @@
 /** Arguments of `void project reports …` (custom Tier 2 reports on a Void platform). */
 import { parseSecurityDigits } from '@void/platform/security-policy';
-import type { ReportTier } from './reports-api-types.ts';
+import type { InsightTier } from './analytics-api-types.ts';
 import type { CliInput } from './cli-command.ts';
 
 export type ProjectReportsArgs = {
@@ -15,14 +15,14 @@ export type ProjectReportsArgs = {
       action: 'create';
       name: string;
       file: string;
-      tier: ReportTier | null;
+      tier: InsightTier | null;
       window: string | null;
     }
   | {
       action: 'edit';
       name: string;
       file: string | null;
-      tier: ReportTier | null;
+      tier: InsightTier | null;
       window: string | null;
       rename: string | null;
     }
@@ -88,7 +88,7 @@ export function toReportsArgs(input: CliInput): ProjectReportsArgs {
   if (window !== null && !isReportWindow(window)) {
     throw new Error('project: --window must look like 1h, 24h, 7d or 90d.');
   }
-  const tier = (string('tier') ?? null) as ReportTier | null;
+  const tier = (string('tier') ?? null) as InsightTier | null;
   const file = string('file') ?? '';
   if ((action === 'create' || action === 'check') && file === '') {
     throw new Error(`project: reports ${action} needs --file <query.sql>.`);

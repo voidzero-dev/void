@@ -18,86 +18,25 @@ export const CONTENT_CLASS = {
 
 export type ContentClass = (typeof CONTENT_CLASS)[keyof typeof CONTENT_CLASS];
 
-const PAGE_EXTENSIONS = new Set(['html', 'htm', 'xhtml']);
-const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdx']);
-const FEED_EXTENSIONS = new Set(['rss', 'atom']);
-const FEED_NAMES = new Set(['feed.xml', 'rss.xml', 'atom.xml', 'feed.json']);
-const SITEMAP_EXTENSIONS = new Set(['xml', 'gz', 'txt']);
-const DATA_EXTENSIONS = new Set([
-  'json',
-  'jsonl',
-  'ndjson',
-  'geojson',
-  'xml',
-  'csv',
-  'tsv',
-  'txt',
-  'yaml',
-  'yml',
-  'toml',
-]);
-const ASSET_EXTENSIONS = new Set([
-  'js',
-  'mjs',
-  'cjs',
-  'css',
-  'map',
-  'wasm',
-  'png',
-  'jpg',
-  'jpeg',
-  'gif',
-  'webp',
-  'avif',
-  'svg',
-  'ico',
-  'bmp',
-  'tif',
-  'tiff',
-  'woff',
-  'woff2',
-  'ttf',
-  'otf',
-  'eot',
-  'mp3',
-  'mp4',
-  'm4a',
-  'wav',
-  'ogg',
-  'flac',
-  'webm',
-  'mov',
-  'pdf',
-  'zip',
-  'webmanifest',
-]);
-
-const PAGE_TYPES = new Set(['text/html', 'application/xhtml+xml']);
-const MARKDOWN_TYPES = new Set(['text/markdown', 'text/x-markdown']);
-const FEED_TYPES = new Set([
-  'application/rss+xml',
-  'application/atom+xml',
-  'application/feed+json',
-]);
-const DATA_TYPES = new Set([
-  'application/json',
-  'application/xml',
-  'text/xml',
-  'text/csv',
-  'text/plain',
-  'application/x-ndjson',
-  'application/yaml',
-]);
-const ASSET_TYPES = new Set([
-  'text/css',
-  'text/javascript',
-  'application/javascript',
-  'application/wasm',
-  'application/pdf',
-  'application/zip',
-  'application/octet-stream',
-  'application/manifest+json',
-]);
+const words = (list: string) => new Set(list.split(' '));
+const PAGE_EXTENSIONS = words('html htm xhtml');
+const MARKDOWN_EXTENSIONS = words('md markdown mdx');
+const FEED_EXTENSIONS = words('rss atom');
+const FEED_NAMES = words('feed.xml rss.xml atom.xml feed.json');
+const SITEMAP_EXTENSIONS = words('xml gz txt');
+const DATA_EXTENSIONS = words('json jsonl ndjson geojson xml csv tsv txt yaml yml toml');
+const ASSET_EXTENSIONS = words(
+  'js mjs cjs css map wasm png jpg jpeg gif webp avif svg ico bmp tif tiff woff woff2 ttf otf eot mp3 mp4 m4a wav ogg flac webm mov pdf zip webmanifest',
+);
+const PAGE_TYPES = words('text/html application/xhtml+xml');
+const MARKDOWN_TYPES = words('text/markdown text/x-markdown');
+const FEED_TYPES = words('application/rss+xml application/atom+xml application/feed+json');
+const DATA_TYPES = words(
+  'application/json application/xml text/xml text/csv text/plain application/x-ndjson application/yaml',
+);
+const ASSET_TYPES = words(
+  'text/css text/javascript application/javascript application/wasm application/pdf application/zip application/octet-stream application/manifest+json',
+);
 const ASSET_TYPE_PREFIXES = ['image/', 'font/', 'audio/', 'video/'];
 
 /**

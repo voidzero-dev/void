@@ -20,10 +20,8 @@ export class ReportSqlError extends Error {
   }
 }
 
-export type ReportTokenKind = 'ident' | 'number' | 'string' | 'op' | 'eof';
-
 export interface ReportToken {
-  kind: ReportTokenKind;
+  kind: 'ident' | 'number' | 'string' | 'op' | 'eof';
   /** Identifier as written, operator text, or string contents. */
   text: string;
   offset: number;
@@ -35,7 +33,7 @@ export interface ReportToken {
 /** Source limit in UTF-8 bytes. */
 export const REPORT_SQL_MAX_BYTES = 8 * 1024;
 /** Token limit, EOF excluded. */
-export const REPORT_SQL_MAX_TOKENS = 1000;
+const REPORT_SQL_MAX_TOKENS = 1000;
 const MAX_NUMBER_DIGITS = 15;
 const MAX_IDENT_LENGTH = 64;
 const MAX_STRING_LENGTH = 1024;
@@ -45,6 +43,15 @@ const ONE_CHAR_OPS = '=<>+-*/%(),';
 
 function isDigit(code: number): boolean {
   return code >= 48 && code <= 57;
+}
+
+export function isDigits(text: string): boolean {
+  for (let index = 0; index < text.length; index++) {
+    if (!isDigit(text.charCodeAt(index))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isIdentStart(code: number): boolean {
@@ -59,20 +66,20 @@ function isSpace(code: number): boolean {
   return code === 32 || code === 9 || code === 10 || code === 13;
 }
 
-function utf8Length(source: string): number {
-  return new TextEncoder().encode(source).length;
+function isControl(code: number): boolean {
+  return code < 32 || code === 127 || (code >= 128 && code < 160);
 }
 
 function describeChar(char: string): string {
   const code = char.codePointAt(0) ?? 0;
-  if (code < 32 || code === 127 || (code >= 128 && code < 160)) {
+  if (isControl(code)) {
     return `control character U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
   }
   return `character ${JSON.stringify(char)}`;
 }
 
 export function lexReportSql(source: string): Array<ReportToken> {
-  if (utf8Length(source) > REPORT_SQL_MAX_BYTES) {
+  if (new TextEncoder().encode(source).length > REPORT_SQL_MAX_BYTES) {
     throw new ReportSqlError(`The query is longer than ${REPORT_SQL_MAX_BYTES} bytes.`, 0);
   }
   const tokens: Array<ReportToken> = [];
@@ -105,21 +112,14 @@ export function lexReportSql(source: string): Array<ReportToken> {
       continue;
     }
     if (char === '/' && next === '*') {
-      const start = index;
-      index += 2;
-      let closed = false;
-      while (index < source.length) {
-        if (source[index] === '*' && source[index + 1] === '/') {
-          index += 2;
-          closed = true;
-          break;
-        }
-        assertCommentChar(source, index);
-        index++;
+      const end = source.indexOf('*/', index + 2);
+      for (let at = index + 2; at < (end === -1 ? source.length : end); at++) {
+        assertCommentChar(source, at);
       }
-      if (!closed) {
-        throw new ReportSqlError('The comment is not closed with */.', start);
+      if (end === -1) {
+        throw new ReportSqlError('The comment is not closed with */.', index);
       }
+      index = end + 2;
       continue;
     }
     if (isIdentStart(code)) {
@@ -159,13 +159,13 @@ export function lexReportSql(source: string): Array<ReportToken> {
       index++;
       continue;
     }
-    const whole = String.fromCodePoint(source.codePointAt(index) ?? code);
     if (char === ';') {
       throw new ReportSqlError('Only one statement is allowed; remove ";".', index);
     }
     if (char === '"' || char === '`' || char === '[') {
       throw new ReportSqlError('Quoted names are not supported; use a column name.', index);
     }
+    const whole = String.fromCodePoint(source.codePointAt(index) ?? code);
     throw new ReportSqlError(`Unexpected ${describeChar(whole)}.`, index);
   }
   tokens.push({ kind: 'eof', text: '', offset: source.length });
@@ -176,7 +176,7 @@ export function lexReportSql(source: string): Array<ReportToken> {
 // control byte in a comment is as suspicious as one anywhere else.
 function assertCommentChar(source: string, index: number): void {
   const code = source.charCodeAt(index);
-  if ((code < 32 && !isSpace(code)) || code === 127 || (code >= 128 && code < 160)) {
+  if (!isSpace(code) && isControl(code)) {
     throw new ReportSqlError(`Unexpected ${describeChar(source[index])}.`, index);
   }
 }

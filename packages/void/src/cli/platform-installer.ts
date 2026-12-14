@@ -253,7 +253,9 @@ export async function installPlatform(
       'platform: This installation has private previews. Use a runtime with private preview support.',
     );
   }
-  // A class an interrupted maintenance version provisioned must stay exported.
+  // A class an interrupted maintenance version provisioned must stay exported. The step's
+  // `resultHash` lists the provisioned classes, comma separated; steps from before Insights
+  // hold `SecurityScanScheduler` alone, which reads the same way.
   const migratedClasses = new Set(
     (existing?.steps ?? [])
       .filter((step) => step.key.startsWith('worker-scheduler-migration:'))

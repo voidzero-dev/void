@@ -16,8 +16,8 @@ import type {
   ProjectAnalyticsBreakdownBody,
   ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
-  ProjectAnalyticsReportQuery,
   ProjectAnalyticsSettingsBody,
+  InsightReportName,
   InsightsReportBody,
 } from './analytics-api-types.ts';
 import { getApiUrl } from './auth.ts';
@@ -378,6 +378,10 @@ function reportsApiError(error: PlatformApiError): Error {
     error.message = `project: ${message}`;
   }
   return error;
+}
+
+function reportPath(projectId: string, reportId: string, rest = ''): string {
+  return `${projectId}/reports/${encodeURIComponent(reportId)}${rest}`;
 }
 
 export function isExpiredTokenError(error: unknown): boolean {
@@ -2503,6 +2507,9 @@ export class PlatformClient {
     if (query.path) {
       params.set('path', query.path);
     }
+    if (query.report) {
+      params.set('report', query.report);
+    }
     return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
       permission: 'read',
     });
@@ -2515,21 +2522,9 @@ export class PlatformClient {
    */
   async getProjectAnalyticsReport(
     projectId: string,
-    query: ProjectAnalyticsReportQuery,
+    query: ProjectAnalyticsQuery & { report: InsightReportName },
   ): Promise<InsightsReportBody> {
-    const params = new URLSearchParams({
-      range: query.range,
-      traffic: query.traffic,
-      report: query.report,
-    });
-    if (query.host) {
-      params.set('host', query.host);
-    }
-    const body = await this.analytics<Partial<InsightsReportBody>>(
-      `${projectId}/analytics?${params}`,
-      'Failed to read analytics',
-      { permission: 'read' },
-    );
+    const body = (await this.getProjectAnalytics(projectId, query)) as Partial<InsightsReportBody>;
     if (body.report !== query.report) {
       throw new Error(
         'project: This Void platform does not serve Insights reports yet. Ask its administrator to upgrade with `void platform upgrade`.',
@@ -2606,9 +2601,10 @@ export class PlatformClient {
     path: string,
     action: string,
     options: { method?: string; body?: unknown; permission: ProjectPermission },
+    read: (res: Response) => Promise<T> = (res) => res.json(),
   ): Promise<T> {
     try {
-      return await this.json<T>(`${this.baseUrl}/projects/${path}`, action, options);
+      return await read(await this.call(`${this.baseUrl}/projects/${path}`, action, options));
     } catch (error) {
       throw error instanceof PlatformApiError ? reportsApiError(error) : error;
     }
@@ -2621,11 +2617,9 @@ export class PlatformClient {
   }
 
   async getReport(projectId: string, reportId: string): Promise<ReportDetailBody> {
-    return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}`,
-      'Failed to read the custom report',
-      { permission: 'read' },
-    );
+    return this.reports(reportPath(projectId, reportId), 'Failed to read the custom report', {
+      permission: 'read',
+    });
   }
 
   async createReport(
@@ -2644,19 +2638,18 @@ export class PlatformClient {
     reportId: string,
     body: { name?: string; sql?: string; tier?: string; window?: string },
   ): Promise<ReportSavedBody> {
-    return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}`,
-      'Failed to save the custom report',
-      { method: 'PATCH', body, permission: 'settings' },
-    );
+    return this.reports(reportPath(projectId, reportId), 'Failed to save the custom report', {
+      method: 'PATCH',
+      body,
+      permission: 'settings',
+    });
   }
 
   async deleteReport(projectId: string, reportId: string): Promise<{ deleted: true; id: string }> {
-    return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}`,
-      'Failed to delete the custom report',
-      { method: 'DELETE', permission: 'settings' },
-    );
+    return this.reports(reportPath(projectId, reportId), 'Failed to delete the custom report', {
+      method: 'DELETE',
+      permission: 'settings',
+    });
   }
 
   async checkReport(
@@ -2676,7 +2669,7 @@ export class PlatformClient {
     body: { window?: string },
   ): Promise<ReportRunBody> {
     return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}/preview`,
+      reportPath(projectId, reportId, '/preview'),
       'Failed to preview the custom report',
       { method: 'POST', body, permission: 'settings' },
     );
@@ -2688,7 +2681,7 @@ export class PlatformClient {
     change: 'submit' | 'pause' | 'resume',
   ): Promise<ReportChangedBody> {
     return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}/${change}`,
+      reportPath(projectId, reportId, `/${change}`),
       `Failed to ${change} the custom report`,
       { method: 'POST', permission: 'settings' },
     );
@@ -2697,7 +2690,7 @@ export class PlatformClient {
   /** `runId` `latest` reads the newest scheduled result. */
   async getReportRun(projectId: string, reportId: string, runId: string): Promise<ReportRunBody> {
     return this.reports(
-      `${projectId}/reports/${encodeURIComponent(reportId)}/runs/${encodeURIComponent(runId)}`,
+      reportPath(projectId, reportId, `/runs/${encodeURIComponent(runId)}`),
       'Failed to read the custom report result',
       { permission: 'read' },
     );
@@ -2710,14 +2703,16 @@ export class PlatformClient {
     runId: string,
     format: 'csv' | 'json',
   ): Promise<string> {
-    const url = `${this.baseUrl}/projects/${projectId}/reports/${encodeURIComponent(reportId)}/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ format })}`;
-    try {
-      return await (
-        await this.call(url, 'Failed to export the custom report', { permission: 'read' })
-      ).text();
-    } catch (error) {
-      throw error instanceof PlatformApiError ? reportsApiError(error) : error;
-    }
+    return this.reports(
+      reportPath(
+        projectId,
+        reportId,
+        `/runs/${encodeURIComponent(runId)}?${new URLSearchParams({ format })}`,
+      ),
+      'Failed to export the custom report',
+      { permission: 'read' },
+      (res) => res.text(),
+    );
   }
 
   async listBuilds(projectId: string, limit = 20): Promise<Array<BuildSummary>> {

@@ -1,5 +1,6 @@
 /**
- * Writes CORE/SETTLE rows to `insight_core` (design doc 0101 D12).
+ * Writes CORE/SETTLE rows to `insight_core` (design doc 0101 D12), and adds
+ * hourly rows into 1d rows.
  *
  * - JOIN projects: rows for unknown, deleted or deleting projects are dropped.
  * - The upsert updates a row only when a measure changed
@@ -13,12 +14,21 @@ import type { SQL } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../../db.ts';
 import type { InsightCoreGrain } from '../schema.ts';
 import { CORE_MEASURES } from './core-query.ts';
-import type { CoreRow } from './core-query.ts';
+import type { CoreRow, ShardRange } from './core-query.ts';
+import { DAY_MS } from './plan.ts';
 
 /** Rows per INSERT statement; one JSON parameter each. */
 const ROWS_PER_STATEMENT = 500;
 
-const COMPARED_COLUMNS = [...CORE_MEASURES, 'p50_ms', 'p95_ms', 'latency_bins'] as const;
+const KEY_COLUMNS = ['project_id', 'grain', 'bucket_start', 'type', 'deploy_id'];
+const COMPARED_COLUMNS = [...CORE_MEASURES, 'p50_ms', 'p95_ms', 'latency_bins'];
+const CORE_COLUMNS = [...KEY_COLUMNS, ...COMPARED_COLUMNS];
+const RECORD_TYPE = sql.raw(
+  [
+    ...KEY_COLUMNS.map((name) => `${name} ${name === 'bucket_start' ? 'timestamptz' : 'text'}`),
+    ...COMPARED_COLUMNS.map((name) => `${name} ${name === 'latency_bins' ? 'float8[]' : 'float8'}`),
+  ].join(', '),
+);
 
 function toRecord(row: CoreRow, grain: InsightCoreGrain) {
   return {
@@ -43,40 +53,36 @@ function uniqueByKey(rows: ReadonlyArray<CoreRow>): Array<CoreRow> {
   return [...byKey.values()];
 }
 
-function identifiers(names: ReadonlyArray<string>, table?: string): SQL {
+/** `"a", "b"`, or `t."a", t."b"` with a table. */
+export function identifiers(names: ReadonlyArray<string>, table?: string): SQL {
   return sql.raw(names.map((name) => (table ? `${table}."${name}"` : `"${name}"`)).join(', '));
+}
+
+/** `AND column >= lo AND column < hi`; open bounds are left out. */
+export function shardBounds(range: ShardRange, column: SQL): SQL {
+  return sql`${range.lo === null ? sql`` : sql`AND ${column} COLLATE "C" >= ${range.lo}`}
+    ${range.hi === null ? sql`` : sql`AND ${column} COLLATE "C" < ${range.hi}`}`;
+}
+
+function coreUpsertTail(): SQL {
+  const updates = [...COMPARED_COLUMNS, 'updated_at'].map(
+    (name) => `"${name}" = excluded."${name}"`,
+  );
+  return sql`ON CONFLICT (${identifiers(KEY_COLUMNS)}) DO UPDATE SET ${sql.raw(updates.join(', '))}
+    WHERE (${identifiers(COMPARED_COLUMNS, 'insight_core')})
+      IS DISTINCT FROM (${identifiers(COMPARED_COLUMNS, 'excluded')})`;
 }
 
 async function upsertChunk(
   tx: DbOrTx,
   records: ReadonlyArray<ReturnType<typeof toRecord>>,
 ): Promise<number> {
-  const recordType = sql.raw(
-    [
-      'project_id text',
-      'grain text',
-      'bucket_start timestamptz',
-      'type text',
-      'deploy_id text',
-      ...CORE_MEASURES.map((measure) => `${measure} float8`),
-      'p50_ms float8',
-      'p95_ms float8',
-      'latency_bins float8[]',
-    ].join(', '),
-  );
-  const keyColumns = ['project_id', 'grain', 'bucket_start', 'type', 'deploy_id'];
-  const valueColumns = [...COMPARED_COLUMNS];
-  const updates = sql.raw(
-    [...valueColumns, 'updated_at'].map((name) => `"${name}" = excluded."${name}"`).join(', '),
-  );
   const result = await tx.execute<{ project_id: string }>(sql`
-    INSERT INTO insight_core (${identifiers([...keyColumns, ...valueColumns])}, "updated_at")
-    SELECT ${identifiers([...keyColumns, ...valueColumns], 'v')}, now()
-    FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS v(${recordType})
+    INSERT INTO insight_core (${identifiers(CORE_COLUMNS)}, "updated_at")
+    SELECT ${identifiers(CORE_COLUMNS, 'v')}, now()
+    FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb) AS v(${RECORD_TYPE})
     JOIN projects p ON p.id = v.project_id AND p.status = 'active'
-    ON CONFLICT ("project_id", "grain", "bucket_start", "type", "deploy_id") DO UPDATE SET ${updates}
-    WHERE (${identifiers(valueColumns, 'insight_core')})
-      IS DISTINCT FROM (${identifiers(valueColumns, 'excluded')})
+    ${coreUpsertTail()}
     RETURNING insight_core.project_id`);
   return result.rows.length;
 }
@@ -113,14 +119,83 @@ export async function sumCoreRequests(
   grain: InsightCoreGrain,
   from: number,
   to: number,
-  shard: Readonly<{ lo: string | null; hi: string | null }>,
+  shard: ShardRange,
 ): Promise<number> {
   const result = await db.execute<{ total: number | string | null }>(sql`
     SELECT COALESCE(SUM(requests), 0) AS total FROM insight_core
     WHERE grain = ${grain}
       AND bucket_start >= ${new Date(from).toISOString()}::timestamptz
       AND bucket_start < ${new Date(to).toISOString()}::timestamptz
-      ${shard.lo === null ? sql`` : sql`AND project_id COLLATE "C" >= ${shard.lo}`}
-      ${shard.hi === null ? sql`` : sql`AND project_id COLLATE "C" < ${shard.hi}`}`);
+      ${shardBounds(shard, sql.raw('project_id'))}`);
   return Number(result.rows[0]?.total ?? 0);
+}
+
+/**
+ * Adds the 24 hourly core rows of the UTC day at `dayStart` into 1d rows for
+ * the projects in `range`. Quantiles are NULL on the 1d grain (they cannot be
+ * added); the latency bins are added bin by bin. Idempotent.
+ */
+export async function compactCoreDay(
+  db: DbOrTx,
+  dayStart: number,
+  range: ShardRange,
+): Promise<number> {
+  const from = new Date(dayStart).toISOString();
+  const to = new Date(dayStart + DAY_MS).toISOString();
+  const sums = CORE_MEASURES.map((name) => `SUM(s."${name}") AS "${name}"`).join(', ');
+  const result = await db.execute<{ project_id: string }>(sql`
+    WITH src AS (
+      SELECT * FROM insight_core
+      WHERE grain = '1h' AND bucket_start >= ${from}::timestamptz AND bucket_start < ${to}::timestamptz
+        ${shardBounds(range, sql.raw('project_id'))}
+    ),
+    totals AS (
+      SELECT s.project_id, s.type, s.deploy_id, ${sql.raw(sums)} FROM src s
+      GROUP BY s.project_id, s.type, s.deploy_id
+    ),
+    bins AS (
+      SELECT project_id, type, deploy_id, array_agg(total ORDER BY ord) AS latency_bins FROM (
+        SELECT s.project_id, s.type, s.deploy_id, b.ord, SUM(b.value) AS total
+        FROM src s CROSS JOIN LATERAL unnest(s.latency_bins) WITH ORDINALITY AS b(value, ord)
+        GROUP BY s.project_id, s.type, s.deploy_id, b.ord
+      ) per_bin GROUP BY project_id, type, deploy_id
+    )
+    INSERT INTO insight_core (${identifiers(CORE_COLUMNS)}, "updated_at")
+    SELECT t.project_id, '1d', ${from}::timestamptz, t.type, t.deploy_id,
+      ${identifiers(CORE_MEASURES, 't')}, NULL, NULL,
+      COALESCE(b.latency_bins, ARRAY[]::float8[]), now()
+    FROM totals t
+    LEFT JOIN bins b ON b.project_id = t.project_id AND b.type = t.type AND b.deploy_id = t.deploy_id
+    JOIN projects p ON p.id = t.project_id AND p.status = 'active'
+    ${coreUpsertTail()}
+    RETURNING insight_core.project_id`);
+  return result.rows.length;
+}
+
+/**
+ * Hour rows of one day (the backfill's CORE query) added into 1d rows in JS,
+ * the same way `compactCoreDay` adds them in Postgres.
+ */
+export function compactCoreRows(rows: ReadonlyArray<CoreRow>, dayStart: number): Array<CoreRow> {
+  const byKey = new Map<string, CoreRow>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.projectId, row.type, row.deployId]);
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, {
+        ...row,
+        bucketStart: dayStart,
+        measures: { ...row.measures },
+        p50: null,
+        p95: null,
+        bins: [...row.bins],
+      });
+      continue;
+    }
+    for (const measure of CORE_MEASURES) {
+      existing.measures[measure] += row.measures[measure];
+    }
+    existing.bins = existing.bins.map((count, index) => count + (row.bins[index] ?? 0));
+  }
+  return [...byKey.values()];
 }

@@ -10,11 +10,13 @@ import type { Context } from 'hono';
 import {
   TIER_RUNS_PER_DAY,
   isInsightTier,
+  isRecord,
   readStoredTier2Caps,
   tier2CapsFor,
   tier2LoadPer5Min,
 } from '../analytics/custom-reports/caps.ts';
 import type { Tier2Caps } from '../analytics/custom-reports/caps.ts';
+import { fetchSchedulerStatus } from '../analytics/custom-reports/scheduler-client.ts';
 import type { EstimateRecord } from '../analytics/custom-reports/store.ts';
 import { isSelfHostedPlatform, readInsightsCapacity } from '../analytics/insights/capacity.ts';
 import type { InsightTier, InsightsCapacity } from '../analytics/insights/capacity.ts';
@@ -83,9 +85,8 @@ export async function readTier2OwnerUsage(
   }
   const [stored, owners] = await Promise.all([
     readStoredTier2Caps(db),
-    db.execute<{ id: string; login: string; plan: string; tiers: Array<string> | null }>(sql`
-      SELECT u.id, u.login, u.plan,
-        array_remove(array_agg(r.tier), NULL) AS tiers
+    db.execute<{ ownerId: string; login: string; plan: string; tiers: Array<string> | null }>(sql`
+      SELECT u.id AS "ownerId", u.login, u.plan, array_remove(array_agg(r.tier), NULL) AS tiers
       FROM users u
       LEFT JOIN projects p ON p.user_id = u.id AND p.status = 'active'
       LEFT JOIN custom_reports r ON r.project_id = p.id
@@ -97,19 +98,15 @@ export async function readTier2OwnerUsage(
       GROUP BY u.id, u.login, u.plan`),
   ]);
   return new Map(
-    owners.rows.map((row) => {
-      const tiers = (row.tiers ?? []).filter(isInsightTier);
-      return [
-        row.id,
-        {
-          ownerId: row.id,
-          login: row.login,
-          plan: row.plan,
-          caps: tier2CapsFor(stored, row.plan, selfHosted),
-          reports: tiers.length,
-          runsPerDay: tiers.reduce((sum, tier) => sum + TIER_RUNS_PER_DAY[tier], 0),
-        },
-      ];
+    owners.rows.map(({ tiers: listed, ...row }) => {
+      const tiers = (listed ?? []).filter(isInsightTier);
+      const usage = {
+        ...row,
+        caps: tier2CapsFor(stored, row.plan, selfHosted),
+        reports: tiers.length,
+        runsPerDay: tiers.reduce((sum, tier) => sum + TIER_RUNS_PER_DAY[tier], 0),
+      };
+      return [row.ownerId, usage];
     }),
   );
 }
@@ -119,25 +116,13 @@ export async function readTier2Queue(
   db: DbOrTx,
   selfHosted: boolean,
 ): Promise<Array<Tier2QueueEntry>> {
-  const result = await db.execute<{
-    report_id: string;
-    report_name: string;
-    project_id: string;
-    project_slug: string;
-    owner_id: string;
-    revision_id: string;
-    void_sql: string;
-    compiled_sql: string;
-    tier: string;
-    window_seconds: number;
-    sensitive_columns: Array<string>;
-    estimate: EstimateRecord | null;
-    submitted_at: string | null;
-    running: boolean;
-  }>(sql`
-    SELECT r.id AS report_id, r.name AS report_name, p.id AS project_id, p.slug AS project_slug,
-      p.user_id AS owner_id, rv.id AS revision_id, rv.void_sql, rv.compiled_sql, rv.tier,
-      rv.window_seconds, rv.sensitive_columns, rv.estimate, rv.submitted_at,
+  const result = await db.execute<
+    Omit<Tier2QueueEntry, 'tier' | 'owner'> & { tier: string; ownerId: string }
+  >(sql`
+    SELECT r.id AS "reportId", r.name AS "reportName", p.id AS "projectId",
+      p.slug AS "projectSlug", p.user_id AS "ownerId", rv.id AS "revisionId", rv.void_sql AS "sql",
+      rv.compiled_sql AS "compiledSql", rv.tier, rv.window_seconds AS "windowSeconds",
+      rv.sensitive_columns AS "sensitiveColumns", rv.estimate, rv.submitted_at AS "submittedAt",
       (r.approved_revision_id IS NOT NULL AND r.paused_reason IS NULL) AS running
     FROM custom_reports r
     JOIN projects p ON p.id = r.project_id
@@ -147,57 +132,23 @@ export async function readTier2Queue(
     LIMIT 200`);
   const owners = await readTier2OwnerUsage(
     db,
-    [...new Set(result.rows.map((row) => row.owner_id))],
+    [...new Set(result.rows.map((row) => row.ownerId))],
     selfHosted,
   );
-  return result.rows.flatMap((row) => {
-    const owner = owners.get(row.owner_id);
-    if (!owner || !isInsightTier(row.tier)) {
-      return [];
-    }
-    return [
-      {
-        reportId: row.report_id,
-        reportName: row.report_name,
-        projectId: row.project_id,
-        projectSlug: row.project_slug,
-        revisionId: row.revision_id,
-        sql: row.void_sql,
-        compiledSql: row.compiled_sql,
-        tier: row.tier,
-        windowSeconds: row.window_seconds,
-        sensitiveColumns: row.sensitive_columns,
-        estimate: row.estimate,
-        submittedAt: row.submitted_at,
-        running: row.running,
-        owner,
-      },
-    ];
+  return result.rows.flatMap(({ ownerId, tier, ...row }) => {
+    const owner = owners.get(ownerId);
+    return owner && isInsightTier(tier) ? [{ ...row, tier, owner }] : [];
   });
 }
 
 /** Every approved report (running or paused), with its load and last run. */
 export async function readActiveCustomReports(db: DbOrTx): Promise<Array<Tier2ActiveEntry>> {
-  const result = await db.execute<{
-    report_id: string;
-    report_name: string;
-    project_id: string;
-    project_slug: string;
-    tier: string;
-    window_seconds: number | null;
-    row_cap: number | null;
-    paused_reason: string | null;
-    next_run_at: string | null;
-    consecutive_failures: number;
-    last_status: string | null;
-    last_run_at: string | null;
-    owner_id: string;
-    owner_login: string;
-  }>(sql`
-    SELECT r.id AS report_id, r.name AS report_name, p.id AS project_id, p.slug AS project_slug,
-      r.tier, r.window_seconds, r.row_cap, r.paused_reason, r.next_run_at, r.consecutive_failures,
-      last.status AS last_status, last.started_at AS last_run_at,
-      u.id AS owner_id, u.login AS owner_login
+  const result = await db.execute<Omit<Tier2ActiveEntry, 'tier' | 'load'> & { tier: string }>(sql`
+    SELECT r.id AS "reportId", r.name AS "reportName", p.id AS "projectId",
+      p.slug AS "projectSlug", r.tier, r.window_seconds AS "windowSeconds", r.row_cap AS "rowCap",
+      r.paused_reason AS "pausedReason", r.next_run_at AS "nextRunAt",
+      r.consecutive_failures AS "consecutiveFailures", last.status AS "lastStatus",
+      last.started_at AS "lastRunAt", u.id AS "ownerId", u.login AS "ownerLogin"
     FROM custom_reports r
     JOIN projects p ON p.id = r.project_id
     JOIN users u ON u.id = p.user_id
@@ -209,27 +160,9 @@ export async function readActiveCustomReports(db: DbOrTx): Promise<Array<Tier2Ac
     WHERE r.approved_revision_id IS NOT NULL
     ORDER BY r.paused_reason NULLS FIRST, r.next_run_at NULLS LAST, r.id
     LIMIT 500`);
-  return result.rows.flatMap((row) =>
-    isInsightTier(row.tier)
-      ? [
-          {
-            reportId: row.report_id,
-            reportName: row.report_name,
-            projectId: row.project_id,
-            projectSlug: row.project_slug,
-            tier: row.tier,
-            windowSeconds: row.window_seconds,
-            rowCap: row.row_cap,
-            pausedReason: row.paused_reason,
-            nextRunAt: row.next_run_at,
-            consecutiveFailures: row.consecutive_failures,
-            load: row.paused_reason === null ? tier2LoadPer5Min(row.tier) : 0,
-            lastStatus: row.last_status,
-            lastRunAt: row.last_run_at,
-            ownerId: row.owner_id,
-            ownerLogin: row.owner_login,
-          },
-        ]
+  return result.rows.flatMap(({ tier, ...row }) =>
+    isInsightTier(tier)
+      ? [{ ...row, tier, load: row.pausedReason === null ? tier2LoadPer5Min(tier) : 0 }]
       : [],
   );
 }
@@ -260,41 +193,15 @@ export type InsightsSchedulerStatus = {
   lastTick: InsightsTickReport | null;
 };
 
-/** The admin page waits this long for the scheduler, then shows the saved settings only. */
-const STATUS_TIMEOUT_MS = 2000;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 /**
- * The scheduler's status, or `null` when it is not bound, fails or is slow. A Durable
- * Object call, not a Cloudflare API read, so it spends no read budget.
+ * The scheduler's status, or `null` when it is not bound, fails or is slow (2 s); the
+ * page then shows the saved settings only.
  */
-export async function readInsightsSchedulerStatus(
+async function readInsightsSchedulerStatus(
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER'>,
 ): Promise<InsightsSchedulerStatus | null> {
-  // Not insightsScheduler() from scheduler.ts: that module imports cloudflare:workers,
-  // which the admin Fate client build cannot load.
-  const namespace = env.INSIGHTS_SCHEDULER;
-  if (!namespace) {
-    return null;
-  }
-  const stub = namespace.get(namespace.idFromName('global'));
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), STATUS_TIMEOUT_MS);
-    });
-    const response = await Promise.race([stub.fetch('https://insights-scheduler/status'), timeout]);
-    if (!response) {
-      return null;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return null;
-    }
-    const body: unknown = await response.json();
+    const body = await fetchSchedulerStatus(env);
     // The scheduler is this Worker's own code; check the shape only enough to render.
     return isRecord(body) && isRecord(body.capacity) && typeof body.shards === 'number'
       ? (body as InsightsSchedulerStatus)
@@ -302,8 +209,6 @@ export async function readInsightsSchedulerStatus(
   } catch (error) {
     console.warn('[insights] scheduler status read failed', error);
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -355,7 +260,7 @@ export async function loadInsightsAdminPage(context: AdminContext, path: string)
 // The Insights section of /admin/projects/:id.
 // ---------------------------------------------------------------------------
 
-export type ProjectInsightsReport = {
+type ProjectInsightsReport = {
   id: string;
   name: string;
   state: string;
@@ -400,22 +305,12 @@ export async function loadProjectInsights(
         (SELECT count(*)::int FROM insight_core WHERE project_id = ${project.id}) AS core,
         (SELECT count(*)::int FROM insight_dims WHERE project_id = ${project.id}) AS dims,
         (SELECT count(*)::int FROM insight_lists WHERE project_id = ${project.id}) AS lists`),
-    db.execute<{
-      id: string;
-      name: string;
-      state: string;
-      tier: string | null;
-      paused_reason: string | null;
-      consecutive_failures: number;
-      next_run_at: string | null;
-      current_revision_id: string | null;
-      approved: boolean;
-      last_status: string | null;
-      last_run_at: string | null;
-    }>(sql`
-      SELECT r.id, r.name, r.state, r.tier, r.paused_reason, r.consecutive_failures,
-        r.next_run_at, r.current_revision_id, (r.approved_revision_id IS NOT NULL) AS approved,
-        last.status AS last_status, last.started_at AS last_run_at
+    db.execute<ProjectInsightsReport>(sql`
+      SELECT r.id, r.name, r.state, r.tier, r.paused_reason AS "pausedReason",
+        r.consecutive_failures AS "consecutiveFailures", r.next_run_at AS "nextRunAt",
+        last.status AS "lastStatus", last.started_at AS "lastRunAt",
+        CASE WHEN r.state = 'pending' THEN r.current_revision_id END AS "pendingRevisionId",
+        (r.approved_revision_id IS NOT NULL) AS approved
       FROM custom_reports r
       LEFT JOIN LATERAL (
         SELECT status, started_at FROM custom_report_runs
@@ -431,19 +326,7 @@ export async function loadProjectInsights(
   return {
     lastDataAt: row?.last_data_at ? new Date(row.last_data_at).toISOString() : null,
     rows: { core: row?.core ?? 0, dims: row?.dims ?? 0, lists: row?.lists ?? 0 },
-    reports: reports.rows.map((report) => ({
-      id: report.id,
-      name: report.name,
-      state: report.state,
-      tier: report.tier,
-      pausedReason: report.paused_reason,
-      consecutiveFailures: report.consecutive_failures,
-      nextRunAt: report.next_run_at,
-      lastStatus: report.last_status,
-      lastRunAt: report.last_run_at,
-      pendingRevisionId: report.state === 'pending' ? report.current_revision_id : null,
-      approved: report.approved,
-    })),
+    reports: reports.rows,
     owner: owners.get(project.user_id) ?? null,
   };
 }

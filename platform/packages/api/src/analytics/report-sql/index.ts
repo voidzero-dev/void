@@ -16,25 +16,25 @@
 import { isProjectId } from '../../id.ts';
 import { formatAnalyticsDate } from '../../routes/usage.ts';
 import { checkReportQuery } from './check.ts';
-import type { CheckedColumn } from './check.ts';
+import type { ReportColumnInfo } from './check.ts';
 import {
   ReportSqlEmitError,
   assertBalanced,
   assertEmittedSql,
   emitIr,
+  emitList,
   stringLiteralToken,
 } from './emit.ts';
 import { ReportSqlError, lexReportSql } from './lexer.ts';
 import { parseReportSql } from './parser.ts';
 
-export { CACHE_STATUS_NAMES, CONTENT_CLASS_NAMES, REPORT_COLUMNS } from './columns.ts';
-export type { ReportValueType } from './columns.ts';
-export { REPORT_SQL_DEFAULT_LIMIT, REPORT_SQL_MAX_LIMIT } from './check.ts';
-export { REPORT_SQL_MAX_BYTES, REPORT_SQL_MAX_TOKENS } from './lexer.ts';
-export { REPORT_SQL_MAX_DEPTH, REPORT_SQL_MAX_IN_ITEMS } from './parser.ts';
+export { CACHE_STATUS_NAMES, CONTENT_CLASS_NAMES } from './columns.ts';
+export { REPORT_SQL_MAX_LIMIT } from './check.ts';
+export type { ReportColumnInfo } from './check.ts';
+export { REPORT_SQL_MAX_BYTES } from './lexer.ts';
 
 /** The longest window one run may read (AE keeps about 90 days). */
-export const REPORT_SQL_MAX_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
+const REPORT_SQL_MAX_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 export interface CompileReportOptions {
   /** The AE dataset (`getRequestsDataset(env)`). */
@@ -57,8 +57,6 @@ export interface CompileReportOptions {
   shape?: 'report' | 'estimate';
 }
 
-export type ReportColumnInfo = CheckedColumn;
-
 export interface CompiledReport {
   ok: true;
   sql: string;
@@ -75,32 +73,20 @@ export interface CompiledReport {
   aggregated: boolean;
 }
 
-export interface ReportCompileError {
-  message: string;
-  /** Offset in the source, in UTF-16 code units. */
-  offset: number;
-}
-
-export interface ReportCompileFailure {
-  ok: false;
-  errors: Array<ReportCompileError>;
-}
-
-export type CompileReportResult = CompiledReport | ReportCompileFailure;
+export type CompileReportResult =
+  | CompiledReport
+  /** `offset` is in the source, in UTF-16 code units. */
+  | { ok: false; errors: Array<{ message: string; offset: number }> };
 
 function isDatasetName(value: string): boolean {
-  if (value.length === 0 || value.length > 64) {
-    return false;
-  }
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    const lower = code >= 97 && code <= 122;
-    const digit = code >= 48 && code <= 57;
-    if (!(lower || code === 95 || (digit && index > 0))) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    value.length > 0 &&
+    value.length <= 64 &&
+    Array.from(value).every(
+      (char, index) =>
+        (char >= 'a' && char <= 'z') || char === '_' || (index > 0 && char >= '0' && char <= '9'),
+    )
+  );
 }
 
 function checkOptions(options: CompileReportOptions): number {
@@ -131,37 +117,15 @@ function checkOptions(options: CompileReportOptions): number {
  */
 export function compileReport(source: string, options: CompileReportOptions): CompileReportResult {
   const maxRows = checkOptions(options);
-  let checked;
+  const estimate = options.shape === 'estimate';
   try {
-    checked = checkReportQuery(parseReportSql(lexReportSql(source)), {
+    const checked = checkReportQuery(parseReportSql(lexReportSql(source)), {
       minimal: options.minimal,
       maxRows,
     });
-  } catch (error) {
-    if (error instanceof ReportSqlError) {
-      return { ok: false, errors: [{ message: error.message, offset: error.offset }] };
-    }
-    throw error;
-  }
-
-  const estimate = options.shape === 'estimate';
-  try {
     const tokens: Array<string> = ['SELECT'];
     if (estimate) {
-      tokens.push(
-        'count',
-        '(',
-        ')',
-        'AS',
-        'c1',
-        ',',
-        'SUM',
-        '(',
-        '_sample_interval',
-        ')',
-        'AS',
-        'c2',
-      );
+      tokens.push(...'count ( ) AS c1 , SUM ( _sample_interval ) AS c2'.split(' '));
     } else {
       checked.select.forEach((item, index) => {
         if (index > 0) {
@@ -208,39 +172,16 @@ export function compileReport(source: string, options: CompileReportOptions): Co
       assertBalanced(group, true);
       tokens.push('AND', ...group);
     }
-    if (estimate) {
-      tokens.push('LIMIT', '1', 'FORMAT', 'JSON');
-      const sql = tokens.join(' ');
-      assertEmittedSql(tokens, sql);
-      return {
-        ok: true,
-        sql,
-        columns: [
-          { name: 'stored_rows', alias: 'c1', type: 'number' },
-          { name: 'represented', alias: 'c2', type: 'number' },
-        ],
-        sensitive: checked.sensitiveColumns.length > 0,
-        sensitiveColumns: checked.sensitiveColumns,
-        includesPreview: checked.includesPreview,
-        limit: 1,
-        aggregated: true,
-      };
-    }
-    if (checked.groupBy.length > 0) {
+    if (!estimate && checked.groupBy.length > 0) {
       tokens.push('GROUP', 'BY');
-      checked.groupBy.forEach((key, index) => {
-        if (index > 0) {
-          tokens.push(',');
-        }
-        emitIr(key, tokens);
-      });
+      emitList(checked.groupBy, tokens);
     }
-    if (checked.having) {
+    if (!estimate && checked.having) {
       tokens.push('HAVING', '(');
       emitIr(checked.having, tokens);
       tokens.push(')');
     }
-    if (checked.orderBy.length > 0) {
+    if (!estimate && checked.orderBy.length > 0) {
       tokens.push('ORDER', 'BY');
       checked.orderBy.forEach((term, index) => {
         if (index > 0) {
@@ -249,20 +190,29 @@ export function compileReport(source: string, options: CompileReportOptions): Co
         tokens.push(term.alias, term.descending ? 'DESC' : 'ASC');
       });
     }
-    tokens.push('LIMIT', String(checked.limit), 'FORMAT', 'JSON');
+    const limit = estimate ? 1 : checked.limit;
+    tokens.push('LIMIT', String(limit), 'FORMAT', 'JSON');
     const sql = tokens.join(' ');
     assertEmittedSql(tokens, sql);
     return {
       ok: true,
       sql,
-      columns: checked.select.map((item) => item.column),
+      columns: estimate
+        ? [
+            { name: 'stored_rows', alias: 'c1', type: 'number' },
+            { name: 'represented', alias: 'c2', type: 'number' },
+          ]
+        : checked.select.map((item) => item.column),
       sensitive: checked.sensitiveColumns.length > 0,
       sensitiveColumns: checked.sensitiveColumns,
       includesPreview: checked.includesPreview,
-      limit: checked.limit,
-      aggregated: checked.aggregated,
+      limit,
+      aggregated: estimate || checked.aggregated,
     };
   } catch (error) {
+    if (error instanceof ReportSqlError) {
+      return { ok: false, errors: [{ message: error.message, offset: error.offset }] };
+    }
     if (error instanceof ReportSqlEmitError) {
       // Never reached by a valid AST; refusing is the safe answer.
       return {

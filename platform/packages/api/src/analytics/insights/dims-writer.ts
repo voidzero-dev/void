@@ -4,7 +4,6 @@
  * - `writeDimsRecords`: upsert per (project, grain, bucket, dim), JOIN projects
  *   (only active projects), `IS DISTINCT FROM` guard, and a provisional row
  *   never replaces an exact one.
- * - `compactCoreDay`: 24 × 1h → 1d `insight_core` rows for one shard range.
  * - `rebuildProjectLists`: 30d/90d `insight_lists` from 1d dims, with a hash skip.
  * - `pruneInsights` and `stripMinimalInsights`: retention and minimal mode.
  * - `findNewProjects`: projects whose first core row is recent.
@@ -13,8 +12,9 @@ import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { CACHE_MAX_BODY_BYTES } from '../../cloudflare-read-budget-store.ts';
 import type { Db, DbOrTx } from '../../db.ts';
-import { CORE_MEASURES } from './core-query.ts';
-import type { CoreRow, ShardRange } from './core-query.ts';
+import type { ShardRange } from './core-query.ts';
+import { identifiers, shardBounds } from './core-writer.ts';
+import { FAMILY_DIM } from './dims-query.ts';
 import {
   emptyListBody,
   fitListBody,
@@ -30,43 +30,38 @@ import { DAY_MS, HOUR_MS } from './plan.ts';
 const RECORDS_PER_STATEMENT = 200;
 const BYTES_PER_STATEMENT = 2 * 1024 * 1024;
 
-export type DimsWrite = Readonly<{
+type DimsWrite = Readonly<{
   grain: '1h' | '1d';
   bucketStart: number;
   provisional: boolean;
   source: 'hourly' | 'daily_pass' | 'merged';
 }>;
 
-function shardBounds(range: ShardRange, column: SQL): SQL {
-  return sql`${range.lo === null ? sql`` : sql`AND ${column} COLLATE "C" >= ${range.lo}`}
-    ${range.hi === null ? sql`` : sql`AND ${column} COLLATE "C" < ${range.hi}`}`;
-}
+const DIMS_COMPARED = [
+  'entries',
+  'host_totals',
+  'other',
+  'floor',
+  'complete',
+  'provisional',
+  'source',
+];
+const DIMS_COLUMNS = ['project_id', 'grain', 'bucket_start', 'dim', ...DIMS_COMPARED];
 
 async function upsertDimsChunk(tx: DbOrTx, json: string): Promise<number> {
-  const compared = [
-    'entries',
-    'host_totals',
-    'other',
-    'floor',
-    'complete',
-    'provisional',
-    'source',
-  ];
-  const list = (table: string) => sql.raw(compared.map((name) => `${table}."${name}"`).join(', '));
   const result = await tx.execute<{ project_id: string }>(sql`
-    INSERT INTO insight_dims ("project_id", "grain", "bucket_start", "dim", "entries", "host_totals",
-      "other", "floor", "complete", "provisional", "source", "updated_at")
-    SELECT v.project_id, v.grain, v.bucket_start, v.dim, v.entries, v.host_totals, v.other,
-      v.floor, v.complete, v.provisional, v.source, now()
+    INSERT INTO insight_dims (${identifiers(DIMS_COLUMNS)}, "updated_at")
+    SELECT ${identifiers(DIMS_COLUMNS, 'v')}, now()
     FROM jsonb_to_recordset(${json}::jsonb) AS v(project_id text, grain text,
       bucket_start timestamptz, dim text, entries jsonb, host_totals jsonb, other jsonb,
       floor float8, complete boolean, provisional boolean, source text)
     JOIN projects p ON p.id = v.project_id AND p.status = 'active'
     ON CONFLICT ("project_id", "grain", "bucket_start", "dim") DO UPDATE SET
-      ${sql.raw(compared.map((name) => `"${name}" = excluded."${name}"`).join(', '))},
+      ${sql.raw(DIMS_COMPARED.map((name) => `"${name}" = excluded."${name}"`).join(', '))},
       "updated_at" = now()
     WHERE (insight_dims.provisional OR NOT excluded.provisional)
-      AND (${list('insight_dims')}) IS DISTINCT FROM (${list('excluded')})
+      AND (${identifiers(DIMS_COMPARED, 'insight_dims')})
+        IS DISTINCT FROM (${identifiers(DIMS_COMPARED, 'excluded')})
     RETURNING insight_dims.project_id`);
   return result.rows.length;
 }
@@ -125,91 +120,6 @@ export async function writeDimsRecords(
 }
 
 // ---------------------------------------------------------------------------
-// 1h → 1d core.
-// ---------------------------------------------------------------------------
-
-const MEASURE_LIST = CORE_MEASURES.map((name) => `"${name}"`).join(', ');
-const COMPARED_CORE = [...CORE_MEASURES, 'p50_ms', 'p95_ms', 'latency_bins'];
-
-function coreUpsertTail(): SQL {
-  return sql.raw(`ON CONFLICT ("project_id", "grain", "bucket_start", "type", "deploy_id") DO UPDATE SET
-      ${[...COMPARED_CORE, 'updated_at'].map((name) => `"${name}" = excluded."${name}"`).join(', ')}
-    WHERE (${COMPARED_CORE.map((name) => `insight_core."${name}"`).join(', ')})
-      IS DISTINCT FROM (${COMPARED_CORE.map((name) => `excluded."${name}"`).join(', ')})`);
-}
-
-/**
- * Adds the 24 hourly core rows of the UTC day at `dayStart` into 1d rows for
- * the projects in `range`. Quantiles are NULL on the 1d grain (they cannot be
- * added); the latency bins are added bin by bin. Idempotent.
- */
-export async function compactCoreDay(
-  db: DbOrTx,
-  dayStart: number,
-  range: ShardRange,
-): Promise<number> {
-  const from = new Date(dayStart).toISOString();
-  const to = new Date(dayStart + DAY_MS).toISOString();
-  const sums = CORE_MEASURES.map((name) => `SUM(s."${name}") AS "${name}"`).join(', ');
-  const result = await db.execute<{ project_id: string }>(sql`
-    WITH src AS (
-      SELECT * FROM insight_core
-      WHERE grain = '1h' AND bucket_start >= ${from}::timestamptz AND bucket_start < ${to}::timestamptz
-        ${shardBounds(range, sql.raw('project_id'))}
-    ),
-    totals AS (
-      SELECT s.project_id, s.type, s.deploy_id, ${sql.raw(sums)} FROM src s
-      GROUP BY s.project_id, s.type, s.deploy_id
-    ),
-    bins AS (
-      SELECT project_id, type, deploy_id, array_agg(total ORDER BY ord) AS latency_bins FROM (
-        SELECT s.project_id, s.type, s.deploy_id, b.ord, SUM(b.value) AS total
-        FROM src s CROSS JOIN LATERAL unnest(s.latency_bins) WITH ORDINALITY AS b(value, ord)
-        GROUP BY s.project_id, s.type, s.deploy_id, b.ord
-      ) per_bin GROUP BY project_id, type, deploy_id
-    )
-    INSERT INTO insight_core ("project_id", "grain", "bucket_start", "type", "deploy_id",
-      ${sql.raw(MEASURE_LIST)}, "p50_ms", "p95_ms", "latency_bins", "updated_at")
-    SELECT t.project_id, '1d', ${from}::timestamptz, t.type, t.deploy_id,
-      ${sql.raw(CORE_MEASURES.map((name) => `t."${name}"`).join(', '))}, NULL, NULL,
-      COALESCE(b.latency_bins, ARRAY[]::float8[]), now()
-    FROM totals t
-    LEFT JOIN bins b ON b.project_id = t.project_id AND b.type = t.type AND b.deploy_id = t.deploy_id
-    JOIN projects p ON p.id = t.project_id AND p.status = 'active'
-    ${coreUpsertTail()}
-    RETURNING insight_core.project_id`);
-  return result.rows.length;
-}
-
-/**
- * Hour rows of one day (the backfill's CORE query) added into 1d rows in JS,
- * the same way `compactCoreDay` adds them in Postgres.
- */
-export function compactCoreRows(rows: ReadonlyArray<CoreRow>, dayStart: number): Array<CoreRow> {
-  const byKey = new Map<string, CoreRow>();
-  for (const row of rows) {
-    const key = JSON.stringify([row.projectId, row.type, row.deployId]);
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, {
-        ...row,
-        bucketStart: dayStart,
-        measures: { ...row.measures },
-        p50: null,
-        p95: null,
-        bins: [...row.bins],
-      });
-      continue;
-    }
-    for (const measure of CORE_MEASURES) {
-      existing.measures[measure] += row.measures[measure];
-    }
-    existing.bins = existing.bins.map((count, index) => count + (row.bins[index] ?? 0));
-  }
-  return [...byKey.values()];
-}
-
-// ---------------------------------------------------------------------------
 // New projects.
 // ---------------------------------------------------------------------------
 
@@ -245,7 +155,7 @@ export async function findNewProjects(
 // 30d / 90d lists.
 // ---------------------------------------------------------------------------
 
-export const LIST_RANGES = { '30d': 30, '90d': 90 } as const;
+const LIST_RANGES = { '30d': 30, '90d': 90 } as const;
 export type ListRange = keyof typeof LIST_RANGES;
 
 type DimsRowRead = {
@@ -257,7 +167,7 @@ type DimsRowRead = {
 };
 
 /** SHA-256 of a body, as hex. */
-export async function hashListBody(body: InsightListBody): Promise<string> {
+async function hashListBody(body: InsightListBody): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(JSON.stringify(body)),
@@ -265,8 +175,13 @@ export async function hashListBody(body: InsightListBody): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/** The `insight_dims.dim` each list is stored in. */
+export const DIM_OF_LIST = Object.fromEntries(
+  LIST_NAMES.map((name) => [name, FAMILY_DIM[LIST_SPECS[name].family]]),
+) as Readonly<Record<InsightListName, string>>;
+
 /** A 30d or 90d list from stored 1d dims rows of one project. */
-export function buildRangeList(
+function buildRangeList(
   name: InsightListName,
   rows: ReadonlyArray<Pick<DimsRowRead, 'dim' | 'entries' | 'other'>>,
 ): InsightListBody {
@@ -286,24 +201,6 @@ export function buildRangeList(
   );
 }
 
-export const DIM_OF_LIST: Readonly<Record<InsightListName, string>> = {
-  pages: 'pages',
-  landing: 'pages',
-  referrers: 'sources',
-  ref_pages: 'sources',
-  audience: 'audience',
-  crawlers: 'bots',
-  agent_files: 'bots',
-  failing_paths: 'paths',
-  slow_paths: 'paths',
-};
-
-export type ListRebuildResult = Readonly<{
-  projects: number;
-  written: number;
-  last: string | null;
-}>;
-
 /**
  * Rebuilds the 30d and 90d lists of up to `limit` projects in `range` whose
  * id sorts after `after`, from 1d dims rows of the 90 days before `dayEnd`.
@@ -320,7 +217,7 @@ export async function rebuildProjectLists(
     minimal: boolean;
     tier: string;
   }>,
-): Promise<ListRebuildResult> {
+): Promise<{ projects: number; written: number; last: string | null }> {
   const since = new Date(input.dayEnd - LIST_RANGES['90d'] * DAY_MS).toISOString();
   const until = new Date(input.dayEnd).toISOString();
   const projectRows = await db.execute<{ project_id: string }>(sql`
@@ -349,7 +246,7 @@ export async function rebuildProjectLists(
     list.push(row);
     byProject.set(row.project_id, list);
   }
-  const records: Array<Record<string, unknown>> = [];
+  const records: Array<Promise<Record<string, unknown>>> = [];
   const generatedAt = new Date().toISOString();
   for (const id of ids) {
     const rows = byProject.get(id) ?? [];
@@ -361,24 +258,27 @@ export async function rebuildProjectLists(
           continue;
         }
         const body = buildRangeList(name, inRange);
-        records.push({
-          project_id: id,
-          list: name,
-          range,
-          body,
-          generated_at: generatedAt,
-          data_through: until,
-          tier: input.tier,
-          estimated: !body.complete,
-          body_hash: await hashListBody(body),
-        });
+        records.push(
+          hashListBody(body).then((hash) => ({
+            project_id: id,
+            list: name,
+            range,
+            body,
+            generated_at: generatedAt,
+            data_through: until,
+            tier: input.tier,
+            estimated: !body.complete,
+            body_hash: hash,
+          })),
+        );
       }
     }
   }
+  const rows = await Promise.all(records);
   let written = 0;
   await db.transaction(async (tx) => {
-    for (let start = 0; start < records.length; start += RECORDS_PER_STATEMENT) {
-      const chunk = JSON.stringify(records.slice(start, start + RECORDS_PER_STATEMENT));
+    for (let start = 0; start < rows.length; start += RECORDS_PER_STATEMENT) {
+      const chunk = JSON.stringify(rows.slice(start, start + RECORDS_PER_STATEMENT));
       const result = await tx.execute<{ project_id: string }>(sql`
         INSERT INTO insight_lists ("project_id", "list", "range", "body", "generated_at",
           "data_through", "tier", "estimated", "body_hash")
@@ -408,7 +308,7 @@ export async function rebuildProjectLists(
 export const PRUNE_BATCH = 5000;
 
 export const CORE_RETENTION_MS = { '5m': 26 * HOUR_MS, '1h': 8 * DAY_MS } as const;
-export const DIMS_RETENTION_MS = { '1h': 25 * HOUR_MS, '1d': 91 * DAY_MS } as const;
+const DIMS_RETENTION_MS = { '1h': 25 * HOUR_MS, '1d': 91 * DAY_MS } as const;
 
 /**
  * One batch of each expired grain. Returns the rows removed; a result of

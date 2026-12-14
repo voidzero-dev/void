@@ -22,9 +22,9 @@ export type FailureKind =
  *   static deploy files, a fresh ISR entry from R2, a recent deploy's asset.
  * - `unknown`: dispatch answered on its own, such as a redirect rule.
  */
-export type CacheStatus = 'unknown' | 'dynamic' | 'hit' | 'stale' | 'miss' | 'bypass' | 'storage';
+export type CacheStatus = keyof typeof CACHE_STATUS_CODES;
 
-const CACHE_STATUS_CODES: Readonly<Record<CacheStatus, number>> = {
+const CACHE_STATUS_CODES = {
   unknown: 0,
   dynamic: 1,
   hit: 2,
@@ -32,10 +32,10 @@ const CACHE_STATUS_CODES: Readonly<Record<CacheStatus, number>> = {
   miss: 4,
   bypass: 5,
   storage: 6,
-};
+} as const;
 
 /** double6 of every row this dispatch writes; older rows read 1 or 0. */
-export const ROW_VERSION = 2;
+const ROW_VERSION = 2;
 
 // A row must stay far below the 16 KB blob budget (see `truncateUtf8`
 // below): a row over it is dropped, and with it the billing count. Paths and

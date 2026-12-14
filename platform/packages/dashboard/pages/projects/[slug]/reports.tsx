@@ -11,7 +11,7 @@ import {
   stateText,
   utcTime,
 } from '../../../lib/reports.ts';
-import { DataTable } from '../../../ui/components/insights/InsightsParts.tsx';
+import { DataTable, Section } from '../../../ui/components/insights/InsightsParts.tsx';
 import ProjectNav from '../../../ui/components/ProjectNav.tsx';
 import type { Props, ReportDraft, SelectedReport } from './reports.server.ts';
 
@@ -57,11 +57,10 @@ function UsageLine({ usage }: { usage: Usage }) {
 
 function ReportList({ slug, list, canEdit }: { slug: string; list: List; canEdit: boolean }) {
   return (
-    <section className="security-section">
-      <h2>Custom reports</h2>
-      <p className="dashboard-description">
-        Saved Void SQL over this project’s requests, run on a schedule. Results are kept 91 days.
-      </p>
+    <Section
+      title="Custom reports"
+      note="Saved Void SQL over this project’s requests, run on a schedule. Results are kept 91 days."
+    >
       {list.reports.length === 0 ? (
         <p>No custom reports yet.</p>
       ) : (
@@ -87,7 +86,7 @@ function ReportList({ slug, list, canEdit }: { slug: string; list: List; canEdit
           <a href={reportsHref(slug, { create: true })}>New report</a>
         </p>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -173,8 +172,7 @@ function NewReport({
   draft: ReportDraft | null;
 }) {
   return (
-    <section className="security-section">
-      <h2>New report</h2>
+    <Section title="New report">
       <form className="security-form" method="post" action="?create&new=1">
         <input type="hidden" name="projectId" value={projectId} />
         <label>
@@ -195,24 +193,7 @@ function NewReport({
           <button type="submit">Save draft</button>
         </div>
       </form>
-    </section>
-  );
-}
-
-function ResultTable({ result }: { result: NonNullable<SelectedReport['result']> }) {
-  return (
-    <DataTable
-      caption={`${result.report.name} result`}
-      emptyText="The query returned no rows."
-      columns={result.columns.map((column) => ({
-        title: column.name,
-        numeric: column.type === 'number',
-      }))}
-      rows={result.rows.map((row, index) => ({
-        key: String(index),
-        cells: row.map((cell) => cellText(cell)),
-      }))}
-    />
+    </Section>
   );
 }
 
@@ -221,10 +202,9 @@ function Result({ slug, selected }: { slug: string; selected: SelectedReport }) 
   const reportId = selected.detail.report.id;
   if (!result) {
     return (
-      <section className="security-section">
-        <h2>Result</h2>
+      <Section title="Result">
         <p>{selected.resultMissing ?? 'No result yet.'}</p>
-      </section>
+      </Section>
     );
   }
   const run = result.run;
@@ -234,40 +214,49 @@ function Result({ slug, selected }: { slug: string; selected: SelectedReport }) 
   ].filter(Boolean);
   const canExport = run.hidden === undefined && (run.status === 'ok' || run.status === 'truncated');
   return (
-    <section className="security-section">
-      <h2>{run.kind === 'preview' ? 'Preview' : 'Last result'}</h2>
-      <p className="dashboard-description">
-        {runKindText(run)} run, {runStatusText(run)} · window {utcTime(run.window.from)} to{' '}
-        {utcTime(run.window.to)} · {run.rows.toLocaleString('en-US')} rows
-        {flags.length > 0 ? ` · ${flags.join(' · ')}` : ''}
-      </p>
+    <Section
+      title={run.kind === 'preview' ? 'Preview' : 'Last result'}
+      note={
+        <>
+          {runKindText(run)} run, {runStatusText(run)} · window {utcTime(run.window.from)} to{' '}
+          {utcTime(run.window.to)} · {run.rows.toLocaleString('en-US')} rows
+          {flags.length > 0 ? ` · ${flags.join(' · ')}` : ''}
+        </>
+      }
+    >
       {run.error ? <p className="security-notice security-notice--error">{run.error}</p> : null}
       {result.message ? (
         <p className="chart-empty">{result.message}</p>
       ) : run.hidden === 'cleared' ? (
         <p className="chart-empty">This result is no longer stored.</p>
       ) : (
-        <ResultTable result={result} />
+        <DataTable
+          caption={`${result.report.name} result`}
+          emptyText="The query returned no rows."
+          columns={result.columns.map((column) => ({
+            title: column.name,
+            numeric: column.type === 'number',
+          }))}
+          rows={result.rows.map((row, index) => ({ key: String(index), cells: row.map(cellText) }))}
+        />
       )}
       {canExport && (
         <p className="insights-actions">
-          <a href={exportHref(slug, reportId, run.id, 'csv')} download>
-            Download CSV
-          </a>
-          <a href={exportHref(slug, reportId, run.id, 'json')} download>
-            Download JSON
-          </a>
+          {(['csv', 'json'] as const).map((format) => (
+            <a key={format} href={exportHref(slug, reportId, run.id, format)} download>
+              {`Download ${format.toUpperCase()}`}
+            </a>
+          ))}
         </p>
       )}
-    </section>
+    </Section>
   );
 }
 
 function Runs({ slug, selected }: { slug: string; selected: SelectedReport }) {
   const reportId = selected.detail.report.id;
   return (
-    <section className="security-section">
-      <h2>Runs</h2>
+    <Section title="Runs">
       {selected.runs.length === 0 ? (
         <p>No runs yet.</p>
       ) : (
@@ -286,7 +275,7 @@ function Runs({ slug, selected }: { slug: string; selected: SelectedReport }) {
           ))}
         </ul>
       )}
-    </section>
+    </Section>
   );
 }
 
@@ -315,6 +304,12 @@ function ReportDetail({
   const estimate = currentRevision?.estimate;
   // The action URL keeps `report`, so a refused action shows this report again.
   const at = (name: string) => `?${name}&report=${encodeURIComponent(report.id)}`;
+  const step = (name: string, label: string) => (
+    <form method="post" action={at(name)} className="security-form">
+      {hidden}
+      <button type="submit">{label}</button>
+    </form>
+  );
   return (
     <>
       <section className="security-section">
@@ -361,8 +356,7 @@ function ReportDetail({
       </section>
 
       {canEdit && (
-        <section className="security-section">
-          <h2>Edit</h2>
+        <Section title="Edit">
           <form className="security-form" method="post" action={at('save')}>
             {hidden}
             <EditorFields
@@ -398,34 +392,18 @@ function ReportDetail({
             <button type="submit">Preview</button>
           </form>
           <div className="insights-actions">
-            {report.state === 'draft' && (
-              <form method="post" action={at('submit')} className="security-form">
-                {hidden}
-                <button type="submit">Submit to run on a schedule</button>
-              </form>
-            )}
-            {report.approvedRevisionId && report.pausedReason === null && (
-              <form method="post" action={at('pause')} className="security-form">
-                {hidden}
-                <button type="submit">Pause</button>
-              </form>
-            )}
-            {report.pausedReason !== null && (
-              <form method="post" action={at('resume')} className="security-form">
-                {hidden}
-                <button type="submit">Resume</button>
-              </form>
-            )}
+            {report.state === 'draft' && step('submit', 'Submit to run on a schedule')}
+            {report.approvedRevisionId && report.pausedReason === null && step('pause', 'Pause')}
+            {report.pausedReason !== null && step('resume', 'Resume')}
           </div>
-        </section>
+        </Section>
       )}
 
       <Result slug={slug} selected={selected} />
       <Runs slug={slug} selected={selected} />
 
       {canEdit && (
-        <section className="security-section">
-          <h2>Delete</h2>
+        <Section title="Delete">
           <form className="security-form" method="post" action={at('delete')}>
             {hidden}
             <label className="security-check">
@@ -434,7 +412,7 @@ function ReportDetail({
             </label>
             <button type="submit">Delete report</button>
           </form>
-        </section>
+        </Section>
       )}
     </>
   );

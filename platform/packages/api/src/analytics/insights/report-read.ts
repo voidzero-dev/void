@@ -65,7 +65,6 @@ import type {
   InsightsHidden,
   InsightsListMeta,
   InsightsMeta,
-  InsightsReportBase,
   InsightsReportBody,
   InsightsStale,
   LatencyPoint,
@@ -77,7 +76,7 @@ import type {
   TrafficReportBody,
 } from './report-types.ts';
 
-export type InsightsReadInput = Readonly<{
+type InsightsReadInput = Readonly<{
   db: DbOrTx;
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>;
   projectId: string;
@@ -103,11 +102,6 @@ const DEPLOYS_SHOWN = 10;
 const DEPLOYS_READ = 50;
 const DEPLOY_MIN_REQUESTS = 200;
 const DYNAMIC_TYPES: ReadonlySet<string> = new Set(['ssr', 'isr', 'api']);
-const ASSET_CLASS = 7;
-
-// ---------------------------------------------------------------------------
-// Small helpers.
-// ---------------------------------------------------------------------------
 
 function iso(ms: number): string {
   return visitTime(new Date(ms));
@@ -115,6 +109,12 @@ function iso(ms: number): string {
 
 function round(value: number): number {
   return Math.round(value);
+}
+
+function roundValues<T extends Record<string, number>>(record: T): T {
+  return Object.fromEntries(
+    Object.entries(record).map(([key, value]) => [key, Math.round(value)]),
+  ) as T;
 }
 
 function ratio(part: number, whole: number): number {
@@ -142,6 +142,20 @@ function withoutWww(host: string): string {
   return lower.startsWith('www.') ? lower.slice(4) : lower;
 }
 
+/** Rows per key, in first-seen order; `key` returns `null` to skip a row. */
+function groupBy<T, K>(rows: Iterable<T>, key: (row: T) => K | null): Map<K, Array<T>> {
+  const groups = new Map<K, Array<T>>();
+  for (const row of rows) {
+    const id = key(row);
+    if (id !== null) {
+      const group = groups.get(id) ?? [];
+      group.push(row);
+      groups.set(id, group);
+    }
+  }
+  return groups;
+}
+
 /** Sums measures per key; `key` returns `null` to skip a row. */
 function sumBy(
   rows: ReadonlyArray<ReadonlyArray<ListCell>>,
@@ -155,14 +169,11 @@ function sumBy(
       continue;
     }
     const values = measures(row);
-    const total = totals.get(id);
-    if (total) {
-      for (let index = 0; index < values.length; index++) {
-        total[index] += values[index];
-      }
-    } else {
-      totals.set(id, [...values]);
+    const total = totals.get(id) ?? zeros(values.length);
+    for (const [index, value] of values.entries()) {
+      total[index] += value;
     }
+    totals.set(id, total);
   }
   return totals;
 }
@@ -197,102 +208,54 @@ function matchesTraffic(isBot: number, traffic: VisitTraffic): boolean {
   return traffic === 'all' || (traffic === 'bots' ? isBot === 1 : isBot === 0);
 }
 
-// ---------------------------------------------------------------------------
-// Core rows per window bucket.
-// ---------------------------------------------------------------------------
-
 type CoreBucket = {
   m: Record<CoreMeasure, number>;
   /** Effective rows of each request type in this bucket. */
   byType: Map<string, Array<CoreBucketRow>>;
 };
 
-function emptyMeasures(): Record<CoreMeasure, number> {
-  const measures = {} as Record<CoreMeasure, number>;
-  for (const name of CORE_MEASURES) {
-    measures[name] = 0;
-  }
-  return measures;
-}
-
-function addMeasures(target: Record<CoreMeasure, number>, row: CoreBucketRow): void {
-  for (const name of CORE_MEASURES) {
-    target[name] += row.m[name];
-  }
+function rowSum(rows: ReadonlyArray<CoreBucketRow>, name: CoreMeasure): number {
+  return rows.reduce((sum, row) => sum + row.m[name], 0);
 }
 
 function coreBuckets(window: VisitWindow, rows: ReadonlyArray<CoreBucketRow>): Array<CoreBucket> {
-  const buckets = window.buckets.map(() => ({ m: emptyMeasures(), byType: new Map() }));
-  for (const row of rows) {
+  const byBucket = groupBy(rows, (row) => {
     const index = bucketIndex(window, row.start);
-    if (index < 0) {
-      continue;
-    }
-    const bucket: CoreBucket = buckets[index];
-    addMeasures(bucket.m, row);
-    const list = bucket.byType.get(row.type);
-    if (list) {
-      list.push(row);
-    } else {
-      bucket.byType.set(row.type, [row]);
-    }
-  }
-  return buckets;
+    return index < 0 ? null : index;
+  });
+  return window.buckets.map((_, index) => {
+    const bucketRows = byBucket.get(index) ?? [];
+    const m = Object.fromEntries(CORE_MEASURES.map((name) => [name, rowSum(bucketRows, name)]));
+    return { m: m as CoreBucket['m'], byType: groupBy(bucketRows, (row) => row.type) };
+  });
 }
 
 function sumMeasure(buckets: ReadonlyArray<CoreBucket>, name: CoreMeasure): number {
   return buckets.reduce((sum, bucket) => sum + bucket.m[name], 0);
 }
 
-function mergedBins(rows: ReadonlyArray<CoreBucketRow>): Array<number> {
-  let bins: Array<number> = [];
-  for (const row of rows) {
-    bins = mergeBins(bins, row.bins);
-  }
-  return bins;
-}
-
-/** p50 and p95 of a latency histogram, in ms. */
-type Quantiles = { p50: number | null; p95: number | null };
-
-function quantiles(bins: ReadonlyArray<number>): Quantiles {
-  return { p50: histogramQuantile(bins, 0.5), p95: histogramQuantile(bins, 0.95) };
-}
-
 function roundMs(value: number | null): number | null {
   return value === null ? null : Math.round(value * 10) / 10;
 }
 
-/** The newest end of a row, capped at `now`. */
-function newestRowEnd(rows: ReadonlyArray<CoreBucketRow>, now: number): number | null {
-  let end: number | null = null;
+/** p50 and p95 of the rows' merged latency histogram, in ms. */
+function latency(rows: ReadonlyArray<CoreBucketRow>) {
+  let bins: Array<number> = [];
   for (const row of rows) {
-    const rowEnd = Math.min(now, row.start + GRAIN_MS[row.grain]);
-    end = end === null ? rowEnd : Math.max(end, rowEnd);
+    bins = mergeBins(bins, row.bins);
   }
-  return end;
+  return {
+    p50: roundMs(histogramQuantile(bins, 0.5)),
+    p95: roundMs(histogramQuantile(bins, 0.95)),
+  };
 }
 
-function newestUpdate(rows: ReadonlyArray<CoreBucketRow>): number | null {
-  let newest: number | null = null;
-  for (const row of rows) {
-    newest = newest === null ? row.updatedAt : Math.max(newest, row.updatedAt);
-  }
-  return newest;
-}
-
-// ---------------------------------------------------------------------------
-// Dims rows per window bucket.
-// ---------------------------------------------------------------------------
-
-function crawlerRows(row: DimsBucketRow, host: string | null): Array<Array<ListCell>> {
+function crawlerRows(
+  row: DimsBucketRow,
+  host: string | null,
+): ReadonlyArray<ReadonlyArray<ListCell>> {
   const source = readStoredSet(LIST_SPECS.crawlers, { crawlers: row.crawlers }, null);
-  if (!source) {
-    return [];
-  }
-  return source.rows
-    .filter((cells) => host === null || cells[0] === host)
-    .map((cells) => [...cells]);
+  return source?.rows.filter((cells) => host === null || cells[0] === host) ?? [];
 }
 
 /**
@@ -311,48 +274,64 @@ function dimsSeries(
       if (value === 0) {
         continue;
       }
-      let target = series.get(key);
-      if (!target) {
-        target = zeros(window.buckets.length);
-        series.set(key, target);
-      }
+      const target = series.get(key) ?? zeros(window.buckets.length);
+      series.set(key, target);
       addSpread(target, window, row.start, row.grain === '1d' ? DAY_MS : HOUR_MS, value, weights);
     }
   }
   return series;
 }
 
-/** Host total measure `index` of `dim` rows for one host, per bucket. */
+/** Host total measure `index` of `dim` rows per bucket: one host's, or every host's with `null`. */
 function hostSeries(
   window: VisitWindow,
   rows: ReadonlyArray<DimsBucketRow>,
-  dim: 'pages' | 'bots',
-  host: string,
+  dim: DimsBucketRow['dim'],
+  host: string | null,
   index: number,
   weights: ReadonlyArray<number>,
 ): Array<number> {
+  const value = (row: DimsBucketRow) =>
+    Object.entries(row.hostTotals).reduce(
+      (sum, [name, totals]) => (host === null || name === host ? sum + (totals[index] ?? 0) : sum),
+      0,
+    );
   return (
     dimsSeries(
       window,
       rows.filter((row) => row.dim === dim),
-      (row) => [['v', row.hostTotals[host]?.[index] ?? 0]],
+      (row) => [['v', value(row)]],
       weights,
     ).get('v') ?? zeros(window.buckets.length)
   );
 }
 
-// ---------------------------------------------------------------------------
-// Freshness and meta.
-// ---------------------------------------------------------------------------
-
-function tierMs(tier: InsightTier): number {
-  return INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
+/** Views, bot views and visits per bucket; with a host, that host's from dims host totals. */
+function viewSeries(
+  window: VisitWindow,
+  buckets: ReadonlyArray<CoreBucket>,
+  dims: ReadonlyArray<DimsBucketRow>,
+  host: string | null,
+) {
+  const views = buckets.map((bucket) => bucket.m.views);
+  const botViews = buckets.map((bucket) => bucket.m.bot_views);
+  if (host === null) {
+    return { views, botViews, visits: buckets.map((bucket) => bucket.m.visits) };
+  }
+  const bots = hostSeries(window, dims, 'bots', host, 1, botViews);
+  return {
+    views: hostSeries(window, dims, 'pages', host, 0, views).map((value, i) => value + bots[i]),
+    botViews: bots,
+    visits: hostSeries(window, dims, 'pages', host, 1, views),
+  };
 }
 
 /** What the read path assumes when the scheduler is not bound or does not answer. */
 function fallbackFreshness(capacity: InsightsCapacity, now: number): InsightsFreshness {
-  const next = (tier: InsightTier) =>
-    floorTo(now - ALARM_LAG_MS, tierMs(tier)) + tierMs(tier) + ALARM_LAG_MS;
+  const next = (tier: InsightTier) => {
+    const size = INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
+    return floorTo(now - ALARM_LAG_MS, size) + size + ALARM_LAG_MS;
+  };
   return {
     lastTickAt: null,
     coreThrough: null,
@@ -368,8 +347,6 @@ function fallbackFreshness(capacity: InsightsCapacity, now: number): InsightsFre
 
 type Freshness = Readonly<{
   value: InsightsFreshness;
-  /** The scheduler answered (else the capacity fallback). */
-  live: boolean;
   capacity: InsightsCapacity;
 }>;
 
@@ -378,67 +355,60 @@ async function loadFreshness(input: InsightsReadInput): Promise<Freshness> {
     readInsightsFreshness(input.env, input.projectId, input.now),
     readInsightsCapacity(input.db, isSelfHostedPlatform(input.env)),
   ]);
-  return {
-    value: live ?? fallbackFreshness(capacity, input.now),
-    live: live !== null,
-    capacity,
-  };
+  return { value: live ?? fallbackFreshness(capacity, input.now), capacity };
 }
 
 type MetaKind = 'core' | 'dims' | 'd5';
 
-type MetaInput = Readonly<{
-  freshness: Freshness;
-  kind: MetaKind;
-  window: VisitWindow;
-  now: number;
-  /** Core rows read, for the fallback times. */
-  rows: ReadonlyArray<CoreBucketRow>;
-  since: number | null;
-  /** Lists the body holds, with their own freshness. */
-  lists?: Readonly<{ kind: MetaKind; results: ReadonlyArray<InsightListResult | null> }>;
-}>;
+/** Lists a body holds, with their own freshness. */
+type MetaLists = Readonly<{ kind: MetaKind; results: ReadonlyArray<InsightListResult | null> }>;
 
 function tierOf(freshness: InsightsFreshness, kind: MetaKind): InsightTier {
-  return kind === 'core'
-    ? freshness.tiers.core
-    : kind === 'd5'
-      ? freshness.tiers.d5
-      : freshness.tiers.d1d4;
+  return freshness.tiers[kind === 'dims' ? 'd1d4' : kind];
 }
 
 function nextOf(freshness: InsightsFreshness, kind: MetaKind): number {
   return kind === 'core' ? freshness.nextCoreAt : freshness.nextDimsAt;
 }
 
-function listMeta(
-  freshness: InsightsFreshness,
-  kind: MetaKind,
-  results: ReadonlyArray<InsightListResult | null>,
-): InsightsListMeta {
-  const present = results.filter((result): result is InsightListResult => result !== null);
+function listMeta(freshness: InsightsFreshness, lists: MetaLists): InsightsListMeta {
+  const present = lists.results.filter((result): result is InsightListResult => result !== null);
   const through =
     freshness.dimsThrough ??
     (present.length > 0 ? Math.min(...present.map((result) => result.dataThrough)) : null);
   return {
-    tier: tierOf(freshness, kind),
+    tier: tierOf(freshness, lists.kind),
     dataThrough: through === null ? null : iso(through),
-    nextUpdateAt: iso(nextOf(freshness, kind)),
+    nextUpdateAt: iso(nextOf(freshness, lists.kind)),
     complete: present.every((result) => result.hidden || result.body.complete),
     provisional: present.some((result) => result.provisional),
     prebuilt: present.length > 0 && present.every((result) => result.source === 'prebuilt'),
   };
 }
 
-function buildMeta(input: MetaInput): { meta: InsightsMeta; stale?: InsightsStale } {
-  const { freshness, kind, window, now } = input;
-  const value = freshness.value;
-  const generated = value.lastTickAt ?? newestUpdate(input.rows);
+/** `rows` are the core rows read, for the fallback times. */
+type MetaArgs = [kind: MetaKind, rows: ReadonlyArray<CoreBucketRow>, lists?: MetaLists];
+
+/** Meta fields of a body. */
+function buildMeta(
+  loaded: Loaded,
+  ...[kind, rows, lists]: MetaArgs
+): InsightsMeta & { stale?: InsightsStale } {
+  const now = loaded.input.now;
+  const value = loaded.freshness.value;
+  const generated =
+    value.lastTickAt ??
+    rows.reduce<number | null>((newest, row) => Math.max(newest ?? -Infinity, row.updatedAt), null);
+  // The newest end of a core row, capped at `now`.
   const through =
     kind === 'core'
-      ? (value.coreThrough ?? newestRowEnd(input.rows, now))
+      ? (value.coreThrough ??
+        rows.reduce<number | null>(
+          (end, row) => Math.max(end ?? -Infinity, Math.min(now, row.start + GRAIN_MS[row.grain])),
+          null,
+        ))
       : (value.dimsThrough ?? null);
-  const from = window.from.getTime();
+  const from = loaded.window.from.getTime();
   const families: ReadonlySet<string> =
     kind === 'core' ? new Set(['core', 'settle']) : new Set(['dims']);
   const meta: InsightsMeta = {
@@ -446,30 +416,26 @@ function buildMeta(input: MetaInput): { meta: InsightsMeta; stale?: InsightsStal
     dataThrough: through === null ? null : iso(Math.min(through, now)),
     tier: tierOf(value, kind),
     estimated: true,
-    ...(input.since !== null && input.since > from ? { since: iso(input.since) } : {}),
+    ...(loaded.since !== null && loaded.since > from ? { since: iso(loaded.since) } : {}),
     gaps: value.gaps
       .filter((gap) => families.has(gap.family) && gap.to > from && gap.from < now)
       .map((gap) => ({ from: iso(gap.from), to: iso(gap.to) })),
     nextUpdateAt: iso(nextOf(value, kind)),
-    ...(input.lists ? { lists: listMeta(value, input.lists.kind, input.lists.results) } : {}),
+    ...(lists ? { lists: listMeta(value, lists) } : {}),
   };
   // Old CLIs print "platform is busy" for any `stale`, so it is set only when true.
   const held = value.heldBack;
   return held
     ? {
-        meta,
+        ...meta,
         stale: {
           cachedAt: meta.generatedAt ?? iso(now),
           reason: 'rate_limited',
           retryAfterSeconds: Math.max(1, Math.ceil((held.until - now) / 1000)),
         },
       }
-    : { meta };
+    : meta;
 }
-
-// ---------------------------------------------------------------------------
-// Loading.
-// ---------------------------------------------------------------------------
 
 type Loaded = Readonly<{
   input: InsightsReadInput;
@@ -498,7 +464,8 @@ async function loadCore(loaded: Loaded): Promise<Array<CoreBucketRow>> {
   return effectiveCoreRows(rows, window.bucketSeconds * 1000);
 }
 
-function base(loaded: Loaded): Omit<InsightsReportBase, keyof InsightsMeta> {
+/** Fields the overview and every report start with. */
+function header(loaded: Loaded) {
   const { input, window } = loaded;
   return {
     projectId: input.projectId,
@@ -511,37 +478,32 @@ function base(loaded: Loaded): Omit<InsightsReportBase, keyof InsightsMeta> {
     pathsHidden: input.pathsHidden,
     hosts: [...input.hosts],
     filter: { host: input.host, path: null, traffic: input.traffic },
-    markers: [...loaded.markers],
   };
+}
+
+/** The common fields of a report body: header, markers, meta and `stale`. */
+function head(loaded: Loaded, ...meta: MetaArgs) {
+  return { ...header(loaded), markers: [...loaded.markers], ...buildMeta(loaded, ...meta) };
 }
 
 function times(window: VisitWindow): Array<string> {
   return window.buckets.map((bucket) => visitTime(new Date(bucket * 1000)));
 }
 
-// ---------------------------------------------------------------------------
-// Overview (today's ProjectAnalyticsBody, from rollups).
-// ---------------------------------------------------------------------------
-
+/** Views per path of human pages and agent files, rows with views only. */
 function pagePaths(
   pages: InsightListResult | null,
   files: InsightListResult | null,
 ): Map<string, Array<number>> {
-  const totals = new Map<string, Array<number>>();
-  const add = (path: string, views: number) => {
-    if (views > 0) {
-      const total = totals.get(path) ?? [0];
-      total[0] += views;
-      totals.set(path, total);
-    }
-  };
-  for (const row of pages?.body.rows ?? []) {
-    add(text(row[1]), num(row[3]));
-  }
-  for (const row of files?.body.rows ?? []) {
-    add(text(row[2]), num(row[6]));
-  }
-  return totals;
+  const rows = [
+    ...(pages?.body.rows ?? []).map((row) => [row[1], row[3]]),
+    ...(files?.body.rows ?? []).map((row) => [row[2], row[6]]),
+  ];
+  return sumBy(
+    rows,
+    (row) => (num(row[1]) > 0 ? text(row[0]) : null),
+    (row) => [num(row[1])],
+  );
 }
 
 function ownHostFilter(hosts: ReadonlyArray<string>): (referrer: string) => boolean {
@@ -549,6 +511,20 @@ function ownHostFilter(hosts: ReadonlyArray<string>): (referrer: string) => bool
   return (referrer) => referrer === '' || !own.has(withoutWww(referrer));
 }
 
+/** [views, visits] per referrer host, the project's own hosts left out. */
+function referrerTotals(
+  rows: ReadonlyArray<ReadonlyArray<ListCell>>,
+  hosts: ReadonlyArray<string>,
+): Map<string, Array<number>> {
+  const keep = ownHostFilter(hosts);
+  return sumBy(
+    rows,
+    (row) => (keep(text(row[1])) ? text(row[1]) : null),
+    (row) => [num(row[2]), num(row[3])],
+  );
+}
+
+/** The overview: today's ProjectAnalyticsBody, from rollups. */
 async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   const { input, window } = loaded;
   const humans = input.traffic !== 'bots';
@@ -565,13 +541,7 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   const buckets = coreBuckets(window, rows);
   const viewsWeights = buckets.map((bucket) => bucket.m.views);
   const botWeights = buckets.map((bucket) => bucket.m.bot_views);
-  let views = buckets.map((bucket) => bucket.m.views);
-  let botViews = buckets.map((bucket) => bucket.m.bot_views);
-  if (input.host !== null) {
-    const human = hostSeries(window, dims, 'pages', input.host, 0, viewsWeights);
-    botViews = hostSeries(window, dims, 'bots', input.host, 1, botWeights);
-    views = human.map((value, index) => value + botViews[index]);
-  }
+  const { views, botViews } = viewSeries(window, buckets, dims, input.host);
   // Views per bot label and the label's most common group.
   const labelGroups = new Map<string, Map<string, number>>();
   const byLabel = dimsSeries(
@@ -599,38 +569,16 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   }
   const labels = foldBotLabels(labelGroups);
   const named = new Set(labels.map((label) => label.key).filter((key) => key !== 'other'));
-  const hasOther = labels.some((label) => label.key === 'other');
+  const slots = labels.some((label) => label.key === 'other') ? [...named, 'other'] : [...named];
 
-  const totalViews = views.reduce((sum, value) => sum + value, 0);
-  const totalBotViews = botViews.reduce((sum, value) => sum + value, 0);
+  const totalViews = total(views);
+  const totalBotViews = total(botViews);
   // Nav views of humans and bots: D3 host totals, kept whole in minimal mode.
-  const navSeries = dimsSeries(
-    window,
-    dims.filter((row) => row.dim === 'audience'),
-    (row) => {
-      let nav = 0;
-      for (const [host, totals] of Object.entries(row.hostTotals)) {
-        if (input.host === null || host === input.host) {
-          nav += totals[2] ?? 0;
-        }
-      }
-      return [['v', nav]];
-    },
-    viewsWeights,
-  ).get('v');
-  const navViews = Math.min(navSeries?.reduce((sum, value) => sum + value, 0) ?? 0, totalViews);
-  const pathsHidden = input.pathsHidden;
-  const topPages = pathsHidden
-    ? null
-    : topEntries(pagePaths(humans ? pages : null, files), 0, VISIT_TOP_LIMIT).map(
-        ([path, [pathViews]]) => ({ path, views: round(pathViews) }),
-      );
-  const keepReferrer = ownHostFilter(input.hosts);
-  const referrerTotals = sumBy(
-    humans ? referrers.body.rows : [],
-    (row) => (keepReferrer(text(row[1])) ? text(row[1]) : null),
-    (row) => [num(row[2]), num(row[3])],
+  const navViews = Math.min(
+    total(hostSeries(window, dims, 'audience', input.host, 2, viewsWeights)),
+    totalViews,
   );
+  const pathsHidden = input.pathsHidden;
   const audienceRows = audience.body.rows.filter((row) =>
     matchesTraffic(num(row[4]), input.traffic),
   );
@@ -644,27 +592,9 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
       0,
       VISIT_TOP_LIMIT,
     ).filter(([, [value]]) => value > 0);
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: input.host === null ? 'core' : 'dims',
-    window,
-    now: input.now,
-    rows,
-    since: loaded.since,
-    lists: { kind: 'dims', results: [pages, files, referrers, audience] },
-  });
   const labelTimes = times(window);
   return {
-    projectId: input.projectId,
-    range: input.range,
-    from: visitTime(window.from),
-    to: visitTime(window.to),
-    bucketSeconds: window.bucketSeconds,
-    enabled: input.enabled,
-    settingPending: input.settingPending,
-    pathsHidden,
-    hosts: [...input.hosts],
-    filter: { host: input.host, path: null, traffic: input.traffic },
+    ...header(loaded),
     totals: {
       views: round(totalViews),
       humanViews: round(totalViews - totalBotViews),
@@ -680,29 +610,29 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
     bots: {
       labels: labels.map((label) => ({ ...label, views: round(label.views) })),
       series: labelTimes.map((t, index) => {
-        const counts: Record<string, number> = {};
-        for (const key of named) {
-          counts[key] = 0;
-        }
-        if (hasOther) {
-          counts.other = 0;
-        }
+        const counts: Record<string, number> = Object.fromEntries(slots.map((key) => [key, 0]));
         for (const [label, values] of byLabel) {
           const key = named.has(label) ? label : 'other';
           if (key in counts) {
             counts[key] += values[index];
           }
         }
-        for (const key of Object.keys(counts)) {
-          counts[key] = round(counts[key]);
-        }
-        return { t, human: round(Math.max(0, views[index] - botViews[index])), byLabel: counts };
+        const human = round(Math.max(0, views[index] - botViews[index]));
+        return { t, human, byLabel: roundValues(counts) };
       }),
     },
-    topPages,
+    topPages: pathsHidden
+      ? null
+      : topEntries(pagePaths(humans ? pages : null, files), 0, VISIT_TOP_LIMIT).map(
+          ([path, [pathViews]]) => ({ path, views: round(pathViews) }),
+        ),
     referrers: pathsHidden
       ? null
-      : topEntries(referrerTotals, 0, VISIT_TOP_LIMIT).map(([host, [refViews, visits]]) => ({
+      : topEntries(
+          referrerTotals(humans ? referrers.body.rows : [], input.hosts),
+          0,
+          VISIT_TOP_LIMIT,
+        ).map(([host, [refViews, visits]]) => ({
           host,
           views: round(refViews),
           visits: round(visits),
@@ -710,14 +640,12 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
     countries: audienceTop(1).map(([code, [value]]) => ({ code, views: round(value) })),
     devices: audienceTop(2).map(([device, [value]]) => ({ device, views: round(value) })),
     browsers: audienceTop(3).map(([browser, [value]]) => ({ browser, views: round(value) })),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...buildMeta(loaded, input.host === null ? 'core' : 'dims', rows, {
+      kind: 'dims',
+      results: [pages, files, referrers, audience],
+    }),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Traffic.
-// ---------------------------------------------------------------------------
 
 /** Totals of whole periods: the last 24 hours against the 24 before, or N UTC days against N. */
 async function periodChange(
@@ -753,10 +681,6 @@ function total(values: ReadonlyArray<number>): number {
   return values.reduce((sum, value) => sum + value, 0);
 }
 
-function periodSum(list: ReadonlyArray<CoreBucketRow>, name: CoreMeasure): number {
-  return list.reduce((sum, row) => sum + row.m[name], 0);
-}
-
 function change(current: number, previous: number): number | null {
   return previous > 0 ? Math.round(((current - previous) / previous) * 1000) / 1000 : null;
 }
@@ -772,56 +696,30 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
   ]);
   const buckets = coreBuckets(window, rows);
   const viewsHidden = !input.enabled;
-  let views = buckets.map((bucket) => bucket.m.views);
-  let botViews = buckets.map((bucket) => bucket.m.bot_views);
-  let visits = buckets.map((bucket) => bucket.m.visits);
-  if (input.host !== null) {
-    const dims = effectiveDimsRows(dimsRows);
-    const weights = buckets.map((bucket) => bucket.m.views);
-    const human = hostSeries(window, dims, 'pages', input.host, 0, weights);
-    visits = hostSeries(window, dims, 'pages', input.host, 1, weights);
-    botViews = hostSeries(
-      window,
-      dims,
-      'bots',
-      input.host,
-      1,
-      buckets.map((bucket) => bucket.m.bot_views),
-    );
-    views = human.map((value, index) => value + botViews[index]);
-  }
+  let { views, botViews, visits } = viewSeries(
+    window,
+    buckets,
+    effectiveDimsRows(dimsRows),
+    input.host,
+  );
   if (viewsHidden) {
     views = views.map(() => 0);
     botViews = botViews.map(() => 0);
     visits = visits.map(() => 0);
   }
   const requests = sumMeasure(buckets, 'requests');
-  const cacheKnown =
-    sumMeasure(buckets, 'cache_hit') +
-    sumMeasure(buckets, 'cache_stale') +
-    sumMeasure(buckets, 'cache_storage') +
-    sumMeasure(buckets, 'cache_miss') +
-    sumMeasure(buckets, 'cache_bypass');
   const cached =
     sumMeasure(buckets, 'cache_hit') +
     sumMeasure(buckets, 'cache_stale') +
     sumMeasure(buckets, 'cache_storage');
+  const cacheKnown =
+    cached + sumMeasure(buckets, 'cache_miss') + sumMeasure(buckets, 'cache_bypass');
   const changeOf = (name: CoreMeasure, wholeProject: boolean) =>
-    periods && (wholeProject || input.host === null) && !(viewsHidden && !wholeProject)
-      ? change(periodSum(periods.current, name), periodSum(periods.previous, name))
+    periods && (wholeProject || (input.host === null && !viewsHidden))
+      ? change(rowSum(periods.current, name), rowSum(periods.previous, name))
       : null;
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'core',
-    window,
-    now: input.now,
-    rows,
-    since: loaded.since,
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'core', rows),
     report: 'traffic',
     requestsWholeProject: input.host !== null,
     viewsHidden,
@@ -834,8 +732,7 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
       botViews: round(total(botViews)),
       apiRequests: round(
         buckets.reduce(
-          (sum, bucket) =>
-            sum + (bucket.byType.get('api') ?? []).reduce((all, row) => all + row.m.requests, 0),
+          (sum, bucket) => sum + rowSum(bucket.byType.get('api') ?? [], 'requests'),
           0,
         ),
       ),
@@ -850,13 +747,6 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
     },
     series: times(window).map((t, index) => {
       const bucket = buckets[index];
-      const byType: Record<string, { requests: number; bytes: number }> = {};
-      for (const [type, typeRows] of bucket.byType) {
-        byType[type] = {
-          requests: round(typeRows.reduce((sum, row) => sum + row.m.requests, 0)),
-          bytes: round(typeRows.reduce((sum, row) => sum + row.m.bytes, 0)),
-        };
-      }
       return {
         t,
         requests: round(bucket.m.requests),
@@ -864,7 +754,15 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
         views: round(views[index]),
         botViews: round(botViews[index]),
         visits: round(visits[index]),
-        byType,
+        byType: Object.fromEntries(
+          [...bucket.byType].map(([type, typeRows]) => [
+            type,
+            {
+              requests: round(rowSum(typeRows, 'requests')),
+              bytes: round(rowSum(typeRows, 'bytes')),
+            },
+          ]),
+        ),
         cache: {
           hit: round(bucket.m.cache_hit),
           stale: round(bucket.m.cache_stale),
@@ -876,10 +774,6 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
     }),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Pages and Sources.
-// ---------------------------------------------------------------------------
 
 function hiddenReason(input: InsightsReadInput): InsightsHidden {
   return input.pathsHidden ? 'not_recorded' : input.enabled ? null : 'analytics_off';
@@ -893,7 +787,7 @@ function pageEntries(totals: Map<string, Array<number>>, rank: number): Array<Pa
 }
 
 async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
-  const { input, window } = loaded;
+  const { input } = loaded;
   const hidden = hiddenReason(input);
   const humans = input.traffic !== 'bots';
   const bots = input.traffic !== 'human';
@@ -905,23 +799,17 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
           bots ? list(loaded, 'agent_files') : Promise.resolve(null),
         ])
       : [null, null, null];
-  const totals = new Map<string, Array<number>>();
-  const add = (key: string, views: number, visits: number) => {
-    const total = totals.get(key) ?? [0, 0];
-    total[0] += views;
-    total[1] += visits;
-    totals.set(key, total);
-  };
-  if (humans) {
-    for (const row of pages?.body.rows ?? []) {
-      add(keyOf(text(row[0]), text(row[1])), num(row[3]), num(row[4]));
-    }
-  }
-  for (const row of files?.body.rows ?? []) {
-    if (num(row[6]) > 0) {
-      add(keyOf(text(row[0]), text(row[2])), num(row[6]), 0);
-    }
-  }
+  // [host, path, views, visits] of human pages and of agent files with views.
+  const totals = sumBy(
+    [
+      ...(humans ? (pages?.body.rows ?? []) : []).map((row) => [row[0], row[1], row[3], row[4]]),
+      ...(files?.body.rows ?? [])
+        .filter((row) => num(row[6]) > 0)
+        .map((row) => [row[0], row[2], row[6], 0]),
+    ],
+    (row) => keyOf(text(row[0]), text(row[1])),
+    (row) => [num(row[2]), num(row[3])],
+  );
   let document = 0;
   let nav = 0;
   for (const row of pages?.body.rows ?? []) {
@@ -932,19 +820,8 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
     }
   }
   const other = pages?.body.other;
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'dims',
-    window,
-    now: input.now,
-    rows: [],
-    since: loaded.since,
-    lists: { kind: 'dims', results: [pages, landing, files] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'dims', [], { kind: 'dims', results: [pages, landing, files] }),
     report: 'pages',
     hidden,
     pages: hidden === null ? pageEntries(totals, 0) : null,
@@ -969,50 +846,22 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
   };
 }
 
+/** In the order a sources body lists them. */
+const REFERRER_GROUPS: ReadonlyArray<ReferrerGroup> = ['direct', 'search', 'social', 'ai', 'other'];
+
 // Referrer groups from a small static host table (design doc 0101 "reports").
-const AI_REFERRERS = [
-  'chatgpt.com',
-  'chat.openai.com',
-  'perplexity.ai',
-  'claude.ai',
-  'gemini.google.com',
-  'copilot.microsoft.com',
-  'chat.deepseek.com',
-  'grok.com',
-  'meta.ai',
-  'you.com',
-  'phind.com',
-  'poe.com',
-];
-const SEARCH_REFERRERS = [
-  'bing.com',
-  'duckduckgo.com',
-  'search.yahoo.com',
-  'yandex.com',
-  'yandex.ru',
-  'baidu.com',
-  'ecosia.org',
-  'search.brave.com',
-  'kagi.com',
-  'startpage.com',
-  'qwant.com',
-];
-const SOCIAL_REFERRERS = [
-  'twitter.com',
-  'x.com',
-  't.co',
-  'facebook.com',
-  'instagram.com',
-  'linkedin.com',
-  'lnkd.in',
-  'reddit.com',
-  'news.ycombinator.com',
-  'bsky.app',
-  'threads.net',
-  'youtube.com',
-  'mastodon.social',
-  'discord.com',
-];
+const AI_REFERRERS = (
+  'chatgpt.com chat.openai.com perplexity.ai claude.ai gemini.google.com copilot.microsoft.com ' +
+  'chat.deepseek.com grok.com meta.ai you.com phind.com poe.com'
+).split(' ');
+const SEARCH_REFERRERS = (
+  'bing.com duckduckgo.com search.yahoo.com yandex.com yandex.ru baidu.com ecosia.org ' +
+  'search.brave.com kagi.com startpage.com qwant.com'
+).split(' ');
+const SOCIAL_REFERRERS = (
+  'twitter.com x.com t.co facebook.com instagram.com linkedin.com lnkd.in reddit.com ' +
+  'news.ycombinator.com bsky.app threads.net youtube.com mastodon.social discord.com'
+).split(' ');
 
 function hostIn(host: string, table: ReadonlyArray<string>): boolean {
   return table.some((entry) => host === entry || host.endsWith(`.${entry}`));
@@ -1036,25 +885,17 @@ export function referrerGroup(referrer: string): ReferrerGroup {
 }
 
 async function sourcesBody(loaded: Loaded): Promise<SourcesReportBody> {
-  const { input, window } = loaded;
+  const { input } = loaded;
   const hidden = hiddenReason(input);
   const [referrers, refPages] =
     hidden === null
       ? await Promise.all([list(loaded, 'referrers'), list(loaded, 'ref_pages')])
       : [null, null];
   const keep = ownHostFilter(input.hosts);
-  const totals = sumBy(
-    referrers?.body.rows ?? [],
-    (row) => (keep(text(row[1])) ? text(row[1]) : null),
-    (row) => [num(row[2]), num(row[3])],
-  );
-  const groups: Record<ReferrerGroup, { views: number; visits: number }> = {
-    direct: { views: 0, visits: 0 },
-    search: { views: 0, visits: 0 },
-    social: { views: 0, visits: 0 },
-    ai: { views: 0, visits: 0 },
-    other: { views: 0, visits: 0 },
-  };
+  const totals = referrerTotals(referrers?.body.rows ?? [], input.hosts);
+  const groups = Object.fromEntries(
+    REFERRER_GROUPS.map((group) => [group, { views: 0, visits: 0 }]),
+  ) as Record<ReferrerGroup, { views: number; visits: number }>;
   let allVisits = 0;
   for (const [referrer, [views, visits]] of totals) {
     const group = groups[referrerGroup(referrer)];
@@ -1068,19 +909,8 @@ async function sourcesBody(loaded: Loaded): Promise<SourcesReportBody> {
     groups.other.visits += num(other[1]);
     allVisits += num(other[1]);
   }
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'dims',
-    window,
-    now: input.now,
-    rows: [],
-    since: loaded.since,
-    lists: { kind: 'dims', results: [referrers, refPages] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'dims', [], { kind: 'dims', results: [referrers, refPages] }),
     report: 'sources',
     hidden,
     referrers:
@@ -1095,11 +925,8 @@ async function sourcesBody(loaded: Loaded): Promise<SourcesReportBody> {
     groups:
       hidden === null
         ? (Object.fromEntries(
-            Object.entries(groups).map(([name, value]) => [
-              name,
-              { views: round(value.views), visits: round(value.visits) },
-            ]),
-          ) as Record<ReferrerGroup, { views: number; visits: number }>)
+            Object.entries(groups).map(([name, value]) => [name, roundValues(value)]),
+          ) as typeof groups)
         : null,
     directShare: hidden === null && allVisits > 0 ? groups.direct.visits / allVisits : null,
     refPages:
@@ -1120,12 +947,8 @@ async function sourcesBody(loaded: Loaded): Promise<SourcesReportBody> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Audience.
-// ---------------------------------------------------------------------------
-
 async function audienceBody(loaded: Loaded): Promise<AudienceReportBody> {
-  const { input, window } = loaded;
+  const { input } = loaded;
   const audience = await list(loaded, 'audience');
   const rows = audience.body.rows.filter((row) => matchesTraffic(num(row[4]), input.traffic));
   const by = (column: number, limit: number) =>
@@ -1145,29 +968,14 @@ async function audienceBody(loaded: Loaded): Promise<AudienceReportBody> {
       )
       .slice(0, limit)
       .map(([key, [views, requests]]) => ({ key, views: round(views), requests: round(requests) }));
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'dims',
-    window,
-    now: input.now,
-    rows: [],
-    since: loaded.since,
-    lists: { kind: 'dims', results: [audience] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'dims', [], { kind: 'dims', results: [audience] }),
     report: 'audience',
     countries: by(1, REPORT_LIMIT).map(({ key, ...rest }) => ({ code: key, ...rest })),
     devices: by(2, REPORT_LIMIT).map(({ key, ...rest }) => ({ device: key, ...rest })),
     browsers: by(3, REPORT_LIMIT).map(({ key, ...rest }) => ({ browser: key, ...rest })),
   };
 }
-
-// ---------------------------------------------------------------------------
-// Bots & AI.
-// ---------------------------------------------------------------------------
 
 function className(code: number): string {
   return CONTENT_CLASS_NAMES[code] ?? 'other';
@@ -1187,8 +995,6 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
   for (const row of crawlers.body.rows) {
     const label = text(row[1]) || 'Other bot';
     const group = text(row[2]) || 'other';
-    const classCode = num(row[3]);
-    const statusClass = text(row[4]);
     const requests = num(row[5]);
     let entry = byLabel.get(label);
     if (!entry) {
@@ -1212,16 +1018,15 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
     if (last !== null && (entry.lastSeen === null || last > entry.lastSeen)) {
       entry.lastSeen = last;
     }
-    if (statusClass === '2' || statusClass === '3' || statusClass === '4' || statusClass === '5') {
-      entry.status[`s${statusClass}xx`] += requests;
+    const statusKey = `s${text(row[4])}xx`;
+    if (statusKey in entry.status) {
+      entry.status[statusKey as keyof CrawlerEntry['status']] += requests;
     }
-    const name = className(classCode);
+    const name = className(num(row[3]));
     entry.classes[name] = (entry.classes[name] ?? 0) + requests;
     entry.groupRequests.set(group, (entry.groupRequests.get(group) ?? 0) + requests);
-    if (classCode === 3) {
-      cards.llms += requests;
-    } else if (classCode === 4) {
-      cards.robots += requests;
+    if (name === 'llms' || name === 'robots') {
+      cards[name] += requests;
     }
   }
   const crawlerList = [...byLabel.values()]
@@ -1240,15 +1045,8 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
         requests: round(entry.requests),
         views: round(entry.views),
         bytes: round(entry.bytes),
-        status: {
-          s2xx: round(entry.status.s2xx),
-          s3xx: round(entry.status.s3xx),
-          s4xx: round(entry.status.s4xx),
-          s5xx: round(entry.status.s5xx),
-        },
-        classes: Object.fromEntries(
-          Object.entries(entry.classes).map(([name, value]) => [name, round(value)]),
-        ),
+        status: roundValues(entry.status),
+        classes: roundValues(entry.classes),
       };
     })
     .sort((left, right) => right.requests - left.requests || (left.label < right.label ? -1 : 1));
@@ -1276,7 +1074,7 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
   const fileEntries: Array<AgentFileEntry> | null =
     filesHidden === null
       ? (files?.body.rows ?? [])
-          .filter((row) => num(row[3]) !== ASSET_CLASS)
+          .filter((row) => className(num(row[3])) !== 'asset')
           .sort((left, right) => num(right[5]) - num(left[5]))
           .slice(0, FILES_LIMIT)
           .map((row) => ({
@@ -1291,40 +1089,26 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
             lastSeen: seenAt(num(row[8])),
           }))
       : null;
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'dims',
-    window,
-    now: input.now,
-    rows,
-    since: loaded.since,
-    lists: { kind: 'dims', results: [crawlers, files] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'dims', rows, { kind: 'dims', results: [crawlers, files] }),
     report: 'bots',
     hidden: filesHidden,
     crawlers: crawlerList,
     groups: [...groupTotals]
       .map(([group, total]) => ({ group, ...total }))
       .sort((left, right) => right.requests - left.requests),
-    series: times(window).map((t, index) => {
-      const counts: Record<string, number> = {};
-      for (const [group, values] of byGroup) {
-        counts[group] = round(values[index]);
-      }
-      return { t, byGroup: counts };
-    }),
+    series: times(window).map((t, index) => ({
+      t,
+      byGroup: roundValues(Object.fromEntries([...byGroup].map(([group, v]) => [group, v[index]]))),
+    })),
     files: fileEntries,
     cards: { llms: { requests: round(cards.llms) }, robots: { requests: round(cards.robots) } },
   };
 }
 
-// ---------------------------------------------------------------------------
-// Errors.
-// ---------------------------------------------------------------------------
+function pathKey(row: ReadonlyArray<ListCell>): string {
+  return keyOf(text(row[0]), text(row[1]), text(row[2]));
+}
 
 async function errorsBody(loaded: Loaded): Promise<ErrorsReportBody> {
   const { input, window } = loaded;
@@ -1339,49 +1123,39 @@ async function errorsBody(loaded: Loaded): Promise<ErrorsReportBody> {
   const s404 = sumMeasure(buckets, 's404');
   const s5xx = sumMeasure(buckets, 's5xx');
   const botS4xx = sumMeasure(buckets, 'bot_s4xx');
+  const platformFailures = sumMeasure(buckets, 'platform_failures');
+  const failingRows = failing?.body.rows ?? [];
+  // Last seen of a path, type and status over all traffic.
+  const lastSeen = new Map<string, number>();
+  for (const row of failingRows) {
+    const key = pathKey(row);
+    lastSeen.set(key, Math.max(lastSeen.get(key) ?? 0, num(row[5])));
+  }
   const failingTop = (accept: (status: string) => boolean): Array<FailingPathEntry> =>
     topEntries(
       sumBy(
-        (failing?.body.rows ?? []).filter(
+        failingRows.filter(
           (row) => accept(text(row[2])) && matchesTraffic(num(row[3]), input.traffic),
         ),
-        (row) => keyOf(text(row[0]), text(row[1]), text(row[2])),
-        (row) => [num(row[4]), 0],
+        pathKey,
+        (row) => [num(row[4])],
       ),
       0,
       ERROR_PATHS_LIMIT,
     ).map(([key, [count]]) => {
       const [path, type, status] = partsOf(key);
-      let last = 0;
-      for (const row of failing?.body.rows ?? []) {
-        if (text(row[0]) === path && text(row[1]) === type && text(row[2]) === status) {
-          last = Math.max(last, num(row[5]));
-        }
-      }
-      return { path, type, status, requests: round(count), lastSeen: seenAt(last) };
+      return {
+        path,
+        type,
+        status,
+        requests: round(count),
+        lastSeen: seenAt(lastSeen.get(key) ?? 0),
+      };
     });
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'core',
-    window,
-    now: input.now,
-    rows,
-    since: loaded.since,
-    lists: { kind: 'd5', results: [failing] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'core', rows, { kind: 'd5', results: [failing] }),
     report: 'errors',
-    totals: {
-      requests: round(requests),
-      s4xx: round(s4xx),
-      s404: round(s404),
-      s5xx: round(s5xx),
-      botS4xx: round(botS4xx),
-      platformFailures: round(sumMeasure(buckets, 'platform_failures')),
-    },
+    totals: roundValues({ requests, s4xx, s404, s5xx, botS4xx, platformFailures }),
     rate5xx: ratio(s5xx, requests),
     rate4xxExcl404: ratio(s4xx - s404, requests),
     count404: round(s404),
@@ -1402,17 +1176,12 @@ async function errorsBody(loaded: Loaded): Promise<ErrorsReportBody> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Performance.
-// ---------------------------------------------------------------------------
-
 /** Exact when one row of the bucket's own size holds it (one deploy); else the merged bins. */
 function latencyPoint(rows: ReadonlyArray<CoreBucketRow>, bucketMs: number): LatencyPoint {
   if (rows.length === 1 && GRAIN_MS[rows[0].grain] === bucketMs && rows[0].p50 !== null) {
     return { p50: roundMs(rows[0].p50), p95: roundMs(rows[0].p95), exact: true };
   }
-  const { p50, p95 } = quantiles(mergedBins(rows));
-  return { p50: roundMs(p50), p95: roundMs(p95), exact: false };
+  return { ...latency(rows), exact: false };
 }
 
 async function performanceBody(loaded: Loaded): Promise<PerformanceReportBody> {
@@ -1424,38 +1193,17 @@ async function performanceBody(loaded: Loaded): Promise<PerformanceReportBody> {
   ]);
   const timed = rows.filter((row) => row.type !== 'websocket');
   const buckets = coreBuckets(window, timed);
-  const byType = new Map<string, Array<CoreBucketRow>>();
-  for (const row of timed) {
-    const typeRows = byType.get(row.type) ?? [];
-    typeRows.push(row);
-    byType.set(row.type, typeRows);
-  }
   const bucketMs = window.bucketSeconds * 1000;
   const binCount = LIST_SPECS.slow_paths.measureColumns.length - 2;
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'core',
-    window,
-    now: input.now,
-    rows,
-    since: loaded.since,
-    lists: { kind: 'd5', results: [slow] },
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'core', rows, { kind: 'd5', results: [slow] }),
     report: 'performance',
-    byType: [...byType]
-      .map(([type, typeRows]) => {
-        const { p50, p95 } = quantiles(mergedBins(typeRows));
-        return {
-          type,
-          requests: round(typeRows.reduce((sum, row) => sum + row.m.requests, 0)),
-          p50: roundMs(p50),
-          p95: roundMs(p95),
-        };
-      })
+    byType: [...groupBy(timed, (row) => row.type)]
+      .map(([type, typeRows]) => ({
+        type,
+        requests: round(rowSum(typeRows, 'requests')),
+        ...latency(typeRows),
+      }))
       .sort((left, right) => right.requests - left.requests),
     series: times(window).map((t, index) => {
       const points: Record<string, LatencyPoint> = {};
@@ -1485,24 +1233,13 @@ async function performanceBody(loaded: Loaded): Promise<PerformanceReportBody> {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Deploys.
-// ---------------------------------------------------------------------------
-
 function windowStats(rows: ReadonlyArray<CoreBucketRow>): DeployWindowStats {
-  const requests = rows.reduce((sum, row) => sum + row.m.requests, 0);
-  const dynamic = rows.filter((row) => DYNAMIC_TYPES.has(row.type));
+  const requests = rowSum(rows, 'requests');
   return {
     requests: round(requests),
-    rate4xx: ratio(
-      rows.reduce((sum, row) => sum + row.m.s4xx, 0),
-      requests,
-    ),
-    rate5xx: ratio(
-      rows.reduce((sum, row) => sum + row.m.s5xx, 0),
-      requests,
-    ),
-    p95: roundMs(histogramQuantile(mergedBins(dynamic), 0.95)),
+    rate4xx: ratio(rowSum(rows, 's4xx'), requests),
+    rate5xx: ratio(rowSum(rows, 's5xx'), requests),
+    p95: latency(rows.filter((row) => DYNAMIC_TYPES.has(row.type))).p95,
   };
 }
 
@@ -1549,27 +1286,17 @@ async function deploysBody(loaded: Loaded): Promise<DeploysReportBody> {
     readProductionDeploys(input.db, input.projectId, DEPLOYS_READ),
   ]);
   const rows = effectiveCoreRows(raw, DAY_MS);
-  const perDeploy = new Map<string, Array<CoreBucketRow>>();
-  for (const row of rows) {
-    if (row.deployId === '') {
-      continue;
-    }
-    const deployRows = perDeploy.get(row.deployId) ?? [];
-    deployRows.push(row);
-    perDeploy.set(row.deployId, deployRows);
-  }
+  const perDeploy = groupBy(rows, (row) => row.deployId || null);
   const entries: Array<DeployEntry> = deploys.slice(0, DEPLOYS_SHOWN).map((deploy) => {
     const deployRows = perDeploy.get(deploy.id) ?? [];
-    const requests = deployRows.reduce((sum, row) => sum + row.m.requests, 0);
+    const requests = rowSum(deployRows, 'requests');
     const first = deployRows.length > 0 ? Math.min(...deployRows.map((row) => row.start)) : null;
     const last =
       deployRows.length > 0
         ? Math.min(now, Math.max(...deployRows.map((row) => row.start + GRAIN_MS[row.grain])))
         : null;
     const hours = first !== null && last !== null ? Math.max(1, (last - first) / HOUR_MS) : null;
-    const { p50, p95 } = quantiles(
-      mergedBins(deployRows.filter((row) => DYNAMIC_TYPES.has(row.type))),
-    );
+    const { p50, p95 } = latency(deployRows.filter((row) => DYNAMIC_TYPES.has(row.type)));
     return {
       id: deploy.id,
       deployedAt: iso(deploy.deployedAt),
@@ -1578,22 +1305,10 @@ async function deploysBody(loaded: Loaded): Promise<DeploysReportBody> {
       lastSeen: last === null ? null : iso(last),
       requests: round(requests),
       requestsPerHour: hours === null ? null : round(requests / hours),
-      rate4xx:
-        requests > 0
-          ? ratio(
-              deployRows.reduce((sum, row) => sum + row.m.s4xx, 0),
-              requests,
-            )
-          : null,
-      rate5xx:
-        requests > 0
-          ? ratio(
-              deployRows.reduce((sum, row) => sum + row.m.s5xx, 0),
-              requests,
-            )
-          : null,
-      p50Approx: roundMs(p50),
-      p95Approx: roundMs(p95),
+      rate4xx: requests > 0 ? ratio(rowSum(deployRows, 's4xx'), requests) : null,
+      rate5xx: requests > 0 ? ratio(rowSum(deployRows, 's5xx'), requests) : null,
+      p50Approx: p50,
+      p95Approx: p95,
       vsPrevious: compareCutover(deploy, raw, now),
     };
   });
@@ -1634,38 +1349,22 @@ async function deploysBody(loaded: Loaded): Promise<DeploysReportBody> {
     }
     const fromAt = serving === null ? undefined : deployedAt.get(serving);
     const toAt = deployedAt.get(top);
-    if (serving !== null && top !== serving && fromAt !== undefined && toAt !== undefined) {
-      if (toAt < fromAt) {
-        rollbacks.push({ t: iso(seriesWindow.buckets[index] * 1000), from: serving, to: top });
-      }
+    if (serving !== null && fromAt !== undefined && toAt !== undefined && toAt < fromAt) {
+      rollbacks.push({ t: iso(seriesWindow.buckets[index] * 1000), from: serving, to: top });
     }
     serving = top;
   }
-  const { meta, stale } = buildMeta({
-    freshness: loaded.freshness,
-    kind: 'core',
-    window: loaded.window,
-    now,
-    rows,
-    since: loaded.since,
-  });
   return {
-    ...base(loaded),
-    ...meta,
-    ...(stale ? { stale } : {}),
+    ...head(loaded, 'core', rows),
     report: 'deploys',
     deploys: entries,
     series48h: seriesWindow.buckets.map((bucket, index) => ({
       t: iso(bucket * 1000),
-      byDeploy: Object.fromEntries([...series[index]].map(([id, count]) => [id, round(count)])),
+      byDeploy: roundValues(Object.fromEntries(series[index])),
     })),
     rollbacks,
   };
 }
-
-// ---------------------------------------------------------------------------
-// Entry point.
-// ---------------------------------------------------------------------------
 
 const REPORT_BUILDERS: Readonly<
   Record<InsightReportName, (loaded: Loaded) => Promise<InsightsReportBody>>

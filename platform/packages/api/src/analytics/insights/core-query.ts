@@ -109,7 +109,7 @@ export function shardPredicate(range: ShardRange): string {
   return parts.join('');
 }
 
-export type CoreQueryInput = Readonly<{
+type CoreQueryInput = Readonly<{
   dataset: string;
   /** 300 for CORE (5m rows), 3600 for SETTLE (1h rows). */
   grainSeconds: 300 | 3600;
@@ -136,12 +136,22 @@ export function isDatasetName(name: string): boolean {
   return true;
 }
 
-/** The CORE (or SETTLE, with `grainSeconds: 3600`) query for one shard and window. */
-export function buildCoreQuery(input: CoreQueryInput): string {
-  const { dataset, grainSeconds, from, to } = input;
+/** FROM, the base filter shared by CORE and DIMS, the window and `predicate`. */
+export function analyticsWindow(dataset: string, from: Date, to: Date, predicate: string) {
   if (!isDatasetName(dataset)) {
     throw new TypeError(`invalid dataset ${JSON.stringify(dataset)}`);
   }
+  return [
+    `FROM ${dataset}`,
+    `WHERE blob2 != 'browser' AND double10 = 0`,
+    `AND timestamp >= toDateTime('${formatAnalyticsDate(from)}')`,
+    `AND timestamp < toDateTime('${formatAnalyticsDate(to)}')${predicate}`,
+  ];
+}
+
+/** The CORE (or SETTLE, with `grainSeconds: 3600`) query for one shard and window. */
+export function buildCoreQuery(input: CoreQueryInput): string {
+  const { dataset, grainSeconds, from, to } = input;
   if (from.getTime() >= to.getTime() || from.getTime() % (grainSeconds * 1000) !== 0) {
     throw new RangeError('the window must start on a bucket edge and end after it starts');
   }
@@ -159,10 +169,7 @@ export function buildCoreQuery(input: CoreQueryInput): string {
   ];
   return [
     `SELECT ${columns.join(', ')}`,
-    `FROM ${dataset}`,
-    `WHERE blob2 != 'browser' AND double10 = 0`,
-    `AND timestamp >= toDateTime('${formatAnalyticsDate(from)}')`,
-    `AND timestamp < toDateTime('${formatAnalyticsDate(to)}')${shardPredicate(input.shard)}`,
+    ...analyticsWindow(dataset, from, to, shardPredicate(input.shard)),
     'GROUP BY c_project, c_bucket, c_type, c_deploy',
     'FORMAT JSON',
   ].join(' ');
@@ -198,6 +205,19 @@ function cellLabel(value: unknown): string {
   return typeof value === 'string' && value.length <= 200 ? value : '';
 }
 
+/** Per-bin counts from cumulative columns `h1`..`h<count>`; the last bin is what is left of `total`. */
+export function binsFromCumulative(row: Record<string, unknown>, count: number, total: number) {
+  const bins: Array<number> = [];
+  let previous = 0;
+  for (let index = 1; index <= count; index++) {
+    const cumulative = cellNumber(row[`h${index}`]);
+    bins.push(Math.max(0, cumulative - previous));
+    previous = Math.max(previous, cumulative);
+  }
+  bins.push(Math.max(0, total - previous));
+  return bins;
+}
+
 /**
  * Rows of a CORE/SETTLE answer. Rows whose blob1 is not a project ID are
  * dropped (the writer's JOIN on projects drops unknown IDs too). The
@@ -219,14 +239,6 @@ export function parseCoreRows(data: ReadonlyArray<unknown>): Array<CoreRow> {
     for (const measure of CORE_MEASURES) {
       measures[measure] = cellNumber(row[MEASURE_SQL[measure][1]]);
     }
-    const bins: Array<number> = [];
-    let previous = 0;
-    for (let index = 1; index <= INSIGHT_LATENCY_BOUNDS_MS.length; index++) {
-      const cumulative = cellNumber(row[`h${index}`]);
-      bins.push(Math.max(0, cumulative - previous));
-      previous = Math.max(previous, cumulative);
-    }
-    bins.push(Math.max(0, measures.requests - previous));
     rows.push({
       projectId,
       bucketStart: cellNumber(row.c_bucket) * 1000,
@@ -235,7 +247,7 @@ export function parseCoreRows(data: ReadonlyArray<unknown>): Array<CoreRow> {
       measures,
       p50: cellQuantile(row.m_p50),
       p95: cellQuantile(row.m_p95),
-      bins,
+      bins: binsFromCumulative(row, INSIGHT_LATENCY_BOUNDS_MS.length, measures.requests),
     });
   }
   return rows;

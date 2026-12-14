@@ -1,6 +1,7 @@
 // Building blocks of the Insights tabs: tiles, list cards, plain tables and the
 // notes under a panel (estimates, incomplete lists, hidden panels).
 import type { ReactNode } from 'react';
+import { INCOMPLETE } from '../../../lib/insights.ts';
 import BarList from '../charts/BarList.tsx';
 import type { BarListRow } from '../charts/BarList.tsx';
 
@@ -76,9 +77,7 @@ export function ListCard({
       ) : (
         <>
           <BarList label={title} rows={rows} emptyText={emptyText} />
-          {incomplete && rows.length > 0 ? (
-            <p className="dashboard-description">Top list may miss items.</p>
-          ) : null}
+          <Note text={incomplete && rows.length > 0 ? INCOMPLETE : null} />
         </>
       )}
     </section>
@@ -89,8 +88,6 @@ export function Cards({ children }: { children: ReactNode }) {
   return <div className="analytics-cards">{children}</div>;
 }
 
-export type TableColumn = Readonly<{ title: string; numeric?: boolean }>;
-
 /** A plain table; every cell is text, so visitor-controlled values are never markup. */
 export function DataTable({
   caption,
@@ -99,7 +96,7 @@ export function DataTable({
   emptyText,
 }: {
   caption: string;
-  columns: ReadonlyArray<TableColumn>;
+  columns: ReadonlyArray<Readonly<{ title: string; numeric?: boolean }>>;
   rows: ReadonlyArray<Readonly<{ key: string; cells: ReadonlyArray<string> }>>;
   emptyText: string;
 }) {

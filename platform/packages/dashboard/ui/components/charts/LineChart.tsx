@@ -1,7 +1,7 @@
 // Values over time as lines, one per series (such as p50 and p95 latency per
 // request type). A missing value breaks its line. Inline SVG with a hover target
 // per bucket and the numbers in a table.
-import { MarkerLines, MarkerList } from './ChartParts.tsx';
+import { ChartLegend, MarkerLines, MarkerList, NumbersTable } from './ChartParts.tsx';
 import type { ChartMarker } from './ChartParts.tsx';
 import { chartColor, niceTicks, pointX, round2, scaleLinear } from './scale.ts';
 import type { ChartSeries } from './scale.ts';
@@ -10,14 +10,14 @@ const WIDTH = 640;
 const HEIGHT = 200;
 const PAD = { top: 8, right: 8, bottom: 24, left: 52 } as const;
 
-export type LineRow = Readonly<{
+type LineRow = Readonly<{
   label: string;
   values: ReadonlyArray<number | null>;
   /** The values are estimates (shown with ≈ in the table and tooltip). */
   approx?: boolean;
 }>;
 
-export type LineChartProps = Readonly<{
+type LineChartProps = Readonly<{
   label: string;
   series: ReadonlyArray<ChartSeries>;
   rows: ReadonlyArray<LineRow>;
@@ -139,42 +139,15 @@ export default function LineChart(props: LineChartProps) {
         />
       </svg>
       <MarkerList markers={props.markers ?? []} />
-      <ul className="chart-legend">
-        {series.map((item, index) => (
-          <li key={item.key}>
-            <span className="chart-swatch" style={{ background: chartColor(index) }} aria-hidden />
-            {item.name}
-          </li>
-        ))}
-      </ul>
-      <details className="chart-numbers">
-        <summary>Show numbers</summary>
-        <div className="chart-table-scroll">
-          <table className="chart-table">
-            <caption>{props.label}</caption>
-            <thead>
-              <tr>
-                <th scope="col">Time (UTC)</th>
-                {series.map((item) => (
-                  <th key={item.key} scope="col">
-                    {item.name}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={row.label}>
-                  <th scope="row">{row.label}</th>
-                  {series.map((item, index) => (
-                    <td key={item.key}>{cell(row, row.values[index] ?? null)}</td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
+      <ChartLegend items={series} />
+      <NumbersTable
+        caption={props.label}
+        columns={['Time (UTC)', ...series.map((item) => item.name)]}
+        rows={rows.map((row) => ({
+          label: row.label,
+          values: series.map((_, index) => cell(row, row.values[index] ?? null)),
+        }))}
+      />
     </figure>
   );
 }

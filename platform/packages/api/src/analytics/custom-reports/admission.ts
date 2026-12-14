@@ -13,10 +13,16 @@ import { schedulerShards } from './scheduler-client.ts';
 import { CustomReportError, checkAdmission } from './store.ts';
 import type { Admission } from './store.ts';
 
-export type AdmissionEnv = Pick<
-  ApiEnv['Bindings'],
-  'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'
->;
+type AdmissionEnv = Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>;
+
+/** The owner's plan and caps; a 404 refusal when the owner is gone. */
+export async function requireOwnerCaps(db: DbOrTx, ownerId: string, selfHosted: boolean) {
+  const owner = await readOwnerTier2Caps(db, ownerId, selfHosted);
+  if (!owner) {
+    throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
+  }
+  return owner;
+}
 
 /** Checks one report at `tier` against its owner's caps and the platform's Tier 2 share. */
 export async function admitReport(
@@ -26,13 +32,10 @@ export async function admitReport(
 ): Promise<Admission> {
   const selfHosted = isSelfHostedPlatform(env);
   const [owner, capacity, shards] = await Promise.all([
-    readOwnerTier2Caps(db, input.ownerId, selfHosted),
+    requireOwnerCaps(db, input.ownerId, selfHosted),
     readInsightsCapacity(db, selfHosted),
     schedulerShards(env),
   ]);
-  if (!owner) {
-    throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
-  }
   return checkAdmission(db, {
     ...input,
     caps: owner.caps,

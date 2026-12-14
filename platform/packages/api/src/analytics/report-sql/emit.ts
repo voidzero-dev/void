@@ -53,10 +53,14 @@ function numberToken(value: number, fraction: number): string {
   return value.toFixed(fraction);
 }
 
-function list(items: ReadonlyArray<ReportIr>, out: Array<string>): void {
+export function emitList(
+  items: ReadonlyArray<ReportIr>,
+  out: Array<string>,
+  separator = ',',
+): void {
   items.forEach((item, index) => {
     if (index > 0) {
-      out.push(',');
+      out.push(separator);
     }
     emitIr(item, out);
   });
@@ -89,64 +93,47 @@ export function emitIr(ir: ReportIr, out: Array<string>): void {
       return;
     case 'nary':
       out.push('(');
-      ir.items.forEach((item, index) => {
-        if (index > 0) {
-          out.push(ir.op);
-        }
-        emitIr(item, out);
-      });
+      emitList(ir.items, out, ir.op);
       out.push(')');
       return;
     case 'not':
-      out.push('(', 'NOT');
-      emitIr(ir.operand, out);
-      out.push(')');
-      return;
     case 'neg':
-      out.push('(', '-');
+      out.push('(', ir.k === 'not' ? 'NOT' : '-');
       emitIr(ir.operand, out);
       out.push(')');
       return;
     case 'like':
-      out.push('(');
-      emitIr(ir.operand, out);
-      if (ir.negated) {
-        out.push('NOT');
-      }
-      out.push(ir.insensitive ? 'ILIKE' : 'LIKE', stringLiteralToken(ir.pattern), ')');
-      return;
     case 'in':
-      out.push('(');
-      emitIr(ir.operand, out);
-      if (ir.negated) {
-        out.push('NOT');
-      }
-      out.push('IN', '(');
-      list(ir.items, out);
-      out.push(')', ')');
-      return;
     case 'between':
       out.push('(');
       emitIr(ir.operand, out);
       if (ir.negated) {
         out.push('NOT');
       }
-      out.push('BETWEEN');
-      emitIr(ir.low, out);
-      out.push('AND');
-      emitIr(ir.high, out);
+      if (ir.k === 'like') {
+        out.push(ir.insensitive ? 'ILIKE' : 'LIKE', stringLiteralToken(ir.pattern));
+      } else if (ir.k === 'in') {
+        out.push('IN', '(');
+        emitList(ir.items, out);
+        out.push(')');
+      } else {
+        out.push('BETWEEN');
+        emitIr(ir.low, out);
+        out.push('AND');
+        emitIr(ir.high, out);
+      }
       out.push(')');
       return;
     case 'call':
       out.push(ir.name, '(');
-      list(ir.args, out);
+      emitList(ir.args, out);
       out.push(')');
       return;
     case 'param':
       out.push(ir.name, '(');
-      list(ir.params, out);
+      emitList(ir.params, out);
       out.push(')', '(');
-      list(ir.args, out);
+      emitList(ir.args, out);
       out.push(')');
       return;
     case 'interval':
@@ -158,15 +145,11 @@ export function emitIr(ir: ReportIr, out: Array<string>): void {
   }
 }
 
-export function irTokens(ir: ReportIr): Array<string> {
-  const out: Array<string> = [];
-  emitIr(ir, out);
-  return out;
-}
-
 /** The canonical text of an expression, used to match GROUP BY and ORDER BY terms. */
 export function irKey(ir: ReportIr): string {
-  return irTokens(ir).join(' ');
+  const out: Array<string> = [];
+  emitIr(ir, out);
+  return out.join(' ');
 }
 
 const BANNED_SEQUENCES = ['--', '/*', '*/', ';', '\\', '"', '`'];
@@ -231,13 +214,7 @@ export function assertEmittedSql(tokens: ReadonlyArray<string>, sql: string): vo
     }
   }
   assertBalanced(tokens, false);
-  let quotes = 0;
-  for (const char of sql) {
-    if (char === "'") {
-      quotes++;
-    }
-  }
-  if (quotes % 2 !== 0) {
+  if ((sql.split("'").length - 1) % 2 !== 0) {
     throw new ReportSqlEmitError('The emitted SQL holds an odd number of quotes.');
   }
   const count = (word: string) => tokens.filter((token) => token === word).length;

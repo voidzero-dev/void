@@ -55,7 +55,7 @@ export const SCHEDULED_LIMIT_RANGE = { min: 50, max: 300 } as const;
 const READ_WINDOW_MS = 300_000;
 const SLOT_MS = 10_000;
 /** One extra slot so a unit taken late in its slot is still counted for 300 s. */
-const COUNTED_SPAN_MS = READ_WINDOW_MS + SLOT_MS;
+export const COUNTED_SPAN_MS = READ_WINDOW_MS + SLOT_MS;
 export const DEFAULT_RATE_LIMIT_SECONDS = 300;
 const MAX_RATE_LIMIT_SECONDS = 600;
 
@@ -189,7 +189,7 @@ function liveSlots(state: WindowState, now: number): Array<Slot> {
 function retryAfterFor(slots: ReadonlyArray<Slot>, column: 1 | 2 | 3, needed: number, now: number) {
   let freed = 0;
   for (const slot of slots) {
-    freed += column === 3 ? scheduledUnits(slot) : slot[column];
+    freed += slot[column] ?? 0;
     if (freed >= needed) {
       return secondsUntil(slot[0] + COUNTED_SPAN_MS, now);
     }
@@ -293,10 +293,6 @@ function validScheduledLimit(value: unknown): value is number {
     value >= SCHEDULED_LIMIT_RANGE.min &&
     value <= SCHEDULED_LIMIT_RANGE.max
   );
-}
-
-function validKind(kind: unknown): kind is ReadKind {
-  return kind === 'rest' || kind === 'graphql' || kind === 'scheduled';
 }
 
 /** Clamp a Cloudflare `Retry-After` to 1..600 s; a missing value means 300 s. */
@@ -444,7 +440,7 @@ export async function beginRead(
   now: number,
   limits: ReadBudgetLimits = READ_BUDGET_LIMITS,
 ): Promise<BeginReadResult> {
-  if (!validUnits(input.units) || !validKind(input.kind)) {
+  if (!validUnits(input.units) || !['rest', 'graphql', 'scheduled'].includes(input.kind)) {
     throw new TypeError('invalid Cloudflare read request');
   }
   const windowLimits =

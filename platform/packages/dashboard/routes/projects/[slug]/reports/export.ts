@@ -5,7 +5,7 @@
 import { defineHandler } from 'void';
 import { fetchApi, getApiErrorMessage } from '../../../../lib/api.ts';
 import { findProject } from '../../../../lib/projects.ts';
-import { isResourceId } from '../../../../lib/reports.ts';
+import { isResourceId, reportsApi } from '../../../../lib/reports.ts';
 
 const SAFE_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -36,21 +36,17 @@ export const GET = defineHandler(async (context) => {
   ) {
     return refuse('Choose a report run and a format (csv or json).', 400);
   }
-  let project;
-  try {
-    project = await findProject(context, slug);
-  } catch {
-    return refuse('The service is temporarily unavailable. Try again shortly.', 503);
-  }
-  if (!project) {
-    return refuse('This project does not exist, or you are not a member of it.', 404);
-  }
-  const path = `/projects/${encodeURIComponent(project.id)}/reports/${encodeURIComponent(reportId)}/runs/${encodeURIComponent(run)}?format=${format}`;
   let response: Response;
   try {
-    response = await fetchApi(context, path, {
-      headers: { Accept: format === 'csv' ? 'text/csv' : 'application/json' },
-    });
+    const project = await findProject(context, slug);
+    if (!project) {
+      return refuse('This project does not exist, or you are not a member of it.', 404);
+    }
+    response = await fetchApi(
+      context,
+      `${reportsApi(project.id, reportId, 'runs', run)}?format=${format}`,
+      { headers: { Accept: format === 'csv' ? 'text/csv' : 'application/json' } },
+    );
   } catch {
     return refuse('The service is temporarily unavailable. Try again shortly.', 503);
   }

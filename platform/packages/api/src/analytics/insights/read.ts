@@ -10,20 +10,18 @@
  *   30d  insight_lists(30d), else 30 closed days of 1d dims
  *   90d  insight_lists(90d), else 90 closed days of 1d dims
  */
+import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import { DIM_OF_LIST } from './dims-writer.ts';
-import type { ListRange } from './dims-writer.ts';
 import { emptyListBody, LIST_SPECS, mergeListSources, readStoredSet } from './lists.ts';
 import type { InsightListBody, InsightListName, ListLimit, ListSource } from './lists.ts';
 import { DAY_MS, HOUR_MS } from './plan.ts';
 
-export type InsightRange = '24h' | '7d' | ListRange;
-
-export type InsightListRead = Readonly<{
+type InsightListRead = Readonly<{
   projectId: string;
   list: InsightListName;
-  range: InsightRange;
+  range: VisitRangeId;
   now: number;
   /** Keep only this host's entries (lists with a host column). */
   host?: string | null;
@@ -48,7 +46,7 @@ export type InsightListResult = Readonly<{
 }>;
 
 /** 60 s per isolate, at most this many results. */
-export const LIST_CACHE_TTL_MS = 60_000;
+const LIST_CACHE_TTL_MS = 60_000;
 const LIST_CACHE_MAX = 500;
 const cache = new Map<string, { at: number; value: InsightListResult }>();
 
@@ -80,54 +78,40 @@ async function dimsRows(
   return result.rows;
 }
 
-function sourcesOf(name: InsightListName, rows: ReadonlyArray<DimsRead>): Array<ListSource> {
-  const spec = LIST_SPECS[name];
-  return rows.flatMap((row) => {
-    const source = readStoredSet(spec, row.entries, row.other);
-    return source ? [source] : [];
-  });
-}
-
 async function readUncached(db: DbOrTx, input: InsightListRead): Promise<InsightListResult> {
   const spec = LIST_SPECS[input.list];
   const hostFiltered = Boolean(input.host) && spec.hostColumn !== null;
-  const limit = input.limit ?? spec.daily;
+  const options = { limit: input.limit ?? spec.daily, host: input.host };
   const hour = Math.floor(input.now / HOUR_MS) * HOUR_MS;
   const today = Math.floor(input.now / DAY_MS) * DAY_MS;
+  const result = (
+    body: InsightListBody,
+    source: InsightListResult['source'],
+    provisional: boolean,
+    dataThrough: number,
+    hidden = false,
+  ): InsightListResult => ({ body, hidden, source, hostFiltered, provisional, dataThrough });
   if (input.minimal && spec.minimalHidden) {
-    return {
-      body: emptyListBody(spec),
-      hidden: true,
-      source: 'merged',
-      hostFiltered,
-      provisional: false,
-      dataThrough: input.now,
-    };
+    return result(emptyListBody(spec), 'merged', false, input.now, true);
   }
-  const dim = DIM_OF_LIST[input.list];
-  const merge = (rows: ReadonlyArray<DimsRead>, dataThrough: number): InsightListResult => ({
-    body: mergeListSources(spec, sourcesOf(input.list, rows), { limit, host: input.host }),
-    hidden: false,
-    source: 'merged',
-    hostFiltered,
-    provisional: rows.some((row) => row.provisional),
-    dataThrough,
-  });
-  if (input.range === '24h') {
-    const rows = await dimsRows(
-      db,
-      input.projectId,
-      dim,
-      '1h',
-      hour - 23 * HOUR_MS,
-      hour + HOUR_MS,
+  const rows = (grain: '1h' | '1d', from: number, to: number) =>
+    dimsRows(db, input.projectId, DIM_OF_LIST[input.list], grain, from, to);
+  const merge = (read: ReadonlyArray<DimsRead>, dataThrough: number, provisional = false) => {
+    const sources = read.flatMap((row) => readStoredSet(spec, row.entries, row.other) ?? []);
+    return result(
+      mergeListSources(spec, sources, options),
+      'merged',
+      provisional || read.some((row) => row.provisional),
+      dataThrough,
     );
-    return merge(rows, input.now);
+  };
+  if (input.range === '24h') {
+    return merge(await rows('1h', hour - 23 * HOUR_MS, hour + HOUR_MS), input.now);
   }
   if (input.range === '7d') {
     const [days, hours] = await Promise.all([
-      dimsRows(db, input.projectId, dim, '1d', today - 6 * DAY_MS, today),
-      dimsRows(db, input.projectId, dim, '1h', today - 6 * DAY_MS, hour + HOUR_MS),
+      rows('1d', today - 6 * DAY_MS, today),
+      rows('1h', today - 6 * DAY_MS, hour + HOUR_MS),
     ]);
     // 1d rows win their day; hourly rows count for today and any closed day without one.
     const daily = new Set(days.map((row) => new Date(row.bucket_start).getTime()));
@@ -143,49 +127,25 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
       fallback = true;
       return true;
     });
-    const result = merge([...days, ...kept], input.now);
-    return fallback ? { ...result, provisional: true } : result;
+    return merge([...days, ...kept], input.now, fallback);
   }
-  const range = input.range;
   const stored = await db.execute<{ body: unknown; data_through: string | Date }>(sql`
     SELECT body, data_through FROM insight_lists
-    WHERE project_id = ${input.projectId} AND list = ${input.list} AND range = ${range}`);
+    WHERE project_id = ${input.projectId} AND list = ${input.list} AND range = ${input.range}`);
   const row = stored.rows[0];
-  const body = row ? readStoredBody(input.list, row.body) : null;
-  if (row && body) {
-    return {
-      body: mergeListSources(
-        spec,
-        [{ rows: body.rows, floor: body.floor, complete: body.complete, other: body.other }],
-        { limit, host: input.host },
-      ),
-      hidden: false,
-      source: 'prebuilt',
-      hostFiltered,
-      provisional: false,
-      dataThrough: new Date(row.data_through).getTime(),
+  const set = row ? readStoredSet(spec, { [input.list]: row.body }, null) : null;
+  if (row && set) {
+    // A stored `other` that is not all numbers reads as unknown (`null`).
+    const other = (row.body as { other?: unknown }).other;
+    const source: ListSource = {
+      ...set,
+      other: Array.isArray(other) && other.every((cell) => typeof cell === 'number') ? other : null,
     };
+    const dataThrough = new Date(row.data_through).getTime();
+    return result(mergeListSources(spec, [source], options), 'prebuilt', false, dataThrough);
   }
   // Before the first daily build: merge the 1d rows now.
-  const days = range === '30d' ? 30 : 90;
-  return merge(await dimsRows(db, input.projectId, dim, '1d', today - days * DAY_MS, today), today);
-}
-
-/** A stored 30d/90d body, or `null` when it does not have the list's shape. */
-function readStoredBody(name: InsightListName, value: unknown): InsightListBody | null {
-  const source = readStoredSet(LIST_SPECS[name], { [name]: value }, null);
-  if (!source || typeof value !== 'object' || value === null) {
-    return null;
-  }
-  const other = (value as Record<string, unknown>).other;
-  return {
-    ...emptyListBody(LIST_SPECS[name]),
-    rows: source.rows.map((entry) => [...entry]),
-    floor: source.floor,
-    complete: source.complete,
-    other:
-      Array.isArray(other) && other.every((cell) => typeof cell === 'number') ? [...other] : null,
-  };
+  return merge(await rows('1d', today - (input.range === '30d' ? 30 : 90) * DAY_MS, today), today);
 }
 
 /** One list for one range, from Postgres, cached for 60 s. */
@@ -208,12 +168,9 @@ export async function readInsightList(
   const value = await readUncached(db, input);
   cache.delete(key);
   cache.set(key, { at: input.now, value });
-  while (cache.size > LIST_CACHE_MAX) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    cache.delete(oldest);
+  // One entry is added per call, so dropping the oldest keeps the bound.
+  if (cache.size > LIST_CACHE_MAX) {
+    cache.delete(cache.keys().next().value as string);
   }
   return value;
 }

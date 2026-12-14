@@ -11,6 +11,7 @@ import type { ReportResultCell, ReportResultColumn } from './result.ts';
 import type {
   CustomReportRevisionRow,
   CustomReportRow,
+  CustomReportRunMeta,
   CustomReportRunRow,
   EstimateRecord,
 } from './store.ts';
@@ -126,11 +127,8 @@ function iso(value: string | null): string | null {
   return value === null ? null : new Date(Date.parse(value)).toISOString();
 }
 
-export function runSummary(
-  run: Omit<CustomReportRunRow, 'result'> & { result?: unknown },
-  minimal: boolean,
-): CustomReportRunSummary {
-  const summary: CustomReportRunSummary = {
+export function runSummary(run: CustomReportRunMeta, minimal: boolean): CustomReportRunSummary {
+  return {
     id: run.id,
     kind: run.kind,
     status: run.status,
@@ -144,16 +142,13 @@ export function runSummary(
     estimated: run.estimated,
     sensitive: run.sensitive,
     error: run.error,
+    ...(minimal && run.sensitive ? { hidden: 'not_recorded' as const } : {}),
   };
-  if (minimal && run.sensitive) {
-    summary.hidden = 'not_recorded';
-  }
-  return summary;
 }
 
 export function reportSummary(
   report: CustomReportRow,
-  lastRun: (Omit<CustomReportRunRow, 'result'> & { result?: unknown }) | null,
+  lastRun: CustomReportRunMeta | null,
   minimal: boolean,
 ): CustomReportSummary {
   return {
@@ -161,7 +156,7 @@ export function reportSummary(
     name: report.name,
     state: report.state,
     pausedReason: report.paused_reason,
-    tier: (report.tier as InsightTier | null) ?? null,
+    tier: report.tier as InsightTier | null,
     window: report.window_seconds === null ? null : formatWindow(report.window_seconds),
     rowCap: report.row_cap,
     currentRevisionId: report.current_revision_id,
@@ -187,9 +182,9 @@ export function revisionBody(
     tier: revision.tier as InsightTier,
     window: formatWindow(revision.window_seconds),
     columns: Array.isArray(revision.columns)
-      ? (revision.columns as Array<{ name: string; type: string }>).map((column) => ({
-          name: column.name,
-          type: column.type,
+      ? (revision.columns as Array<{ name: string; type: string }>).map(({ name, type }) => ({
+          name,
+          type,
         }))
       : [],
     sensitiveColumns: revision.sensitive_columns,

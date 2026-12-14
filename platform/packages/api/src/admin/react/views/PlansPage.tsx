@@ -225,15 +225,18 @@ export function PlansPage({ path, platformName, username }: AdminPageProps) {
           ))}
         </TableBody>
       </Table>
-      <InsightsCapsSection
-        plans={catalog.plans.map((plan) => ({ id: plan.id, name: plan.name }))}
-        caps={insightsCaps}
-      />
+      <InsightsCapsSection plans={catalog.plans} caps={insightsCaps} />
     </Layout>
   );
 }
 
 const INSIGHT_TIERS = ['5m', '15m', '30m', '1h', '1d'] as const;
+const CAP_FIELDS = [
+  ['reports', 'Running reports'],
+  ['runsPerDay', 'Runs per day'],
+  ['previewsPerHour', 'Previews per hour'],
+  ['submitsPerHour', 'Submits per hour'],
+] as const;
 
 /**
  * Per-owner custom report caps of each plan ('plans:insights-caps'). Each form saves one
@@ -244,18 +247,7 @@ function InsightsCapsSection({
   caps,
 }: {
   plans: ReadonlyArray<{ id: string; name: string }>;
-  caps: ReadonlyArray<{
-    planId: string;
-    saved: boolean;
-    caps: Readonly<{
-      reports: number;
-      tiers: ReadonlyArray<string>;
-      runsPerDay: number;
-      previewsPerHour: number;
-      submitsPerHour: number;
-      boost: boolean;
-    }>;
-  }>;
+  caps: ReturnType<typeof usePlans>['insightsCaps'];
 }) {
   return (
     <SectionStack id="plans:insights-caps" aria-label="Insights caps">
@@ -284,34 +276,16 @@ function InsightsCapsSection({
             <input type="hidden" name="planId" value={plan.id} />
             <input type="hidden" name="boostField" value="yes" />
             <div className="void-admin-plan-fields">
-              <FormNumberInput
-                label="Running reports"
-                name="reports"
-                initialValue={entry.caps.reports}
-                min={0}
-                required
-              />
-              <FormNumberInput
-                label="Runs per day"
-                name="runsPerDay"
-                initialValue={entry.caps.runsPerDay}
-                min={0}
-                required
-              />
-              <FormNumberInput
-                label="Previews per hour"
-                name="previewsPerHour"
-                initialValue={entry.caps.previewsPerHour}
-                min={0}
-                required
-              />
-              <FormNumberInput
-                label="Submits per hour"
-                name="submitsPerHour"
-                initialValue={entry.caps.submitsPerHour}
-                min={0}
-                required
-              />
+              {CAP_FIELDS.map(([name, label]) => (
+                <FormNumberInput
+                  key={name}
+                  label={label}
+                  name={name}
+                  initialValue={entry.caps[name]}
+                  min={0}
+                  required
+                />
+              ))}
             </div>
             <fieldset className="void-admin-security-models">
               <legend>Tiers allowed</legend>

@@ -163,7 +163,7 @@ export async function readInsightsCapacity(
 // ---------------------------------------------------------------------------
 
 /** Below this remaining count the low-priority lanes skip a tick. */
-export const RATELIMIT_LOW_REMAINING = 200;
+const RATELIMIT_LOW_REMAINING = 200;
 
 /**
  * The `r` parameter of a `Ratelimit` header (`"default";r=1199;t=1`), or
@@ -193,27 +193,24 @@ export function ratelimitRemaining(header: string | null | undefined): number | 
   return null;
 }
 
-export type TickCallCap = Readonly<{
-  /** Calls this tick may make at most: the scheduled window / 2. */
-  cap: number;
-  /** Tier 2, boost, new-project and catch-up lanes sit this tick out. */
-  skipLowLanes: boolean;
-  /** Shown on the admin meter. */
-  mode: 'fixed';
-}>;
-
 /**
  * The per-tick cap. Two ticks fit in one 310 s window, so half the window per
  * tick can never take the whole window. A last `Ratelimit` remaining under
- * 200 also stops the low lanes.
+ * 200 also makes the Tier 2, boost, new-project and catch-up lanes sit out.
  */
 export function tickCallCap(
   capacity: Pick<InsightsCapacity, 'scheduledWindow'>,
   lastRemaining: number | null,
-): TickCallCap {
+) {
   return {
     cap: Math.floor(capacity.scheduledWindow / 2),
     skipLowLanes: lastRemaining !== null && lastRemaining < RATELIMIT_LOW_REMAINING,
-    mode: 'fixed',
+    mode: 'fixed' as const,
   };
+}
+
+/** The tiers in use, as the tick report and the freshness answer show them. */
+export function tiersOf(capacity: InsightsCapacity) {
+  const { coreTier: core, dimsTier, bundleSlots } = capacity;
+  return { core, d1d4: dimsTier.d1d4, d5: dimsTier.d5, bundleSlots };
 }

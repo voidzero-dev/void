@@ -19,17 +19,6 @@ import { INSIGHT_LATENCY_BOUNDS_MS } from './core-query.ts';
 import { D5_LATENCY_BOUNDS_MS, FAMILY_DIM } from './dims-query.ts';
 import type { DimsFamily, DimsRow } from './dims-query.ts';
 
-export type InsightListName =
-  | 'pages'
-  | 'landing'
-  | 'referrers'
-  | 'ref_pages'
-  | 'audience'
-  | 'crawlers'
-  | 'agent_files'
-  | 'failing_paths'
-  | 'slow_paths';
-
 export type ListCell = string | number;
 type MeasureOp = 'sum' | 'max';
 
@@ -42,7 +31,7 @@ export type ListLimit =
   /** Per host: the top `n` non-asset entries and the top `asset` asset entries (content class 7). */
   | Readonly<{ kind: 'perHost'; n: number; asset: number }>;
 
-export type ListSpec = Readonly<{
+type ListSpec = Readonly<{
   name: InsightListName;
   family: DimsFamily;
   keyColumns: ReadonlyArray<string>;
@@ -83,94 +72,64 @@ const D5_BIN_COLUMNS = Array.from(
   (_, index) => `b${index + 1}`,
 );
 
-export const LIST_SPECS: Readonly<Record<InsightListName, ListSpec>> = {
+/** Defaults: ranked by the first measure, host first, no class column, all sums, hidden in minimal mode. */
+const SPEC_INPUT = {
   pages: {
-    name: 'pages',
     family: 'd1',
     keyColumns: ['host', 'path', 'kind'],
     measureColumns: ['views', 'visits'],
-    ops: ['sum', 'sum'],
-    rank: 0,
-    hostColumn: 0,
-    classColumn: null,
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 500 },
-    minimalHidden: true,
     project: (row) => ({ key: row.key, measures: row.measures }),
   },
   landing: {
-    name: 'landing',
     family: 'd1',
     keyColumns: ['host', 'path'],
     measureColumns: ['visits', 'views'],
-    ops: ['sum', 'sum'],
-    rank: 0,
-    hostColumn: 0,
-    classColumn: null,
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 500 },
-    minimalHidden: true,
     project: (row) =>
       row.measures[1] > 0
         ? { key: [row.key[0], row.key[1]], measures: [row.measures[1], row.measures[0]] }
         : null,
   },
   referrers: {
-    name: 'referrers',
     family: 'd2',
     keyColumns: ['host', 'referrer'],
     measureColumns: ['views', 'visits'],
-    ops: ['sum', 'sum'],
-    rank: 0,
-    hostColumn: 0,
-    classColumn: null,
     hourly: { kind: 'top', n: 50 },
     daily: { kind: 'top', n: 200 },
-    minimalHidden: true,
     project: (row) =>
       sameHost(row.key[1], row.key[0])
         ? null
         : { key: [row.key[0], row.key[1]], measures: row.measures },
   },
   ref_pages: {
-    name: 'ref_pages',
     family: 'd2',
     keyColumns: ['host', 'referrer', 'path'],
     measureColumns: ['views', 'visits'],
-    ops: ['sum', 'sum'],
-    rank: 0,
-    hostColumn: 0,
-    classColumn: null,
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 500 },
-    minimalHidden: true,
     project: (row) =>
       row.key[1] === '' || sameHost(row.key[1], row.key[0])
         ? null
         : { key: row.key, measures: row.measures },
   },
   audience: {
-    name: 'audience',
     family: 'd3',
     keyColumns: ['host', 'country', 'device', 'browser', 'is_bot'],
     measureColumns: ['requests', 'views'],
-    ops: ['sum', 'sum'],
     rank: 1,
-    hostColumn: 0,
-    classColumn: null,
     hourly: { kind: 'whole', n: 2000 },
     daily: { kind: 'whole', n: 2000 },
     minimalHidden: false,
     project: (row) => ({ key: row.key, measures: row.measures.slice(0, 2) }),
   },
   crawlers: {
-    name: 'crawlers',
     family: 'd4',
     keyColumns: ['host', 'label', 'group', 'class', 'status_class'],
     measureColumns: ['requests', 'views', 'bytes', 'last_seen'],
     ops: ['sum', 'sum', 'sum', 'max'],
-    rank: 0,
-    hostColumn: 0,
     classColumn: 3,
     hourly: { kind: 'all' },
     daily: { kind: 'all' },
@@ -181,64 +140,68 @@ export const LIST_SPECS: Readonly<Record<InsightListName, ListSpec>> = {
     }),
   },
   agent_files: {
-    name: 'agent_files',
     family: 'd4',
     keyColumns: ['host', 'label', 'path', 'class', 'status_class'],
     measureColumns: ['requests', 'views', 'bytes', 'last_seen'],
     ops: ['sum', 'sum', 'sum', 'max'],
-    rank: 0,
-    hostColumn: 0,
     classColumn: 3,
     hourly: { kind: 'top', n: 200 },
     daily: { kind: 'perHost', n: 2000, asset: 200 },
-    minimalHidden: true,
     project: (row) => ({
       key: [row.key[0], row.key[1], row.key[3], row.key[4], row.key[5]],
       measures: row.measures,
     }),
   },
   failing_paths: {
-    name: 'failing_paths',
     family: 'd5',
     keyColumns: ['path', 'type', 'status', 'is_bot'],
     measureColumns: ['requests', 'last_seen'],
     ops: ['sum', 'max'],
-    rank: 0,
     hostColumn: null,
-    classColumn: null,
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 200 },
-    minimalHidden: true,
     project: (row) =>
       isErrorStatus(row.key[2])
         ? { key: row.key, measures: [row.measures[0], row.measures.at(-1) ?? 0] }
         : null,
   },
   slow_paths: {
-    name: 'slow_paths',
     family: 'd5',
     keyColumns: ['path', 'type'],
     measureColumns: ['requests', ...D5_BIN_COLUMNS, 'last_seen'],
     ops: ['sum', ...D5_BIN_COLUMNS.map((): MeasureOp => 'sum'), 'max'],
-    rank: 0,
     hostColumn: null,
-    classColumn: null,
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 200 },
-    minimalHidden: true,
     project: (row) =>
       row.key[1] === 'ssr' || row.key[1] === 'isr' || row.key[1] === 'api'
         ? { key: [row.key[0], row.key[1]], measures: row.measures }
         : null,
   },
-};
+} satisfies Record<
+  string,
+  Omit<ListSpec, 'name' | 'ops' | 'rank' | 'hostColumn' | 'classColumn' | 'minimalHidden'> &
+    Partial<ListSpec>
+>;
+
+export type InsightListName = keyof typeof SPEC_INPUT;
+
+export const LIST_SPECS = Object.fromEntries(
+  Object.entries(SPEC_INPUT).map(([name, input]): [string, ListSpec] => [
+    name,
+    {
+      name: name as InsightListName,
+      ops: input.measureColumns.map((): MeasureOp => 'sum'),
+      rank: 0,
+      hostColumn: 0,
+      classColumn: null,
+      minimalHidden: true,
+      ...input,
+    },
+  ]),
+) as Readonly<Record<InsightListName, ListSpec>>;
 
 export const LIST_NAMES = Object.keys(LIST_SPECS) as ReadonlyArray<InsightListName>;
-
-/** The sets each family stores, in order. */
-export function familySets(family: DimsFamily): ReadonlyArray<ListSpec> {
-  return LIST_NAMES.map((name) => LIST_SPECS[name]).filter((spec) => spec.family === family);
-}
 
 /**
  * Measures summed into per-host totals: D1/D2 views and visits, D3 requests,
@@ -253,7 +216,7 @@ const HOST_TOTAL_MEASURES: Readonly<Record<DimsFamily, number>> = {
 };
 
 /** One stored set: the kept entries (key cells then measures), the floor and whether nothing was dropped. */
-export type StoredSet = { rows: Array<Array<ListCell>>; floor: number; complete: boolean };
+type StoredSet = { rows: Array<Array<ListCell>>; floor: number; complete: boolean };
 
 export type DimsRecord = {
   projectId: string;
@@ -282,31 +245,30 @@ function zeros(spec: ListSpec): Array<number> {
 }
 
 type Entry = { key: Array<ListCell>; measures: Array<number> };
+/** An added-up entry; `id` is its key as JSON. */
+type Ranked = Entry & { id: string };
 
 /** By the rank measure, then the next measure, then the key (a stable order for ties). */
 function compareEntries(spec: ListSpec) {
   const second = spec.rank === 0 ? 1 : 0;
-  return (left: Entry, right: Entry) =>
+  return (left: Ranked, right: Ranked) =>
     right.measures[spec.rank] - left.measures[spec.rank] ||
     (right.measures[second] ?? 0) - (left.measures[second] ?? 0) ||
-    (JSON.stringify(left.key) < JSON.stringify(right.key) ? -1 : 1);
+    (left.id < right.id ? -1 : 1);
 }
 
 /** Sorted, with the kept and dropped entries split by the limit. */
-function applyLimit(spec: ListSpec, entries: Array<Entry>, limit: ListLimit) {
+function applyLimit(spec: ListSpec, entries: Array<Ranked>, limit: ListLimit) {
   entries.sort(compareEntries(spec));
-  if (limit.kind === 'all') {
-    return { kept: entries, dropped: [] as Array<Entry> };
+  if (limit.kind === 'all' || (limit.kind === 'whole' && entries.length <= limit.n)) {
+    return { kept: entries, dropped: [] as Array<Ranked> };
   }
-  if (limit.kind === 'top' || (limit.kind === 'whole' && entries.length > limit.n)) {
+  if (limit.kind === 'top' || limit.kind === 'whole') {
     return { kept: entries.slice(0, limit.n), dropped: entries.slice(limit.n) };
   }
-  if (limit.kind === 'whole') {
-    return { kept: entries, dropped: [] as Array<Entry> };
-  }
   const counts = new Map<string, number>();
-  const kept: Array<Entry> = [];
-  const dropped: Array<Entry> = [];
+  const kept: Array<Ranked> = [];
+  const dropped: Array<Ranked> = [];
   for (const entry of entries) {
     const host = spec.hostColumn === null ? '' : String(entry.key[spec.hostColumn]);
     const asset = spec.classColumn !== null && entry.key[spec.classColumn] === ASSET_CLASS;
@@ -322,8 +284,8 @@ function applyLimit(spec: ListSpec, entries: Array<Entry>, limit: ListLimit) {
   return { kept, dropped };
 }
 
-function aggregate(spec: ListSpec, entries: Iterable<Entry>): Array<Entry> {
-  const byKey = new Map<string, Entry>();
+function aggregate(spec: ListSpec, entries: Iterable<Entry>): Array<Ranked> {
+  const byKey = new Map<string, Ranked>();
   for (const entry of entries) {
     const id = JSON.stringify(entry.key);
     const existing = byKey.get(id);
@@ -332,45 +294,38 @@ function aggregate(spec: ListSpec, entries: Iterable<Entry>): Array<Entry> {
     } else {
       const measures = zeros(spec);
       combine(measures, entry.measures, spec.ops);
-      byKey.set(id, { key: [...entry.key], measures });
+      byKey.set(id, { key: [...entry.key], measures, id });
     }
   }
   return [...byKey.values()];
 }
 
-function trimSet(spec: ListSpec, entries: Array<Entry>, limit: ListLimit, minCount: number) {
+/**
+ * Adds up and limits `entries`. The dropped entries are added into `other`;
+ * `floor` is the highest rank among them.
+ */
+function limitInto(spec: ListSpec, entries: Array<Entry>, limit: ListLimit, other: Array<number>) {
   const { kept, dropped } = applyLimit(spec, aggregate(spec, entries), limit);
-  const other = zeros(spec);
   let floor = 0;
   for (const entry of dropped) {
     combine(other, entry.measures, spec.ops);
     floor = Math.max(floor, entry.measures[spec.rank]);
   }
-  // Groups under the query's HAVING floor never arrived: the set is not complete.
-  floor = Math.max(floor, minCount);
-  return {
-    set: {
-      rows: kept.map((entry) => [...entry.key, ...entry.measures]),
-      floor,
-      complete: dropped.length === 0 && minCount === 0,
-    } satisfies StoredSet,
-    other,
-  };
+  const rows = kept.map((entry) => [...entry.key, ...entry.measures]);
+  return { rows, complete: dropped.length === 0, floor };
 }
-
-export type BuildDimsOptions = Readonly<{
-  scale: 'hourly' | 'daily';
-  /** `PLATFORM_RUNTIME_LOGS=minimal`: sets with paths or referrers are not stored. */
-  minimal: boolean;
-  /** The HAVING floor the query ran with (0 = none). */
-  minCount?: number;
-}>;
 
 /** One `insight_dims` record per project from a D1-D5 answer. */
 export function buildDims(
   family: DimsFamily,
   rows: ReadonlyArray<DimsRow>,
-  options: BuildDimsOptions,
+  options: Readonly<{
+    scale: 'hourly' | 'daily';
+    /** `PLATFORM_RUNTIME_LOGS=minimal`: sets with paths or referrers are not stored. */
+    minimal: boolean;
+    /** The HAVING floor the query ran with (0 = none). */
+    minCount?: number;
+  }>,
 ): Map<string, DimsRecord> {
   const byProject = new Map<string, Array<DimsRow>>();
   for (const row of rows) {
@@ -381,7 +336,10 @@ export function buildDims(
       byProject.set(row.projectId, [row]);
     }
   }
-  const sets = familySets(family).filter((spec) => !(options.minimal && spec.minimalHidden));
+  const sets = LIST_NAMES.map((name) => LIST_SPECS[name]).filter(
+    (spec) => spec.family === family && !(options.minimal && spec.minimalHidden),
+  );
+  const minCount = options.minCount ?? 0;
   const totals = HOST_TOTAL_MEASURES[family];
   const records = new Map<string, DimsRecord>();
   for (const [projectId, projectRows] of byProject) {
@@ -402,12 +360,14 @@ export function buildDims(
           entries.push(projected);
         }
       }
-      const { set, other } = trimSet(
-        spec,
-        entries,
-        options.scale === 'hourly' ? spec.hourly : spec.daily,
-        options.minCount ?? 0,
-      );
+      const other = zeros(spec);
+      const limited = limitInto(spec, entries, spec[options.scale], other);
+      // Groups under the query's HAVING floor never arrived: the set is not complete.
+      const set: StoredSet = {
+        rows: limited.rows,
+        floor: Math.max(limited.floor, minCount),
+        complete: limited.complete && minCount === 0,
+      };
       record.entries[spec.name] = set;
       record.other[spec.name] = other;
       record.floor = Math.max(record.floor, set.floor);
@@ -500,17 +460,15 @@ export function readStoredSet(spec: ListSpec, entries: unknown, other: unknown):
   };
 }
 
-export type MergeOptions = Readonly<{
-  limit: ListLimit;
-  /** Keep only entries of this host (lists with a host column). */
-  host?: string | null;
-}>;
-
 /** Adds stored sets of several buckets into one list. */
 export function mergeListSources(
   spec: ListSpec,
   sources: ReadonlyArray<ListSource>,
-  options: MergeOptions,
+  options: Readonly<{
+    limit: ListLimit;
+    /** Keep only entries of this host (lists with a host column). */
+    host?: string | null;
+  }>,
 ): InsightListBody {
   const keyWidth = spec.keyColumns.length;
   const hostColumn = spec.hostColumn;
@@ -537,19 +495,14 @@ export function mergeListSources(
       });
     }
   }
-  const { kept, dropped } = applyLimit(spec, aggregate(spec, entries), options.limit);
-  let trimFloor = 0;
-  for (const entry of dropped) {
-    combine(other, entry.measures, spec.ops);
-    trimFloor = Math.max(trimFloor, entry.measures[spec.rank]);
-  }
+  const limited = limitInto(spec, entries, options.limit, other);
   return {
     columns: [...spec.keyColumns, ...spec.measureColumns],
-    rows: kept.map((entry) => [...entry.key, ...entry.measures]),
+    rows: limited.rows,
     other: host === null ? other : null,
-    floor: trimFloor + bound,
+    floor: limited.floor + bound,
     bound,
-    complete: complete && dropped.length === 0,
+    complete: complete && limited.complete,
     buckets: sources.length,
   };
 }

@@ -92,15 +92,6 @@ export function platformWorkerAction(
   return action;
 }
 
-/**
- * The `resultHash` of a `worker-scheduler-migration:<generation>` step: the
- * provisioned class names, comma separated. Steps from before Insights hold
- * `SecurityScanScheduler` alone, which reads the same way.
- */
-export function platformSchedulerMigrationClasses(classes?: ReadonlyArray<string>): string {
-  return classes && classes.length > 0 ? classes.join(',') : 'SecurityScanScheduler';
-}
-
 /** Deploy callbacks shared by the upload and enable phases for one platform Worker. */
 export function platformWorkerDeployCallbacks(input: {
   readonly client: InstallerClient;
@@ -148,7 +139,9 @@ export function platformWorkerDeployCallbacks(input: {
           manifest,
           {
             key: `worker-scheduler-migration:${generation}`,
-            resultHash: platformSchedulerMigrationClasses(input.provisionedClasses),
+            resultHash: input.provisionedClasses?.length
+              ? input.provisionedClasses.join(',')
+              : 'SecurityScanScheduler',
             completedAt,
           },
           completedAt,

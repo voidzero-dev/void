@@ -3,8 +3,10 @@
 // rewrites aggregates for AE sampling, tracks sensitive columns, applies the
 // minimal-mode block, and enforces the GROUP BY / ORDER BY / LIMIT rules.
 
+import { formatAnalyticsDate } from '../../routes/usage.ts';
 import {
   INTERVAL_UNITS,
+  SCALAR_SIGNATURES,
   canonicalFunction,
   codedLabels,
   isRawSlotName,
@@ -13,19 +15,19 @@ import {
 import type { ReportValueType } from './columns.ts';
 import { irKey } from './emit.ts';
 import type { ReportIr } from './emit.ts';
-import { ReportSqlError } from './lexer.ts';
+import { ReportSqlError, isDigits } from './lexer.ts';
 import type { ReportExpr, ReportQuery } from './parser.ts';
 
 /** Hard cap on result rows; a revision's LIMIT may not exceed it. */
 export const REPORT_SQL_MAX_LIMIT = 10_000;
 /** Rows when the query has no LIMIT. */
-export const REPORT_SQL_DEFAULT_LIMIT = 100;
+const REPORT_SQL_DEFAULT_LIMIT = 100;
 const MAX_SELECT_ITEMS = 50;
 const MAX_GROUP_KEYS = 20;
 const MAX_ORDER_TERMS = 10;
 const MAX_INTERVAL_AMOUNT = 1000;
 
-export interface CheckedColumn {
+export interface ReportColumnInfo {
   /** Output name: the alias, or the column name for a bare column. */
   name: string;
   /** Generated alias in the emitted SQL. */
@@ -34,7 +36,7 @@ export interface CheckedColumn {
 }
 
 export interface CheckedQuery {
-  select: Array<{ ir: ReportIr; column: CheckedColumn }>;
+  select: Array<{ ir: ReportIr; column: ReportColumnInfo }>;
   where: ReportIr | null;
   groupBy: Array<ReportIr>;
   having: ReportIr | null;
@@ -55,12 +57,6 @@ interface Typed {
   ir: ReportIr;
   type: ReportValueType;
   aggregate: boolean;
-  /** A bare `content` or `cache` column. */
-  coded: boolean;
-  /** Set for string and number literals. */
-  literal: 'string' | 'number' | null;
-  /** The string value of a string literal. */
-  text: string;
 }
 
 type Scope = 'select' | 'where' | 'group' | 'having' | 'order';
@@ -70,8 +66,15 @@ interface Context {
   inAggregate: boolean;
 }
 
+const WHERE: Context = { scope: 'where', inAggregate: false };
+const HAVING: Context = { scope: 'having', inAggregate: false };
+
 const SAMPLE_INTERVAL: ReportIr = { k: 'raw', tokens: ['_sample_interval'] };
-const ZERO: ReportIr = { k: 'num', value: 0, fraction: 0, negative: false };
+function num(value: number, fraction = 0, negative = false): ReportIr {
+  return { k: 'num', value, fraction, negative };
+}
+
+const ZERO = num(0);
 
 function sum(inner: ReportIr): ReportIr {
   return { k: 'call', name: 'SUM', args: [inner] };
@@ -85,85 +88,55 @@ function ifZero(condition: ReportIr, then: ReportIr): ReportIr {
   return { k: 'call', name: 'if', args: [condition, then, ZERO] };
 }
 
-function scopeName(scope: Scope): string {
-  switch (scope) {
-    case 'where':
-      return 'WHERE';
-    case 'group':
-      return 'GROUP BY';
-    case 'having':
-      return 'HAVING';
-    case 'order':
-      return 'ORDER BY';
-    default:
-      return 'SELECT';
-  }
-}
-
 function fail(message: string, offset: number): never {
   throw new ReportSqlError(message, offset);
 }
 
 function typed(ir: ReportIr, type: ReportValueType, aggregate: boolean): Typed {
-  return { ir, type, aggregate, coded: false, literal: null, text: '' };
+  return { ir, type, aggregate };
 }
 
-const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-
-function digitsAt(text: string, start: number, length: number): number | null {
-  let value = 0;
-  for (let index = start; index < start + length; index++) {
-    const code = text.charCodeAt(index);
-    if (code < 48 || code > 57) {
-      return null;
-    }
-    value = value * 10 + (code - 48);
-  }
-  return value;
+/** A bare `content` or `cache` column, or an alias of one. */
+function isCoded(value: Typed): boolean {
+  return value.type === 'content' || value.type === 'cache';
 }
 
-function pad(value: number, length = 2): string {
-  return String(value).padStart(length, '0');
+/** A string or number literal (a bool literal is also `num`, typed bool). */
+function isLiteral(value: Typed): boolean {
+  return value.ir.k === 'str' || (value.ir.k === 'num' && value.type === 'number');
 }
 
+const MIRROR = new Map([
+  ['<', '>'],
+  ['<=', '>='],
+  ['>', '<'],
+  ['>=', '<='],
+]);
+
+const TYPE_NAMES: Record<ReportValueType, string> = {
+  string: 'text',
+  bool: 'a condition',
+  number: 'a number',
+  time: 'a time',
+  content: 'content',
+  cache: 'cache',
+};
+
+// A round trip through Date rejects bad separators and out-of-range fields,
+// including 29 February in a common year: any of them changes the text.
 /** Reads `YYYY-MM-DD` or `YYYY-MM-DD HH:MM:SS` (UTC) into AE's DateTime text. */
-export function parseReportTime(text: string): string | null {
-  if (text.length !== 10 && text.length !== 19) {
+function parseReportTime(text: string): string | null {
+  const full = text.length === 10 ? `${text} 00:00:00` : text;
+  if (full.length !== 19) {
     return null;
   }
-  if (text[4] !== '-' || text[7] !== '-') {
-    return null;
-  }
-  const year = digitsAt(text, 0, 4);
-  const month = digitsAt(text, 5, 2);
-  const day = digitsAt(text, 8, 2);
-  let hour = 0;
-  let minute = 0;
-  let second = 0;
-  if (text.length === 19) {
-    if (text[10] !== ' ' || text[13] !== ':' || text[16] !== ':') {
-      return null;
-    }
-    const parts = [digitsAt(text, 11, 2), digitsAt(text, 14, 2), digitsAt(text, 17, 2)];
-    if (parts.some((part) => part === null)) {
-      return null;
-    }
-    [hour, minute, second] = parts as Array<number>;
-  }
-  if (year === null || month === null || day === null || year < 1970) {
-    return null;
-  }
-  if (month < 1 || month > 12 || day < 1 || day > MONTH_DAYS[month - 1]) {
-    return null;
-  }
-  if (hour > 23 || minute > 59 || second > 59) {
+  const parts = [0, 5, 8, 11, 14, 17].map((at) => full.slice(at, at === 0 ? 4 : at + 2));
+  const [year, month, day, hour, minute, second] = parts.map(Number);
+  if (!parts.every(isDigits) || year < 1970) {
     return null;
   }
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-  if (date.getUTCDate() !== day) {
-    return null; // 29 February in a common year
-  }
-  return `${pad(year, 4)}-${pad(month)}-${pad(day)} ${pad(hour)}:${pad(minute)}:${pad(second)}`;
+  return formatAnalyticsDate(date) === full ? full : null;
 }
 
 class Checker {
@@ -211,12 +184,9 @@ class Checker {
       select.push({ ir: result.ir, column: { name, alias: `c${index + 1}`, type: result.type } });
     });
 
-    let where: ReportIr | null = null;
-    if (query.where) {
-      const result = this.expr(query.where, { scope: 'where', inAggregate: false });
-      this.requireType(result, ['bool'], 'WHERE needs a condition', query.where.offset);
-      where = result.ir;
-    }
+    const where = query.where
+      ? this.typedAs(query.where, WHERE, ['bool'], 'WHERE needs a condition').ir
+      : null;
 
     if (query.groupBy.length > MAX_GROUP_KEYS) {
       fail(
@@ -231,7 +201,7 @@ class Checker {
       if (result.aggregate) {
         fail('GROUP BY cannot hold an aggregate.', term.offset);
       }
-      if (result.literal) {
+      if (isLiteral(result)) {
         fail('GROUP BY takes columns or expressions, not constants.', term.offset);
       }
       const key = irKey(result.ir);
@@ -241,11 +211,9 @@ class Checker {
       }
     }
 
-    let having: Typed | null = null;
-    if (query.having) {
-      having = this.expr(query.having, { scope: 'having', inAggregate: false });
-      this.requireType(having, ['bool'], 'HAVING needs a condition', query.having.offset);
-    }
+    const having = query.having
+      ? this.typedAs(query.having, HAVING, ['bool'], 'HAVING needs a condition')
+      : null;
 
     const aggregated =
       groupBy.length > 0 || having !== null || items.some((item) => item.aggregate);
@@ -331,8 +299,6 @@ class Checker {
       case 'not':
       case 'neg':
       case 'like':
-        this.requireGrouped(ir.operand, keys, offset);
-        break;
       case 'in':
         this.requireGrouped(ir.operand, keys, offset);
         break;
@@ -357,49 +323,39 @@ class Checker {
     what: string,
     offset: number,
   ): void {
-    if (value.coded) {
+    if (isCoded(value)) {
       fail(
         'content and cache can only be compared with =, != or IN, selected, or grouped.',
         offset,
       );
     }
     if (!allowed.includes(value.type)) {
-      fail(`${what} (got ${describeType(value.type)}).`, offset);
+      fail(`${what} (got ${TYPE_NAMES[value.type]}).`, offset);
     }
+  }
+
+  private typedAs(
+    expr: ReportExpr,
+    context: Context,
+    allowed: ReadonlyArray<ReportValueType>,
+    what: string,
+  ): Typed {
+    const value = this.expr(expr, context);
+    this.requireType(value, allowed, what, expr.offset);
+    return value;
   }
 
   private expr(expr: ReportExpr, context: Context): Typed {
     switch (expr.kind) {
       case 'number': {
-        const value = Number(
-          expr.fracDigits ? `${expr.intDigits}.${expr.fracDigits}` : expr.intDigits,
-        );
-        return {
-          ...typed(
-            {
-              k: 'num',
-              value,
-              fraction: expr.fracDigits.length,
-              negative: expr.negative && value !== 0,
-            },
-            'number',
-            false,
-          ),
-          literal: 'number',
-        };
+        const value = Number(`${expr.intDigits}.${expr.fracDigits}`);
+        const negative = expr.negative && value !== 0;
+        return typed(num(value, expr.fracDigits.length, negative), 'number', false);
       }
       case 'string':
-        return {
-          ...typed({ k: 'str', value: expr.value }, 'string', false),
-          literal: 'string',
-          text: expr.value,
-        };
+        return typed({ k: 'str', value: expr.value }, 'string', false);
       case 'bool':
-        return typed(
-          { k: 'num', value: expr.value ? 1 : 0, fraction: 0, negative: false },
-          'bool',
-          false,
-        );
+        return typed(num(expr.value ? 1 : 0), 'bool', false);
       case 'ident':
         return this.identifier(expr.name, expr.offset, context);
       case 'compare':
@@ -416,11 +372,9 @@ class Checker {
         );
       }
       case 'logical': {
-        const items = expr.items.map((item) => {
-          const result = this.expr(item, context);
-          this.requireType(result, ['bool'], `${expr.op} joins conditions`, item.offset);
-          return result;
-        });
+        const items = expr.items.map((item) =>
+          this.typedAs(item, context, ['bool'], `${expr.op} joins conditions`),
+        );
         return typed(
           { k: 'nary', op: expr.op, items: items.map((item) => item.ir) },
           'bool',
@@ -428,18 +382,15 @@ class Checker {
         );
       }
       case 'not': {
-        const operand = this.expr(expr.operand, context);
-        this.requireType(operand, ['bool'], 'NOT needs a condition', expr.operand.offset);
+        const operand = this.typedAs(expr.operand, context, ['bool'], 'NOT needs a condition');
         return typed({ k: 'not', operand: operand.ir }, 'bool', operand.aggregate);
       }
       case 'neg': {
-        const operand = this.expr(expr.operand, context);
-        this.requireType(operand, ['number'], 'Unary - needs a number', expr.operand.offset);
+        const operand = this.typedAs(expr.operand, context, ['number'], 'Unary - needs a number');
         return typed({ k: 'neg', operand: operand.ir }, 'number', operand.aggregate);
       }
       case 'like': {
-        const operand = this.expr(expr.operand, context);
-        this.requireType(operand, ['string'], 'LIKE needs a text column', expr.operand.offset);
+        const operand = this.typedAs(expr.operand, context, ['string'], 'LIKE needs a text column');
         return typed(
           {
             k: 'like',
@@ -455,12 +406,11 @@ class Checker {
       case 'in':
         return this.inList(expr, context);
       case 'between': {
-        const operand = this.expr(expr.operand, context);
-        this.requireType(
-          operand,
+        const operand = this.typedAs(
+          expr.operand,
+          context,
           ['number', 'time'],
           'BETWEEN needs a number or time',
-          expr.operand.offset,
         );
         const low = this.comparable(operand, this.expr(expr.low, context), expr.low.offset);
         const high = this.comparable(operand, this.expr(expr.high, context), expr.high.offset);
@@ -510,41 +460,39 @@ class Checker {
     if (lower === 'is_preview') {
       this.includesPreview = true;
     }
-    const result = typed({ k: 'raw', tokens: column.tokens }, column.type, false);
-    result.coded = column.type === 'content' || column.type === 'cache';
-    return result;
+    return typed({ k: 'raw', tokens: column.tokens }, column.type, false);
   }
 
   // A time compared with a string literal reads the literal as a UTC time.
   private comparable(target: Typed, value: Typed, offset: number): Typed {
-    if (target.type === 'time' && value.literal === 'string') {
-      const time = parseReportTime(value.text);
+    if (target.type === 'time' && value.ir.k === 'str') {
+      const time = parseReportTime(value.ir.value);
       if (time === null) {
         fail("Times are written 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' (UTC).", offset);
       }
       return typed({ k: 'time', value: time }, 'time', false);
     }
-    if (value.coded) {
+    if (isCoded(value)) {
       this.requireType(value, [], '', offset);
     }
     if (value.type !== target.type) {
-      fail(`Cannot compare ${describeType(target.type)} with ${describeType(value.type)}.`, offset);
+      fail(`Cannot compare ${TYPE_NAMES[target.type]} with ${TYPE_NAMES[value.type]}.`, offset);
     }
     return value;
   }
 
   private codedValue(type: 'content' | 'cache', value: Typed, offset: number): ReportIr {
-    if (value.literal !== 'string') {
+    if (value.ir.k !== 'str') {
       fail(`Compare ${type} with a name in quotes, such as '${codedLabels(type)[1]}'.`, offset);
     }
-    const code = codedLabels(type).indexOf(value.text);
+    const code = codedLabels(type).indexOf(value.ir.value);
     if (code === -1) {
       fail(
-        `Unknown ${type} name '${value.text}'. Use one of: ${codedLabels(type).join(', ')}.`,
+        `Unknown ${type} name '${value.ir.value}'. Use one of: ${codedLabels(type).join(', ')}.`,
         offset,
       );
     }
-    return { k: 'num', value: code, fraction: 0, negative: false };
+    return num(code);
   }
 
   private compare(expr: Extract<ReportExpr, { kind: 'compare' }>, context: Context): Typed {
@@ -553,22 +501,23 @@ class Checker {
     let leftOffset = expr.left.offset;
     let rightOffset = expr.right.offset;
     let op: string = expr.op;
-    if (right.coded && !left.coded) {
+    const swap = () => {
       [left, right] = [right, left];
       [leftOffset, rightOffset] = [rightOffset, leftOffset];
-      op = mirror(expr.op);
+      op = MIRROR.get(op) ?? op;
+    };
+    if (isCoded(right) && !isCoded(left)) {
+      swap();
     }
-    if (left.coded) {
+    if (isCoded(left)) {
       if (op !== '=' && op !== '!=') {
         fail(`${left.type} can only be compared with =, != or IN.`, expr.offset);
       }
       const code = this.codedValue(left.type as 'content' | 'cache', right, rightOffset);
       return typed({ k: 'bin', op, left: left.ir, right: code }, 'bool', left.aggregate);
     }
-    if (right.type === 'time' && left.literal === 'string') {
-      [left, right] = [right, left];
-      [leftOffset, rightOffset] = [rightOffset, leftOffset];
-      op = mirror(op);
+    if (right.type === 'time' && left.ir.k === 'str') {
+      swap();
     }
     this.requireType(
       left,
@@ -589,7 +538,7 @@ class Checker {
     const items: Array<ReportIr> = [];
     for (const item of expr.items) {
       const value = this.expr(item, context);
-      if (operand.coded) {
+      if (isCoded(operand)) {
         items.push(this.codedValue(operand.type as 'content' | 'cache', value, item.offset));
         continue;
       }
@@ -600,7 +549,7 @@ class Checker {
         expr.operand.offset,
       );
       if (value.type !== operand.type) {
-        fail(`IN values must be ${describeType(operand.type)}.`, item.offset);
+        fail(`IN values must be ${TYPE_NAMES[operand.type]}.`, item.offset);
       }
       items.push(value.ir);
     }
@@ -625,7 +574,7 @@ class Checker {
     if (fn.kind === 'aggregate') {
       if (context.scope === 'where' || context.scope === 'group') {
         fail(
-          `Aggregates such as ${fn.name}() are not allowed in ${scopeName(context.scope)}.`,
+          `Aggregates such as ${fn.name}() are not allowed in ${context.scope === 'where' ? 'WHERE' : 'GROUP BY'}.`,
           expr.offset,
         );
       }
@@ -633,11 +582,8 @@ class Checker {
         fail('Aggregates cannot be nested.', expr.offset);
       }
       const inner: Context = { scope: context.scope, inAggregate: true };
-      const arg = (index: number, allowed: ReadonlyArray<ReportValueType>, what: string) => {
-        const value = this.expr(expr.args[index], inner);
-        this.requireType(value, allowed, what, expr.args[index].offset);
-        return value;
-      };
+      const arg = (index: number, allowed: ReadonlyArray<ReportValueType>, what: string) =>
+        this.typedAs(expr.args[index], inner, allowed, what);
       const agg = (ir: ReportIr, type: ReportValueType) =>
         typed({ k: 'agg', inner: ir }, type, true);
       switch (fn.name) {
@@ -654,36 +600,20 @@ class Checker {
           const condition = arg(0, ['bool'], 'countIf needs a condition');
           return agg(sum(ifZero(condition.ir, SAMPLE_INTERVAL)), 'number');
         }
-        case 'sum': {
-          arity(1);
-          const value = arg(0, ['number'], 'sum needs a number');
-          return agg(sum(weighted(value.ir)), 'number');
-        }
-        case 'sumIf': {
-          arity(2);
-          const value = arg(0, ['number'], 'sumIf needs a number');
-          const condition = arg(1, ['bool'], 'sumIf needs a condition');
-          return agg(sum(ifZero(condition.ir, weighted(value.ir))), 'number');
-        }
-        case 'avg': {
-          arity(1);
-          const value = arg(0, ['number'], 'avg needs a number');
-          return agg(
-            { k: 'bin', op: '/', left: sum(weighted(value.ir)), right: sum(SAMPLE_INTERVAL) },
-            'number',
-          );
-        }
+        case 'sum':
+        case 'sumIf':
+        case 'avg':
         case 'avgIf': {
-          arity(2);
-          const value = arg(0, ['number'], 'avgIf needs a number');
-          const condition = arg(1, ['bool'], 'avgIf needs a condition');
+          const conditional = fn.name === 'sumIf' || fn.name === 'avgIf';
+          arity(conditional ? 2 : 1);
+          const value = arg(0, ['number'], `${fn.name} needs a number`);
+          const condition = conditional ? arg(1, ['bool'], `${fn.name} needs a condition`) : null;
+          const gate = (ir: ReportIr) => (condition ? ifZero(condition.ir, ir) : ir);
+          const total = sum(gate(weighted(value.ir)));
           return agg(
-            {
-              k: 'bin',
-              op: '/',
-              left: sum(ifZero(condition.ir, weighted(value.ir))),
-              right: sum(ifZero(condition.ir, SAMPLE_INTERVAL)),
-            },
+            fn.name === 'sum' || fn.name === 'sumIf'
+              ? total
+              : { k: 'bin', op: '/', left: total, right: sum(gate(SAMPLE_INTERVAL)) },
             'number',
           );
         }
@@ -702,7 +632,7 @@ class Checker {
           const level = this.expr(expr.args[0], inner);
           const levelIr = level.ir;
           if (
-            level.literal !== 'number' ||
+            level.type !== 'number' ||
             levelIr.k !== 'num' ||
             levelIr.negative ||
             levelIr.value > 1
@@ -727,11 +657,9 @@ class Checker {
     }
 
     const args = (types: ReadonlyArray<ReadonlyArray<ReportValueType>>, what: string) =>
-      expr.args.map((argument, index) => {
-        const value = this.expr(argument, context);
-        this.requireType(value, types[Math.min(index, types.length - 1)], what, argument.offset);
-        return value;
-      });
+      expr.args.map((argument, index) =>
+        this.typedAs(argument, context, types[Math.min(index, types.length - 1)], what),
+      );
     const result = (values: ReadonlyArray<Typed>, type: ReportValueType) =>
       typed(
         { k: 'call', name: fn.name, args: values.map((value) => value.ir) },
@@ -739,32 +667,6 @@ class Checker {
         values.some((value) => value.aggregate),
       );
     switch (fn.name) {
-      case 'lower':
-      case 'upper':
-      case 'lowerUTF8':
-      case 'upperUTF8':
-        arity(1);
-        return result(args([['string']], `${fn.name} needs text`), 'string');
-      case 'length':
-        arity(1);
-        return result(args([['string']], 'length needs text'), 'number');
-      case 'empty':
-        arity(1);
-        return result(args([['string']], 'empty needs text'), 'bool');
-      case 'startsWith':
-      case 'endsWith':
-      case 'position':
-        arity(2);
-        return result(
-          args([['string'], ['string']], `${fn.name} needs text`),
-          fn.name === 'position' ? 'number' : 'bool',
-        );
-      case 'substring':
-        arity(2, 3);
-        return result(
-          args([['string'], ['number']], 'substring takes (text, start[, length])'),
-          'string',
-        );
       case 'if': {
         arity(3);
         const [condition, then, otherwise] = expr.args.map((argument) =>
@@ -782,8 +684,12 @@ class Checker {
       }
       case 'toStartOfInterval': {
         arity(2);
-        const time = this.expr(expr.args[0], context);
-        this.requireType(time, ['time'], 'toStartOfInterval needs a time', expr.args[0].offset);
+        const time = this.typedAs(
+          expr.args[0],
+          context,
+          ['time'],
+          'toStartOfInterval needs a time',
+        );
         const interval = expr.args[1];
         if (interval.kind !== 'interval') {
           return fail(
@@ -808,49 +714,12 @@ class Checker {
           time.aggregate,
         );
       }
-      case 'toStartOfFiveMinutes':
-      case 'toStartOfFifteenMinutes':
-      case 'toStartOfHour':
-      case 'toStartOfDay':
-      case 'toStartOfWeek':
-      case 'toStartOfMonth':
-        arity(1);
-        return result(args([['time']], `${fn.name} needs a time`), 'time');
-      case 'toHour':
-      case 'toDayOfWeek':
-        arity(1);
-        return result(args([['time']], `${fn.name} needs a time`), 'number');
+      default: {
+        const [min, max, types, type, what] = SCALAR_SIGNATURES[fn.name];
+        arity(min, max);
+        return result(args(types, `${fn.name} ${what}`), type);
+      }
     }
-  }
-}
-
-function mirror(op: string): string {
-  switch (op) {
-    case '<':
-      return '>';
-    case '<=':
-      return '>=';
-    case '>':
-      return '<';
-    case '>=':
-      return '<=';
-    default:
-      return op;
-  }
-}
-
-function describeType(type: ReportValueType): string {
-  switch (type) {
-    case 'string':
-      return 'text';
-    case 'bool':
-      return 'a condition';
-    case 'number':
-      return 'a number';
-    case 'time':
-      return 'a time';
-    default:
-      return type;
   }
 }
 

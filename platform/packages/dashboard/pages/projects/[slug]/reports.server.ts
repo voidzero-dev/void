@@ -16,7 +16,7 @@ import type {
 import { dashboardRequestOrigin } from '../../../lib/origin.ts';
 import { findProject, isProjectId } from '../../../lib/projects.ts';
 import type { ProjectRef } from '../../../lib/projects.ts';
-import { isResourceId, reportsHref } from '../../../lib/reports.ts';
+import { isResourceId, reportsApi, reportsHref } from '../../../lib/reports.ts';
 
 export type ReportsNotice = Readonly<{ kind: 'ok' | 'error' | 'info'; text: string }>;
 
@@ -59,10 +59,10 @@ export type Props = Readonly<{
 const UNAVAILABLE = 'The service is temporarily unavailable. Try again shortly.';
 const NOT_OFFERED = 'This platform does not offer custom reports yet.';
 
-interface ReportsDoneCopy {
+interface DoneCopy {
   readonly [done: string]: string;
 }
-export const REPORTS_DONE_COPY: ReportsDoneCopy = {
+const DONE: DoneCopy = {
   created: 'Report saved as a draft. Preview it, then submit it to run on a schedule.',
   saved:
     'New revision saved as a draft. The approved revision keeps running until this one is approved.',
@@ -78,13 +78,8 @@ export const head = defineHead<Props>((_context, props) => ({
   title: `${props.slug} · Reports`,
 }));
 
-function reportsApi(projectId: string, ...rest: ReadonlyArray<string>): string {
-  return [
-    '/projects',
-    encodeURIComponent(projectId),
-    'reports',
-    ...rest.map(encodeURIComponent),
-  ].join('/');
+function messageOf(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : UNAVAILABLE;
 }
 
 class ApiRefusal extends Error {
@@ -144,7 +139,7 @@ export const loader = defineHandler<Props>(async (context) => {
   const reportId = context.req.query('report') ?? '';
   const runId = context.req.query('run') ?? '';
   const doneKey = context.req.query('done') ?? '';
-  const done = Object.hasOwn(REPORTS_DONE_COPY, doneKey) ? REPORTS_DONE_COPY[doneKey] : undefined;
+  const done = Object.hasOwn(DONE, doneKey) ? DONE[doneKey] : undefined;
   const notices: Array<ReportsNotice> = [];
   const refused = context.get('reportsNotice');
   if (refused) {
@@ -165,11 +160,7 @@ export const loader = defineHandler<Props>(async (context) => {
       list = await getJson<CustomReportListBody>(context, reportsApi(project.id));
     } catch (error) {
       const text =
-        error instanceof ApiRefusal && error.status === 404
-          ? NOT_OFFERED
-          : error instanceof Error && error.message
-            ? error.message
-            : UNAVAILABLE;
+        error instanceof ApiRefusal && error.status === 404 ? NOT_OFFERED : messageOf(error);
       return { ...empty, project, notices: [...notices, { kind: 'error', text }] };
     }
     let selected: SelectedReport | null = null;
@@ -182,10 +173,7 @@ export const loader = defineHandler<Props>(async (context) => {
           isResourceId(runId) ? runId : null,
         );
       } catch (error) {
-        notices.push({
-          kind: 'error',
-          text: error instanceof Error && error.message ? error.message : UNAVAILABLE,
-        });
+        notices.push({ kind: 'error', text: messageOf(error) });
       }
     }
     return { ...empty, project, list, selected, notices };
@@ -193,13 +181,7 @@ export const loader = defineHandler<Props>(async (context) => {
     return {
       ...empty,
       project: null,
-      notices: [
-        ...notices,
-        {
-          kind: 'error',
-          text: error instanceof Error && error.message ? error.message : UNAVAILABLE,
-        },
-      ],
+      notices: [...notices, { kind: 'error', text: messageOf(error) }],
     };
   }
 });

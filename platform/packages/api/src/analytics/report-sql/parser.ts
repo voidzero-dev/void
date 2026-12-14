@@ -12,13 +12,13 @@
 //
 // AND and OR chains become one n-ary node, so a long filter list stays shallow.
 
-import { REPORT_SQL_MAX_TOKENS, ReportSqlError } from './lexer.ts';
+import { ReportSqlError, isDigits } from './lexer.ts';
 import type { ReportToken } from './lexer.ts';
 
-export type ComparisonOp = '=' | '!=' | '<' | '<=' | '>' | '>=';
-export type ArithmeticOp = '+' | '-' | '*' | '/' | '%';
+type ComparisonOp = '=' | '!=' | '<' | '<=' | '>' | '>=';
+type ArithmeticOp = '+' | '-' | '*' | '/' | '%';
 
-export interface NumberLiteral {
+interface NumberLiteral {
   kind: 'number';
   intDigits: string;
   fracDigits: string;
@@ -26,13 +26,13 @@ export interface NumberLiteral {
   offset: number;
 }
 
-export interface StringLiteral {
+interface StringLiteral {
   kind: 'string';
   value: string;
   offset: number;
 }
 
-export type Literal = NumberLiteral | StringLiteral;
+type Literal = NumberLiteral | StringLiteral;
 
 export type ReportExpr =
   | NumberLiteral
@@ -64,12 +64,12 @@ export type ReportExpr =
   | { kind: 'call'; name: string; args: Array<ReportExpr>; offset: number }
   | { kind: 'interval'; amount: number; unit: string; offset: number };
 
-export interface ReportSelectItem {
+interface ReportSelectItem {
   expr: ReportExpr;
   alias: { name: string; offset: number } | null;
 }
 
-export interface ReportOrderTerm {
+interface ReportOrderTerm {
   expr: ReportExpr;
   descending: boolean;
 }
@@ -84,80 +84,35 @@ export interface ReportQuery {
 }
 
 /** Nesting limit for parentheses, NOT, unary minus and function calls, and for the AST. */
-export const REPORT_SQL_MAX_DEPTH = 32;
+const REPORT_SQL_MAX_DEPTH = 32;
 /** Values in one IN list. */
-export const REPORT_SQL_MAX_IN_ITEMS = 100;
+const REPORT_SQL_MAX_IN_ITEMS = 100;
 
-const KEYWORDS = new Set([
-  'SELECT',
-  'FROM',
-  'WHERE',
-  'GROUP',
-  'BY',
-  'HAVING',
-  'ORDER',
-  'ASC',
-  'DESC',
-  'LIMIT',
-  'AS',
-  'AND',
-  'OR',
-  'NOT',
-  'LIKE',
-  'ILIKE',
-  'IN',
-  'BETWEEN',
-  'TRUE',
-  'FALSE',
-  'INTERVAL',
-]);
+const KEYWORDS = new Set(
+  (
+    'SELECT FROM WHERE GROUP BY HAVING ORDER ASC DESC LIMIT AS ' +
+    'AND OR NOT LIKE ILIKE IN BETWEEN TRUE FALSE INTERVAL'
+  ).split(' '),
+);
 
 // Words a user may reach for. None is part of the dialect; each gets a clear error.
-const UNSUPPORTED = new Set([
-  'UNION',
-  'WITH',
-  'JOIN',
-  'LEFT',
-  'RIGHT',
-  'INNER',
-  'OUTER',
-  'CROSS',
-  'FULL',
-  'USING',
-  'ON',
-  'OFFSET',
-  'FORMAT',
-  'SETTINGS',
-  'SHOW',
-  'DESCRIBE',
-  'EXPLAIN',
-  'DISTINCT',
-  'INTO',
-  'INSERT',
-  'CREATE',
-  'DROP',
-  'ALTER',
-  'NULL',
-  'IS',
-  'CASE',
-  'SAMPLE',
-  'PREWHERE',
-  'ARRAY',
-  'FINAL',
-  'EXCEPT',
-  'INTERSECT',
-  'EXISTS',
-  'ALL',
-  'ANY',
-  'QUALIFY',
-  'WINDOW',
-  'OVER',
-]);
+const UNSUPPORTED = new Set(
+  (
+    'UNION WITH JOIN LEFT RIGHT INNER OUTER CROSS FULL USING ON OFFSET FORMAT SETTINGS SHOW ' +
+    'DESCRIBE EXPLAIN DISTINCT INTO INSERT CREATE DROP ALTER NULL IS CASE SAMPLE PREWHERE ARRAY ' +
+    'FINAL EXCEPT INTERSECT EXISTS ALL ANY QUALIFY WINDOW OVER'
+  ).split(' '),
+);
 
-export function isReservedWord(name: string): boolean {
-  const upper = name.toUpperCase();
-  return KEYWORDS.has(upper) || UNSUPPORTED.has(upper);
-}
+const COMPARISON_OPS = new Map<string, ComparisonOp>([
+  ['=', '='],
+  ['!=', '!='],
+  ['<>', '!='],
+  ['<', '<'],
+  ['<=', '<='],
+  ['>', '>'],
+  ['>=', '>='],
+]);
 
 export function parseReportSql(tokens: ReadonlyArray<ReportToken>): ReportQuery {
   return new Parser(tokens).query();
@@ -170,9 +125,6 @@ class Parser {
 
   constructor(tokens: ReadonlyArray<ReportToken>) {
     this.tokens = tokens;
-    if (tokens.length - 1 > REPORT_SQL_MAX_TOKENS) {
-      throw new ReportSqlError(`The query has more than ${REPORT_SQL_MAX_TOKENS} tokens.`, 0);
-    }
   }
 
   query(): ReportQuery {
@@ -192,10 +144,7 @@ class Parser {
     }
     this.index++;
 
-    let where: ReportExpr | null = null;
-    if (this.acceptKeyword('WHERE')) {
-      where = this.expression();
-    }
+    const where = this.acceptKeyword('WHERE') ? this.expression() : null;
     const groupBy: Array<ReportExpr> = [];
     if (this.acceptKeyword('GROUP')) {
       this.expectKeyword('BY', 'Expected BY after GROUP.');
@@ -203,19 +152,14 @@ class Parser {
         groupBy.push(this.expression());
       } while (this.acceptOp(','));
     }
-    let having: ReportExpr | null = null;
-    if (this.acceptKeyword('HAVING')) {
-      having = this.expression();
-    }
+    const having = this.acceptKeyword('HAVING') ? this.expression() : null;
     const orderBy: Array<ReportOrderTerm> = [];
     if (this.acceptKeyword('ORDER')) {
       this.expectKeyword('BY', 'Expected BY after ORDER.');
       do {
         const expr = this.expression();
-        let descending = false;
-        if (this.acceptKeyword('DESC')) {
-          descending = true;
-        } else {
+        const descending = this.acceptKeyword('DESC');
+        if (!descending) {
           this.acceptKeyword('ASC');
         }
         orderBy.push({ expr, descending });
@@ -243,9 +187,8 @@ class Parser {
   }
 
   private selectItem(): ReportSelectItem {
-    const star = this.peek();
-    if (star.kind === 'op' && star.text === '*') {
-      this.fail('SELECT * is not supported; name the columns.', star);
+    if (this.isOp('*')) {
+      this.fail('SELECT * is not supported; name the columns.');
     }
     const expr = this.expression();
     if (!this.acceptKeyword('AS')) {
@@ -255,7 +198,8 @@ class Parser {
     if (token.kind !== 'ident') {
       this.fail('Expected a name after AS.', token);
     }
-    if (isReservedWord(token.text)) {
+    const upper = token.text.toUpperCase();
+    if (KEYWORDS.has(upper) || UNSUPPORTED.has(upper)) {
       this.fail(`${token.text} is a reserved word and cannot be a column name.`, token);
     }
     this.index++;
@@ -263,25 +207,16 @@ class Parser {
   }
 
   private expression(): ReportExpr {
-    return this.or();
+    return this.logical('OR', () => this.logical('AND', () => this.not()));
   }
 
-  private or(): ReportExpr {
-    const first = this.and();
+  private logical(op: 'AND' | 'OR', next: () => ReportExpr): ReportExpr {
+    const first = next();
     const items = [first];
-    while (this.acceptKeyword('OR')) {
-      items.push(this.and());
+    while (this.acceptKeyword(op)) {
+      items.push(next());
     }
-    return items.length === 1 ? first : { kind: 'logical', op: 'OR', items, offset: first.offset };
-  }
-
-  private and(): ReportExpr {
-    const first = this.not();
-    const items = [first];
-    while (this.acceptKeyword('AND')) {
-      items.push(this.not());
-    }
-    return items.length === 1 ? first : { kind: 'logical', op: 'AND', items, offset: first.offset };
+    return items.length === 1 ? first : { kind: 'logical', op, items, offset: first.offset };
   }
 
   private not(): ReportExpr {
@@ -300,12 +235,12 @@ class Parser {
     const left = this.additive();
     const token = this.peek();
     if (token.kind === 'op') {
-      const op = comparisonOp(token.text);
+      const op = COMPARISON_OPS.get(token.text);
       if (op) {
         this.index++;
         const right = this.additive();
         const after = this.peek();
-        if (after.kind === 'op' && comparisonOp(after.text)) {
+        if (after.kind === 'op' && COMPARISON_OPS.has(after.text)) {
           this.fail('Comparisons cannot be chained; join them with AND.', after);
         }
         return { kind: 'compare', op, left, right, offset: token.offset };
@@ -364,30 +299,19 @@ class Parser {
   }
 
   private additive(): ReportExpr {
-    let left = this.multiplicative();
-    for (;;) {
-      const token = this.peek();
-      if (token.kind === 'op' && (token.text === '+' || token.text === '-')) {
-        this.index++;
-        const right = this.multiplicative();
-        left = { kind: 'arith', op: token.text, left, right, offset: token.offset };
-        continue;
-      }
-      return left;
-    }
+    return this.binary('+-', () => this.binary('*/%', () => this.unary()));
   }
 
-  private multiplicative(): ReportExpr {
-    let left = this.unary();
+  private binary(ops: string, next: () => ReportExpr): ReportExpr {
+    let left = next();
     for (;;) {
       const token = this.peek();
-      if (token.kind === 'op' && (token.text === '*' || token.text === '/' || token.text === '%')) {
-        this.index++;
-        const right = this.unary();
-        left = { kind: 'arith', op: token.text, left, right, offset: token.offset };
-        continue;
+      if (token.kind !== 'op' || token.text.length !== 1 || !ops.includes(token.text)) {
+        return left;
       }
-      return left;
+      this.index++;
+      const right = next();
+      left = { kind: 'arith', op: token.text as ArithmeticOp, left, right, offset: token.offset };
     }
   }
 
@@ -406,8 +330,8 @@ class Parser {
         offset: token.offset,
       }));
     }
-    if (token.kind === 'op' && token.text === '+') {
-      this.fail('Unary + is not supported.', token);
+    if (this.isOp('+')) {
+      this.fail('Unary + is not supported.');
     }
     return this.primary();
   }
@@ -457,11 +381,9 @@ class Parser {
       this.unexpected(token);
     }
     this.index++;
-    const open = this.peek();
-    if (!(open.kind === 'op' && open.text === '(')) {
+    if (!this.acceptOp('(')) {
       return { kind: 'ident', name: token.text, offset: token.offset };
     }
-    this.index++;
     return this.nested(token, () => this.callArguments(token));
   }
 
@@ -472,13 +394,11 @@ class Parser {
       this.expectOp(')', `Expected ) after the arguments of ${name.text}.`);
       return { kind: 'call' as const, name: name.text, args, offset: name.offset };
     };
-    if (this.acceptOp(')')) {
-      return { kind: 'call', name: name.text, args, offset: name.offset };
+    if (this.isOp(')')) {
+      return close();
     }
     if (lower === 'count') {
-      const star = this.peek();
-      if (star.kind === 'op' && star.text === '*') {
-        this.index++;
+      if (this.acceptOp('*')) {
         return close();
       }
       if (this.isKeyword('DISTINCT')) {
@@ -488,8 +408,7 @@ class Parser {
     if (lower === 'position') {
       const needle = this.additive();
       if (this.acceptKeyword('IN')) {
-        const haystack = this.additive();
-        args.push(haystack, needle);
+        args.push(this.additive(), needle);
         return close();
       }
       args.push(needle);
@@ -518,12 +437,7 @@ class Parser {
     if (amount.kind === 'number' && amount.fracDigits === '') {
       digits = amount.intDigits ?? null;
     } else if (amount.kind === 'string' && amount.text.length > 0 && amount.text.length <= 4) {
-      digits = amount.text;
-      for (const char of amount.text) {
-        if (char < '0' || char > '9') {
-          digits = null;
-        }
-      }
+      digits = isDigits(amount.text) ? amount.text : null;
     }
     if (digits === null) {
       this.fail('INTERVAL takes a whole number, such as INTERVAL 5 MINUTE.', amount);
@@ -537,24 +451,14 @@ class Parser {
     return { kind: 'interval', amount: Number(digits), unit: unit.text, offset: start.offset };
   }
 
+  // A string, a number or a negative number: unary() parses exactly these.
   private literal(message: string): Literal {
     const token = this.peek();
-    if (token.kind === 'string') {
-      this.index++;
-      return { kind: 'string', value: token.text, offset: token.offset };
+    const negative = this.isOp('-') && this.tokens[this.index + 1]?.kind === 'number';
+    if (token.kind !== 'string' && token.kind !== 'number' && !negative) {
+      this.fail(message, token);
     }
-    if (token.kind === 'number') {
-      this.index++;
-      return numberLiteral(token, false, token.offset);
-    }
-    if (token.kind === 'op' && token.text === '-') {
-      const next = this.tokens[this.index + 1];
-      if (next?.kind === 'number') {
-        this.index += 2;
-        return numberLiteral(next, true, token.offset);
-      }
-    }
-    return this.fail(message, token);
+    return this.unary() as Literal;
   }
 
   private nested<T>(token: ReportToken, parse: () => T): T {
@@ -571,17 +475,20 @@ class Parser {
     return this.tokens[Math.min(this.index, this.tokens.length - 1)];
   }
 
+  private isOp(text: string): boolean {
+    const token = this.peek();
+    return token.kind === 'op' && token.text === text;
+  }
+
   private isKeyword(word: string): boolean {
     const token = this.peek();
     return token.kind === 'ident' && token.text.toUpperCase() === word;
   }
 
   private acceptKeyword(word: string): boolean {
-    if (this.isKeyword(word)) {
-      this.index++;
-      return true;
-    }
-    return false;
+    const found = this.isKeyword(word);
+    this.index += Number(found);
+    return found;
   }
 
   private expectKeyword(word: string, message: string): void {
@@ -591,12 +498,9 @@ class Parser {
   }
 
   private acceptOp(text: string): boolean {
-    const token = this.peek();
-    if (token.kind === 'op' && token.text === text) {
-      this.index++;
-      return true;
-    }
-    return false;
+    const found = this.isOp(text);
+    this.index += Number(found);
+    return found;
   }
 
   private expectOp(text: string, message: string): void {
@@ -621,22 +525,6 @@ class Parser {
   }
 }
 
-function comparisonOp(text: string): ComparisonOp | null {
-  switch (text) {
-    case '=':
-    case '!=':
-    case '<':
-    case '<=':
-    case '>':
-    case '>=':
-      return text;
-    case '<>':
-      return '!=';
-    default:
-      return null;
-  }
-}
-
 function numberLiteral(token: ReportToken, negative: boolean, offset: number): NumberLiteral {
   return {
     kind: 'number',
@@ -656,9 +544,7 @@ function exprChildren(expr: ReportExpr): Array<ReportExpr> {
       return expr.items;
     case 'not':
     case 'neg':
-      return [expr.operand];
     case 'like':
-      return [expr.operand];
     case 'in':
       return [expr.operand];
     case 'between':
@@ -673,33 +559,22 @@ function exprChildren(expr: ReportExpr): Array<ReportExpr> {
 // Long + or * chains are left-deep; this bounds the AST the emitter walks and
 // the parentheses AE has to read.
 function exprDepth(expr: ReportExpr): number {
-  let deepest = 0;
-  for (const child of exprChildren(expr)) {
-    deepest = Math.max(deepest, exprDepth(child));
-  }
-  return deepest + 1;
+  return 1 + Math.max(0, ...exprChildren(expr).map(exprDepth));
 }
 
 function checkDepth(query: ReportQuery): void {
-  const all: Array<ReportExpr> = [
+  const all = [
     ...query.select.map((item) => item.expr),
     ...query.groupBy,
     ...query.orderBy.map((term) => term.expr),
+    query.where,
+    query.having,
   ];
-  if (query.where) {
-    all.push(query.where);
-  }
-  if (query.having) {
-    all.push(query.having);
-  }
-  for (const expr of all) {
-    if (exprDepth(expr) > REPORT_SQL_MAX_DEPTH) {
-      throw new ReportSqlError(
-        `The query nests more than ${REPORT_SQL_MAX_DEPTH} levels deep.`,
-        expr.offset,
-      );
-    }
+  const deep = all.find((expr) => expr && exprDepth(expr) > REPORT_SQL_MAX_DEPTH);
+  if (deep) {
+    throw new ReportSqlError(
+      `The query nests more than ${REPORT_SQL_MAX_DEPTH} levels deep.`,
+      deep.offset,
+    );
   }
 }
-
-export { exprChildren };

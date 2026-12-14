@@ -1,10 +1,10 @@
-import { INSIGHT_TIER_MINUTES } from '../insights/capacity.ts';
-import type { InsightTier } from '../insights/capacity.ts';
-import { MINUTE_MS, TICK_MS } from '../insights/plan.ts';
 /**
  * Tier 2 results: Analytics Engine rows → stored snapshots, CSV and JSON
  * exports, and the hash-offset run schedule.
  */
+import { INSIGHT_TIER_MINUTES } from '../insights/capacity.ts';
+import type { InsightTier } from '../insights/capacity.ts';
+import { MINUTE_MS, TICK_MS } from '../insights/plan.ts';
 import { CACHE_STATUS_NAMES, CONTENT_CLASS_NAMES } from '../report-sql/index.ts';
 import type { ReportColumnInfo } from '../report-sql/index.ts';
 
@@ -18,7 +18,7 @@ export type ReportSnapshot = {
 };
 
 /** A stored snapshot is at most 1 MiB of JSON; rows are trimmed from the end. */
-export const SNAPSHOT_MAX_BYTES = 1024 * 1024;
+const SNAPSHOT_MAX_BYTES = 1024 * 1024;
 
 const encoder = new TextEncoder();
 
@@ -26,7 +26,7 @@ function byteLength(text: string): number {
   return encoder.encode(text).length;
 }
 
-export function resultColumns(columns: ReadonlyArray<ReportColumnInfo>): Array<ReportResultColumn> {
+function resultColumns(columns: ReadonlyArray<ReportColumnInfo>): Array<ReportResultColumn> {
   return columns.map((column) => ({
     name: column.name,
     type:
@@ -129,25 +129,11 @@ export function readSnapshot(value: unknown): ReportSnapshot | null {
 
 /** Characters a spreadsheet may read as the start of a formula. */
 function startsLikeFormula(text: string): boolean {
-  const first = text.charAt(0);
-  return (
-    first === '=' ||
-    first === '+' ||
-    first === '-' ||
-    first === '@' ||
-    first === '\t' ||
-    first === '\r'
-  );
+  return text !== '' && '=+-@\t\r'.includes(text[0]);
 }
 
 function csvField(text: string): string {
-  let quote = false;
-  for (const char of text) {
-    if (char === ',' || char === '"' || char === '\n' || char === '\r') {
-      quote = true;
-      break;
-    }
-  }
+  const quote = [',', '"', '\n', '\r'].some((char) => text.includes(char));
   return quote ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -183,18 +169,18 @@ export function snapshotCsv(snapshot: ReportSnapshot): string {
   return `${lines.join('\r\n')}\r\n`;
 }
 
+/** One ASCII letter or digit. */
+export function isAsciiAlnum(char: string): boolean {
+  return (
+    (char >= '0' && char <= '9') || (char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z')
+  );
+}
+
 /** `name.csv` / `name.json` for Content-Disposition: letters, digits, `-` and `_` only. */
 export function exportFileName(reportName: string, extension: 'csv' | 'json'): string {
   let safe = '';
   for (const char of reportName) {
-    const code = char.charCodeAt(0);
-    const ok =
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      char === '-' ||
-      char === '_';
-    safe += ok ? char : '-';
+    safe += isAsciiAlnum(char) || char === '-' || char === '_' ? char : '-';
   }
   return `${safe.slice(0, 80) || 'report'}.${extension}`;
 }
@@ -215,8 +201,7 @@ function hash(text: string): number {
 
 /** A report's fixed offset inside its tier period, on a 5-minute boundary. */
 export function runOffsetMs(reportId: string, tier: InsightTier): number {
-  const period = INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
-  const slots = Math.max(1, Math.floor(period / TICK_MS));
+  const slots = Math.max(1, Math.floor(tierPeriodMs(tier) / TICK_MS));
   return (hash(reportId) % slots) * TICK_MS;
 }
 
@@ -225,7 +210,7 @@ export function runOffsetMs(reportId: string, tier: InsightTier): number {
  * reports of one tier over the period, so they do not all run at :00.
  */
 export function nextRunAt(reportId: string, tier: InsightTier, after: number): number {
-  const period = INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
+  const period = tierPeriodMs(tier);
   const offset = runOffsetMs(reportId, tier);
   let at = Math.floor((after - offset) / period) * period + offset;
   while (at <= after) {

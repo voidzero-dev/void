@@ -1,19 +1,14 @@
 import { VISIT_RANGES } from '@void/edge/visit-analytics';
 import type {
-  AudienceReportBody,
-  BotsReportBody,
-  DeploysReportBody,
-  ErrorsReportBody,
+  InsightReportName,
   InsightTier,
   InsightsMeta,
   InsightsReportBody,
-  PagesReportBody,
-  PerformanceReportBody,
-  SourcesReportBody,
-  TrafficReportBody,
 } from './analytics-api-types.ts';
 import { cleanLine, dim } from './output.ts';
-import { displayWidth, fit, padEnd } from './text-width.ts';
+import { displayWidth, fit, tableRow } from './text-width.ts';
+
+type Report<K extends InsightReportName> = Extract<InsightsReportBody, { report: K }>;
 
 /** Narrowest a flexible column (a path, a label) is cut to. */
 const FLEX_MIN = 12;
@@ -28,7 +23,7 @@ const TIER_TEXT: Readonly<Record<InsightTier, string>> = {
   '1d': 'day',
 };
 
-const REPORT_TITLES: Readonly<Record<InsightsReportBody['report'], string>> = {
+const REPORT_TITLES: Readonly<Record<InsightReportName, string>> = {
   traffic: 'Traffic',
   pages: 'Pages',
   sources: 'Sources',
@@ -39,7 +34,7 @@ const REPORT_TITLES: Readonly<Record<InsightsReportBody['report'], string>> = {
   deploys: 'Deploys',
 };
 
-const number = (value: number) => Math.round(value).toLocaleString('en-US');
+export const number = (value: number): string => Math.round(value).toLocaleString('en-US');
 
 function percent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
@@ -130,6 +125,8 @@ export function freshnessLine(meta: Partial<InsightsMeta>, now: Date = new Date(
 }
 
 type Column = { title: string; right?: boolean; flex?: boolean };
+const flex = (title: string): Column => ({ title, flex: true });
+const right = (title: string): Column => ({ title, right: true });
 
 /**
  * A table; every cell goes through `cleanLine`. Flexible columns share what the
@@ -161,16 +158,11 @@ function grid(
     }
   }
   const line = (values: ReadonlyArray<string>) =>
-    values
-      .map((value, index) => {
-        const width = widths[index];
-        const text = fit(value, width);
-        return columnsDef[index].right
-          ? `${' '.repeat(Math.max(0, width - displayWidth(text)))}${text}`
-          : padEnd(text, width);
-      })
-      .join('  ')
-      .trimEnd();
+    tableRow(
+      values.map((value, index) => fit(value, widths[index])),
+      widths,
+      (index) => columnsDef[index].right === true,
+    );
   return [line(columnsDef.map((column) => column.title)), ...cells.map(line)];
 }
 
@@ -198,7 +190,7 @@ function hiddenLine(hidden: 'not_recorded' | 'analytics_off' | null, what: strin
   return null;
 }
 
-function trafficLines(body: TrafficReportBody, columns: number): Array<string> {
+function trafficLines(body: Report<'traffic'>, columns: number): Array<string> {
   const { totals } = body;
   const lines = [
     `Requests ≈${number(totals.requests)}${signedPercent(totals.change.requests)}   Bandwidth ${bytes(totals.bytes)}${signedPercent(totals.change.bytes)}   API ≈${number(totals.apiRequests)}`,
@@ -220,10 +212,7 @@ function trafficLines(body: TrafficReportBody, columns: number): Array<string> {
   }
   lines.push(
     ...grid(
-      [
-        { title: 'Type', flex: true },
-        { title: 'Requests', right: true },
-      ],
+      [flex('Type'), right('Requests')],
       [...byType]
         .sort((left, right) => right[1] - left[1])
         .map(([type, requests]) => [type || '(unknown)', number(requests)]),
@@ -239,7 +228,7 @@ function trafficLines(body: TrafficReportBody, columns: number): Array<string> {
   return lines;
 }
 
-function pagesLines(body: PagesReportBody, columns: number): Array<string> {
+function pagesLines(body: Report<'pages'>, columns: number): Array<string> {
   const hidden = hiddenLine(body.hidden, 'page paths');
   if (hidden || !body.pages) {
     return hidden ? [hidden] : [];
@@ -248,12 +237,7 @@ function pagesLines(body: PagesReportBody, columns: number): Array<string> {
     return [emptyRange(body)];
   }
   const lines = grid(
-    [
-      { title: 'Page', flex: true },
-      { title: 'Host', flex: true },
-      { title: 'Views', right: true },
-      { title: 'Visits', right: true },
-    ],
+    [flex('Page'), flex('Host'), right('Views'), right('Visits')],
     body.pages
       .slice(0, SHOWN)
       .map((row) => [row.path || '/', row.host, number(row.views), number(row.visits)]),
@@ -263,10 +247,7 @@ function pagesLines(body: PagesReportBody, columns: number): Array<string> {
     lines.push(
       '',
       ...grid(
-        [
-          { title: 'Landing page', flex: true },
-          { title: 'Visits', right: true },
-        ],
+        [flex('Landing page'), right('Visits')],
         body.landing.slice(0, SHOWN).map((row) => [row.path || '/', number(row.visits)]),
         columns,
       ),
@@ -275,7 +256,7 @@ function pagesLines(body: PagesReportBody, columns: number): Array<string> {
   return lines;
 }
 
-function sourcesLines(body: SourcesReportBody, columns: number): Array<string> {
+function sourcesLines(body: Report<'sources'>, columns: number): Array<string> {
   const hidden = hiddenLine(body.hidden, 'referrers');
   if (hidden || !body.referrers) {
     return hidden ? [hidden] : [];
@@ -284,12 +265,7 @@ function sourcesLines(body: SourcesReportBody, columns: number): Array<string> {
     return [emptyRange(body)];
   }
   const lines = grid(
-    [
-      { title: 'Referrer', flex: true },
-      { title: 'Group' },
-      { title: 'Views', right: true },
-      { title: 'Visits', right: true },
-    ],
+    [flex('Referrer'), { title: 'Group' }, right('Views'), right('Visits')],
     body.referrers
       .slice(0, SHOWN)
       .map((row) => [row.referrer || '(direct)', row.group, number(row.views), number(row.visits)]),
@@ -311,17 +287,13 @@ function inline(title: string, items: ReadonlyArray<[string, number]>): string {
   return `${title}: ${items.length === 0 ? 'none' : text}`;
 }
 
-function audienceLines(body: AudienceReportBody, columns: number): Array<string> {
+function audienceLines(body: Report<'audience'>, columns: number): Array<string> {
   if (body.countries.length === 0 && body.devices.length === 0) {
     return [emptyRange(body)];
   }
   return [
     ...grid(
-      [
-        { title: 'Country', flex: true },
-        { title: 'Views', right: true },
-        { title: 'Requests', right: true },
-      ],
+      [flex('Country'), right('Views'), right('Requests')],
       body.countries
         .slice(0, SHOWN)
         .map((row) => [row.code || '(unknown)', number(row.views), number(row.requests)]),
@@ -338,18 +310,18 @@ function audienceLines(body: AudienceReportBody, columns: number): Array<string>
   ];
 }
 
-function botsLines(body: BotsReportBody, columns: number, now: number): Array<string> {
+function botsLines(body: Report<'bots'>, columns: number, now: number): Array<string> {
   if (body.crawlers.length === 0) {
     return [emptyRange(body)];
   }
   const lines = grid(
     [
-      { title: 'Crawler', flex: true },
+      flex('Crawler'),
       { title: 'Group' },
-      { title: 'Requests', right: true },
-      { title: 'Views', right: true },
-      { title: 'Bytes', right: true },
-      { title: 'Last seen', right: true },
+      right('Requests'),
+      right('Views'),
+      right('Bytes'),
+      right('Last seen'),
     ],
     body.crawlers
       .slice(0, SHOWN)
@@ -373,12 +345,7 @@ function botsLines(body: BotsReportBody, columns: number, now: number): Array<st
     lines.push(
       '',
       ...grid(
-        [
-          { title: 'File agents read', flex: true },
-          { title: 'Agent', flex: true },
-          { title: 'Status' },
-          { title: 'Requests', right: true },
-        ],
+        [flex('File agents read'), flex('Agent'), { title: 'Status' }, right('Requests')],
         body.files
           .slice(0, SHOWN)
           .map((row) => [row.path || '/', row.label, row.statusClass, number(row.requests)]),
@@ -389,7 +356,7 @@ function botsLines(body: BotsReportBody, columns: number, now: number): Array<st
   return lines;
 }
 
-function errorsLines(body: ErrorsReportBody, columns: number): Array<string> {
+function errorsLines(body: Report<'errors'>, columns: number): Array<string> {
   const lines = [
     `5xx ${percent(body.rate5xx)}   4xx without 404 ${percent(body.rate4xxExcl404)}   404 ≈${number(body.count404)}   Requests ≈${number(body.totals.requests)}`,
   ];
@@ -404,37 +371,28 @@ function errorsLines(body: ErrorsReportBody, columns: number): Array<string> {
     lines.push(dim('This platform does not record request paths.'));
     return lines;
   }
-  const table = (
-    title: string,
-    rows: ErrorsReportBody['topPaths'] & object,
-    key: 's5xx' | 's404',
-  ) =>
+  const table = (title: string, rows: NonNullable<Report<'errors'>['topPaths']>['s5xx']) =>
     grid(
-      [{ title, flex: true }, { title: 'Status' }, { title: 'Requests', right: true }],
-      rows[key].slice(0, SHOWN).map((row) => [row.path || '/', row.status, number(row.requests)]),
+      [flex(title), { title: 'Status' }, right('Requests')],
+      rows.slice(0, SHOWN).map((row) => [row.path || '/', row.status, number(row.requests)]),
       columns,
     );
   lines.push(
     '',
-    ...table('Failing path (5xx)', body.topPaths, 's5xx'),
+    ...table('Failing path (5xx)', body.topPaths.s5xx),
     '',
-    ...table('Not found (404)', body.topPaths, 's404'),
+    ...table('Not found (404)', body.topPaths.s404),
     dim('Details: `void project requests --status 5xx` and `void project logs`.'),
   );
   return lines;
 }
 
-function performanceLines(body: PerformanceReportBody, columns: number): Array<string> {
+function performanceLines(body: Report<'performance'>, columns: number): Array<string> {
   if (body.byType.length === 0) {
     return [emptyRange(body)];
   }
   const lines = grid(
-    [
-      { title: 'Type', flex: true },
-      { title: 'Requests', right: true },
-      { title: 'p50', right: true },
-      { title: 'p95', right: true },
-    ],
+    [flex('Type'), right('Requests'), right('p50'), right('p95')],
     body.byType.map((row) => [
       row.type || '(unknown)',
       number(row.requests),
@@ -449,12 +407,7 @@ function performanceLines(body: PerformanceReportBody, columns: number): Array<s
     lines.push(
       '',
       ...grid(
-        [
-          { title: 'Slowest path', flex: true },
-          { title: 'Type' },
-          { title: 'Requests', right: true },
-          { title: 'p95', right: true },
-        ],
+        [flex('Slowest path'), { title: 'Type' }, right('Requests'), right('p95')],
         body.slowPaths
           .slice(0, SHOWN)
           .map((row) => [row.path || '/', row.type, number(row.requests), `≈${ms(row.p95)}`]),
@@ -466,7 +419,7 @@ function performanceLines(body: PerformanceReportBody, columns: number): Array<s
   return lines;
 }
 
-function versusPrevious(entry: DeploysReportBody['deploys'][number]): string {
+function versusPrevious(entry: Report<'deploys'>['deploys'][number]): string {
   const { before, after, enoughTraffic } = entry.vsPrevious;
   if (!enoughTraffic || !before || !after) {
     return 'not enough traffic';
@@ -474,19 +427,19 @@ function versusPrevious(entry: DeploysReportBody['deploys'][number]): string {
   return `5xx ${percent(before.rate5xx)} → ${percent(after.rate5xx)}`;
 }
 
-function deploysLines(body: DeploysReportBody, columns: number): Array<string> {
+function deploysLines(body: Report<'deploys'>, columns: number): Array<string> {
   if (body.deploys.length === 0) {
     return ['No production deploys yet.'];
   }
   const lines = grid(
     [
-      { title: 'Deploy', flex: true },
+      flex('Deploy'),
       { title: 'Deployed' },
       { title: 'Commit' },
-      { title: 'Req/h', right: true },
-      { title: '5xx', right: true },
-      { title: 'p95', right: true },
-      { title: '60 min before → after', flex: true },
+      right('Req/h'),
+      right('5xx'),
+      right('p95'),
+      flex('60 min before → after'),
     ],
     body.deploys.map((entry) => [
       entry.id,
@@ -508,6 +461,23 @@ function deploysLines(body: DeploysReportBody, columns: number): Array<string> {
   }
   return lines;
 }
+
+type Render<K extends InsightReportName> = (
+  body: Report<K>,
+  columns: number,
+  now: number,
+) => Array<string>;
+
+const RENDER = {
+  traffic: trafficLines,
+  pages: pagesLines,
+  sources: sourcesLines,
+  audience: audienceLines,
+  bots: botsLines,
+  errors: errorsLines,
+  performance: performanceLines,
+  deploys: deploysLines,
+} satisfies { [K in InsightReportName]: Render<K> };
 
 /**
  * The terminal view of one Insights report. Every string a visitor or owner can set
@@ -532,32 +502,8 @@ export function reportLines(
   if (freshness) {
     lines.push(freshness);
   }
-  switch (body.report) {
-    case 'traffic':
-      lines.push(...trafficLines(body, columns));
-      break;
-    case 'pages':
-      lines.push(...pagesLines(body, columns));
-      break;
-    case 'sources':
-      lines.push(...sourcesLines(body, columns));
-      break;
-    case 'audience':
-      lines.push(...audienceLines(body, columns));
-      break;
-    case 'bots':
-      lines.push(...botsLines(body, columns, now.getTime()));
-      break;
-    case 'errors':
-      lines.push(...errorsLines(body, columns));
-      break;
-    case 'performance':
-      lines.push(...performanceLines(body, columns));
-      break;
-    case 'deploys':
-      lines.push(...deploysLines(body, columns));
-      break;
-  }
+  const render = RENDER[body.report] as Render<InsightReportName>;
+  lines.push(...render(body, columns, now.getTime()));
   if (body.pathsHidden && (body.report === 'pages' || body.report === 'sources')) {
     return lines;
   }

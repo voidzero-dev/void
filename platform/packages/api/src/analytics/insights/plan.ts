@@ -4,7 +4,8 @@
  * 310 s budget window. Pure functions over plain data kept in the scheduler's
  * Durable Object storage.
  */
-import type { InsightsCapacity } from './capacity.ts';
+import { COUNTED_SPAN_MS } from '../../cloudflare-read-budget-store.ts';
+import type { InsightTier, InsightsCapacity } from './capacity.ts';
 import { INSIGHT_TIER_MINUTES } from './capacity.ts';
 import type { ShardRange } from './core-query.ts';
 
@@ -21,7 +22,7 @@ export const CORE_OVERLAP_MS = 10 * MINUTE_MS;
 /** Missed spans older than this are not caught up; they are recorded as gaps. */
 export const CATCH_UP_HORIZON_MS = 24 * HOUR_MS;
 /** One catch-up call covers at most this much (SETTLE groups up to 6 hours by hour). */
-export const CATCH_UP_CHUNK_MS = 6 * HOUR_MS;
+const CATCH_UP_CHUNK_MS = 6 * HOUR_MS;
 /** Calls in one hourly bundle per shard: SETTLE plus D1-D5. */
 export const BUNDLE_CALLS = 6;
 /** Calls of one shard's daily AE pass: D1-D5 over the closed UTC day. */
@@ -40,8 +41,6 @@ export const FAST_PASS_MS = 15 * MINUTE_MS;
 export const BOOST_WINDOW_MS = 2 * HOUR_MS;
 /** The launch backfill reaches back this many closed days. */
 export const BACKFILL_DAYS = 90;
-/** The budget counts a unit for 300 s plus one 10 s slot (`cloudflare-read-budget-store.ts`). */
-export const BUDGET_SPAN_MS = 310_000;
 
 /** Half-open `[from, to)` in epoch ms. */
 export type Span = [number, number];
@@ -56,8 +55,6 @@ export type ShardState = {
   /** Spans waiting for the catch-up lane, oldest first. */
   missingCore: Array<Span>;
   missingSettle: Array<Span>;
-  /** Rows of the last good CORE answer, for the admin page. */
-  lastRows: number;
   /** The hourly D1-D5 bundle has written (or recorded as missing) every hour before this. */
   dimsThrough: number | null;
   /** Hours waiting for DIMS catch-up. */
@@ -83,7 +80,6 @@ export function newShard(range: ShardRange): ShardState {
     settleThrough: null,
     missingCore: [],
     missingSettle: [],
-    lastRows: 0,
     dimsThrough: null,
     missingDims: [],
     dailyThrough: null,
@@ -98,23 +94,32 @@ export function normalizeShard(shard: Partial<ShardState> & ShardRange): ShardSt
   return { ...newShard({ lo: shard.lo, hi: shard.hi }), ...shard };
 }
 
+export function floorTo(at: number, sizeMs: number): number {
+  return Math.floor(at / sizeMs) * sizeMs;
+}
+
 /** The 5-minute boundary a tick at `now` covers: the last one at least the lag ago. */
 export function tickBoundary(now: number, lagMs: number = ALARM_LAG_MS): number {
-  return Math.floor((now - lagMs) / TICK_MS) * TICK_MS;
+  return floorTo(now - lagMs, TICK_MS);
+}
+
+/** The first run of a `sizeMs` cadence after `now`, `lagMs` after its boundary. */
+export function nextRunAt(now: number, sizeMs: number, lagMs: number): number {
+  return floorTo(now - lagMs, sizeMs) + sizeMs + lagMs;
 }
 
 /** When the tick after `now` should run. */
 export function nextTickAt(now: number, lagMs: number = ALARM_LAG_MS): number {
-  return tickBoundary(now, lagMs) + TICK_MS + lagMs;
+  return nextRunAt(now, TICK_MS, lagMs);
 }
 
-export function coreTierMs(capacity: Pick<InsightsCapacity, 'coreTier'>): number {
-  return INSIGHT_TIER_MINUTES[capacity.coreTier] * MINUTE_MS;
+export function tierMs(tier: InsightTier): number {
+  return INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
 }
 
 /** CORE runs on boundaries that are multiples of its tier. */
 export function coreDue(boundary: number, capacity: Pick<InsightsCapacity, 'coreTier'>): boolean {
-  return boundary % coreTierMs(capacity) === 0;
+  return boundary % tierMs(capacity.coreTier) === 0;
 }
 
 /** The 5-minute slot of the hour (0..11) a boundary falls in. */
@@ -168,16 +173,7 @@ export function splitShard(shard: ShardState): [ShardState, ShardState] | null {
     return null;
   }
   const middle = boundText(Math.floor((lo + hi) / 2));
-  const copy = (range: ShardRange): ShardState => ({
-    ...shard,
-    ...range,
-    missingCore: shard.missingCore.map((span): Span => [span[0], span[1]]),
-    missingSettle: shard.missingSettle.map((span): Span => [span[0], span[1]]),
-    missingDims: shard.missingDims.map((span): Span => [span[0], span[1]]),
-    missingDays: shard.missingDays.map((span): Span => [span[0], span[1]]),
-    provisional: { ...shard.provisional },
-    floors: { ...shard.floors },
-  });
+  const copy = (range: ShardRange): ShardState => ({ ...structuredClone(shard), ...range });
   return [copy({ lo: shard.lo, hi: middle }), copy({ lo: middle, hi: shard.hi })];
 }
 
@@ -263,7 +259,7 @@ export function dailySlot(index: number, count: number, slots: number): number {
 
 /** A fast (provisional) pass group: D1-D4 at the `d1d4` tier, D5 at the `d5` tier. */
 export type FastGroup = 'd1d4' | 'd5';
-export const FAST_GROUP_CALLS: Readonly<Record<FastGroup, number>> = { d1d4: 4, d5: 1 };
+const FAST_GROUP_CALLS: Readonly<Record<FastGroup, number>> = { d1d4: 4, d5: 1 };
 
 function fastTierMinutes(
   group: FastGroup,
@@ -310,7 +306,7 @@ export function provisionalCheckpoint(
   count: number,
   capacity: Pick<InsightsCapacity, 'dimsTier'>,
 ): number | null {
-  const hour = Math.floor(boundary / HOUR_MS) * HOUR_MS;
+  const hour = floorTo(boundary, HOUR_MS);
   const slot = slotOf(boundary);
   let checkpoint: number | null = null;
   for (const run of provisionalRuns(group, index, count, capacity)) {
@@ -367,7 +363,7 @@ export function plannedPeak(
   capacity: PlanCapacity,
   options: Readonly<{ daily?: boolean }> = {},
 ): number {
-  const hour = Math.floor(boundary / HOUR_MS) * HOUR_MS;
+  const hour = floorTo(boundary, HOUR_MS);
   let peak = 0;
   for (let slot = 0; slot < 12; slot++) {
     const at = hour + slot * TICK_MS;
@@ -383,7 +379,7 @@ export function plannedPeak(
 /** An hour that is not hour 0 UTC, for the peak of an ordinary hour. */
 const ORDINARY_HOUR = 12 * HOUR_MS;
 
-export type DegradeResult<C> = Readonly<{
+type DegradeResult<C> = Readonly<{
   /** The capacity with the ladder steps applied. */
   capacity: C;
   /** 0 = none; 1 fast DIMS → 1h; 2 CORE 5m → 15m; 3 CORE 15m → 30m; 4 bundles over 11 slots. */
@@ -430,7 +426,7 @@ export function degradeLadder<C extends PlanCapacity & Pick<InsightsCapacity, 'i
 export function recentCalls(record: ReadonlyArray<[number, number]>, now: number): number {
   let total = 0;
   for (const [at, calls] of record) {
-    if (at + BUDGET_SPAN_MS > now) {
+    if (at + COUNTED_SPAN_MS > now) {
       total += calls;
     }
   }

@@ -3,10 +3,12 @@
 // (platform/packages/dispatch/README.md, "Request rows", plus row v2). User
 // text never names an AE slot: the emitter writes these token lists.
 
+import { isDigits } from './lexer.ts';
+
 /** The type the checker gives an expression. `content` and `cache` are coded labels. */
 export type ReportValueType = 'string' | 'number' | 'bool' | 'time' | 'content' | 'cache';
 
-export interface ReportColumn {
+interface ReportColumn {
   /** Emitted tokens, one per entry. */
   readonly tokens: ReadonlyArray<string>;
   readonly type: ReportValueType;
@@ -22,7 +24,7 @@ function column(
   return { tokens, type, sensitive };
 }
 
-export const REPORT_COLUMNS = {
+const REPORT_COLUMNS = {
   time: column(['timestamp'], 'time'),
   type: column(['blob2'], 'string'),
   method: column(['blob3'], 'string'),
@@ -49,38 +51,22 @@ export const REPORT_COLUMNS = {
   is_preview: column(['(', 'double10', '>', '0', ')'], 'bool'),
 } satisfies Readonly<Record<string, ReportColumn>>;
 
-export type ReportColumnName = keyof typeof REPORT_COLUMNS;
-
 export function reportColumn(name: string): ReportColumn | undefined {
-  return Object.hasOwn(REPORT_COLUMNS, name) ? REPORT_COLUMNS[name as ReportColumnName] : undefined;
+  return Object.hasOwn(REPORT_COLUMNS, name)
+    ? REPORT_COLUMNS[name as keyof typeof REPORT_COLUMNS]
+    : undefined;
 }
 
 /**
  * Row v2 content class (double7). The index is the stored code; 0 is a row
  * written before row v2. The API maps codes in results back to these names.
  */
-export const CONTENT_CLASS_NAMES: ReadonlyArray<string> = [
-  'old',
-  'page',
-  'markdown',
-  'llms',
-  'robots',
-  'api',
-  'data',
-  'asset',
-  'other',
-];
+export const CONTENT_CLASS_NAMES: ReadonlyArray<string> =
+  'old page markdown llms robots api data asset other'.split(' ');
 
 /** Row v2 cache status (double8). The index is the stored code. */
-export const CACHE_STATUS_NAMES: ReadonlyArray<string> = [
-  'unknown',
-  'dynamic',
-  'hit',
-  'stale',
-  'miss',
-  'bypass',
-  'storage',
-];
+export const CACHE_STATUS_NAMES: ReadonlyArray<string> =
+  'unknown dynamic hit stale miss bypass storage'.split(' ');
 
 export function codedLabels(type: 'content' | 'cache'): ReadonlyArray<string> {
   return type === 'content' ? CONTENT_CLASS_NAMES : CACHE_STATUS_NAMES;
@@ -94,81 +80,50 @@ export function isRawSlotName(name: string): boolean {
   if (name === 'timestamp' || name === '_sample_interval' || name === 'index1') {
     return true;
   }
-  for (const prefix of ['blob', 'double']) {
-    if (name.startsWith(prefix) && name.length > prefix.length) {
-      let digits = true;
-      for (let index = prefix.length; index < name.length; index++) {
-        const code = name.charCodeAt(index);
-        if (code < 48 || code > 57) {
-          digits = false;
-          break;
-        }
-      }
-      if (digits) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return ['blob', 'double'].some(
+    (prefix) =>
+      name.startsWith(prefix) && name.length > prefix.length && isDigits(name.slice(prefix.length)),
+  );
 }
 
-export type ScalarFunctionName =
-  | 'lower'
-  | 'upper'
-  | 'lowerUTF8'
-  | 'upperUTF8'
-  | 'length'
-  | 'empty'
-  | 'startsWith'
-  | 'endsWith'
-  | 'position'
-  | 'substring'
-  | 'if'
-  | 'toStartOfInterval'
-  | 'toStartOfFiveMinutes'
-  | 'toStartOfFifteenMinutes'
-  | 'toStartOfHour'
-  | 'toStartOfDay'
-  | 'toStartOfWeek'
-  | 'toStartOfMonth'
-  | 'toHour'
-  | 'toDayOfWeek';
+const TEXT: ReadonlyArray<ReadonlyArray<ReportValueType>> = [['string']];
+const TIME: ReadonlyArray<ReadonlyArray<ReportValueType>> = [['time']];
 
-export type AggregateFunctionName =
-  | 'count'
-  | 'countIf'
-  | 'sum'
-  | 'sumIf'
-  | 'avg'
-  | 'avgIf'
-  | 'min'
-  | 'max'
-  | 'quantile';
+// Scalar functions with plain typed arguments: [min args, max args, argument
+// types (the last entry repeats), result type, error text after the name].
+// With `if` and `toStartOfInterval`, which the checker types by hand, these
+// are the allowed scalar functions.
+export const SCALAR_SIGNATURES = {
+  lower: [1, 1, TEXT, 'string', 'needs text'],
+  upper: [1, 1, TEXT, 'string', 'needs text'],
+  lowerUTF8: [1, 1, TEXT, 'string', 'needs text'],
+  upperUTF8: [1, 1, TEXT, 'string', 'needs text'],
+  length: [1, 1, TEXT, 'number', 'needs text'],
+  empty: [1, 1, TEXT, 'bool', 'needs text'],
+  startsWith: [2, 2, TEXT, 'bool', 'needs text'],
+  endsWith: [2, 2, TEXT, 'bool', 'needs text'],
+  position: [2, 2, TEXT, 'number', 'needs text'],
+  substring: [2, 3, [['string'], ['number']], 'string', 'takes (text, start[, length])'],
+  toStartOfFiveMinutes: [1, 1, TIME, 'time', 'needs a time'],
+  toStartOfFifteenMinutes: [1, 1, TIME, 'time', 'needs a time'],
+  toStartOfHour: [1, 1, TIME, 'time', 'needs a time'],
+  toStartOfDay: [1, 1, TIME, 'time', 'needs a time'],
+  toStartOfWeek: [1, 1, TIME, 'time', 'needs a time'],
+  toStartOfMonth: [1, 1, TIME, 'time', 'needs a time'],
+  toHour: [1, 1, TIME, 'number', 'needs a time'],
+  toDayOfWeek: [1, 1, TIME, 'number', 'needs a time'],
+} satisfies Record<
+  string,
+  readonly [number, number, ReadonlyArray<ReadonlyArray<ReportValueType>>, ReportValueType, string]
+>;
 
-const SCALAR_FUNCTIONS: ReadonlyArray<ScalarFunctionName> = [
-  'lower',
-  'upper',
-  'lowerUTF8',
-  'upperUTF8',
-  'length',
-  'empty',
-  'startsWith',
-  'endsWith',
-  'position',
-  'substring',
+const SCALAR_FUNCTIONS = [
+  ...(Object.keys(SCALAR_SIGNATURES) as Array<keyof typeof SCALAR_SIGNATURES>),
   'if',
   'toStartOfInterval',
-  'toStartOfFiveMinutes',
-  'toStartOfFifteenMinutes',
-  'toStartOfHour',
-  'toStartOfDay',
-  'toStartOfWeek',
-  'toStartOfMonth',
-  'toHour',
-  'toDayOfWeek',
-];
+] as const;
 
-const AGGREGATE_FUNCTIONS: ReadonlyArray<AggregateFunctionName> = [
+const AGGREGATE_FUNCTIONS = [
   'count',
   'countIf',
   'sum',
@@ -178,27 +133,22 @@ const AGGREGATE_FUNCTIONS: ReadonlyArray<AggregateFunctionName> = [
   'min',
   'max',
   'quantile',
-];
+] as const;
 
 /** Allowed function names, matched without case. The emitter writes the canonical name. */
 export function canonicalFunction(
   name: string,
 ):
-  | { kind: 'scalar'; name: ScalarFunctionName }
-  | { kind: 'aggregate'; name: AggregateFunctionName }
+  | { kind: 'scalar'; name: (typeof SCALAR_FUNCTIONS)[number] }
+  | { kind: 'aggregate'; name: (typeof AGGREGATE_FUNCTIONS)[number] }
   | undefined {
   const lower = name.toLowerCase();
-  for (const candidate of SCALAR_FUNCTIONS) {
-    if (candidate.toLowerCase() === lower) {
-      return { kind: 'scalar', name: candidate };
-    }
+  const scalar = SCALAR_FUNCTIONS.find((candidate) => candidate.toLowerCase() === lower);
+  if (scalar) {
+    return { kind: 'scalar', name: scalar };
   }
-  for (const candidate of AGGREGATE_FUNCTIONS) {
-    if (candidate.toLowerCase() === lower) {
-      return { kind: 'aggregate', name: candidate };
-    }
-  }
-  return undefined;
+  const aggregate = AGGREGATE_FUNCTIONS.find((candidate) => candidate.toLowerCase() === lower);
+  return aggregate ? { kind: 'aggregate', name: aggregate } : undefined;
 }
 
 /** `toStartOfInterval(time, INTERVAL n UNIT)` units. */

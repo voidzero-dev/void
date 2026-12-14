@@ -14,18 +14,17 @@ mode app. The administrator UI is served by the API Worker.
 
 ## Pages
 
-| Route                            | Purpose                                                                                    |
-| -------------------------------- | ------------------------------------------------------------------------------------------ |
-| `/login`                         | Currently enabled platform login methods                                                   |
-| `/auth/callback`                 | Exchanges the login response for a token                                                   |
-| `/`                              | Minimal authenticated confirmation page                                                    |
-| `/account`                       | Links another login method to the account                                                  |
-| `/projects`                      | The signed-in user's projects                                                              |
-| `/projects/:slug/security`       | Findings, scans, and the resolve, comment, model, budget and bypass forms                  |
-| `/projects/:slug/analytics`      | Insights: eight report tabs (`?report=`), deploy markers, freshness, and the on/off switch |
-| `/projects/:slug/reports`        | Custom reports: list, editor with check and preview, submit, runs and downloads            |
-| `/projects/:slug/reports/export` | CSV or JSON download of one custom report run (attachment, no-store)                       |
-| `/logout`                        | Clears cookie, redirects to login                                                          |
+| Route                       | Purpose                                                                      |
+| --------------------------- | ---------------------------------------------------------------------------- |
+| `/login`                    | Currently enabled platform login methods                                     |
+| `/auth/callback`            | Exchanges the login response for a token                                     |
+| `/`                         | Minimal authenticated confirmation page                                      |
+| `/account`                  | Links another login method to the account                                    |
+| `/projects`                 | The signed-in user's projects                                                |
+| `/projects/:slug/security`  | Findings, scans, and the resolve, comment, model, budget and bypass forms    |
+| `/projects/:slug/analytics` | Insights: eight report tabs (`?report=`), deploy markers, the on/off switch  |
+| `/projects/:slug/reports`   | Custom reports: list, editor with check and preview, submit, runs, downloads |
+| `/logout`                   | Clears cookie, redirects to login                                            |
 
 ## Local Development
 

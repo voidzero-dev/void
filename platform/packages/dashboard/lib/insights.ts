@@ -23,7 +23,7 @@ const TIER_TEXT: Readonly<Record<InsightTier, string>> = {
 };
 
 /** "5 min", "15 min", "30 min", "hour" or "day". */
-export function tierText(tier: InsightTier): string {
+function tierText(tier: InsightTier): string {
   return TIER_TEXT[tier] ?? tier;
 }
 
@@ -59,7 +59,7 @@ export function shortDate(iso: string): string {
 }
 
 /** "less than a minute ago", "4 min ago", "3 hours ago" or "2 days ago". */
-export function ago(iso: string, now: number): string {
+function ago(iso: string, now: number): string {
   const seconds = Math.max(0, (now - Date.parse(iso)) / 1000);
   if (!Number.isFinite(seconds) || seconds < 60) {
     return 'less than a minute ago';

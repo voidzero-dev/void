@@ -4,6 +4,7 @@
  * `packages/void/src/cli/analytics-api-types.ts`; SDK packages cannot import `platform/`.
  */
 import type { VisitRangeId } from '@void/edge/visit-analytics';
+import type { VisitTraffic } from '../visit-queries.ts';
 import type { InsightTier } from './capacity.ts';
 
 export const INSIGHT_REPORTS = [
@@ -21,8 +22,6 @@ export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
 export function isInsightReport(value: string): value is InsightReportName {
   return (INSIGHT_REPORTS as ReadonlyArray<string>).includes(value);
 }
-
-export type InsightsGapBody = { from: string; to: string };
 
 /** Freshness of a set of lists, when it differs from the body's own series. */
 export type InsightsListMeta = {
@@ -57,7 +56,7 @@ export type InsightsMeta = {
   /** The project's oldest stored data, when it starts after the range does. */
   since?: string;
   /** Spans the scheduler could not read; their numbers are missing. */
-  gaps: Array<InsightsGapBody>;
+  gaps: Array<{ from: string; to: string }>;
   nextUpdateAt: string | null;
   lists?: InsightsListMeta;
 };
@@ -68,8 +67,6 @@ export type InsightsStale = {
   reason: 'rate_limited';
   retryAfterSeconds: number;
 };
-
-export type InsightsTraffic = 'human' | 'bots' | 'all';
 
 /** Common fields of the eight report bodies. */
 export type InsightsReportBase = InsightsMeta & {
@@ -83,7 +80,7 @@ export type InsightsReportBase = InsightsMeta & {
   /** `PLATFORM_RUNTIME_LOGS=minimal`: paths and referrers are hidden, also from stored rows. */
   pathsHidden: boolean;
   hosts: Array<string>;
-  filter: { host: string | null; path: null; traffic: InsightsTraffic };
+  filter: { host: string | null; path: null; traffic: VisitTraffic };
   stale?: InsightsStale;
   /** Production deploys that went live inside the range, oldest first (at most 50). */
   markers: Array<InsightsDeployMarker>;

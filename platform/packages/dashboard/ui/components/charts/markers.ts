@@ -1,7 +1,7 @@
 // Chart markers for deploys: which bucket of a series each deploy falls in.
 import type { ChartMarker } from './ChartParts.tsx';
 
-export type DeployMarkerInput = Readonly<{ id: string; deployedAt: string }>;
+type DeployMarkerInput = Readonly<{ id: string; deployedAt: string }>;
 
 /**
  * One marker per deploy that went live inside a bucket of `times` (bucket starts, ISO).

@@ -8,23 +8,11 @@
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
-import { tier2CapsFor } from '../custom-reports/caps.ts';
+import { INSIGHTS_CAPS_SETTING, tier2CapsFor } from '../custom-reports/caps.ts';
 import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
 import { isSelfHostedPlatform } from './capacity.ts';
 import { insightsScheduler } from './scheduler.ts';
 import type { BoostDecision } from './scheduler.ts';
-
-/**
- * The `boost` field of the owner's plan in 'plans:insights-caps'. By default
- * hosted free plans have no boost; every other plan and self-hosted installs do.
- */
-export function deployBoostAllowed(
-  plan: string,
-  selfHosted: boolean,
-  storedCaps: unknown = null,
-): boolean {
-  return tier2CapsFor(storedCaps, plan, selfHosted).boost;
-}
 
 /**
  * Asks the scheduler for a boost of `projectId`. Best effort: a missing
@@ -43,10 +31,11 @@ export async function requestInsightsDeployBoost(
   try {
     const result = await db.execute<{ owner_id: string; plan: string; caps: unknown }>(sql`
       SELECT u.id AS owner_id, u.plan, s.value AS caps FROM projects p JOIN users u ON u.id = p.user_id
-      LEFT JOIN platform_settings s ON s.key = 'plans:insights-caps'
+      LEFT JOIN platform_settings s ON s.key = ${INSIGHTS_CAPS_SETTING}
       WHERE p.id = ${projectId}`);
     const owner = result.rows[0];
-    if (!owner || !deployBoostAllowed(owner.plan, isSelfHostedPlatform(env), owner.caps)) {
+    // The `boost` field of the owner's plan: by default hosted free plans have none.
+    if (!owner || !tier2CapsFor(owner.caps, owner.plan, isSelfHostedPlatform(env)).boost) {
       return null;
     }
     const decision = await boundedSchedulerCall(async (signal) => {

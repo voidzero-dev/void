@@ -33,8 +33,6 @@ export type Tier2Caps = Readonly<{
   boost: boolean;
 }>;
 
-export type StoredTier2Caps = Readonly<Record<string, Tier2Caps>>;
-
 /** Scheduled runs a day per tier. */
 export const TIER_RUNS_PER_DAY: Readonly<Record<InsightTier, number>> = {
   '5m': 288,
@@ -65,13 +63,11 @@ export const PREVIEW_MAX_ROWS = 100;
 /** Default and highest row cap of a scheduled run. */
 export const MAX_ROW_CAP = 10_000;
 /** Units the Tier 2 share leaves for retries and splits (plan "capacity"). */
-export const TIER2_HEADROOM = 10;
-
-const ALL_TIERS: ReadonlyArray<InsightTier> = INSIGHT_TIERS;
+const TIER2_HEADROOM = 10;
 
 const UNLIMITED: Tier2Caps = {
   reports: 0,
-  tiers: ALL_TIERS,
+  tiers: INSIGHT_TIERS,
   runsPerDay: 2000,
   previewsPerHour: 40,
   submitsPerHour: 20,
@@ -106,13 +102,10 @@ const HOSTED_DEFAULTS = new Map<string, Tier2Caps>([
 
 /** The caps a plan has when the setting holds no entry for it. */
 export function defaultTier2Caps(planId: string, selfHosted: boolean): Tier2Caps {
-  if (selfHosted) {
-    return UNLIMITED;
-  }
-  return HOSTED_DEFAULTS.get(planId) ?? UNLIMITED;
+  return selfHosted ? UNLIMITED : (HOSTED_DEFAULTS.get(planId) ?? UNLIMITED);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -126,12 +119,12 @@ function tiersOr(value: unknown, fallback: ReadonlyArray<InsightTier>): Readonly
   if (!Array.isArray(value)) {
     return fallback;
   }
-  const tiers = ALL_TIERS.filter((tier) => value.includes(tier));
+  const tiers = INSIGHT_TIERS.filter((tier) => value.includes(tier));
   return tiers.length > 0 ? tiers : fallback;
 }
 
 /** One stored entry, field by field over `fallback`. */
-export function parseTier2Caps(value: unknown, fallback: Tier2Caps): Tier2Caps {
+function parseTier2Caps(value: unknown, fallback: Tier2Caps): Tier2Caps {
   const stored = isRecord(value) ? value : {};
   return {
     reports: wholeIn(stored.reports, 0, 10_000, fallback.reports),
@@ -151,9 +144,7 @@ export function tier2CapsFor(stored: unknown, planId: string, selfHosted: boolea
 }
 
 /** The raw stored setting: one entry per plan, each read by `tier2CapsFor`. */
-export type StoredTier2CapsValue = Readonly<Record<string, unknown>>;
-
-export async function readStoredTier2Caps(db: DbOrTx): Promise<StoredTier2CapsValue> {
+export async function readStoredTier2Caps(db: DbOrTx): Promise<Record<string, unknown>> {
   const value = await getPlatformSetting(db, INSIGHTS_CAPS_SETTING);
   return isRecord(value) ? value : {};
 }
@@ -173,27 +164,16 @@ export async function readOwnerTier2Caps(
 }
 
 /** Saves one plan's caps, keeping the other entries. */
-export async function writeTier2Caps(
-  db: DbOrTx,
-  planId: string,
-  caps: Tier2Caps,
-): Promise<StoredTier2Caps> {
-  const stored = await readStoredTier2Caps(db);
-  const next: Record<string, unknown> = isRecord(stored) ? { ...stored } : {};
-  next[planId] = {
-    reports: caps.reports,
-    tiers: [...caps.tiers],
-    runsPerDay: caps.runsPerDay,
-    previewsPerHour: caps.previewsPerHour,
-    submitsPerHour: caps.submitsPerHour,
-    boost: caps.boost,
+export async function writeTier2Caps(db: DbOrTx, planId: string, caps: Tier2Caps): Promise<void> {
+  const next = {
+    ...(await readStoredTier2Caps(db)),
+    [planId]: { ...caps, tiers: [...caps.tiers] },
   };
   await setPlatformSetting(
     db,
     INSIGHTS_CAPS_SETTING,
     next as Parameters<typeof setPlatformSetting>[2],
   );
-  return next as StoredTier2Caps;
 }
 
 /** Average scheduled calls per 5 minutes of one report at `tier`. */
@@ -220,7 +200,7 @@ export function tier2Share(
 }
 
 export function isInsightTier(value: unknown): value is InsightTier {
-  return typeof value === 'string' && (ALL_TIERS as ReadonlyArray<string>).includes(value);
+  return typeof value === 'string' && (INSIGHT_TIERS as ReadonlyArray<string>).includes(value);
 }
 
 /**

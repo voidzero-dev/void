@@ -72,8 +72,7 @@ import {
 } from './isr.ts';
 import { createLimitResponse } from './limit-response.ts';
 import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts';
-import type { CacheStatus } from './metering.ts';
-import type { FailureKind, RequestType } from './metering.ts';
+import type { CacheStatus, FailureKind, RequestType } from './metering.ts';
 import {
   classifyPageView,
   isHtmlResponse,
@@ -1401,9 +1400,7 @@ const dispatcher = {
             deadline: { startedAt: wfpAssetStartedAt, timeoutMs },
           });
           response = fallbackResult.response;
-          if (fallbackResult.storage) {
-            cacheStatus = 'storage';
-          }
+          cacheStatus = fallbackResult.storage ? 'storage' : cacheStatus;
           const failureKind = fallbackResult.failureKind;
           if (!failureKind && isHashedAssetMiss(response)) {
             const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
@@ -1683,9 +1680,7 @@ const dispatcher = {
             });
             workerResponse = assetFallbackResult.response;
             workerResponseFailureKind = assetFallbackResult.failureKind;
-            if (assetFallbackResult.storage) {
-              cacheStatus = 'storage';
-            }
+            cacheStatus = assetFallbackResult.storage ? 'storage' : cacheStatus;
             isWorkerEventStream = isEventStreamResponse(workerResponse);
           }
           if (!isWorkerEventStream) {
@@ -1725,9 +1720,7 @@ const dispatcher = {
                 });
                 workerResponse = assetFallbackResult.response;
                 workerResponseFailureKind = assetFallbackResult.failureKind;
-                if (assetFallbackResult.storage) {
-                  cacheStatus = 'storage';
-                }
+                cacheStatus = assetFallbackResult.storage ? 'storage' : cacheStatus;
                 isWorkerEventStream = isEventStreamResponse(workerResponse);
               }
             }
@@ -2094,9 +2087,7 @@ const dispatcher = {
         });
         response = assetFallbackResult.response;
         responseFailureKind = assetFallbackResult.failureKind;
-        if (assetFallbackResult.storage) {
-          cacheStatus = 'storage';
-        }
+        cacheStatus = assetFallbackResult.storage ? 'storage' : cacheStatus;
         isEventStream = isEventStreamResponse(response);
       }
 
@@ -2188,9 +2179,7 @@ const dispatcher = {
             });
             response = assetFallbackResult.response;
             responseFailureKind = assetFallbackResult.failureKind;
-            if (assetFallbackResult.storage) {
-              cacheStatus = 'storage';
-            }
+            cacheStatus = assetFallbackResult.storage ? 'storage' : cacheStatus;
             isEventStream = isEventStreamResponse(response);
           }
         }

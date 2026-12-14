@@ -5,12 +5,12 @@ import type {
   VisitTraffic,
 } from './analytics-api-types.ts';
 import type { CloudflareAnalyticsBody, CloudflareBreakdownBody } from './analytics-cloudflare.ts';
-import { freshnessLine, reportLines } from './analytics-reports.ts';
+import { freshnessLine, number, reportLines } from './analytics-reports.ts';
 import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
 import type { ProjectAnalyticsArgs } from './project-args.ts';
-import { resolveTarget } from './project-security.ts';
+import { print, resolveTarget } from './project-security.ts';
 import { readDeploymentPlatform } from './project.ts';
 import { displayWidth, fit, padEnd } from './text-width.ts';
 
@@ -216,14 +216,11 @@ async function runHostedAnalytics(root: string, args: ProjectAnalyticsArgs): Pro
     const report = await client.getProjectAnalyticsReport(projectId, {
       range,
       host,
+      path,
       traffic,
       report: args.report,
     });
-    if (args.json) {
-      console.log(JSON.stringify(report));
-      return;
-    }
-    console.log(['', ...reportLines(report, { columns }), ''].join('\n'));
+    print(args, report, reportLines(report, { columns }));
     return;
   }
   if (args.by.length > 0) {
@@ -256,8 +253,6 @@ function settingMessage(slug: string, enabled: boolean): string {
     ? `Analytics is on for ${slug}. New page views show up within a couple of minutes.`
     : `Analytics is off for ${slug}. Old data stays about 90 days.`;
 }
-
-const number = (value: number) => Math.round(value).toLocaleString('en-US');
 
 /**
  * The terminal view of one analytics reply. Every string a visitor can set goes through

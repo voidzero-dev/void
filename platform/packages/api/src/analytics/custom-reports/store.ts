@@ -10,7 +10,8 @@
  *   active ◀─pause/resume─▶ paused
  *   active ─edit─▶ draft (the approved revision keeps running until a new one is approved)
  */
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import { generateId } from '../../id.ts';
 import { hasSqlState } from '../../pg-errors.ts';
@@ -20,8 +21,9 @@ import {
   customReportRuns,
   customReports,
 } from '../../schema.ts';
-import type { CustomReportPauseReason, CustomReportState } from '../../schema.ts';
+import type { CustomReportState } from '../../schema.ts';
 import type { InsightTier, InsightsCapacity } from '../insights/capacity.ts';
+import { HOUR_MS } from '../insights/plan.ts';
 import { compileReport } from '../report-sql/index.ts';
 import type { CompileReportResult, ReportColumnInfo } from '../report-sql/index.ts';
 import {
@@ -33,29 +35,41 @@ import {
   tier2Share,
 } from './caps.ts';
 import type { Tier2Caps } from './caps.ts';
-import { nextRunAt } from './result.ts';
+import { isAsciiAlnum, nextRunAt } from './result.ts';
 
 export type CustomReportRow = typeof customReports.$inferSelect;
 export type CustomReportRevisionRow = typeof customReportRevisions.$inferSelect;
 export type CustomReportRunRow = typeof customReportRuns.$inferSelect;
+/** A run without its result body. */
+export type CustomReportRunMeta = Omit<CustomReportRunRow, 'result'>;
+const { result: _result, ...runMetaColumns } = getTableColumns(customReportRuns);
+type ReportRef = Pick<CustomReportRow, 'id' | 'project_id'>;
+
+/** `report_id = ? AND project_id = ?`: every nested lookup is scoped by report and project. */
+function ofReport(
+  table: typeof customReportRuns | typeof customReportRevisions,
+  report: ReportRef,
+) {
+  return and(eq(table.report_id, report.id), eq(table.project_id, report.project_id));
+}
 
 /** Reports one project may hold (drafts included). */
-export const MAX_REPORTS_PER_PROJECT = 50;
+const MAX_REPORTS_PER_PROJECT = 50;
 /** Revisions kept per report besides the current and approved ones. */
-export const MAX_REVISIONS_PER_REPORT = 50;
+const MAX_REVISIONS_PER_REPORT = 50;
 /** After this many failed runs in a row a report pauses ('failing'). */
 export const MAX_CONSECUTIVE_FAILURES = 5;
-export const REPORT_NAME_MAX = 64;
-const HOUR_MS = 60 * 60 * 1000;
+const REPORT_NAME_MAX = 64;
 
-/** A refusal the routes answer with `status` and `message`. */
+/** A refusal the routes answer with `status`, `message` and, for SQL errors, `errors`. */
 export class CustomReportError extends Error {
-  readonly status: 400 | 403 | 404 | 409 | 422 | 429;
-  readonly code: string;
-  constructor(status: CustomReportError['status'], code: string, message: string) {
+  constructor(
+    readonly status: 400 | 403 | 404 | 409 | 422 | 429,
+    readonly code: string,
+    message: string,
+    readonly errors?: ReadonlyArray<unknown>,
+  ) {
     super(message);
-    this.status = status;
-    this.code = code;
   }
 }
 
@@ -64,27 +78,18 @@ export class CustomReportError extends Error {
  * starting with a letter or digit. It is shown in terminals and file names.
  */
 export function validReportName(name: unknown): name is string {
-  if (typeof name !== 'string' || name.length === 0 || name.length > REPORT_NAME_MAX) {
-    return false;
-  }
-  for (let index = 0; index < name.length; index++) {
-    const code = name.charCodeAt(index);
-    const alnum =
-      (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
-    if (
-      !alnum &&
-      (index === 0 || !(name[index] === '-' || name[index] === '_' || name[index] === '.'))
-    ) {
-      return false;
-    }
-  }
-  return true;
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    name.length <= REPORT_NAME_MAX &&
+    Array.from(name).every(
+      (char, index) => isAsciiAlnum(char) || (index > 0 && '-_.'.includes(char)),
+    )
+  );
 }
 
 /** 1-based line and column of a UTF-16 offset in `source`. */
-export type SourcePosition = Readonly<{ line: number; column: number }>;
-
-export function sourcePosition(source: string, offset: number): SourcePosition {
+export function sourcePosition(source: string, offset: number) {
   let line = 1;
   let column = 1;
   const end = Math.max(0, Math.min(offset, source.length));
@@ -99,7 +104,13 @@ export function sourcePosition(source: string, offset: number): SourcePosition {
   return { line, column };
 }
 
-export type CompileInput = Readonly<{
+/** Compiles a report over `[now − window, now)`. */
+export function compileFor({
+  sql: source,
+  windowSeconds,
+  now,
+  ...options
+}: Readonly<{
   sql: string;
   projectId: string;
   dataset: string;
@@ -108,18 +119,11 @@ export type CompileInput = Readonly<{
   now: number;
   maxRows?: number;
   shape?: 'report' | 'estimate';
-}>;
-
-/** Compiles a report over `[now − window, now)`. */
-export function compileFor(input: CompileInput): CompileReportResult {
-  return compileReport(input.sql, {
-    dataset: input.dataset,
-    projectId: input.projectId,
-    from: new Date(input.now - input.windowSeconds * 1000),
-    to: new Date(input.now),
-    minimal: input.minimal,
-    ...(input.maxRows === undefined ? {} : { maxRows: input.maxRows }),
-    ...(input.shape === undefined ? {} : { shape: input.shape }),
+}>): CompileReportResult {
+  return compileReport(source, {
+    ...options,
+    from: new Date(now - windowSeconds * 1000),
+    to: new Date(now),
   });
 }
 
@@ -143,25 +147,16 @@ export function checkTierWindow(tier: unknown, windowSeconds: number): InsightTi
 // Lookups, always scoped by project (and report).
 // ---------------------------------------------------------------------------
 
-export async function findReport(
-  db: DbOrTx,
-  projectId: string,
-  reportId: string,
-): Promise<CustomReportRow | null> {
-  const [row] = await db
-    .select()
-    .from(customReports)
-    .where(and(eq(customReports.id, reportId), eq(customReports.project_id, projectId)))
-    .limit(1);
-  return row ?? null;
-}
-
 export async function requireReport(
   db: DbOrTx,
   projectId: string,
   reportId: string,
 ): Promise<CustomReportRow> {
-  const report = await findReport(db, projectId, reportId);
+  const [report] = await db
+    .select()
+    .from(customReports)
+    .where(and(eq(customReports.id, reportId), eq(customReports.project_id, projectId)))
+    .limit(1);
   if (!report) {
     throw new CustomReportError(404, 'report not found', 'No report with this ID in the project.');
   }
@@ -170,7 +165,7 @@ export async function requireReport(
 
 export async function findRevision(
   db: DbOrTx,
-  report: Pick<CustomReportRow, 'id' | 'project_id'>,
+  report: ReportRef,
   revisionId: string | null,
 ): Promise<CustomReportRevisionRow | null> {
   if (!revisionId) {
@@ -179,13 +174,7 @@ export async function findRevision(
   const [row] = await db
     .select()
     .from(customReportRevisions)
-    .where(
-      and(
-        eq(customReportRevisions.id, revisionId),
-        eq(customReportRevisions.report_id, report.id),
-        eq(customReportRevisions.project_id, report.project_id),
-      ),
-    )
+    .where(and(eq(customReportRevisions.id, revisionId), ofReport(customReportRevisions, report)))
     .limit(1);
   return row ?? null;
 }
@@ -198,38 +187,27 @@ export async function listReports(db: DbOrTx, projectId: string): Promise<Array<
     .orderBy(customReports.name);
 }
 
-/** The run, scoped `runs.id = ? AND runs.report_id = ? AND runs.project_id = ?`. */
 export async function findRun(
   db: DbOrTx,
-  report: Pick<CustomReportRow, 'id' | 'project_id'>,
+  report: ReportRef,
   runId: string,
 ): Promise<CustomReportRunRow | null> {
   const [row] = await db
     .select()
     .from(customReportRuns)
-    .where(
-      and(
-        eq(customReportRuns.id, runId),
-        eq(customReportRuns.report_id, report.id),
-        eq(customReportRuns.project_id, report.project_id),
-      ),
-    )
+    .where(and(eq(customReportRuns.id, runId), ofReport(customReportRuns, report)))
     .limit(1);
   return row ?? null;
 }
 
 /** The newest scheduled run with a result, or null ("no recent result"). */
-export async function latestRun(
-  db: DbOrTx,
-  report: Pick<CustomReportRow, 'id' | 'project_id'>,
-): Promise<CustomReportRunRow | null> {
+export async function latestRun(db: DbOrTx, report: ReportRef): Promise<CustomReportRunRow | null> {
   const [row] = await db
     .select()
     .from(customReportRuns)
     .where(
       and(
-        eq(customReportRuns.report_id, report.id),
-        eq(customReportRuns.project_id, report.project_id),
+        ofReport(customReportRuns, report),
         sql`${customReportRuns.kind} IN ('scheduled', 'manual')`,
         sql`${customReportRuns.status} IN ('ok', 'truncated')`,
       ),
@@ -240,51 +218,27 @@ export async function latestRun(
 }
 
 /** Run metadata, newest first, without result bodies. */
-export async function listRuns(
-  db: DbOrTx,
-  report: Pick<CustomReportRow, 'id' | 'project_id'>,
-  limit = 50,
-): Promise<Array<Omit<CustomReportRunRow, 'result'>>> {
+export async function listRuns(db: DbOrTx, report: ReportRef): Promise<Array<CustomReportRunMeta>> {
   return db
-    .select({
-      id: customReportRuns.id,
-      project_id: customReportRuns.project_id,
-      report_id: customReportRuns.report_id,
-      revision_id: customReportRuns.revision_id,
-      kind: customReportRuns.kind,
-      window_from: customReportRuns.window_from,
-      window_to: customReportRuns.window_to,
-      started_at: customReportRuns.started_at,
-      finished_at: customReportRuns.finished_at,
-      status: customReportRuns.status,
-      error: customReportRuns.error,
-      rows: customReportRuns.rows,
-      bytes: customReportRuns.bytes,
-      elapsed_ms: customReportRuns.elapsed_ms,
-      sensitive: customReportRuns.sensitive,
-      estimated: customReportRuns.estimated,
-    })
+    .select(runMetaColumns)
     .from(customReportRuns)
-    .where(
-      and(
-        eq(customReportRuns.report_id, report.id),
-        eq(customReportRuns.project_id, report.project_id),
-      ),
-    )
+    .where(ofReport(customReportRuns, report))
     .orderBy(desc(customReportRuns.started_at), desc(customReportRuns.id))
-    .limit(limit);
+    .limit(50);
 }
 
-/** The newest run of each report in `reportIds` that holds a result. */
+/** The newest scheduled or manual run (failed ones too) of each report of the project, or of one. */
 export async function latestRunsFor(
   db: DbOrTx,
   projectId: string,
-): Promise<Map<string, Omit<CustomReportRunRow, 'result'>>> {
-  const result = await db.execute<Omit<CustomReportRunRow, 'result'>>(sql`
+  reportId?: string,
+): Promise<Map<string, CustomReportRunMeta>> {
+  const result = await db.execute<CustomReportRunMeta>(sql`
     SELECT DISTINCT ON (report_id) id, project_id, report_id, revision_id, kind, window_from,
       window_to, started_at, finished_at, status, error, rows, bytes, elapsed_ms, sensitive, estimated
     FROM custom_report_runs
     WHERE project_id = ${projectId} AND kind IN ('scheduled', 'manual')
+      ${reportId === undefined ? sql`` : sql`AND report_id = ${reportId}`}
     ORDER BY report_id, started_at DESC, id DESC`);
   return new Map(result.rows.map((row) => [row.report_id, row]));
 }
@@ -304,7 +258,7 @@ export type RevisionDraft = Readonly<{
 
 async function insertRevision(
   tx: DbOrTx,
-  report: Pick<CustomReportRow, 'id' | 'project_id'>,
+  report: ReportRef,
   draft: RevisionDraft,
   userId: string,
 ): Promise<CustomReportRevisionRow> {
@@ -339,14 +293,19 @@ async function trimRevisions(tx: DbOrTx, reportId: string): Promise<void> {
         ORDER BY created_at DESC, id DESC LIMIT ${MAX_REVISIONS_PER_REPORT})`);
 }
 
-type ReportChanges = Partial<Pick<CustomReportRow, 'name' | 'current_revision_id' | 'state'>>;
+function nameTaken(error: unknown): never {
+  if (hasSqlState(error, '23505')) {
+    throw new CustomReportError(409, 'name taken', 'A report with this name already exists.');
+  }
+  throw error;
+}
 
 export async function createReport(
   db: DbOrTx,
   input: Readonly<{ projectId: string; userId: string; name: string; draft: RevisionDraft }>,
 ): Promise<{ report: CustomReportRow; revision: CustomReportRevisionRow }> {
-  try {
-    return await db.transaction(async (tx) => {
+  return db
+    .transaction(async (tx) => {
       await tx.execute(sql`SELECT 1 FROM projects WHERE id = ${input.projectId} FOR UPDATE`);
       const [{ count }] = (
         await tx.execute<{ count: number }>(sql`
@@ -376,13 +335,8 @@ export async function createReport(
         .where(eq(customReports.id, created.id))
         .returning();
       return { report, revision };
-    });
-  } catch (error) {
-    if (hasSqlState(error, '23505')) {
-      throw new CustomReportError(409, 'name taken', 'A report with this name already exists.');
-    }
-    throw error;
-  }
+    })
+    .catch(nameTaken);
 }
 
 /** A new name, and/or a new revision. Editing a report sends it back to draft. */
@@ -395,13 +349,9 @@ export async function reviseReport(
     draft?: RevisionDraft;
   }>,
 ): Promise<{ report: CustomReportRow; revision: CustomReportRevisionRow | null }> {
-  try {
-    return await db.transaction(async (tx) => {
-      const [locked] = await tx
-        .select()
-        .from(customReports)
-        .where(eq(customReports.id, input.report.id))
-        .for('update');
+  return db
+    .transaction(async (tx) => {
+      const locked = await lockReport(tx, input.report.id);
       if (!locked) {
         throw new CustomReportError(
           404,
@@ -409,32 +359,24 @@ export async function reviseReport(
           'No report with this ID in the project.',
         );
       }
-      let revision: CustomReportRevisionRow | null = null;
-      const set: ReportChanges = {};
-      if (input.name !== undefined) {
-        set.name = input.name;
-      }
-      if (input.draft) {
-        revision = await insertRevision(tx, locked, input.draft, input.userId);
-        set.current_revision_id = revision.id;
-        set.state = 'draft';
-      }
+      const revision = input.draft
+        ? await insertRevision(tx, locked, input.draft, input.userId)
+        : null;
       const [report] = await tx
         .update(customReports)
-        .set({ ...set, updated_at: sql`now()` })
+        .set({
+          ...(input.name === undefined ? {} : { name: input.name }),
+          ...(revision ? { current_revision_id: revision.id, state: 'draft' as const } : {}),
+          updated_at: sql`now()`,
+        })
         .where(eq(customReports.id, locked.id))
         .returning();
       if (revision) {
         await trimRevisions(tx, locked.id);
       }
       return { report, revision };
-    });
-  } catch (error) {
-    if (hasSqlState(error, '23505')) {
-      throw new CustomReportError(409, 'name taken', 'A report with this name already exists.');
-    }
-    throw error;
-  }
+    })
+    .catch(nameTaken);
 }
 
 export async function deleteReport(db: DbOrTx, report: CustomReportRow): Promise<void> {
@@ -455,13 +397,7 @@ export async function takeOwnerQuota(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(hashtextextended(${`void:tier2-quota:${input.ownerId}`}, 0))`,
     );
-    const [{ count }] = (
-      await tx.execute<{ count: number }>(sql`
-        SELECT count(*)::int AS count FROM custom_report_owner_events
-        WHERE owner_id = ${input.ownerId} AND kind = ${input.kind}
-          AND at > ${new Date(input.now - HOUR_MS).toISOString()}`)
-    ).rows;
-    if (count >= input.limit) {
+    if ((await ownerQuotaUsed(tx, input.ownerId, input.kind, input.now)) >= input.limit) {
       return false;
     }
     await tx.insert(customReportOwnerEvents).values({
@@ -570,24 +506,20 @@ export async function submitReport(
 // Caps and admission.
 // ---------------------------------------------------------------------------
 
-export type RunnableReport = Readonly<{ id: string; tier: InsightTier; approvedAt: string | null }>;
-
 /** Reports that run on a schedule: approved and not paused, of live projects. */
 async function runnableReports(
   db: DbOrTx,
-  ownerId: string | null,
-  excludeId: string | null,
-): Promise<Array<RunnableReport>> {
-  const result = await db.execute<{ id: string; tier: string; approved_at: string | null }>(sql`
-    SELECT r.id, r.tier, r.approved_at FROM custom_reports r
+  filter: SQL,
+): Promise<Array<{ id: string; tier: InsightTier; ownerId: string }>> {
+  const result = await db.execute<{ id: string; tier: string; owner_id: string }>(sql`
+    SELECT r.id, r.tier, p.user_id AS owner_id FROM custom_reports r
     JOIN projects p ON p.id = r.project_id
     WHERE r.approved_revision_id IS NOT NULL AND r.paused_reason IS NULL AND p.status = 'active'
-      ${ownerId === null ? sql`` : sql`AND p.user_id = ${ownerId}`}
-      ${excludeId === null ? sql`` : sql`AND r.id <> ${excludeId}`}
+      AND ${filter}
     ORDER BY r.approved_at NULLS FIRST, r.id`);
-  return result.rows
-    .filter((row) => isInsightTier(row.tier))
-    .map((row) => ({ id: row.id, tier: row.tier as InsightTier, approvedAt: row.approved_at }));
+  return result.rows.flatMap((row) =>
+    isInsightTier(row.tier) ? [{ id: row.id, tier: row.tier, ownerId: row.owner_id }] : [],
+  );
 }
 
 export type Admission =
@@ -598,7 +530,7 @@ export type Admission =
       message: string;
     };
 
-export type AdmissionInput = Readonly<{
+type AdmissionInput = Readonly<{
   reportId: string;
   ownerId: string;
   tier: InsightTier;
@@ -616,46 +548,43 @@ export type AdmissionInput = Readonly<{
  */
 export async function checkAdmission(db: DbOrTx, input: AdmissionInput): Promise<Admission> {
   const { caps } = input;
+  const refuse = (code: Exclude<Admission, { ok: true }>['code'], message: string) =>
+    ({ ok: false, code, message }) as const;
   if (!caps.tiers.includes(input.tier)) {
-    return {
-      ok: false,
-      code: 'plan_tier',
-      message: `The owner's plan allows custom reports every ${caps.tiers.join(', ')}.`,
-    };
+    return refuse(
+      'plan_tier',
+      `The owner's plan allows custom reports every ${caps.tiers.join(', ')}.`,
+    );
   }
-  const owned = await runnableReports(db, input.ownerId, input.reportId);
+  const all = await runnableReports(db, sql`r.id <> ${input.reportId}`);
+  const owned = all.filter((report) => report.ownerId === input.ownerId);
   if (caps.reports > 0 && owned.length + 1 > caps.reports) {
-    return {
-      ok: false,
-      code: 'plan_reports',
-      message: `The owner's plan runs at most ${caps.reports} custom reports across all projects.`,
-    };
+    return refuse(
+      'plan_reports',
+      `The owner's plan runs at most ${caps.reports} custom reports across all projects.`,
+    );
   }
   const ownerRuns = owned.reduce((sum, report) => sum + TIER_RUNS_PER_DAY[report.tier], 0);
   if (ownerRuns + TIER_RUNS_PER_DAY[input.tier] > caps.runsPerDay) {
-    return {
-      ok: false,
-      code: 'plan_runs',
-      message: `The owner's plan allows ${caps.runsPerDay} custom report runs a day across all projects; ${ownerRuns} are planned.`,
-    };
+    return refuse(
+      'plan_runs',
+      `The owner's plan allows ${caps.runsPerDay} custom report runs a day across all projects; ${ownerRuns} are planned.`,
+    );
   }
-  const all = await runnableReports(db, null, input.reportId);
   const load = all.reduce((sum, report) => sum + tier2LoadPer5Min(report.tier), 0);
   const share = tier2Share(input.capacity, input.insightsPeak);
   if (load + tier2LoadPer5Min(input.tier) > share) {
-    return {
-      ok: false,
-      code: 'platform_share',
-      message: `The platform's custom report share (${share} calls per 5 minutes) is full. Try a slower tier.`,
-    };
+    return refuse(
+      'platform_share',
+      `The platform's custom report share (${share} calls per 5 minutes) is full. Try a slower tier.`,
+    );
   }
   const runs = all.reduce((sum, report) => sum + TIER_RUNS_PER_DAY[report.tier], 0);
   if (runs + TIER_RUNS_PER_DAY[input.tier] > input.capacity.tier2PerDay) {
-    return {
-      ok: false,
-      code: 'platform_day',
-      message: `The platform runs at most ${input.capacity.tier2PerDay} custom report runs a day.`,
-    };
+    return refuse(
+      'platform_day',
+      `The platform runs at most ${input.capacity.tier2PerDay} custom report runs a day.`,
+    );
   }
   return { ok: true };
 }
@@ -669,7 +598,7 @@ export async function enforceOwnerCaps(
   ownerId: string,
   caps: Tier2Caps,
 ): Promise<Array<string>> {
-  const owned = await runnableReports(db, ownerId, null);
+  const owned = await runnableReports(db, sql`p.user_id = ${ownerId}`);
   const paused: Array<string> = [];
   let kept = 0;
   let runs = 0;
@@ -686,28 +615,20 @@ export async function enforceOwnerCaps(
     }
   }
   if (paused.length > 0) {
-    await pauseReports(db, paused, 'over_cap');
+    await db.execute(sql`
+      UPDATE custom_reports SET paused_reason = 'over_cap',
+        state = CASE WHEN state = 'active' THEN 'paused' ELSE state END,
+        updated_at = now()
+      WHERE id IN (${sql.join(
+        paused.map((id) => sql`${id}`),
+        sql`, `,
+      )}) AND paused_reason IS NULL`);
     console.warn('[insights] paused custom reports over the owner plan caps', {
       ownerId,
       reports: paused.length,
     });
   }
   return paused;
-}
-
-async function pauseReports(
-  db: DbOrTx,
-  ids: ReadonlyArray<string>,
-  reason: CustomReportPauseReason,
-): Promise<void> {
-  await db.execute(sql`
-    UPDATE custom_reports SET paused_reason = ${reason},
-      state = CASE WHEN state = 'active' THEN 'paused' ELSE state END,
-      updated_at = now()
-    WHERE id IN (${sql.join(
-      ids.map((id) => sql`${id}`),
-      sql`, `,
-    )}) AND paused_reason IS NULL`);
 }
 
 /** Owner or administrator pause. An administrator's pause is not lifted by the owner. */
@@ -795,7 +716,7 @@ export async function resumeReport(
 }
 
 /** Fields approval copies onto the report. */
-export type ApprovalSettings = Readonly<{
+type ApprovalSettings = Readonly<{
   tier: InsightTier;
   windowSeconds: number;
   rowCap: number;
@@ -830,6 +751,15 @@ async function activate(
       updated_at: sql`now()`,
     })
     .where(eq(customReports.id, report.id))
+    .returning();
+  return updated;
+}
+
+async function setState(tx: DbOrTx, reportId: string, state: CustomReportState) {
+  const [updated] = await tx
+    .update(customReports)
+    .set({ state, updated_at: sql`now()` })
+    .where(eq(customReports.id, reportId))
     .returning();
   return updated;
 }
@@ -873,14 +803,8 @@ export async function approveRevision(
     now: number;
   }>,
 ): Promise<CustomReportRow> {
+  // The admin form already checks the row cap (1 to MAX_ROW_CAP); the window depends on the tier.
   checkTierWindow(input.settings.tier, input.settings.windowSeconds);
-  if (
-    !Number.isInteger(input.settings.rowCap) ||
-    input.settings.rowCap < 1 ||
-    input.settings.rowCap > MAX_ROW_CAP
-  ) {
-    throw new CustomReportError(400, 'invalid row cap', `The row cap is 1 to ${MAX_ROW_CAP}.`);
-  }
   return db.transaction(async (tx) => {
     const report = requirePendingRevision(await lockReport(tx, input.reportId), input.revisionId);
     const admission = await input.admission(tx, report);
@@ -920,12 +844,7 @@ export async function rejectRevision(
         note: input.note,
       })
       .where(eq(customReportRevisions.id, input.revisionId));
-    const [updated] = await tx
-      .update(customReports)
-      .set({ state: 'rejected', updated_at: sql`now()` })
-      .where(eq(customReports.id, report.id))
-      .returning();
-    return updated;
+    return setState(tx, report.id, 'rejected');
   });
 }
 
@@ -955,14 +874,10 @@ export async function finishEstimate(
     /** The SQL cannot compile now (minimal mode): back to draft with the error. */
     unusable: boolean;
     /** Runs inside the transaction; it must query through `tx`, never the outer handle. */
-    decide: (
-      tx: DbOrTx,
-      report: CustomReportRow,
-      revision: CustomReportRevisionRow,
-    ) => Promise<boolean>;
+    decide: (tx: DbOrTx) => Promise<boolean>;
     now: number;
   }>,
-): Promise<CustomReportState | null> {
+): Promise<void> {
   return db.transaction(async (tx) => {
     const report = await lockReport(tx, input.reportId);
     if (
@@ -970,7 +885,7 @@ export async function finishEstimate(
       report.state !== 'estimating' ||
       report.current_revision_id !== input.revisionId
     ) {
-      return null;
+      return;
     }
     const [revision] = await tx
       .update(customReportRevisions)
@@ -978,33 +893,17 @@ export async function finishEstimate(
       .where(eq(customReportRevisions.id, input.revisionId))
       .returning();
     if (input.unusable) {
-      await tx
-        .update(customReports)
-        .set({ state: 'draft', updated_at: sql`now()` })
-        .where(eq(customReports.id, report.id));
-      return 'draft';
+      await setState(tx, report.id, 'draft');
+    } else if (await input.decide(tx)) {
+      const settings = {
+        tier: revision.tier as InsightTier,
+        windowSeconds: revision.window_seconds,
+        rowCap: MAX_ROW_CAP,
+      };
+      await activate(tx, report, revision.id, settings, 'auto', null, input.now);
+    } else {
+      await setState(tx, report.id, 'pending');
     }
-    if (await input.decide(tx, report, revision)) {
-      const updated = await activate(
-        tx,
-        report,
-        revision.id,
-        {
-          tier: revision.tier as InsightTier,
-          windowSeconds: revision.window_seconds,
-          rowCap: MAX_ROW_CAP,
-        },
-        'auto',
-        null,
-        input.now,
-      );
-      return updated.state;
-    }
-    await tx
-      .update(customReports)
-      .set({ state: 'pending', updated_at: sql`now()` })
-      .where(eq(customReports.id, report.id));
-    return 'pending';
   });
 }
 

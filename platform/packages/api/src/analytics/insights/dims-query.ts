@@ -17,8 +17,8 @@
  * never column names (Phase 0 check 7).
  */
 import { isProjectId } from '../../id.ts';
-import { analyticsStringLiteral, formatAnalyticsDate } from '../../routes/usage.ts';
-import { cellNumber, isDatasetName, shardPredicate } from './core-query.ts';
+import { analyticsStringLiteral } from '../../routes/usage.ts';
+import { analyticsWindow, binsFromCumulative, cellNumber, shardPredicate } from './core-query.ts';
 import type { ShardRange } from './core-query.ts';
 
 export const DIMS_FAMILIES = ['d1', 'd2', 'd3', 'd4', 'd5'] as const;
@@ -42,11 +42,9 @@ export const MAX_IN_LIST = 400;
 const SI = '_sample_interval';
 
 /** Where a DIMS query reads: a shard range, or a list of projects. */
-export type DimsTarget =
-  | Readonly<{ shard: ShardRange }>
-  | Readonly<{ projects: ReadonlyArray<string> }>;
+type DimsTarget = Readonly<{ shard: ShardRange }> | Readonly<{ projects: ReadonlyArray<string> }>;
 
-export type DimsQueryInput = Readonly<{
+type DimsQueryInput = Readonly<{
   dataset: string;
   family: DimsFamily;
   from: Date;
@@ -148,9 +146,6 @@ function targetPredicate(target: DimsTarget): string {
 /** The D1-D5 query for one target and window (5-minute edges). */
 export function buildDimsQuery(input: DimsQueryInput): string {
   const { dataset, family, from, to } = input;
-  if (!isDatasetName(dataset)) {
-    throw new TypeError(`invalid dataset ${JSON.stringify(dataset)}`);
-  }
   if (
     from.getTime() >= to.getTime() ||
     from.getTime() % 300_000 !== 0 ||
@@ -170,10 +165,7 @@ export function buildDimsQuery(input: DimsQueryInput): string {
   }
   return [
     `SELECT ${columns.join(', ')}`,
-    `FROM ${dataset}`,
-    `WHERE blob2 != 'browser' AND double10 = 0`,
-    `AND timestamp >= toDateTime('${formatAnalyticsDate(from)}')`,
-    `AND timestamp < toDateTime('${formatAnalyticsDate(to)}')${targetPredicate(input.target)}`,
+    ...analyticsWindow(dataset, from, to, targetPredicate(input.target)),
     ...(spec.where ? [`AND ${spec.where}`] : []),
     `GROUP BY c_project, ${spec.keys.map(([, alias]) => alias).join(', ')}`,
     ...(minCount > 0 ? [`HAVING ${spec.having} >= ${minCount}`] : []),
@@ -218,20 +210,10 @@ export function parseDimsRows(family: DimsFamily, data: ReadonlyArray<unknown>):
     const key = spec.keys.map(([, alias]) =>
       alias === 'c_bot' || alias === 'c_class' ? cellNumber(row[alias]) : cellText(row[alias]),
     );
-    let measures: Array<number>;
+    const measures = spec.measures.map(([, alias]) => cellNumber(row[alias]));
     if (family === 'd5') {
-      const requests = cellNumber(row.m_req);
-      const bins: Array<number> = [];
-      let previous = 0;
-      for (let index = 1; index <= D5_LATENCY_BOUNDS_MS.length; index++) {
-        const cumulative = cellNumber(row[`h${index}`]);
-        bins.push(Math.max(0, cumulative - previous));
-        previous = Math.max(previous, cumulative);
-      }
-      bins.push(Math.max(0, requests - previous));
-      measures = [requests, ...bins, cellNumber(row.m_last)];
-    } else {
-      measures = spec.measures.map(([, alias]) => cellNumber(row[alias]));
+      const count = D5_LATENCY_BOUNDS_MS.length;
+      measures.splice(1, count, ...binsFromCumulative(row, count, measures[0]));
     }
     rows.push({ projectId: row.c_project, key, measures });
   }

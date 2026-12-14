@@ -10,13 +10,14 @@
  */
 import type { ApiEnv } from '../../env.ts';
 import { isProjectId } from '../../id.ts';
-import { INSIGHT_TIER_MINUTES } from './capacity.ts';
+import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
+import { INSIGHT_TIER_MINUTES, tiersOf } from './capacity.ts';
 import type { InsightTier, InsightsCapacity } from './capacity.ts';
-import { HOUR_MS, MINUTE_MS, TICK_MS, bundleSlot, tickBoundary } from './plan.ts';
+import { HOUR_MS, TICK_MS, bundleSlot, floorTo, nextRunAt, tickBoundary, tierMs } from './plan.ts';
 import type { ShardState } from './plan.ts';
 import type { InsightsGap, InsightsState } from './scheduler.ts';
 
-export type InsightsHeldBack = Readonly<{
+type InsightsHeldBack = Readonly<{
   /** A token 429, an administrator pause, or the degrade ladder. */
   reason: 'rate_limited' | 'paused' | 'degraded';
   /** Epoch ms of the next run that can bring fresh numbers. */
@@ -40,16 +41,6 @@ export type InsightsFreshness = Readonly<{
   heldBack: InsightsHeldBack | null;
   gaps: ReadonlyArray<InsightsGap>;
 }>;
-
-function tierMs(tier: InsightTier): number {
-  return INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
-}
-
-/** The first run of a `tier` cadence after `now`, `lagMs` after its boundary. */
-function nextRunAt(now: number, tier: InsightTier, lagMs: number): number {
-  const size = tierMs(tier);
-  return Math.floor((now - lagMs) / size) * size + size + lagMs;
-}
 
 function shardHolds(shard: ShardState, projectId: string): boolean {
   return (
@@ -82,24 +73,18 @@ export function computeInsightsFreshness(
   const index =
     projectId === null ? -1 : state.shards.findIndex((shard) => shardHolds(shard, projectId));
   const shards = index >= 0 ? [state.shards[index]] : state.shards;
-  const tiers = state.lastTick?.tiers ?? {
-    core: capacity.coreTier,
-    d1d4: capacity.dimsTier.d1d4,
-    d5: capacity.dimsTier.d5,
-    bundleSlots: capacity.bundleSlots,
-  };
+  const tiers = state.lastTick?.tiers ?? tiersOf(capacity);
   const coreThrough = oldest(shards.map((shard) => shard.coreThrough));
   const dimsThrough = oldest(shards.map((shard) => shard.dimsThrough));
-  let nextCoreAt = nextRunAt(now, tiers.core, lagMs);
+  let nextCoreAt = nextRunAt(now, tierMs(tiers.core), lagMs);
   // The hourly bundle for the hour ending at `dimsThrough + 1h` runs in the shard's slot.
   const slot = bundleSlot(Math.max(0, index), state.shards.length, tiers.bundleSlots);
-  let nextDimsAt =
-    (dimsThrough ?? Math.floor(now / HOUR_MS) * HOUR_MS) + HOUR_MS + slot * TICK_MS + lagMs;
+  let nextDimsAt = (dimsThrough ?? floorTo(now, HOUR_MS)) + HOUR_MS + slot * TICK_MS + lagMs;
   while (nextDimsAt <= now) {
     nextDimsAt += HOUR_MS;
   }
   if (tiers.d1d4 !== '1h') {
-    nextDimsAt = Math.min(nextDimsAt, nextRunAt(now, tiers.d1d4, lagMs));
+    nextDimsAt = Math.min(nextDimsAt, nextRunAt(now, tierMs(tiers.d1d4), lagMs));
   }
   let heldBack: InsightsHeldBack | null = null;
   if (state.pausedUntil > now) {
@@ -136,7 +121,6 @@ export function computeInsightsFreshness(
 // ---------------------------------------------------------------------------
 
 const FRESHNESS_CACHE_TTL_MS = 30_000;
-const FRESHNESS_TIMEOUT_MS = 2000;
 const FRESHNESS_CACHE_MAX = 1000;
 const freshnessCache = new Map<string, { at: number; value: InsightsFreshness | null }>();
 
@@ -154,12 +138,12 @@ function isTier(value: unknown): value is InsightTier {
 }
 
 /** Reads a `/freshness` answer leniently; anything malformed is `null`. */
-export function parseInsightsFreshness(value: unknown): InsightsFreshness | null {
+function parseInsightsFreshness(value: unknown): InsightsFreshness | null {
   if (typeof value !== 'object' || value === null) {
     return null;
   }
   const body = value as Record<string, unknown>;
-  const tiers = body.tiers as Record<string, unknown> | null | undefined;
+  const tiers = (body.tiers ?? {}) as Record<string, unknown>;
   if (
     !isNumberOrNull(body.lastTickAt) ||
     !isNumberOrNull(body.coreThrough) ||
@@ -167,8 +151,6 @@ export function parseInsightsFreshness(value: unknown): InsightsFreshness | null
     !isNumberOrNull(body.dailyThrough) ||
     typeof body.nextCoreAt !== 'number' ||
     typeof body.nextDimsAt !== 'number' ||
-    typeof tiers !== 'object' ||
-    tiers === null ||
     !isTier(tiers.core) ||
     !isTier(tiers.d1d4) ||
     !isTier(tiers.d5)
@@ -227,27 +209,19 @@ export async function readInsightsFreshness(
     return hit.value;
   }
   let value: InsightsFreshness | null = null;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const stub = namespace.get(namespace.idFromName('global'));
     const query = projectId === null ? '' : `?project=${projectId}`;
-    const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), FRESHNESS_TIMEOUT_MS);
-    });
-    const response = await Promise.race([
-      stub.fetch(`https://insights-scheduler/freshness${query}`),
-      timeout,
-    ]);
-    if (response) {
-      value = response.ok ? parseInsightsFreshness(await response.json()) : null;
+    value = await boundedSchedulerCall(async (signal) => {
+      const response = await stub.fetch(`https://insights-scheduler/freshness${query}`, { signal });
       if (!response.ok) {
         await response.body?.cancel();
+        return null;
       }
-    }
+      return parseInsightsFreshness(await response.json());
+    });
   } catch (error) {
     console.warn('[insights] scheduler freshness read failed', error);
-  } finally {
-    clearTimeout(timer);
   }
   freshnessCache.delete(key);
   freshnessCache.set(key, { at: now, value });
@@ -266,7 +240,7 @@ export async function readInsightsFreshness(
  * without one, the newest boundary CORE has written by now (it runs 2 min after each).
  */
 export function projectListEnd(freshness: InsightsFreshness | null, now: number): number {
-  const current = Math.floor(now / TICK_MS) * TICK_MS;
+  const current = floorTo(now, TICK_MS);
   const through = freshness?.coreThrough;
   if (through === null || through === undefined) {
     return tickBoundary(now);
@@ -274,5 +248,5 @@ export function projectListEnd(freshness: InsightsFreshness | null, now: number)
   // A stalled scheduler shows zeros rather than old traffic as recent; a slower CORE tier
   // (the degrade ladder) is not a stall.
   const allowed = Math.max(4 * TICK_MS, tierMs(freshness?.tiers.core ?? '5m') + 2 * TICK_MS);
-  return Math.max(current - allowed, Math.min(current, Math.floor(through / TICK_MS) * TICK_MS));
+  return Math.max(current - allowed, Math.min(current, floorTo(through, TICK_MS)));
 }

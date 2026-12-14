@@ -137,19 +137,16 @@ export function referrerHost(referrer: string | null, host: string): string {
 
 /** True when `referrer` is an http(s) URL on `host`, `www.` ignored. */
 function isSameHostReferrer(referrer: string | null, host: string): boolean {
-  if (!referrer) {
-    return false;
-  }
-  let parsed: URL;
   try {
-    parsed = new URL(referrer);
+    // A missing Referer throws here too.
+    const parsed = new URL(referrer ?? '');
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      withoutWww(parsed.hostname.toLowerCase()) === withoutWww(host)
+    );
   } catch {
     return false;
   }
-  return (
-    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-    withoutWww(parsed.hostname.toLowerCase()) === withoutWww(host)
-  );
 }
 
 function isDocumentRequest(request: Request, response: Response): boolean {

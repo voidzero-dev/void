@@ -16,15 +16,16 @@
  * opens no Postgres connection.
  */
 import { sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import { PlatformBusyError } from '../../cloudflare-read-budget.ts';
 import type { Db, DbOrTx } from '../../db.ts';
 import { generateId } from '../../id.ts';
-import { hasSqlState, isForeignKeyViolation } from '../../pg-errors.ts';
+import { isForeignKeyViolation } from '../../pg-errors.ts';
 import { customReportRuns } from '../../schema.ts';
 import type { CustomReportRunKind, CustomReportRunStatus } from '../../schema.ts';
 import { isAdminSuspended } from '../../suspension.ts';
 import type { InsightTier, InsightsCapacity } from '../insights/capacity.ts';
-import { DAY_MS, recentCalls } from '../insights/plan.ts';
+import { DAY_MS, HOUR_MS, recentCalls } from '../insights/plan.ts';
 import type { CompileReportResult } from '../report-sql/index.ts';
 import {
   MAX_ROW_CAP,
@@ -48,11 +49,11 @@ import type { EstimateRecord } from './store.ts';
 
 /** Due reports read per tick; the rest wait for the next tick. */
 const MAX_DUE_ROWS = 1000;
-/** Run rows written per tick at most (skipped rows included). */
+/** Skipped run rows written per tick at most; further missed slots move without a row. */
 const MAX_SKIPPED_PER_TICK = 500;
 
 /** One Analytics Engine answer, as the scheduler's query function returns it. */
-export type Tier2Answer =
+type Tier2Answer =
   | { kind: 'ok'; data: ReadonlyArray<unknown> }
   | { kind: 'split'; reason: string }
   | { kind: 'queue' }
@@ -98,7 +99,7 @@ export function emptyTier2Counts(): Tier2LaneCounts {
   return { ok: 0, failed: 0, skipped: 0, estimates: 0, calls: 0, paused: 0, share: 0 };
 }
 
-export type Tier2LaneDeps = Readonly<{
+type Tier2LaneDeps = Readonly<{
   now: number;
   boundary: number;
   state: Tier2State;
@@ -122,7 +123,7 @@ export type Tier2LaneDeps = Readonly<{
   stopped: () => boolean;
 }>;
 
-export type Tier2LaneResult = Readonly<{
+type Tier2LaneResult = Readonly<{
   counts: Tier2LaneCounts;
   /** A token 429 stopped the lane: seconds to wait. */
   blockedSeconds: number | null;
@@ -148,20 +149,11 @@ type DueRow = {
   submitter_role: string | null;
 };
 
-type Job =
-  | {
-      kind: 'estimate';
-      ownerId: string;
-      row: DueRow;
-    }
-  | {
-      kind: 'scheduled';
-      ownerId: string;
-      row: DueRow;
-      tier: InsightTier;
-      /** The slot this run fills (its window ends here). */
-      slot: number;
-    };
+type Job = { ownerId: string; row: DueRow } & (
+  | { kind: 'estimate' }
+  /** `slot`: the slot this run fills (its window ends here). */
+  | { kind: 'scheduled'; tier: InsightTier; slot: number }
+);
 
 async function loadDue(db: DbOrTx, boundary: number): Promise<Array<DueRow>> {
   const result = await db.execute<DueRow>(sql`
@@ -201,9 +193,9 @@ async function nextDue(db: DbOrTx, now: number): Promise<number | null> {
   return next;
 }
 
-type RunRecord = Readonly<{
+export type RunRecord = Readonly<{
   kind: CustomReportRunKind;
-  row: DueRow;
+  row: Readonly<{ id: string; project_id: string }>;
   revisionId: string;
   from: number;
   to: number;
@@ -217,31 +209,36 @@ type RunRecord = Readonly<{
   now: number;
 }>;
 
+/** The `custom_report_runs` row of one run (preview, estimate, scheduled or skipped). */
+export function runValues(record: RunRecord) {
+  return {
+    id: generateId('crr'),
+    project_id: record.row.project_id,
+    report_id: record.row.id,
+    revision_id: record.revisionId,
+    kind: record.kind,
+    window_from: new Date(record.from).toISOString(),
+    window_to: new Date(record.to).toISOString(),
+    started_at: new Date(record.now).toISOString(),
+    finished_at: new Date(record.now + (record.elapsedMs ?? 0)).toISOString(),
+    status: record.status,
+    error: record.error,
+    rows: record.snapshot?.rows.length ?? 0,
+    bytes: record.bytes,
+    elapsed_ms: record.elapsedMs,
+    sensitive: record.sensitive,
+    estimated: record.estimated,
+    result: record.snapshot,
+  };
+}
+
 /** Inserts one run row. False when the report or revision is gone. */
 async function insertRun(db: DbOrTx, record: RunRecord): Promise<boolean> {
   try {
-    await db.insert(customReportRuns).values({
-      id: generateId('crr'),
-      project_id: record.row.project_id,
-      report_id: record.row.id,
-      revision_id: record.revisionId,
-      kind: record.kind,
-      window_from: new Date(record.from).toISOString(),
-      window_to: new Date(record.to).toISOString(),
-      started_at: new Date(record.now).toISOString(),
-      finished_at: new Date(record.now + (record.elapsedMs ?? 0)).toISOString(),
-      status: record.status,
-      error: record.error,
-      rows: record.snapshot?.rows.length ?? 0,
-      bytes: record.bytes,
-      elapsed_ms: record.elapsedMs,
-      sensitive: record.sensitive,
-      estimated: record.estimated,
-      result: record.snapshot,
-    });
+    await db.insert(customReportRuns).values(runValues(record));
     return true;
   } catch (error) {
-    if (isForeignKeyViolation(error) || hasSqlState(error, '23503')) {
+    if (isForeignKeyViolation(error)) {
       return false;
     }
     throw error;
@@ -281,16 +278,12 @@ async function recordScheduled(
 async function recordSkipped(
   db: Db,
   row: DueRow,
-  tier: InsightTier,
+  revisionId: string,
   missed: number,
   current: number,
   now: number,
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    const revisionId = row.approved_revision_id;
-    if (!revisionId) {
-      return;
-    }
     const window = (row.window_seconds ?? 3600) * 1000;
     await insertRun(tx, {
       kind: 'scheduled',
@@ -332,7 +325,7 @@ function failureMessage(answer: Exclude<Tier2Answer, { kind: 'ok' }>): string {
 }
 
 /** Orders jobs one per owner per round, starting after the last served owner. */
-export function roundRobin<T extends { ownerId: string }>(
+function roundRobin<T extends { ownerId: string }>(
   jobs: ReadonlyArray<T>,
   cursor: string | null,
 ): Array<T> {
@@ -357,17 +350,6 @@ export function roundRobin<T extends { ownerId: string }>(
   return result;
 }
 
-function compileSafely(run: () => CompileReportResult): CompileReportResult {
-  try {
-    return run();
-  } catch (error) {
-    if (error instanceof RangeError || error instanceof TypeError) {
-      return { ok: false, errors: [{ message: error.message, offset: 0 }] };
-    }
-    throw error;
-  }
-}
-
 function numberCell(data: ReadonlyArray<unknown>, key: string): number | null {
   const row = data[0];
   if (row === null || typeof row !== 'object') {
@@ -384,7 +366,7 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
   // >=: a poke in the same millisecond as the last check still counts.
   const poked = deps.pokedAt !== null && deps.pokedAt >= state.checkedAt;
   const due = state.dueAt !== null && state.dueAt <= boundary;
-  state.calls = state.calls.filter(([at]) => at > now - DAY_MS / 24);
+  state.calls = state.calls.filter(([at]) => at > now - HOUR_MS);
   const day = Math.floor(now / DAY_MS) * DAY_MS;
   if (state.day !== day) {
     state.day = day;
@@ -416,9 +398,10 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
       jobs.push({ kind: 'estimate', ownerId: row.owner_id, row });
     }
     // A paused report can still be estimating a new revision; it never gets a scheduled run.
+    const revisionId = row.approved_revision_id;
     if (
       row.paused_reason !== null ||
-      !row.approved_revision_id ||
+      !revisionId ||
       row.next_run_at === null ||
       !isInsightTier(row.tier)
     ) {
@@ -438,7 +421,7 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
     if (nextAt + period <= boundary) {
       const current = nextRunAt(row.id, tier, boundary) - period;
       if (skippedRows < MAX_SKIPPED_PER_TICK) {
-        await recordSkipped(db, row, tier, nextAt, current, now);
+        await recordSkipped(db, row, revisionId, nextAt, current, now);
         skippedRows++;
         counts.skipped++;
       }
@@ -477,30 +460,28 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
       break;
     }
     const { row } = job;
-    const compiled =
-      job.kind === 'estimate'
-        ? compileSafely(() =>
-            compileFor({
-              sql: row.current_sql ?? '',
-              projectId: row.project_id,
-              dataset: deps.dataset,
-              minimal: deps.minimal,
-              windowSeconds: row.current_window ?? 3600,
-              now: boundary,
-              shape: 'estimate',
-            }),
-          )
-        : compileSafely(() =>
-            compileFor({
-              sql: row.approved_sql ?? '',
-              projectId: row.project_id,
-              dataset: deps.dataset,
-              minimal: deps.minimal,
-              windowSeconds: row.window_seconds ?? 3600,
-              now: job.slot,
-              maxRows: Math.min(row.row_cap ?? MAX_ROW_CAP, MAX_ROW_CAP),
-            }),
-          );
+    const isEstimate = job.kind === 'estimate';
+    const to = isEstimate ? boundary : job.slot;
+    const windowSeconds = (isEstimate ? row.current_window : row.window_seconds) ?? 3600;
+    let compiled: CompileReportResult;
+    try {
+      compiled = compileFor({
+        sql: (isEstimate ? row.current_sql : row.approved_sql) ?? '',
+        projectId: row.project_id,
+        dataset: deps.dataset,
+        minimal: deps.minimal,
+        windowSeconds,
+        now: to,
+        ...(isEstimate
+          ? { shape: 'estimate' as const }
+          : { maxRows: Math.min(row.row_cap ?? MAX_ROW_CAP, MAX_ROW_CAP) }),
+      });
+    } catch (error) {
+      if (!(error instanceof RangeError || error instanceof TypeError)) {
+        throw error;
+      }
+      compiled = { ok: false, errors: [{ message: error.message, offset: 0 }] };
+    }
 
     let answer: Tier2Answer | null = null;
     let elapsedMs: number | null = null;
@@ -523,67 +504,50 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
     }
     state.cursor = job.ownerId;
 
+    // A compiled job always has an answer here: a stopped take or a 429 left the loop.
+    const data = answer?.kind === 'ok' ? answer.data : null;
+    const built = compiled.ok && data ? buildSnapshot(compiled.columns, data) : null;
+    const error = !compiled.ok
+      ? (compiled.errors[0]?.message ?? 'The report does not compile.')
+      : answer && answer.kind !== 'ok'
+        ? failureMessage(answer)
+        : null;
+    const revisionId = (isEstimate ? row.current_revision_id : row.approved_revision_id) ?? '';
+    const run = {
+      row,
+      revisionId,
+      from: to - windowSeconds * 1000,
+      to,
+      error,
+      snapshot: built?.snapshot ?? null,
+      bytes: built?.bytes ?? 0,
+      elapsedMs,
+      now,
+    };
+
     if (job.kind === 'estimate') {
       counts.estimates++;
-      const revisionId = row.current_revision_id ?? '';
-      const windowSeconds = row.current_window ?? 3600;
       const tier = isInsightTier(row.current_tier) ? row.current_tier : '1h';
       const preview = await lastPreview(db, revisionId);
-      const base = {
+      const estimate: EstimateRecord = {
         at: new Date(now).toISOString(),
         runsPerDay: TIER_RUNS_PER_DAY[tier],
         windowSeconds,
+        storedRows: data ? numberCell(data, 'c1') : null,
+        represented: data ? numberCell(data, 'c2') : null,
         elapsedMs,
         previewRows: preview?.rows ?? null,
         previewElapsedMs: preview?.elapsedMs ?? null,
+        ...(error === null ? {} : { error }),
       };
-      let estimate: EstimateRecord;
-      if (!compiled.ok) {
-        estimate = {
-          ...base,
-          storedRows: null,
-          represented: null,
-          error: compiled.errors[0]?.message ?? 'The report does not compile.',
-        };
-      } else if (answer?.kind === 'ok') {
-        estimate = {
-          ...base,
-          storedRows: numberCell(answer.data, 'c1'),
-          represented: numberCell(answer.data, 'c2'),
-        };
-        const snapshot = buildSnapshot(compiled.columns, answer.data);
+      // Estimates stay 'ok' when truncated, and an uncompiled one writes no run.
+      if (compiled.ok) {
         await insertRun(db, {
+          ...run,
           kind: 'estimate',
-          row,
-          revisionId,
-          from: boundary - windowSeconds * 1000,
-          to: boundary,
-          status: 'ok',
-          error: null,
-          snapshot: snapshot.snapshot,
-          bytes: snapshot.bytes,
-          elapsedMs,
+          status: built ? 'ok' : 'failed',
           sensitive: false,
-          estimated: true,
-          now,
-        });
-      } else {
-        const message = answer ? failureMessage(answer) : 'The estimate did not run.';
-        estimate = { ...base, storedRows: null, represented: null, error: message };
-        await insertRun(db, {
-          kind: 'estimate',
-          row,
-          revisionId,
-          from: boundary - windowSeconds * 1000,
-          to: boundary,
-          status: 'failed',
-          error: message,
-          snapshot: null,
-          bytes: 0,
-          elapsedMs,
-          sensitive: false,
-          estimated: false,
-          now,
+          estimated: built !== null,
         });
       }
       const ownerCaps = await capsOf(row.owner_id);
@@ -614,60 +578,13 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
       continue;
     }
 
-    // A scheduled run.
-    const revisionId = row.approved_revision_id ?? '';
-    const windowMs = (row.window_seconds ?? 3600) * 1000;
-    let record: RunRecord;
-    if (!compiled.ok) {
-      record = {
-        kind: 'scheduled',
-        row,
-        revisionId,
-        from: job.slot - windowMs,
-        to: job.slot,
-        status: 'failed',
-        error: compiled.errors[0]?.message ?? 'The report does not compile.',
-        snapshot: null,
-        bytes: 0,
-        elapsedMs: null,
-        sensitive: false,
-        estimated: false,
-        now,
-      };
-    } else if (answer?.kind === 'ok') {
-      const snapshot = buildSnapshot(compiled.columns, answer.data);
-      record = {
-        kind: 'scheduled',
-        row,
-        revisionId,
-        from: job.slot - windowMs,
-        to: job.slot,
-        status: snapshot.truncated ? 'truncated' : 'ok',
-        error: null,
-        snapshot: snapshot.snapshot,
-        bytes: snapshot.bytes,
-        elapsedMs,
-        sensitive: compiled.sensitive,
-        estimated: compiled.aggregated,
-        now,
-      };
-    } else {
-      record = {
-        kind: 'scheduled',
-        row,
-        revisionId,
-        from: job.slot - windowMs,
-        to: job.slot,
-        status: 'failed',
-        error: answer ? failureMessage(answer) : 'The run did not start.',
-        snapshot: null,
-        bytes: 0,
-        elapsedMs,
-        sensitive: compiled.sensitive,
-        estimated: false,
-        now,
-      };
-    }
+    const record: RunRecord = {
+      ...run,
+      kind: 'scheduled',
+      status: built ? (built.truncated ? 'truncated' : 'ok') : 'failed',
+      sensitive: compiled.ok && compiled.sensitive,
+      estimated: compiled.ok && built !== null && compiled.aggregated,
+    };
     const outcome = await recordScheduled(db, record, job.tier, job.slot);
     if (record.status === 'failed') {
       counts.failed++;
@@ -699,11 +616,24 @@ const PREVIEW_AGE_MS = DAY_MS;
 const KEEP_RUNS = 30;
 const KEEP_PREVIEW_RESULTS = 3;
 const MAX_REPORT_BYTES = 5 * 1024 * 1024;
-const OWNER_EVENT_AGE_MS = 2 * 60 * 60 * 1000;
+const OWNER_EVENT_AGE_MS = 2 * HOUR_MS;
 /** Minimal mode: one batch of stored sensitive results to clear. */
 const CLEAR_SENSITIVE = sql`UPDATE custom_report_runs SET result = NULL WHERE id IN (
   SELECT id FROM custom_report_runs WHERE sensitive AND result IS NOT NULL
   LIMIT ${PRUNE_BATCH}) RETURNING id`;
+
+/** Runs a batch statement up to 20 times; `more` when the last batch was still full. */
+async function drain(db: DbOrTx, statement: SQL): Promise<{ count: number; more: boolean }> {
+  let count = 0;
+  for (let round = 0; round < PRUNE_ROUNDS; round++) {
+    const rows = (await db.execute(statement)).rows.length;
+    count += rows;
+    if (rows < PRUNE_BATCH) {
+      return { count, more: false };
+    }
+  }
+  return { count, more: true };
+}
 
 /**
  * Minimal mode: clears stored sensitive results, up to 20 batches of 500.
@@ -713,15 +643,8 @@ const CLEAR_SENSITIVE = sql`UPDATE custom_report_runs SET result = NULL WHERE id
 export async function clearSensitiveCustomReportResults(
   db: DbOrTx,
 ): Promise<{ cleared: number; more: boolean }> {
-  let cleared = 0;
-  for (let round = 0; round < PRUNE_ROUNDS; round++) {
-    const count = (await db.execute(CLEAR_SENSITIVE)).rows.length;
-    cleared += count;
-    if (count < PRUNE_BATCH) {
-      return { cleared, more: false };
-    }
-  }
-  return { cleared, more: true };
+  const { count, more } = await drain(db, CLEAR_SENSITIVE);
+  return { cleared: count, more };
 }
 
 /**
@@ -770,28 +693,17 @@ export async function pruneCustomReports(
       ) ranked WHERE stored AND position > ${KEEP_PREVIEW_RESULTS} LIMIT ${PRUNE_BATCH}) RETURNING id`,
     ...(minimal ? [CLEAR_SENSITIVE] : []),
   ];
-  let deleted = 0;
-  let cleared = 0;
   let more = false;
-  for (const [list, add] of [
-    [statements, (count: number) => (deleted += count)],
-    [clears, (count: number) => (cleared += count)],
-  ] as const) {
+  const total = async (list: ReadonlyArray<SQL>) => {
+    let count = 0;
     for (const statement of list) {
-      let rounds = 0;
-      for (;;) {
-        const result = await db.execute(statement);
-        const count = result.rows.length;
-        add(count);
-        if (count < PRUNE_BATCH) {
-          break;
-        }
-        if (++rounds >= PRUNE_ROUNDS) {
-          more = true;
-          break;
-        }
-      }
+      const batch = await drain(db, statement);
+      count += batch.count;
+      more ||= batch.more;
     }
-  }
+    return count;
+  };
+  const deleted = await total(statements);
+  const cleared = await total(clears);
   return { deleted, cleared, more };
 }

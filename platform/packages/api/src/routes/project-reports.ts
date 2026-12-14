@@ -19,7 +19,7 @@
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { admitReport } from '../analytics/custom-reports/admission.ts';
+import { admitReport, requireOwnerCaps } from '../analytics/custom-reports/admission.ts';
 import {
   MAX_PREVIEW_WINDOW_SECONDS,
   DEFAULT_PREVIEW_WINDOW_SECONDS,
@@ -27,7 +27,6 @@ import {
   DEFAULT_REPORT_WINDOW_SECONDS,
   PREVIEW_MAX_ROWS,
   parseWindowText,
-  readOwnerTier2Caps,
 } from '../analytics/custom-reports/caps.ts';
 import {
   buildSnapshot,
@@ -35,6 +34,7 @@ import {
   readSnapshot,
   snapshotCsv,
 } from '../analytics/custom-reports/result.ts';
+import { runValues } from '../analytics/custom-reports/runner.ts';
 import { pokeTier2 } from '../analytics/custom-reports/scheduler-client.ts';
 import {
   CustomReportError,
@@ -58,7 +58,11 @@ import {
   takeOwnerQuota,
   validReportName,
 } from '../analytics/custom-reports/store.ts';
-import type { CustomReportRow, RevisionDraft } from '../analytics/custom-reports/store.ts';
+import type {
+  CustomReportRow,
+  CustomReportRunRow,
+  RevisionDraft,
+} from '../analytics/custom-reports/store.ts';
 import {
   NOT_RECORDED_MESSAGE,
   reportSummary,
@@ -83,8 +87,8 @@ import {
   readBoundedText,
   readBudgetFor,
 } from '../cloudflare-read-budget.ts';
+import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { generateId } from '../id.ts';
 import type { ProjectAccess } from '../project-access.ts';
 import { customReportRuns } from '../schema.ts';
 import type { ProjectCapability } from '../types.ts';
@@ -96,6 +100,9 @@ const PREVIEW_TIMEOUT_MS = 25_000;
 const PREVIEW_MAX_ANSWER_BYTES = 4 * 1024 * 1024;
 /** The SQL text a request may carry: the compiler's 8 KiB, with room for JSON escapes. */
 const MAX_BODY_SQL_CHARS = REPORT_SQL_MAX_BYTES * 2;
+const NO_STORE = { 'Cache-Control': 'private, no-store' } as const;
+const NAME_RULE =
+  'name must be 1-64 letters, digits, "-", "_" or ".", starting with a letter or digit.';
 
 type AppContext = Context<ApiEnv>;
 
@@ -107,19 +114,8 @@ function minimalMode(context: AppContext): boolean {
   return context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
 }
 
-function refusal(context: AppContext, error: CustomReportError): Response {
-  return context.json({ error: error.code, message: error.message }, error.status);
-}
-
 function bad(message: string): CustomReportError {
   return new CustomReportError(400, 'invalid request', message);
-}
-
-async function access(
-  context: AppContext,
-  capability: ProjectCapability,
-): Promise<ProjectAccess | Response> {
-  return requireProjectRouteCapability(context, context.req.param('id') ?? '', capability);
 }
 
 /** Runs a handler with project access; refusals become JSON answers. */
@@ -128,7 +124,7 @@ function handle(
   run: (context: AppContext, access: ProjectAccess) => Promise<Response>,
 ) {
   return async (context: AppContext) => {
-    const granted = await access(context, capability);
+    const granted = await requireProjectRouteCapability(context, param(context, 'id'), capability);
     if (granted instanceof Response) {
       return granted;
     }
@@ -136,7 +132,8 @@ function handle(
       return await run(context, granted);
     } catch (error) {
       if (error instanceof CustomReportError) {
-        return refusal(context, error);
+        const { code, message, errors, status } = error;
+        return context.json({ error: code, message, ...(errors ? { errors } : {}) }, status);
       }
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
@@ -144,6 +141,23 @@ function handle(
       throw error;
     }
   };
+}
+
+/** Like `handle`, after looking up the report `:rid` of the project. */
+function handleReport(
+  capability: ProjectCapability,
+  run: (
+    context: AppContext,
+    report: CustomReportRow,
+    db: Db,
+    granted: ProjectAccess,
+  ) => Promise<Response>,
+) {
+  return handle(capability, async (context, granted) => {
+    const db = context.get('db');
+    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+    return run(context, report, db, granted);
+  });
 }
 
 async function readJson(context: AppContext): Promise<Record<string, unknown>> {
@@ -190,6 +204,24 @@ function sqlErrors(source: string, result: CompileReportResult): Array<CustomRep
     : result.errors.map((error) => ({ ...error, ...sourcePosition(source, error.offset) }));
 }
 
+function compileHere(
+  context: AppContext,
+  projectId: string,
+  sql: string,
+  windowSeconds: number,
+  extra: Readonly<{ now?: number; maxRows?: number }> = {},
+): CompileReportResult {
+  return compileFor({
+    sql,
+    projectId,
+    dataset: getRequestsDataset(context.env),
+    minimal: minimalMode(context),
+    windowSeconds,
+    now: Date.now(),
+    ...extra,
+  });
+}
+
 /** Compiles for saving; a compile error refuses the save with every position. */
 function compileDraft(
   context: AppContext,
@@ -198,24 +230,15 @@ function compileDraft(
   tier: InsightTier,
   windowSeconds: number,
 ): RevisionDraft {
-  const result = compileFor({
-    sql,
-    projectId,
-    dataset: getRequestsDataset(context.env),
-    minimal: minimalMode(context),
-    windowSeconds,
-    now: Date.now(),
-  });
+  const result = compileHere(context, projectId, sql, windowSeconds);
   if (!result.ok) {
     const errors = sqlErrors(sql, result);
     const first = errors[0];
-    throw Object.assign(
-      new CustomReportError(
-        422,
-        'invalid report sql',
-        first ? `${first.line}:${first.column}: ${first.message}` : 'The report does not compile.',
-      ),
-      { errors },
+    throw new CustomReportError(
+      422,
+      'invalid report sql',
+      first ? `${first.line}:${first.column}: ${first.message}` : 'The report does not compile.',
+      errors,
     );
   }
   return {
@@ -228,49 +251,31 @@ function compileDraft(
   };
 }
 
-function compileRefusal(context: AppContext, error: CustomReportError): Response | null {
-  const errors = (error as CustomReportError & { errors?: unknown }).errors;
-  return Array.isArray(errors)
-    ? context.json({ error: error.code, message: error.message, errors }, 422)
-    : null;
-}
-
 async function detail(
   context: AppContext,
+  db: Db,
   report: CustomReportRow,
 ): Promise<CustomReportDetailBody> {
-  const db = context.get('db');
-  const minimal = minimalMode(context);
+  const same = report.approved_revision_id === report.current_revision_id;
   const [current, approved, last] = await Promise.all([
     findRevision(db, report, report.current_revision_id),
-    report.approved_revision_id === report.current_revision_id
-      ? Promise.resolve(null)
-      : findRevision(db, report, report.approved_revision_id),
-    latestRunsFor(db, report.project_id),
+    same ? null : findRevision(db, report, report.approved_revision_id),
+    latestRunsFor(db, report.project_id, report.id),
   ]);
   const currentBody = revisionBody(current);
   return {
-    report: reportSummary(report, last.get(report.id) ?? null, minimal),
+    report: reportSummary(report, last.get(report.id) ?? null, minimalMode(context)),
     currentRevision: currentBody,
-    approvedRevision:
-      report.approved_revision_id === report.current_revision_id
-        ? currentBody
-        : revisionBody(approved),
+    approvedRevision: same ? currentBody : revisionBody(approved),
   };
 }
 
 /** A run as JSON, or an attachment (`format=json|csv`) with nosniff. */
-function serveRun(
-  context: AppContext,
-  report: CustomReportRow,
-  run: typeof customReportRuns.$inferSelect,
-): Response {
+function serveRun(context: AppContext, report: CustomReportRow, run: CustomReportRunRow): Response {
   const minimal = minimalMode(context);
   const format = context.req.query('format');
   if (format === undefined || format === '') {
-    return context.json(runBody(report, run, minimal), 200, {
-      'Cache-Control': 'private, no-store',
-    });
+    return context.json(runBody(report, run, minimal), 200, NO_STORE);
   }
   if (format !== 'json' && format !== 'csv') {
     throw bad('format must be json or csv.');
@@ -285,7 +290,7 @@ function serveRun(
   const headers = {
     'Content-Disposition': `attachment; filename="${exportFileName(report.name, format)}"`,
     'X-Content-Type-Options': 'nosniff',
-    'Cache-Control': 'private, no-store',
+    ...NO_STORE,
   };
   if (format === 'csv') {
     return context.body(snapshotCsv(snapshot), 200, {
@@ -293,16 +298,11 @@ function serveRun(
       'Content-Type': 'text/csv; charset=utf-8',
     });
   }
-  const body = runBody(report, run, minimal);
+  const { window, finishedAt, truncated, estimated } = runSummary(run, minimal);
   return context.body(
     JSON.stringify({
-      report: body.report,
-      run: {
-        window: body.run.window,
-        finishedAt: body.run.finishedAt,
-        truncated: body.run.truncated,
-        estimated: body.run.estimated,
-      },
+      report: { id: report.id, name: report.name },
+      run: { window, finishedAt, truncated, estimated },
       columns: snapshot.columns,
       rows: snapshot.rows,
     }),
@@ -322,18 +322,15 @@ app.get(
     const [reports, last, owner, previews, submits] = await Promise.all([
       listReports(db, granted.project.id),
       latestRunsFor(db, granted.project.id),
-      readOwnerTier2Caps(db, granted.owner.id, isSelfHostedPlatform(context.env)),
+      requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env)),
       ownerQuotaUsed(db, granted.owner.id, 'preview', now),
       ownerQuotaUsed(db, granted.owner.id, 'submit', now),
     ]);
-    if (!owner) {
-      throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
-    }
     const body: CustomReportListBody = {
       reports: reports.map((report) => reportSummary(report, last.get(report.id) ?? null, minimal)),
       usage: usageBody(owner.plan, owner.caps, previews, submits),
     };
-    return context.json(body, 200, { 'Cache-Control': 'private, no-store' });
+    return context.json(body, 200, NO_STORE);
   }),
 );
 
@@ -346,14 +343,7 @@ app.post(
     if (windowSeconds > 90 * 86_400) {
       throw bad('window may be at most 90d.');
     }
-    const result = compileFor({
-      sql,
-      projectId: granted.project.id,
-      dataset: getRequestsDataset(context.env),
-      minimal: minimalMode(context),
-      windowSeconds,
-      now: Date.now(),
-    });
+    const result = compileHere(context, granted.project.id, sql, windowSeconds);
     const body: CustomReportCheckBody = result.ok
       ? {
           ok: true,
@@ -371,26 +361,12 @@ app.post(
   handle('settings', async (context, granted) => {
     const input = await readJson(context);
     if (!validReportName(input.name)) {
-      throw bad(
-        'name must be 1-64 letters, digits, "-", "_" or ".", starting with a letter or digit.',
-      );
+      throw bad(NAME_RULE);
     }
     const sql = readSql(input.sql);
-    const tier = checkTierWindow(
-      input.tier ?? DEFAULT_REPORT_TIER,
-      readWindow(input.window, DEFAULT_REPORT_WINDOW_SECONDS),
-    );
     const windowSeconds = readWindow(input.window, DEFAULT_REPORT_WINDOW_SECONDS);
-    let draft: RevisionDraft;
-    try {
-      draft = compileDraft(context, granted.project.id, sql, tier, windowSeconds);
-    } catch (error) {
-      const answer = error instanceof CustomReportError ? compileRefusal(context, error) : null;
-      if (answer) {
-        return answer;
-      }
-      throw error;
-    }
+    const tier = checkTierWindow(input.tier ?? DEFAULT_REPORT_TIER, windowSeconds);
+    const draft = compileDraft(context, granted.project.id, sql, tier, windowSeconds);
     const { report, revision } = await createReport(context.get('db'), {
       projectId: granted.project.id,
       userId: context.get('user').id,
@@ -409,28 +385,17 @@ app.post(
 
 app.get(
   '/:id/reports/:rid',
-  handle('read', async (context, granted) => {
-    const report = await requireReport(
-      context.get('db'),
-      granted.project.id,
-      param(context, 'rid'),
-    );
-    return context.json(await detail(context, report), 200, {
-      'Cache-Control': 'private, no-store',
-    });
-  }),
+  handleReport('read', async (context, report, db) =>
+    context.json(await detail(context, db, report), 200, NO_STORE),
+  ),
 );
 
 app.patch(
   '/:id/reports/:rid',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('settings', async (context, report, db, granted) => {
     const input = await readJson(context);
     if (input.name !== undefined && !validReportName(input.name)) {
-      throw bad(
-        'name must be 1-64 letters, digits, "-", "_" or ".", starting with a letter or digit.',
-      );
+      throw bad(NAME_RULE);
     }
     const changesQuery =
       input.sql !== undefined || input.tier !== undefined || input.window !== undefined;
@@ -449,15 +414,7 @@ app.patch(
         input.tier ?? current?.tier ?? DEFAULT_REPORT_TIER,
         windowSeconds,
       );
-      try {
-        draft = compileDraft(context, granted.project.id, readSql(sql), tier, windowSeconds);
-      } catch (error) {
-        const answer = error instanceof CustomReportError ? compileRefusal(context, error) : null;
-        if (answer) {
-          return answer;
-        }
-        throw error;
-      }
+      draft = compileDraft(context, granted.project.id, readSql(sql), tier, windowSeconds);
     }
     const { report: updated, revision } = await reviseReport(db, {
       report,
@@ -474,9 +431,7 @@ app.patch(
 
 app.delete(
   '/:id/reports/:rid',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('settings', async (context, report, db) => {
     await deleteReport(db, report);
     return context.json({ deleted: true, id: report.id });
   }),
@@ -484,9 +439,7 @@ app.delete(
 
 app.post(
   '/:id/reports/:rid/preview',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('settings', async (context, report, db, granted) => {
     const input = await readOptionalJson(context);
     const windowSeconds = readWindow(input.window, DEFAULT_PREVIEW_WINDOW_SECONDS);
     if (windowSeconds > MAX_PREVIEW_WINDOW_SECONDS) {
@@ -497,29 +450,19 @@ app.post(
       throw new CustomReportError(409, 'no revision', 'This report has no SQL to preview.');
     }
     const now = Date.now();
-    const compiled = compileFor({
-      sql: revision.void_sql,
-      projectId: granted.project.id,
-      dataset: getRequestsDataset(context.env),
-      minimal: minimalMode(context),
-      windowSeconds,
+    const compiled = compileHere(context, granted.project.id, revision.void_sql, windowSeconds, {
       now,
       maxRows: PREVIEW_MAX_ROWS,
     });
     if (!compiled.ok) {
-      return context.json(
-        {
-          error: 'invalid report sql',
-          message: compiled.errors[0]?.message ?? 'The report does not compile.',
-          errors: sqlErrors(revision.void_sql, compiled),
-        },
+      throw new CustomReportError(
         422,
+        'invalid report sql',
+        compiled.errors[0]?.message ?? 'The report does not compile.',
+        sqlErrors(revision.void_sql, compiled),
       );
     }
-    const owner = await readOwnerTier2Caps(db, granted.owner.id, isSelfHostedPlatform(context.env));
-    if (!owner) {
-      throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
-    }
+    const owner = await requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env));
     const allowed = await takeOwnerQuota(db, {
       ownerId: granted.owner.id,
       kind: 'preview',
@@ -537,10 +480,8 @@ app.post(
     const budget = readBudgetFor(context);
     await budget.spend(1);
     const started = Date.now();
-    let status: 'ok' | 'truncated' | 'failed' = 'failed';
     let error: string | null = null;
-    let snapshot = null;
-    let bytes = 0;
+    let built: ReturnType<typeof buildSnapshot> | null = null;
     try {
       const response = await budget.checkAnalyticsResponse(
         await queryAnalyticsEngine(
@@ -563,10 +504,7 @@ app.post(
         if (!Array.isArray(data)) {
           error = 'Analytics Engine returned no rows.';
         } else {
-          const built = buildSnapshot(compiled.columns, data);
-          snapshot = built.snapshot;
-          bytes = built.bytes;
-          status = built.truncated ? 'truncated' : 'ok';
+          built = buildSnapshot(compiled.columns, data);
         }
       }
     } catch (failure) {
@@ -576,44 +514,34 @@ app.post(
       error = 'Analytics Engine could not be reached. Try again in a minute.';
       console.warn('[reports] preview failed', { reportId: report.id, failure });
     }
-    const elapsedMs = Math.max(0, Date.now() - started);
     const [run] = await db
       .insert(customReportRuns)
-      .values({
-        id: generateId('crr'),
-        project_id: granted.project.id,
-        report_id: report.id,
-        revision_id: revision.id,
-        kind: 'preview',
-        window_from: new Date(now - windowSeconds * 1000).toISOString(),
-        window_to: new Date(now).toISOString(),
-        started_at: new Date(now).toISOString(),
-        finished_at: new Date(now + elapsedMs).toISOString(),
-        status,
-        error,
-        rows: snapshot?.rows.length ?? 0,
-        bytes,
-        elapsed_ms: elapsedMs,
-        sensitive: compiled.sensitive,
-        estimated: compiled.aggregated,
-        result: snapshot,
-      })
+      .values(
+        runValues({
+          kind: 'preview',
+          row: report,
+          revisionId: revision.id,
+          from: now - windowSeconds * 1000,
+          to: now,
+          now,
+          status: built ? (built.truncated ? 'truncated' : 'ok') : 'failed',
+          error,
+          snapshot: built?.snapshot ?? null,
+          bytes: built?.bytes ?? 0,
+          elapsedMs: Math.max(0, Date.now() - started),
+          sensitive: compiled.sensitive,
+          estimated: compiled.aggregated,
+        }),
+      )
       .returning();
-    return context.json(runBody(report, run, minimalMode(context)), 200, {
-      'Cache-Control': 'private, no-store',
-    });
+    return context.json(runBody(report, run, minimalMode(context)), 200, NO_STORE);
   }),
 );
 
 app.post(
   '/:id/reports/:rid/submit',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
-    const owner = await readOwnerTier2Caps(db, granted.owner.id, isSelfHostedPlatform(context.env));
-    if (!owner) {
-      throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
-    }
+  handleReport('settings', async (context, report, db, granted) => {
+    const owner = await requireOwnerCaps(db, granted.owner.id, isSelfHostedPlatform(context.env));
     const updated = await submitReport(db, {
       report,
       userId: context.get('user').id,
@@ -628,9 +556,7 @@ app.post(
 
 app.post(
   '/:id/reports/:rid/pause',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('settings', async (context, report, db) => {
     const updated = await pauseReport(db, report, 'owner');
     return context.json({ report: reportSummary(updated, null, minimalMode(context)) });
   }),
@@ -638,9 +564,7 @@ app.post(
 
 app.post(
   '/:id/reports/:rid/resume',
-  handle('settings', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('settings', async (context, report, db, granted) => {
     const updated = await resumeReport(db, {
       report,
       asAdmin: false,
@@ -659,22 +583,16 @@ app.post(
 
 app.get(
   '/:id/reports/:rid/runs',
-  handle('read', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('read', async (context, report, db) => {
     const runs = await listRuns(db, report);
     const minimal = minimalMode(context);
-    return context.json({ runs: runs.map((run) => runSummary(run, minimal)) }, 200, {
-      'Cache-Control': 'private, no-store',
-    });
+    return context.json({ runs: runs.map((run) => runSummary(run, minimal)) }, 200, NO_STORE);
   }),
 );
 
 app.get(
   '/:id/reports/:rid/runs/latest',
-  handle('read', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('read', async (context, report, db) => {
     const run = await latestRun(db, report);
     if (!run) {
       throw new CustomReportError(
@@ -689,9 +607,7 @@ app.get(
 
 app.get(
   '/:id/reports/:rid/runs/:runId',
-  handle('read', async (context, granted) => {
-    const db = context.get('db');
-    const report = await requireReport(db, granted.project.id, param(context, 'rid'));
+  handleReport('read', async (context, report, db) => {
     const run = await findRun(db, report, param(context, 'runId'));
     if (!run) {
       throw new CustomReportError(404, 'run not found', 'No run with this ID in the report.');

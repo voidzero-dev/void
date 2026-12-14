@@ -469,13 +469,6 @@
     overflow-x: auto;
   }
 
-  .insights-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-    font-variant-numeric: tabular-nums;
-  }
-
   .insights-table caption {
     position: absolute;
     width: 1px;
@@ -646,7 +639,8 @@
     overflow: auto;
   }
 
-  .chart-table {
+  .chart-table,
+  .insights-table {
     width: 100%;
     border-collapse: collapse;
     font-size: 0.875rem;

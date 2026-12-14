@@ -1,10 +1,10 @@
 /** @jsxImportSource react */
 
 import { Badge } from '@astryxdesign/core/Badge';
-import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
+import { Table, TableBody, TableCell, TableRow } from '@astryxdesign/core/Table';
 import type { ProjectInsights } from '../../insights-data.ts';
 import { formatDateTime, formatNumber } from './format.ts';
-import { ownerUsageText, ReportPauseForm } from './InsightsPage.tsx';
+import { ownerUsageText, ReportPauseForm, Row, RunCells } from './InsightsPage.tsx';
 import { TableHead } from './ProjectSecuritySection.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
@@ -22,23 +22,14 @@ export function ProjectInsightsSection({
       <h2>Insights</h2>
       <Table className="void-admin-detail-table">
         <TableBody>
-          <TableRow>
-            <TableHeaderCell>Data through</TableHeaderCell>
-            <TableCell>
-              {insights.lastDataAt ? formatDateTime(insights.lastDataAt, tz) : 'no rollups yet'}
-            </TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>Rows stored</TableHeaderCell>
-            <TableCell>
-              {formatNumber(rows.core)} request rows · {formatNumber(rows.dims)} list rows ·{' '}
-              {formatNumber(rows.lists)} 30d/90d lists
-            </TableCell>
-          </TableRow>
-          <TableRow>
-            <TableHeaderCell>Owner custom reports</TableHeaderCell>
-            <TableCell>{owner ? ownerUsageText(owner) : '-'}</TableCell>
-          </TableRow>
+          <Row label="Data through">
+            {insights.lastDataAt ? formatDateTime(insights.lastDataAt, tz) : 'no rollups yet'}
+          </Row>
+          <Row label="Rows stored">
+            {formatNumber(rows.core)} request rows · {formatNumber(rows.dims)} list rows ·{' '}
+            {formatNumber(rows.lists)} 30d/90d lists
+          </Row>
+          <Row label="Owner custom reports">{owner ? ownerUsageText(owner) : '-'}</Row>
         </TableBody>
       </Table>
       <h3>Custom reports ({reports.length})</h3>
@@ -50,60 +41,45 @@ export function ProjectInsightsSection({
         <Table>
           <TableHead labels={['Report', 'State', 'Tier', 'Last run', 'Next run', '']} />
           <TableBody>
-            {reports.map((report) => {
-              return (
-                <TableRow key={report.id}>
-                  <TableCell>{report.name}</TableCell>
-                  <TableCell>
-                    <Badge
-                      label={report.pausedReason ? `paused (${report.pausedReason})` : report.state}
-                      variant={
-                        report.pausedReason
-                          ? 'warning'
-                          : report.state === 'active'
-                            ? 'success'
-                            : 'neutral'
-                      }
+            {reports.map((report) => (
+              <TableRow key={report.id}>
+                <TableCell>{report.name}</TableCell>
+                <TableCell>
+                  <Badge
+                    label={report.pausedReason ? `paused (${report.pausedReason})` : report.state}
+                    variant={
+                      report.pausedReason
+                        ? 'warning'
+                        : report.state === 'active'
+                          ? 'success'
+                          : 'neutral'
+                    }
+                  />
+                  {report.consecutiveFailures > 0
+                    ? ` ${report.consecutiveFailures} failures in a row`
+                    : ''}
+                  {report.pendingRevisionId && (
+                    <>
+                      {' '}
+                      <a className="void-admin-resource-link" href="/admin/insights/reports">
+                        review
+                      </a>
+                    </>
+                  )}
+                </TableCell>
+                <TableCell>{report.tier ?? '-'}</TableCell>
+                <RunCells report={report} tz={tz} />
+                <TableCell>
+                  {report.approved && (
+                    <ReportPauseForm
+                      reportId={report.id}
+                      paused={report.pausedReason !== null}
+                      back="project"
                     />
-                    {report.consecutiveFailures > 0
-                      ? ` ${report.consecutiveFailures} failures in a row`
-                      : ''}
-                    {report.pendingRevisionId && (
-                      <>
-                        {' '}
-                        <a className="void-admin-resource-link" href="/admin/insights/reports">
-                          review
-                        </a>
-                      </>
-                    )}
-                  </TableCell>
-                  <TableCell>{report.tier ?? '-'}</TableCell>
-                  <TableCell>
-                    {report.lastRunAt ? (
-                      <>
-                        {report.lastStatus} · {formatDateTime(report.lastRunAt, tz)}
-                      </>
-                    ) : (
-                      '-'
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {report.nextRunAt && !report.pausedReason
-                      ? formatDateTime(report.nextRunAt, tz)
-                      : '-'}
-                  </TableCell>
-                  <TableCell>
-                    {report.approved && (
-                      <ReportPauseForm
-                        reportId={report.id}
-                        paused={report.pausedReason !== null}
-                        back="project"
-                      />
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
           </TableBody>
         </Table>
       )}

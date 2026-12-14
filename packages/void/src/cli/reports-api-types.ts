@@ -1,14 +1,14 @@
+import type { InsightTier } from './analytics-api-types.ts';
+
 /**
- * Response bodies of the custom report routes (`/projects/:id/reports`).
- * A hand mirror of `platform/packages/api/src/analytics/custom-reports/views.ts`:
+ * Response bodies of the custom report routes (`/projects/:id/reports`), as the CLI reads
+ * them. A hand mirror of `platform/packages/api/src/analytics/custom-reports/views.ts`:
  * public packages never import from the platform.
  */
 
-export type ReportTier = '5m' | '15m' | '30m' | '1h' | '1d';
+type ReportState = 'draft' | 'estimating' | 'pending' | 'active' | 'paused' | 'rejected';
 
-export type ReportState = 'draft' | 'estimating' | 'pending' | 'active' | 'paused' | 'rejected';
-
-export type ReportPauseReason = 'owner' | 'admin' | 'failing' | 'over_cap';
+type ReportPauseReason = 'owner' | 'admin' | 'failing' | 'over_cap';
 
 export type ReportRunSummary = {
   id: string;
@@ -32,7 +32,7 @@ export type ReportSummary = {
   name: string;
   state: ReportState;
   pausedReason: ReportPauseReason | null;
-  tier: ReportTier | null;
+  tier: InsightTier | null;
   window: string | null;
   rowCap: number | null;
   currentRevisionId: string | null;
@@ -44,37 +44,19 @@ export type ReportSummary = {
   lastRun: ReportRunSummary | null;
 };
 
-export type ReportEstimate = {
-  at: string;
-  runsPerDay: number;
-  windowSeconds: number;
-  storedRows: number | null;
-  represented: number | null;
-  elapsedMs: number | null;
-  previewRows: number | null;
-  previewElapsedMs: number | null;
-  error?: string;
-};
-
-export type ReportRevision = {
-  id: string;
+type ReportRevision = {
   sql: string;
-  tier: ReportTier;
+  tier: InsightTier;
   window: string;
-  columns: Array<{ name: string; type: string }>;
-  sensitiveColumns: Array<string>;
-  estimate: ReportEstimate | null;
-  submittedAt: string | null;
+  estimate: { runsPerDay: number; storedRows: number | null; error?: string } | null;
   decision: 'approved' | 'rejected' | 'auto' | null;
-  decidedAt: string | null;
   note: string | null;
-  createdAt: string;
 };
 
 export type ReportUsage = {
   plan: string;
   reports: number;
-  tiers: Array<ReportTier>;
+  tiers: Array<InsightTier>;
   runsPerDay: number;
   previewsPerHour: number;
   previewsLeft: number;
@@ -84,11 +66,7 @@ export type ReportUsage = {
 
 export type ReportListBody = { reports: Array<ReportSummary>; usage: ReportUsage };
 
-export type ReportDetailBody = {
-  report: ReportSummary;
-  currentRevision: ReportRevision | null;
-  approvedRevision: ReportRevision | null;
-};
+export type ReportDetailBody = { report: ReportSummary; currentRevision: ReportRevision | null };
 
 export type ReportSavedBody = { report: ReportSummary; revision: ReportRevision | null };
 
@@ -104,7 +82,7 @@ export type ReportRunBody = {
   message?: string;
 };
 
-export type ReportSqlError = { message: string; offset: number; line: number; column: number };
+export type ReportSqlError = { message: string; line: number; column: number };
 
 export type ReportCheckBody =
   | {
@@ -114,5 +92,3 @@ export type ReportCheckBody =
       estimated: boolean;
     }
   | { ok: false; errors: Array<ReportSqlError> };
-
-export const REPORT_TIERS: ReadonlyArray<ReportTier> = ['5m', '15m', '30m', '1h', '1d'];

@@ -1,15 +1,24 @@
 // Custom report (Tier 2) helpers shared by the reports page and its server
 // module: query string checks, links and the words for states and runs.
 import type { CustomReportRunSummary, CustomReportSummary, InsightTier } from './api.ts';
+import { clock, shortDate } from './insights.ts';
 import { isProjectId } from './projects.ts';
 
 /** Report and run IDs use the same characters as project IDs. */
-export function isResourceId(value: string): boolean {
-  return isProjectId(value);
+export const isResourceId = isProjectId;
+
+function reportsPath(slug: string): string {
+  return `/projects/${encodeURIComponent(slug)}/reports`;
 }
 
-export function reportsPath(slug: string): string {
-  return `/projects/${encodeURIComponent(slug)}/reports`;
+/** The API path `/projects/:id/reports/...`, each part encoded. */
+export function reportsApi(projectId: string, ...rest: ReadonlyArray<string>): string {
+  return [
+    '/projects',
+    encodeURIComponent(projectId),
+    'reports',
+    ...rest.map(encodeURIComponent),
+  ].join('/');
 }
 
 /** The page link: the list, one report, or one of its runs. */
@@ -21,14 +30,11 @@ export function reportsHref(
   if (options.create) {
     params.set('new', '1');
   }
-  if (options.report) {
-    params.set('report', options.report);
-  }
-  if (options.run) {
-    params.set('run', options.run);
-  }
-  if (options.done) {
-    params.set('done', options.done);
+  for (const key of ['report', 'run', 'done'] as const) {
+    const value = options[key];
+    if (value) {
+      params.set(key, value);
+    }
   }
   const search = params.toString();
   return search ? `${reportsPath(slug)}?${search}` : reportsPath(slug);
@@ -102,25 +108,13 @@ export function runKindText(run: Pick<CustomReportRunSummary, 'kind'>): string {
   return KIND_TEXT[run.kind] ?? run.kind;
 }
 
-function pad(value: number): string {
-  return String(value).padStart(2, '0');
-}
-
 /** `Dec 1 10:20 UTC`, or `–`. */
 export function utcTime(iso: string | null | undefined): string {
-  const time = iso ? Date.parse(iso) : Number.NaN;
-  if (!Number.isFinite(time)) {
-    return '–';
-  }
-  const date = new Date(time);
-  const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  return `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
+  const time = clock(iso);
+  return iso && time ? `${shortDate(iso)} ${time}` : '–';
 }
 
 /** A result cell as text; `null` reads as an empty cell. */
 export function cellText(value: unknown): string {
-  if (value === null || value === undefined) {
-    return '';
-  }
-  return typeof value === 'string' ? value : String(value);
+  return value === null || value === undefined ? '' : String(value);
 }

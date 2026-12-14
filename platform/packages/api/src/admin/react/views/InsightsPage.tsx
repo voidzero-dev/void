@@ -46,7 +46,7 @@ const DAY_SECONDS = 86_400;
 const HOUR_SECONDS = 3600;
 
 /** `604800` → `7d`, `3600` → `1h`, `1800` → `30m`. */
-export function windowText(seconds: number): string {
+function windowText(seconds: number): string {
   if (seconds % DAY_SECONDS === 0) {
     return `${seconds / DAY_SECONDS}d`;
   }
@@ -141,10 +141,6 @@ export function InsightsPage({ path, platformName, username }: AdminPageProps) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Scheduler status, the capacity meter and the settings form.
-// ---------------------------------------------------------------------------
-
 function StatusSection({ data, capacity }: { data: InsightsData; capacity: Capacity }) {
   const { status, now, tz } = data;
   return (
@@ -177,7 +173,7 @@ function StatusSection({ data, capacity }: { data: InsightsData; capacity: Capac
   );
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+export function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <TableRow>
       <TableHeaderCell>{label}</TableHeaderCell>
@@ -415,24 +411,21 @@ function CapacityCard({ capacity, selfHosted }: { capacity: Capacity; selfHosted
           />
         </div>
         <div className="void-admin-plan-fields">
-          <FormSelector
-            label="Requests (CORE) every"
-            name="coreTier"
-            initialValue={capacity.coreTier}
-            options={tierOptions(CORE_TIERS)}
-          />
-          <FormSelector
-            label="Lists every"
-            name="d1d4Tier"
-            initialValue={capacity.dimsTier.d1d4}
-            options={tierOptions(DIMS_TIERS)}
-          />
-          <FormSelector
-            label="Latency lists every"
-            name="d5Tier"
-            initialValue={capacity.dimsTier.d5}
-            options={tierOptions(DIMS_TIERS)}
-          />
+          {(
+            [
+              ['Requests (CORE) every', 'coreTier', capacity.coreTier, CORE_TIERS],
+              ['Lists every', 'd1d4Tier', capacity.dimsTier.d1d4, DIMS_TIERS],
+              ['Latency lists every', 'd5Tier', capacity.dimsTier.d5, DIMS_TIERS],
+            ] as const
+          ).map(([label, name, value, tiers]) => (
+            <FormSelector
+              key={name}
+              label={label}
+              name={name}
+              initialValue={value}
+              options={tierOptions(tiers)}
+            />
+          ))}
         </div>
         <FormCheckbox
           label="Deploy boost: refresh a project's lists right after a deploy goes live"
@@ -457,10 +450,6 @@ function CapacityCard({ capacity, selfHosted }: { capacity: Capacity; selfHosted
     </AdminCard>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Custom reports: the review queue and the running reports.
-// ---------------------------------------------------------------------------
 
 export function ownerUsageText(owner: Tier2OwnerUsage): string {
   const reports =
@@ -522,20 +511,7 @@ function ReportsSection({
                     {report.windowSeconds ? `, ${windowText(report.windowSeconds)} window` : ''}
                   </TableCell>
                   <TableCell>{report.load.toFixed(2)} / 5 min</TableCell>
-                  <TableCell>
-                    {report.lastRunAt ? (
-                      <>
-                        {report.lastStatus} · {formatDateTime(report.lastRunAt, tz)}
-                      </>
-                    ) : (
-                      '-'
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    {report.nextRunAt && !report.pausedReason
-                      ? formatDateTime(report.nextRunAt, tz)
-                      : '-'}
-                  </TableCell>
+                  <RunCells report={report} tz={tz} />
                   <TableCell>
                     {report.pausedReason ? (
                       <Badge label={`paused (${report.pausedReason})`} variant="warning" />
@@ -558,6 +534,32 @@ function ReportsSection({
           </Table>
         )}
       </AdminCard>
+    </>
+  );
+}
+
+/** The "Last run" and "Next run" cells of a report row. */
+export function RunCells({
+  report,
+  tz,
+}: {
+  report: Pick<Tier2ActiveEntry, 'lastRunAt' | 'lastStatus' | 'nextRunAt' | 'pausedReason'>;
+  tz: string | undefined;
+}) {
+  return (
+    <>
+      <TableCell>
+        {report.lastRunAt ? (
+          <>
+            {report.lastStatus} · {formatDateTime(report.lastRunAt, tz)}
+          </>
+        ) : (
+          '-'
+        )}
+      </TableCell>
+      <TableCell>
+        {report.nextRunAt && !report.pausedReason ? formatDateTime(report.nextRunAt, tz) : '-'}
+      </TableCell>
     </>
   );
 }

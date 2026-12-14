@@ -1,8 +1,7 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
-import type { InsightReportName, VisitTraffic } from '../analytics-api-types.ts';
+import type { InsightReportName, InsightTier, VisitTraffic } from '../analytics-api-types.ts';
 import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
-import type { ReportTier } from '../reports-api-types.ts';
 
 const projectOption = {
   project: { type: 'string', value: '<name>', description: 'Project name override' },
@@ -462,7 +461,7 @@ const reportTierOption = {
   tier: {
     type: 'string',
     value: '<tier>',
-    choices: ['5m', '15m', '30m', '1h', '1d'] satisfies ReadonlyArray<ReportTier>,
+    choices: ['5m', '15m', '30m', '1h', '1d'] satisfies ReadonlyArray<InsightTier>,
     description: 'Run every 5m, 15m, 30m, 1h or 1d (default: 1h)',
   },
 } as const satisfies Record<string, CliOption>;

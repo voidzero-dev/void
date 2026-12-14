@@ -14,6 +14,7 @@ import type {
   TrafficReportBody,
 } from '../../../lib/api.ts';
 import {
+  INCOMPLETE,
   NOT_RECORDED,
   VIEWS_OFF,
   bytes,
@@ -27,7 +28,6 @@ import {
   trafficEmptyText,
 } from '../../../lib/insights.ts';
 import AreaChart from '../charts/AreaChart.tsx';
-import type { ChartMarker } from '../charts/ChartParts.tsx';
 import { formatBucket, formatCount, formatFull } from '../charts/format.ts';
 import LineChart from '../charts/LineChart.tsx';
 import { bucketMarkers } from '../charts/markers.ts';
@@ -42,6 +42,7 @@ const TYPE_NAMES = {
   api: 'API',
   websocket: 'WebSocket',
 } as const;
+const CACHE_STATES = ['hit', 'stale', 'storage', 'miss', 'bypass'] as const;
 const GROUP_NAMES = {
   direct: 'Direct or unknown',
   search: 'Search',
@@ -49,6 +50,22 @@ const GROUP_NAMES = {
   ai: 'AI assistants',
   other: 'Other sites',
 } as const;
+
+/** Table columns whose cells are numbers, so they align to the end. */
+const NUMERIC = new Set([
+  'Requests',
+  'Page views',
+  'Bytes',
+  'Requests / h',
+  '4xx',
+  '5xx',
+  'p50',
+  'p95',
+]);
+
+function columns(...titles: ReadonlyArray<string>) {
+  return titles.map((title) => ({ title, numeric: NUMERIC.has(title) }));
+}
 
 /** The display name of `key` in `names`, or `fallback` when it has none. */
 function nameIn<T extends Readonly<Record<string, string>>>(
@@ -79,16 +96,15 @@ function when(iso: string | null): string {
   return `${shortDate(iso)} ${clock(iso) ?? ''}`.trim();
 }
 
-function about(estimated: boolean): string {
-  return estimated ? '≈ ' : '';
-}
-
-/** Deploy markers for a series of bucket starts. */
-function markersFor(body: InsightsReportBody, times: ReadonlyArray<string>): Array<ChartMarker> {
+/** Deploy markers for a series of buckets. */
+function markersFor(
+  src: Pick<InsightsReportBody, 'bucketSeconds' | 'markers'>,
+  series: ReadonlyArray<{ t: string }>,
+) {
   return bucketMarkers(
-    times,
-    body.bucketSeconds,
-    body.markers ?? [],
+    series.map((point) => point.t),
+    src.bucketSeconds,
+    src.markers ?? [],
     (deploy) => `Deploy ${shortId(deploy.id)} at ${when(deploy.deployedAt)}`,
   );
 }
@@ -109,16 +125,11 @@ function hiddenText(hidden: 'not_recorded' | 'analytics_off' | null, pathsHidden
   return hidden === 'not_recorded' || pathsHidden ? NOT_RECORDED : null;
 }
 
-// ---------------------------------------------------------------------------
-// Traffic
-// ---------------------------------------------------------------------------
-
-export function TrafficReport({ body }: { body: TrafficReportBody }) {
+function TrafficReport({ body }: { body: TrafficReportBody }) {
   const { totals } = body;
   const label = bucketLabel(body);
-  const times = body.series.map((point) => point.t);
-  const markers = markersFor(body, times);
-  const est = about(body.estimated);
+  const markers = markersFor(body, body.series);
+  const est = body.estimated ? '≈ ' : '';
   if (totals.requests === 0 && body.generatedAt === null) {
     return <p>{trafficEmptyText(body.tier, body.nextUpdateAt)}</p>;
   }
@@ -209,22 +220,10 @@ export function TrafficReport({ body }: { body: TrafficReportBody }) {
               label={`Cache status, ${rangeLabel(body)}`}
               otherName="Other"
               emptyText="No cached responses in this range."
-              series={[
-                { key: 'hit', name: 'Hit' },
-                { key: 'stale', name: 'Stale' },
-                { key: 'storage', name: 'Storage' },
-                { key: 'miss', name: 'Miss' },
-                { key: 'bypass', name: 'Bypass' },
-              ]}
+              series={CACHE_STATES.map((key) => ({ key, name: capitalize(key) }))}
               rows={body.series.map((point) => ({
                 label: label(point.t),
-                values: [
-                  point.cache.hit,
-                  point.cache.stale,
-                  point.cache.storage,
-                  point.cache.miss,
-                  point.cache.bypass,
-                ],
+                values: CACHE_STATES.map((key) => point.cache[key]),
               }))}
               markers={markers}
             />
@@ -236,11 +235,7 @@ export function TrafficReport({ body }: { body: TrafficReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Pages
-// ---------------------------------------------------------------------------
-
-export function PagesReport({ body }: { body: PagesReportBody }) {
+function PagesReport({ body }: { body: PagesReportBody }) {
   const hidden = hiddenText(body.hidden, body.pathsHidden);
   const incomplete = body.lists ? !body.lists.complete : false;
   const pageRow = (entry: NonNullable<PagesReportBody['pages']>[number], value: number) => ({
@@ -282,11 +277,7 @@ export function PagesReport({ body }: { body: PagesReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Sources
-// ---------------------------------------------------------------------------
-
-export function SourcesReport({ body }: { body: SourcesReportBody }) {
+function SourcesReport({ body }: { body: SourcesReportBody }) {
   const hidden = hiddenText(body.hidden, body.pathsHidden);
   const incomplete = body.lists ? !body.lists.complete : false;
   return (
@@ -340,11 +331,7 @@ export function SourcesReport({ body }: { body: SourcesReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Audience
-// ---------------------------------------------------------------------------
-
-export function AudienceReport({ body }: { body: AudienceReportBody }) {
+function AudienceReport({ body }: { body: AudienceReportBody }) {
   const empty = listEmptyText('Audience', body.lists, 'No page views in this range.');
   return (
     <>
@@ -383,11 +370,7 @@ export function AudienceReport({ body }: { body: AudienceReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Bots & AI
-// ---------------------------------------------------------------------------
-
-export function BotsReport({ body }: { body: BotsReportBody }) {
+function BotsReport({ body }: { body: BotsReportBody }) {
   const label = bucketLabel(body);
   const groups = body.groups.map((group) => group.group);
   const hidden = hiddenText(body.hidden, body.pathsHidden);
@@ -413,14 +396,7 @@ export function BotsReport({ body }: { body: BotsReportBody }) {
         <DataTable
           caption="Crawlers"
           emptyText={empty}
-          columns={[
-            { title: 'Crawler' },
-            { title: 'Group' },
-            { title: 'Requests', numeric: true },
-            { title: 'Page views', numeric: true },
-            { title: 'Bytes', numeric: true },
-            { title: 'Last seen' },
-          ]}
+          columns={columns('Crawler', 'Group', 'Requests', 'Page views', 'Bytes', 'Last seen')}
           rows={body.crawlers.map((crawler) => ({
             key: crawler.label,
             cells: [
@@ -447,10 +423,7 @@ export function BotsReport({ body }: { body: BotsReportBody }) {
             label: label(point.t),
             values: groups.map((group) => point.byGroup[group] ?? 0),
           }))}
-          markers={markersFor(
-            body,
-            body.series.map((point) => point.t),
-          )}
+          markers={markersFor(body, body.series)}
         />
       </Section>
       <Section title="Files agents read" note="Static assets are left out.">
@@ -464,14 +437,7 @@ export function BotsReport({ body }: { body: BotsReportBody }) {
               body.lists,
               'No files read in this range.',
             )}
-            columns={[
-              { title: 'Path' },
-              { title: 'Crawler' },
-              { title: 'Kind' },
-              { title: 'Status' },
-              { title: 'Requests', numeric: true },
-              { title: 'Last seen' },
-            ]}
+            columns={columns('Path', 'Crawler', 'Kind', 'Status', 'Requests', 'Last seen')}
             rows={(body.files ?? []).map((file) => ({
               key: `${file.host} ${file.label} ${file.path} ${file.statusClass}`,
               cells: [
@@ -485,18 +451,12 @@ export function BotsReport({ body }: { body: BotsReportBody }) {
             }))}
           />
         )}
-        {body.lists && !body.lists.complete && !hidden ? (
-          <p className="dashboard-description">Top list may miss items.</p>
-        ) : null}
+        <Note text={body.lists && !body.lists.complete && !hidden ? INCOMPLETE : null} />
       </Section>
       <Note text={dailyListNote(body.range, body.lists)} />
     </>
   );
 }
-
-// ---------------------------------------------------------------------------
-// Errors
-// ---------------------------------------------------------------------------
 
 function pathRows(entries: NonNullable<ErrorsReportBody['topPaths']>['s5xx']) {
   return entries.map((entry) => ({
@@ -511,19 +471,10 @@ function pathRows(entries: NonNullable<ErrorsReportBody['topPaths']>['s5xx']) {
   }));
 }
 
-export function ErrorsReport({ body }: { body: ErrorsReportBody }) {
+function ErrorsReport({ body }: { body: ErrorsReportBody }) {
   const label = bucketLabel(body);
-  const markers = markersFor(
-    body,
-    body.series.map((point) => point.t),
-  );
-  const pathColumns = [
-    { title: 'Path' },
-    { title: 'Type' },
-    { title: 'Status' },
-    { title: 'Requests', numeric: true },
-    { title: 'Last seen' },
-  ];
+  const markers = markersFor(body, body.series);
+  const pathColumns = columns('Path', 'Type', 'Status', 'Requests', 'Last seen');
   const topPaths = body.topPaths;
   const empty = listEmptyText('Failing paths', body.lists, 'None in this range.');
   return (
@@ -572,24 +523,22 @@ export function ErrorsReport({ body }: { body: ErrorsReportBody }) {
           <p className="chart-empty">{NOT_RECORDED}</p>
         ) : (
           <Cards>
-            <section className="analytics-card">
-              <h3>5xx</h3>
-              <DataTable
-                caption="Paths answering 5xx"
-                columns={pathColumns}
-                rows={pathRows(topPaths.s5xx)}
-                emptyText={empty}
-              />
-            </section>
-            <section className="analytics-card">
-              <h3>404</h3>
-              <DataTable
-                caption="Paths answering 404"
-                columns={pathColumns}
-                rows={pathRows(topPaths.s404)}
-                emptyText={empty}
-              />
-            </section>
+            {(
+              [
+                ['5xx', topPaths.s5xx],
+                ['404', topPaths.s404],
+              ] as const
+            ).map(([name, list]) => (
+              <section key={name} className="analytics-card">
+                <h3>{name}</h3>
+                <DataTable
+                  caption={`Paths answering ${name}`}
+                  columns={pathColumns}
+                  rows={pathRows(list)}
+                  emptyText={empty}
+                />
+              </section>
+            ))}
           </Cards>
         )}
       </Section>
@@ -597,17 +546,11 @@ export function ErrorsReport({ body }: { body: ErrorsReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Performance
-// ---------------------------------------------------------------------------
-
-export function PerformanceReport({ body }: { body: PerformanceReportBody }) {
+function PerformanceReport({ body }: { body: PerformanceReportBody }) {
   const label = bucketLabel(body);
   const types = body.byType.map((entry) => entry.type);
-  const markers = markersFor(
-    body,
-    body.series.map((point) => point.t),
-  );
+  const markers = markersFor(body, body.series);
+  const series = types.map((type) => ({ key: type, name: typeName(type) }));
   const rows = (pick: 'p50' | 'p95') =>
     body.series.map((point) => ({
       label: label(point.t),
@@ -623,12 +566,7 @@ export function PerformanceReport({ body }: { body: PerformanceReportBody }) {
         <DataTable
           caption="Response time by type"
           emptyText="No dynamic requests in this range."
-          columns={[
-            { title: 'Type' },
-            { title: 'Requests', numeric: true },
-            { title: 'p50', numeric: true },
-            { title: 'p95', numeric: true },
-          ]}
+          columns={columns('Type', 'Requests', 'p50', 'p95')}
           rows={body.byType.map((entry) => ({
             key: entry.type,
             cells: [
@@ -640,26 +578,18 @@ export function PerformanceReport({ body }: { body: PerformanceReportBody }) {
           }))}
         />
       </Section>
-      <Section title="p95 over time">
-        <LineChart
-          label={`p95 response time, ${rangeLabel(body)}`}
-          series={types.map((type) => ({ key: type, name: typeName(type) }))}
-          rows={rows('p95')}
-          format={ms}
-          emptyText="No response times in this range."
-          markers={markers}
-        />
-      </Section>
-      <Section title="p50 over time">
-        <LineChart
-          label={`p50 response time, ${rangeLabel(body)}`}
-          series={types.map((type) => ({ key: type, name: typeName(type) }))}
-          rows={rows('p50')}
-          format={ms}
-          emptyText="No response times in this range."
-          markers={markers}
-        />
-      </Section>
+      {(['p95', 'p50'] as const).map((pick) => (
+        <Section key={pick} title={`${pick} over time`}>
+          <LineChart
+            label={`${pick} response time, ${rangeLabel(body)}`}
+            series={series}
+            rows={rows(pick)}
+            format={ms}
+            emptyText="No response times in this range."
+            markers={markers}
+          />
+        </Section>
+      ))}
       <Section
         title="Slowest dynamic paths"
         note="SSR, ISR and API paths with at least 20 requests."
@@ -670,13 +600,7 @@ export function PerformanceReport({ body }: { body: PerformanceReportBody }) {
           <DataTable
             caption="Slowest dynamic paths"
             emptyText={listEmptyText('Slowest paths', body.lists, 'None in this range.')}
-            columns={[
-              { title: 'Path' },
-              { title: 'Type' },
-              { title: 'Requests', numeric: true },
-              { title: 'p50', numeric: true },
-              { title: 'p95', numeric: true },
-            ]}
+            columns={columns('Path', 'Type', 'Requests', 'p50', 'p95')}
             rows={body.slowPaths.map((entry) => ({
               key: `${entry.path} ${entry.type}`,
               cells: [
@@ -694,44 +618,41 @@ export function PerformanceReport({ body }: { body: PerformanceReportBody }) {
   );
 }
 
-// ---------------------------------------------------------------------------
-// Deploys
-// ---------------------------------------------------------------------------
-
-function windowText(stats: DeploysReportBody['deploys'][number]['vsPrevious']['before']): string {
+function windowText(
+  vs: DeploysReportBody['deploys'][number]['vsPrevious'],
+  side: 'before' | 'after',
+): string {
+  const stats = vs[side];
+  if (!vs.enoughTraffic) {
+    return 'not enough traffic';
+  }
   if (!stats) {
     return '–';
   }
   return `${formatFull(stats.requests)} req · 5xx ${percent(stats.rate5xx)} · p95 ${ms(stats.p95)}`;
 }
 
-export function DeploysReport({ body }: { body: DeploysReportBody }) {
+function DeploysReport({ body }: { body: DeploysReportBody }) {
   const ids = [...new Set(body.series48h.flatMap((point) => Object.keys(point.byDeploy)))];
-  const times = body.series48h.map((point) => point.t);
-  const markers = bucketMarkers(
-    times,
-    3600,
-    body.deploys.map((deploy) => ({ id: deploy.id, deployedAt: deploy.deployedAt })),
-    (deploy) => `Deploy ${shortId(deploy.id)} at ${when(deploy.deployedAt)}`,
-  );
+  const markers = markersFor({ bucketSeconds: 3600, markers: body.deploys }, body.series48h);
   return (
     <>
       <Section title="Last 10 production deploys">
         <DataTable
           caption="Production deploys"
           emptyText="No production deploy yet."
-          columns={[
-            { title: 'Deploy' },
-            { title: 'Went live' },
-            { title: 'Commit' },
-            { title: 'Requests / h', numeric: true },
-            { title: '4xx', numeric: true },
-            { title: '5xx', numeric: true },
-            { title: 'p50', numeric: true },
-            { title: 'p95', numeric: true },
-            { title: '60 min before' },
-            { title: '60 min after' },
-          ]}
+          columns={columns(
+            'Deploy',
+            'Went live',
+            'Commit',
+            'Requests / h',
+            '4xx',
+            '5xx',
+            'p50',
+            'p95',
+            '60 min before',
+            '60 min after',
+          )}
           rows={body.deploys.map((deploy) => ({
             key: deploy.id,
             cells: [
@@ -743,12 +664,8 @@ export function DeploysReport({ body }: { body: DeploysReportBody }) {
               percent(deploy.rate5xx),
               `≈ ${ms(deploy.p50Approx)}`,
               `≈ ${ms(deploy.p95Approx)}`,
-              deploy.vsPrevious.enoughTraffic
-                ? windowText(deploy.vsPrevious.before)
-                : 'not enough traffic',
-              deploy.vsPrevious.enoughTraffic
-                ? windowText(deploy.vsPrevious.after)
-                : 'not enough traffic',
+              windowText(deploy.vsPrevious, 'before'),
+              windowText(deploy.vsPrevious, 'after'),
             ],
           }))}
         />

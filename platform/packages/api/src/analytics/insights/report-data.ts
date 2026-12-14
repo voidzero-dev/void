@@ -39,7 +39,7 @@ export type CoreBucketRow = {
 };
 
 /** One grain over [from, to). */
-export type GrainSpan = Readonly<{ grain: InsightCoreGrain; from: number; to: number }>;
+type GrainSpan = Readonly<{ grain: InsightCoreGrain; from: number; to: number }>;
 
 function iso(ms: number): string {
   return new Date(ms).toISOString();
@@ -207,10 +207,6 @@ export function addSpread(
   }
 }
 
-// ---------------------------------------------------------------------------
-// Dims rows with per-bucket data (host totals and the crawlers set).
-// ---------------------------------------------------------------------------
-
 export type DimsBucketRow = {
   grain: '1h' | '1d';
   start: number;
@@ -281,19 +277,12 @@ export async function readOldestCoreBucket(db: DbOrTx, projectId: string): Promi
 
 export type ProductionDeploy = { id: string; deployedAt: number; commit: string | null };
 
-/** A `timestamp without time zone` column read back as UTC. */
-function utcTimestamp(value: unknown): number | null {
-  if (value instanceof Date) {
-    return value.getTime();
-  }
-  if (typeof value !== 'string' || value === '') {
-    return null;
-  }
-  const text = value.includes('T') ? value : value.replace(' ', 'T');
-  const last = text.at(-1);
-  const zoned = last === 'Z' || text.lastIndexOf('+') > 10 || text.lastIndexOf('-') > 10;
-  const time = Date.parse(zoned ? text : `${text}Z`);
-  return Number.isFinite(time) ? time : null;
+/**
+ * `deployed_at` is a `timestamp without time zone`, which extract reads as UTC. Whole ms,
+ * like a parsed date: cutover math compares it with bucket bounds.
+ */
+function deployedMs(row: { t: unknown }): number {
+  return Math.trunc(finite(row.t));
 }
 
 /** The newest production deploys that went live (`deployed_at` set). */
@@ -302,49 +291,41 @@ export async function readProductionDeploys(
   projectId: string,
   limit: number,
 ): Promise<Array<ProductionDeploy>> {
-  const result = await db.execute<{ id: string; deployed_at: unknown; commit: unknown }>(sql`
-    SELECT id, deployed_at, commit FROM deployments
+  const result = await db.execute<{ id: string; t: unknown; commit: unknown }>(sql`
+    SELECT id, ${epochMs('deployed_at')} AS t, commit FROM deployments
     WHERE project_id = ${projectId} AND deployed_at IS NOT NULL
     ORDER BY deployed_at DESC, id DESC
     LIMIT ${limit}`);
-  return result.rows.flatMap((row) => {
-    const deployedAt = utcTimestamp(row.deployed_at);
-    return deployedAt === null
-      ? []
-      : [
-          {
-            id: row.id,
-            deployedAt,
-            commit: typeof row.commit === 'string' && row.commit !== '' ? row.commit : null,
-          },
-        ];
-  });
+  return result.rows.map((row) => ({
+    id: row.id,
+    deployedAt: deployedMs(row),
+    commit: typeof row.commit === 'string' && row.commit !== '' ? row.commit : null,
+  }));
 }
 
-/** Production deploys that went live in `[from, to)`, oldest first, for chart markers. */
+/** Production deploys that went live in `[from, to)`, oldest first (at most 50), for chart markers. */
 export async function readDeployMarkers(
   db: DbOrTx,
   projectId: string,
   from: Date,
   to: Date,
-  limit = 50,
 ): Promise<Array<{ id: string; deployedAt: string }>> {
-  const result = await db.execute<{ id: string; deployed_at: unknown }>(sql`
-    SELECT id, deployed_at FROM (
+  const result = await db.execute<{ id: string; t: unknown }>(sql`
+    SELECT id, ${epochMs('deployed_at')} AS t FROM (
       SELECT id, deployed_at FROM deployments
       WHERE project_id = ${projectId} AND deployed_at >= ${from.toISOString()}
         AND deployed_at < ${to.toISOString()}
       ORDER BY deployed_at DESC, id DESC
-      LIMIT ${limit}
+      LIMIT 50
     ) newest
     ORDER BY deployed_at, id`);
-  return result.rows.flatMap((row) => {
-    const at = utcTimestamp(row.deployed_at);
-    return at === null ? [] : [{ id: row.id, deployedAt: visitTime(new Date(at)) }];
-  });
+  return result.rows.map((row) => ({
+    id: row.id,
+    deployedAt: visitTime(new Date(deployedMs(row))),
+  }));
 }
 
-export type ProjectTrafficOverview = {
+type ProjectTrafficOverview = {
   requests5m: number;
   requests15m: number;
   lastSeenAt: string | null;
@@ -354,20 +335,8 @@ export type ProjectTrafficOverview = {
   errorRate5xx15m: number;
 };
 
-export const SPARKLINE_BUCKETS = 20;
+const SPARKLINE_BUCKETS = 20;
 const FIVE_MINUTES = 5 * MINUTE_MS;
-
-export function emptyTrafficOverview(): ProjectTrafficOverview {
-  return {
-    requests5m: 0,
-    requests15m: 0,
-    lastSeenAt: null,
-    sparkline5m: Array.from({ length: SPARKLINE_BUCKETS }, () => 0),
-    responses4xx15m: 0,
-    responses5xx15m: 0,
-    errorRate5xx15m: 0,
-  };
-}
 
 /**
  * The project list's traffic from the newest 5m core rows (product call a): the
@@ -382,7 +351,15 @@ export async function readProjectTrafficOverview(
 ): Promise<Map<string, ProjectTrafficOverview>> {
   const overview = new Map<string, ProjectTrafficOverview>();
   for (const id of projectIds) {
-    overview.set(id, emptyTrafficOverview());
+    overview.set(id, {
+      requests5m: 0,
+      requests15m: 0,
+      lastSeenAt: null,
+      sparkline5m: Array.from({ length: SPARKLINE_BUCKETS }, () => 0),
+      responses4xx15m: 0,
+      responses5xx15m: 0,
+      errorRate5xx15m: 0,
+    });
   }
   if (projectIds.length === 0) {
     return overview;

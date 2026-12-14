@@ -19,7 +19,6 @@
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
  * the platform-disabled KV flag and Analytics Engine.
  */
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { DurableObject } from 'cloudflare:workers';
 import { PlatformBusyError, readBoundedText, readBudget } from '../../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../../cloudflare-read-budget.ts';
@@ -28,6 +27,7 @@ import type { Db } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { isProjectId } from '../../id.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from '../../routes/usage.ts';
+import { securityWorkPaused } from '../../security/paused.ts';
 import {
   clearSensitiveCustomReportResults,
   emptyTier2Counts,
@@ -42,17 +42,16 @@ import {
   parseInsightsCapacity,
   ratelimitRemaining,
   tickCallCap,
+  tiersOf,
 } from './capacity.ts';
-import type { InsightTier, InsightsCapacity } from './capacity.ts';
+import type { InsightsCapacity } from './capacity.ts';
 import { buildCoreQuery, parseCoreRows } from './core-query.ts';
 import type { CoreRow, ShardRange } from './core-query.ts';
-import { sumCoreRequests, writeCoreRows } from './core-writer.ts';
+import { compactCoreDay, compactCoreRows, sumCoreRequests, writeCoreRows } from './core-writer.ts';
 import { DIMS_FAMILIES, MAX_IN_LIST, buildDimsQuery, parseDimsRows } from './dims-query.ts';
 import type { DimsFamily } from './dims-query.ts';
 import {
   CORE_RETENTION_MS,
-  compactCoreDay,
-  compactCoreRows,
   findNewProjects,
   pruneInsights,
   rebuildProjectLists,
@@ -78,9 +77,9 @@ import {
   addSpan,
   bundleSlot,
   coreDue,
-  coreTierMs,
   dailySlot,
   degradeLadder,
+  floorTo,
   newShard,
   newestChunk,
   nextTickAt,
@@ -94,15 +93,15 @@ import {
   slotOf,
   splitShard,
   tickBoundary,
+  tierMs,
   trimSpans,
 } from './plan.ts';
 import type { FastGroup, ShardState, Span } from './plan.ts';
 
 /** An answer this large is not parsed; the shard splits (Phase 0 check 8: memory is the limit). */
-export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 /** Per Analytics Engine call. */
-export const QUERY_TIMEOUT_MS = 25_000;
-/** Queries in flight at once. */
+const QUERY_TIMEOUT_MS = 25_000;
 const CONCURRENCY = 3;
 /** While the platform is disabled or staged, the alarm looks again this often. */
 const PAUSED_RECHECK_MS = 10 * 60_000;
@@ -115,10 +114,9 @@ const DRIFT_LIMIT = 0.01;
 const MAX_GAPS = 50;
 /** New projects tracked at once (2 IN lists), which keeps the stored state small. */
 const MAX_NEW_PROJECTS = 2 * MAX_IN_LIST;
-/** Boosts tracked at once. */
 const MAX_BOOSTS = 100;
 /** Boosts one owner may start per hour (plan "capacity"). */
-export const BOOSTS_PER_OWNER_PER_HOUR = 2;
+const BOOSTS_PER_OWNER_PER_HOUR = 2;
 /** 30d/90d list rebuilds per tick, and per Postgres round. */
 const LIST_PROJECTS_PER_TICK = 100;
 const LIST_PROJECTS_PER_ROUND = 25;
@@ -145,6 +143,17 @@ export type InsightsGap = Readonly<{
   to: number;
 }>;
 
+const LANES = [
+  'core',
+  'settle',
+  'dims',
+  'daily',
+  'provisional',
+  'newProjects',
+  'boost',
+  'catchUp',
+] as const;
+type Lane = (typeof LANES)[number];
 type LaneCount = { ok: number; failed: number };
 
 export type InsightsTickReport = {
@@ -159,24 +168,17 @@ export type InsightsTickReport = {
   overSoftCap: boolean;
   /** Why the tick stopped early: the per-tick cap, the budget window, or a token 429. */
   held: 'cap' | 'budget' | 'blocked' | null;
-  core: LaneCount;
-  settle: LaneCount;
-  dims: LaneCount;
-  daily: LaneCount;
-  provisional: LaneCount;
-  newProjects: LaneCount;
-  boost: LaneCount;
-  catchUp: LaneCount;
-  /** Tier 2 custom reports: estimates and scheduled runs. */
-  tier2: Tier2LaneCounts;
-  rowsWritten: number;
-  splits: number;
-  /** Degrade ladder step (0 = none) and the tiers it left. */
-  degradeStep: number;
-  tiers: { core: InsightTier; d1d4: InsightTier; d5: InsightTier; bundleSlots: number };
-};
+} & Record<Lane, LaneCount> & {
+    /** Tier 2 custom reports: estimates and scheduled runs. */
+    tier2: Tier2LaneCounts;
+    rowsWritten: number;
+    splits: number;
+    /** Degrade ladder step (0 = none) and the tiers it left. */
+    degradeStep: number;
+    tiers: ReturnType<typeof tiersOf>;
+  };
 
-export type InsightsBoost = {
+type InsightsBoost = {
   projectId: string;
   ownerId: string;
   startedAt: number;
@@ -184,7 +186,7 @@ export type InsightsBoost = {
 };
 
 /** A 30d/90d rebuild still to do for a shard range after its daily pass. */
-export type ListWork = {
+type ListWork = {
   lo: string | null;
   hi: string | null;
   dayEnd: number;
@@ -247,7 +249,7 @@ export function emptyInsightsState(): InsightsState {
 }
 
 /** Fills fields a state stored by an older scheduler does not have. */
-export function normalizeInsightsState(stored: Partial<InsightsState>): InsightsState {
+function normalizeInsightsState(stored: Partial<InsightsState>): InsightsState {
   const state = { ...emptyInsightsState(), ...stored } as InsightsState;
   state.shards =
     Array.isArray(stored.shards) && stored.shards.length > 0
@@ -258,20 +260,16 @@ export function normalizeInsightsState(stored: Partial<InsightsState>): Insights
 }
 
 /** What one Analytics Engine call came back with. */
-export type InsightsAnswer =
-  | {
-      kind: 'ok';
-      data: ReadonlyArray<unknown>;
-      ratelimit: string | null;
-      abrMultiplier: number | null;
-    }
+type InsightsAnswer = { ratelimit: string | null } & (
+  | { kind: 'ok'; data: ReadonlyArray<unknown>; abrMultiplier: number | null }
   /** Too much memory, too slow or too large: split the shard. */
-  | { kind: 'split'; reason: string; ratelimit: string | null }
+  | { kind: 'split'; reason: string }
   /** Analytics Engine's own per-account queue is full. */
-  | { kind: 'queue'; ratelimit: string | null }
-  | { kind: 'failed'; reason: string; ratelimit: string | null };
+  | { kind: 'queue' }
+  | { kind: 'failed'; reason: string }
+);
 
-export type InsightsTickDeps = Readonly<{
+type InsightsTickDeps = Readonly<{
   now: number;
   state: InsightsState;
   capacity: InsightsCapacity;
@@ -289,22 +287,17 @@ export type InsightsTickDeps = Readonly<{
   selfHosted?: boolean;
 }>;
 
-export type InsightsTickResult = Readonly<{
+type InsightsTickResult = Readonly<{
   state: InsightsState;
   report: InsightsTickReport;
   nextAlarm: number;
 }>;
 
 type Family = 'core' | 'settle' | 'coreDay' | DimsFamily;
-type Lane =
-  | 'core'
-  | 'settle'
-  | 'dims'
-  | 'daily'
-  | 'provisional'
-  | 'newProjects'
-  | 'boost'
-  | 'catchUp';
+
+function coreFamily(family: Family): family is 'core' | 'settle' | 'coreDay' {
+  return family === 'core' || family === 'settle' || family === 'coreDay';
+}
 
 type Job = Readonly<{
   family: Family;
@@ -331,8 +324,6 @@ type Group = Readonly<{
   finish?: (shard: ShardState) => void;
   /** Every job committed (for every shard). */
   done?: () => void;
-  /** Hears the rows of every committed call. */
-  onRows?: (range: ShardRange | null, rows: number) => void;
 }>;
 
 const OPEN_LOW = '';
@@ -349,30 +340,20 @@ function rangeOf(shard: ShardRange): ShardRange {
   return { lo: shard.lo, hi: shard.hi };
 }
 
-function driftLagMs(drift: ReadonlyArray<[number, number]>): number {
-  const lastThree = drift.slice(-3);
+/** The alarm lag the scheduler uses now (2 min, or 5 min while SETTLE keeps drifting). */
+function insightsAlarmLag(state: Pick<InsightsState, 'drift'>): number {
+  const lastThree = state.drift.slice(-3);
   return lastThree.length === 3 && lastThree.every(([, ratio]) => ratio > DRIFT_LIMIT)
     ? DRIFT_ALARM_LAG_MS
     : ALARM_LAG_MS;
 }
 
-/** The alarm lag the scheduler uses now (2 min, or 5 min while SETTLE keeps drifting). */
-export function insightsAlarmLag(state: Pick<InsightsState, 'drift'>): number {
-  return driftLagMs(state.drift);
-}
-
-function dayStart(at: number): number {
-  return Math.floor(at / DAY_MS) * DAY_MS;
-}
-
-function hourStart(at: number): number {
-  return Math.floor(at / HOUR_MS) * HOUR_MS;
-}
+const dayStart = (at: number) => floorTo(at, DAY_MS);
+const hourStart = (at: number) => floorTo(at, HOUR_MS);
 
 /** The hour a fast pass at `boundary` fills: the current one, or the closed one on the hour. */
 function fastPassSpan(boundary: number): Span {
-  const start = hourStart(boundary - 1);
-  return [start, boundary];
+  return [hourStart(boundary - 1), boundary];
 }
 
 /**
@@ -418,6 +399,7 @@ function markMissed(
   const today = dayStart(boundary);
   const yesterday = today - DAY_MS;
   const oldestDay = today - BACKFILL_DAYS * DAY_MS;
+  const coreTierMs = tierMs(capacity.coreTier);
   const count = state.shards.length;
   state.shards.forEach((shard, index) => {
     const ownSlot = bundleSlot(index, count, capacity.bundleSlots);
@@ -429,29 +411,22 @@ function markMissed(
       shard.settleThrough ??= firstHour;
       shard.dimsThrough ??= firstHour;
     }
-    for (const [family, through, missing] of [
-      ['settle', 'settleThrough', 'missingSettle'],
-      ['dims', 'dimsThrough', 'missingDims'],
-    ] as const) {
+    const lanes = [
+      ['settle', 'settleThrough', 'missingSettle', bundleTarget],
+      ['dims', 'dimsThrough', 'missingDims', bundleTarget],
+      ['core', 'coreThrough', 'missingCore', boundary - coreTierMs - CORE_OVERLAP_MS],
+    ] as const;
+    for (const [family, through, missing, target] of coreDue(boundary, capacity)
+      ? lanes
+      : lanes.slice(0, 2)) {
       const done = shard[through];
-      if (done !== null && done < bundleTarget) {
+      if (done !== null && done < target) {
         const from = Math.max(done, horizonOf(family, horizon));
         if (done < from) {
           state.gaps.push({ family, from: done, to: from });
         }
-        shard[missing] = addSpan(shard[missing], [from, bundleTarget]);
-        shard[through] = bundleTarget;
-      }
-    }
-    if (coreDue(boundary, capacity)) {
-      const coreFrom = boundary - coreTierMs(capacity) - CORE_OVERLAP_MS;
-      if (shard.coreThrough !== null && shard.coreThrough < coreFrom) {
-        const from = Math.max(shard.coreThrough, horizon);
-        if (shard.coreThrough < from) {
-          state.gaps.push({ family: 'core', from: shard.coreThrough, to: from });
-        }
-        shard.missingCore = addSpan(shard.missingCore, [from, coreFrom]);
-        shard.coreThrough = coreFrom;
+        shard[missing] = addSpan(shard[missing], [from, target]);
+        shard[through] = target;
       }
     }
     // Days: yesterday belongs to the daily pass during hour 0; anything older
@@ -514,6 +489,11 @@ function makeJob(
   };
 }
 
+/** The shard a job reads, for logs. */
+function where(job: Job): string {
+  return job.range ? shardKey(job.range) : 'projects';
+}
+
 /** D1-D5 (or the given families) over one span. */
 function dimsJobs(
   lane: Lane,
@@ -525,10 +505,6 @@ function dimsJobs(
 ): Array<Job> {
   const { families = DIMS_FAMILIES, ...fields } = options;
   return families.map((family) => makeJob({ family, lane, range, span, ...fields }));
-}
-
-function laneCount(): LaneCount {
-  return { ok: 0, failed: 0 };
 }
 
 /** Whether an answer has rows of more than one project (its `c_project` column). */
@@ -557,7 +533,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   const { now } = deps;
   const minimal = deps.minimal === true;
   const state = normalizeInsightsState(structuredClone(deps.state));
-  const lag = driftLagMs(state.drift);
+  const lag = insightsAlarmLag(state);
   const boundary = tickBoundary(now, lag);
   const horizon = boundary - CATCH_UP_HORIZON_MS;
   const today = dayStart(boundary);
@@ -575,24 +551,15 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     plannedPeak: plannedPeak(boundary, state.shards.length, capacity),
     overSoftCap: windowBefore + planned > capacity.insightsSoftCap,
     held: null,
-    core: laneCount(),
-    settle: laneCount(),
-    dims: laneCount(),
-    daily: laneCount(),
-    provisional: laneCount(),
-    newProjects: laneCount(),
-    boost: laneCount(),
-    catchUp: laneCount(),
+    ...(Object.fromEntries(LANES.map((lane) => [lane, { ok: 0, failed: 0 }])) as Record<
+      Lane,
+      LaneCount
+    >),
     tier2: emptyTier2Counts(),
     rowsWritten: 0,
     splits: 0,
     degradeStep: ladder.step,
-    tiers: {
-      core: capacity.coreTier,
-      d1d4: capacity.dimsTier.d1d4,
-      d5: capacity.dimsTier.d5,
-      bundleSlots: capacity.bundleSlots,
-    },
+    tiers: tiersOf(capacity),
   };
   if (ladder.step > 0) {
     console.warn('[insights] planned peak is over the soft cap; degraded', {
@@ -620,6 +587,22 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   let failed = false;
   let blockedUntil = 0;
   const stopped = () => report.held !== null;
+  const fail = (lane: Lane) => {
+    report[lane].failed++;
+    failed = true;
+  };
+  /** One Analytics Engine call; its `Ratelimit` header is kept for the admin meter. */
+  const query = async (sql: string) => {
+    const answer = await deps.query(sql);
+    if (answer.ratelimit) {
+      state.ratelimit = {
+        header: answer.ratelimit,
+        remaining: ratelimitRemaining(answer.ratelimit),
+        at: now,
+      };
+    }
+    return answer;
+  };
 
   const split = (range: ShardRange): Array<ShardRange> => {
     const index = state.shards.findIndex((shard) => shardKey(shard) === shardKey(range));
@@ -681,7 +664,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   const queryFor = (job: Job): string => {
     const from = new Date(job.span[0]);
     const to = new Date(job.span[1]);
-    if (job.family === 'core' || job.family === 'settle' || job.family === 'coreDay') {
+    if (coreFamily(job.family)) {
       if (!job.range) {
         throw new TypeError('a CORE query needs a shard range');
       }
@@ -703,12 +686,12 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     });
   };
 
-  /** Parses and writes one answer. Returns the rows it read. */
-  const write = async (job: Job, data: ReadonlyArray<unknown>): Promise<number> => {
+  /** Parses and writes one answer. */
+  const write = async (job: Job, data: ReadonlyArray<unknown>): Promise<void> => {
     if (job.family === 'core' || job.family === 'settle') {
       const rows = parseCoreRows(data);
       if (rows.length === 0) {
-        return 0;
+        return;
       }
       report.rowsWritten += await writeCoreRows(
         openDb(),
@@ -733,23 +716,23 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       if (job.lane === 'core' && boundary % FAST_PASS_MS === 0) {
         await noteNewProjects(rows);
       }
-      return rows.length;
+      return;
     }
     if (job.family === 'coreDay') {
       const rows = parseCoreRows(data);
       if (rows.length === 0) {
-        return 0;
+        return;
       }
       const recent = rows.filter((row) => row.bucketStart >= now - CORE_RETENTION_MS['1h']);
       if (recent.length > 0) {
         report.rowsWritten += await writeCoreRows(openDb(), '1h', recent);
       }
       report.rowsWritten += await writeCoreRows(openDb(), '1d', compactCoreRows(rows, job.span[0]));
-      return rows.length;
+      return;
     }
     const rows = parseDimsRows(job.family, data);
     if (rows.length === 0) {
-      return 0;
+      return;
     }
     const minCount = floorOf(job);
     const records = buildDims(job.family, rows, { scale: job.scale, minimal, minCount });
@@ -763,18 +746,13 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       },
       records.values(),
     );
-    return rows.length;
   };
 
   /** Runs one call (and its split halves); `onCommit` hears every committed range. */
-  const execute = async (
-    job: Job,
-    onCommit: (range: ShardRange | null, rows: number) => void,
-  ): Promise<void> => {
+  const execute = async (job: Job, onCommit: (range: ShardRange | null) => void): Promise<void> => {
     if (stopped()) {
       return;
     }
-    const counter = report[job.lane];
     let sql: string;
     try {
       sql = queryFor(job);
@@ -787,59 +765,42 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         span: job.span,
         error,
       });
-      counter.failed++;
-      failed = true;
-      return;
+      return fail(job.lane);
     }
     if (!(await take())) {
       return;
     }
     let answer: InsightsAnswer;
     try {
-      answer = await deps.query(sql);
+      answer = await query(sql);
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         blockedUntil = Math.max(blockedUntil, now + error.retryAfterSeconds * 1000);
         report.held = 'blocked';
-        counter.failed++;
+        report[job.lane].failed++;
         return;
       }
       throw error;
     }
-    if (answer.ratelimit) {
-      state.ratelimit = {
-        header: answer.ratelimit,
-        remaining: ratelimitRemaining(answer.ratelimit),
-        at: now,
-      };
-    }
     if (answer.kind === 'split') {
       console.warn('[insights] an answer was too big', {
         family: job.family,
-        shard: job.range ? shardKey(job.range) : 'projects',
+        shard: where(job),
         reason: answer.reason,
       });
+      // A retried half still splits its shard here, for the next tick.
       const halves = job.range ? split(job.range) : [];
-      if (job.retry || (halves.length === 0 && !job.range)) {
-        counter.failed++;
-        failed = true;
-        return;
+      if (job.retry || !job.range) {
+        return fail(job.lane);
       }
       if (halves.length === 0) {
         // One prefix wide and still too big: a DIMS family drops its smallest groups.
-        const shard = job.range ? shardAt(job.range) : undefined;
-        if (
-          !shard ||
-          job.family === 'core' ||
-          job.family === 'settle' ||
-          job.family === 'coreDay'
-        ) {
+        const shard = shardAt(job.range);
+        if (!shard || coreFamily(job.family)) {
           console.error('[insights] a shard cannot be split further', {
-            shard: job.range ? shardKey(job.range) : null,
+            shard: shardKey(job.range),
           });
-          counter.failed++;
-          failed = true;
-          return;
+          return fail(job.lane);
         }
         const floorKey = `${job.family}:${job.scale}`;
         shard.floors[floorKey] = Math.max(2, (shard.floors[floorKey] ?? 0) * FLOOR_STEP);
@@ -857,29 +818,24 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       }
       console.warn('[insights] an Analytics Engine call failed', {
         family: job.family,
-        shard: job.range ? shardKey(job.range) : 'projects',
+        shard: where(job),
         reason: answer.kind === 'queue' ? 'queue' : answer.reason,
       });
-      counter.failed++;
-      failed = true;
-      return;
+      return fail(job.lane);
     }
-    let rows: number;
     try {
-      rows = await write(job, answer.data);
+      await write(job, answer.data);
     } catch (error) {
       console.error('[insights] writing a shard failed', {
         family: job.family,
-        shard: job.range ? shardKey(job.range) : 'projects',
+        shard: where(job),
         error,
       });
-      counter.failed++;
-      failed = true;
-      return;
+      return fail(job.lane);
     }
     // Committed: only now may a watermark move.
-    onCommit(job.range, rows);
-    counter.ok++;
+    onCommit(job.range);
+    report[job.lane].ok++;
     if (
       job.range &&
       answer.abrMultiplier !== null &&
@@ -904,8 +860,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
           lane: group.lane,
           error,
         });
-        report[group.lane].failed++;
-        failed = true;
+        fail(group.lane);
         return false;
       }
     }
@@ -914,10 +869,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       if (stopped()) {
         break;
       }
-      await execute(job, (range, rows) => {
-        committed.push({ family: job.family, range });
-        group.onRows?.(range, rows);
-      });
+      await execute(job, (range) => committed.push({ family: job.family, range }));
     }
     const covered = (family: Family, shard: ShardRange | null) =>
       committed.some(
@@ -959,20 +911,13 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     ? state.shards
         .filter((shard) => (shard.coreThrough ?? -Infinity) < boundary)
         .map((shard) => {
-          const span: Span = [boundary - coreTierMs(capacity) - CORE_OVERLAP_MS, boundary];
+          const span: Span = [boundary - tierMs(capacity.coreTier) - CORE_OVERLAP_MS, boundary];
           return {
             lane: 'core',
             range: rangeOf(shard),
             jobs: [makeJob({ family: 'core', lane: 'core', range: rangeOf(shard), span })],
             finish: (target) => {
               target.coreThrough = Math.max(target.coreThrough ?? boundary, boundary);
-            },
-            onRows: (committed, rows) => {
-              for (const target of state.shards) {
-                if (committed && contains(committed, target)) {
-                  target.lastRows = rows;
-                }
-              }
             },
           } satisfies Group;
         })
@@ -990,25 +935,24 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       return;
     }
     const range = rangeOf(shard);
-    if ((shard.settleThrough ?? -Infinity) < hourEnd) {
-      bundleGroups.push({
-        lane: 'settle',
-        range,
-        jobs: [makeJob({ family: 'settle', lane: 'settle', range, span: closed })],
-        finish: (target) => {
-          target.settleThrough = Math.max(target.settleThrough ?? hourEnd, hourEnd);
-        },
-      });
-    }
-    if ((shard.dimsThrough ?? -Infinity) < hourEnd) {
-      bundleGroups.push({
-        lane: 'dims',
-        range,
-        jobs: dimsJobs('dims', range, closed),
-        finish: (target) => {
-          target.dimsThrough = Math.max(target.dimsThrough ?? hourEnd, hourEnd);
-        },
-      });
+    for (const [lane, through, jobs] of [
+      [
+        'settle',
+        'settleThrough',
+        [makeJob({ family: 'settle', lane: 'settle', range, span: closed })],
+      ],
+      ['dims', 'dimsThrough', dimsJobs('dims', range, closed)],
+    ] as const) {
+      if ((shard[through] ?? -Infinity) < hourEnd) {
+        bundleGroups.push({
+          lane,
+          range,
+          jobs,
+          finish: (target) => {
+            target[through] = Math.max(target[through] ?? hourEnd, hourEnd);
+          },
+        });
+      }
     }
   });
   await runPool(bundleGroups, () => concurrency, stopped, runGroup);
@@ -1154,17 +1098,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         selfHosted: deps.selfHosted === true,
         tickRoom: () => cap.cap - report.calls,
         take,
-        query: async (sql) => {
-          const answer = await deps.query(sql);
-          if (answer.ratelimit) {
-            state.ratelimit = {
-              header: answer.ratelimit,
-              remaining: ratelimitRemaining(answer.ratelimit),
-              at: now,
-            };
-          }
-          return answer;
-        },
+        query,
         db: openDb,
         stopped,
       });
@@ -1183,47 +1117,44 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     /** Priority 0: hourly catch-up of the last 24 h; 1: whole days (backfill). */
     type Candidate = { priority: number; end: number; cost: number; group: Group };
     const candidates: Array<Candidate> = [];
+    type MissingKey = 'missingCore' | 'missingSettle' | 'missingDims' | 'missingDays';
     for (const shard of state.shards) {
       const range = rangeOf(shard);
-      let core = shard.missingCore;
-      let settle = shard.missingSettle;
+      const add = (
+        priority: number,
+        cost: number,
+        key: MissingKey,
+        span: Span,
+        jobs: Array<Job>,
+        after?: (target: ShardState) => void,
+      ) => {
+        const finish = (target: ShardState) => {
+          target[key] = removeSpan(target[key], span);
+          after?.(target);
+        };
+        candidates.push({
+          priority,
+          end: span[1],
+          cost,
+          group: { lane: 'catchUp', range, jobs, finish },
+        });
+      };
+      const left = { missingCore: shard.missingCore, missingSettle: shard.missingSettle };
       for (let round = 0; round < capacity.catchupPer5Min; round++) {
-        const coreChunk = newestChunk(core);
-        const settleChunk = newestChunk(settle);
-        if (!coreChunk && !settleChunk) {
+        let any = false;
+        for (const [family, key] of [
+          ['core', 'missingCore'],
+          ['settle', 'missingSettle'],
+        ] as const) {
+          const chunk = newestChunk(left[key]);
+          if (chunk) {
+            any = true;
+            add(0, 1, key, chunk, [makeJob({ family, lane: 'catchUp', range, span: chunk })]);
+            left[key] = removeSpan(left[key], chunk);
+          }
+        }
+        if (!any) {
           break;
-        }
-        if (coreChunk) {
-          candidates.push({
-            priority: 0,
-            end: coreChunk[1],
-            cost: 1,
-            group: {
-              lane: 'catchUp',
-              range,
-              jobs: [makeJob({ family: 'core', lane: 'catchUp', range, span: coreChunk })],
-              finish: (target) => {
-                target.missingCore = removeSpan(target.missingCore, coreChunk);
-              },
-            },
-          });
-          core = removeSpan(core, coreChunk);
-        }
-        if (settleChunk) {
-          candidates.push({
-            priority: 0,
-            end: settleChunk[1],
-            cost: 1,
-            group: {
-              lane: 'catchUp',
-              range,
-              jobs: [makeJob({ family: 'settle', lane: 'catchUp', range, span: settleChunk })],
-              finish: (target) => {
-                target.missingSettle = removeSpan(target.missingSettle, settleChunk);
-              },
-            },
-          });
-          settle = removeSpan(settle, settleChunk);
         }
       }
       let dims = shard.missingDims;
@@ -1232,19 +1163,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         if (!hour) {
           break;
         }
-        candidates.push({
-          priority: 0,
-          end: hour[1],
-          cost: DIMS_HOUR_CALLS,
-          group: {
-            lane: 'catchUp',
-            range,
-            jobs: dimsJobs('catchUp', range, hour),
-            finish: (target) => {
-              target.missingDims = removeSpan(target.missingDims, hour);
-            },
-          },
-        });
+        add(0, DIMS_HOUR_CALLS, 'missingDims', hour, dimsJobs('catchUp', range, hour));
         dims = removeSpan(dims, hour);
       }
       let days = shard.missingDays;
@@ -1254,24 +1173,14 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
           break;
         }
         const daySpan: Span = [dayStart(day[0]), dayStart(day[0]) + DAY_MS];
-        candidates.push({
-          priority: 1,
-          end: daySpan[1],
-          cost: DAY_JOB_CALLS,
-          group: {
-            lane: 'catchUp',
-            range,
-            jobs: [
-              makeJob({ family: 'coreDay', lane: 'catchUp', range, span: daySpan }),
-              ...dimsJobs('catchUp', range, daySpan, { scale: 'daily' }),
-            ],
-            finish: (target) => {
-              target.missingDays = removeSpan(target.missingDays, daySpan);
-              if (target.missingDays.length === 0) {
-                queueLists(target, target.dailyThrough ?? today);
-              }
-            },
-          },
+        const jobs = [
+          makeJob({ family: 'coreDay', lane: 'catchUp', range, span: daySpan }),
+          ...dimsJobs('catchUp', range, daySpan, { scale: 'daily' }),
+        ];
+        add(1, DAY_JOB_CALLS, 'missingDays', daySpan, jobs, (target) => {
+          if (target.missingDays.length === 0) {
+            queueLists(target, target.dailyThrough ?? today);
+          }
         });
         days = removeSpan(days, daySpan);
       }
@@ -1339,8 +1248,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   }
   state.lastTick = report;
 
-  const nextLag = driftLagMs(state.drift);
-  let nextAlarm = nextTickAt(now, nextLag);
+  let nextAlarm = nextTickAt(now, insightsAlarmLag(state));
   if (blockedUntil > 0) {
     nextAlarm = Math.max(nextAlarm, blockedUntil);
   } else if ((failed || report.held === 'budget') && state.retriedBoundary !== boundary) {
@@ -1350,9 +1258,8 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   return { state, report, nextAlarm };
 }
 
-export type BoostRequest = Readonly<{ projectId: string; ownerId: string }>;
 /** An admitted boost waiting for the next tick. */
-export type QueuedBoost = Readonly<{ projectId: string; ownerId: string; at: number }>;
+type QueuedBoost = Readonly<{ projectId: string; ownerId: string; at: number }>;
 export type BoostDecision = Readonly<
   { ok: true } | { ok: false; reason: 'off' | 'owner_limit' | 'invalid' }
 >;
@@ -1365,7 +1272,7 @@ export type BoostDecision = Readonly<
 export function admitBoost(
   state: InsightsState,
   capacity: Pick<InsightsCapacity, 'deployBoost'>,
-  request: BoostRequest,
+  request: Omit<QueuedBoost, 'at'>,
   now: number,
 ): BoostDecision {
   if (!isProjectId(request.projectId) || !request.ownerId || request.ownerId.length > 128) {
@@ -1411,12 +1318,6 @@ function takeQueuedBoosts(
   }
 }
 
-function sameBoost(left: QueuedBoost, right: QueuedBoost): boolean {
-  return (
-    left.projectId === right.projectId && left.ownerId === right.ownerId && left.at === right.at
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Analytics Engine through the shared counter.
 // ---------------------------------------------------------------------------
@@ -1428,7 +1329,7 @@ const QUEUE_MESSAGE = 'Too many queries queued';
  * every capped read and throws `PlatformBusyError`; the documented one-query
  * 429s come back as `split` (memory, time, too large) or `queue`.
  */
-export async function queryInsightsAnalytics(
+async function queryInsightsAnalytics(
   env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>,
   budget: Pick<ReadBudget, 'checkAnalyticsResponse'>,
   sql: string,
@@ -1478,16 +1379,6 @@ export async function queryInsightsAnalytics(
   };
 }
 
-/** The same stop as the cron: a disabled or staged platform reads nothing. */
-async function insightsWorkPaused(env: ApiEnv['Bindings']): Promise<boolean> {
-  return (
-    env.PLATFORM_TRAFFIC_STATE === 'staging' ||
-    env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (Boolean(env.PLATFORM_INSTALLATION_ID) &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
-  );
-}
-
 /** The singleton stub. */
 export function insightsScheduler(
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER'>,
@@ -1521,15 +1412,12 @@ export async function pokeInsightsScheduler(
  * on every install; it reads nothing while the platform is disabled or staged.
  */
 export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
-  private selfHosted(): boolean {
-    return isSelfHostedPlatform(this.env);
-  }
-
   private async capacity(): Promise<InsightsCapacity> {
     const stored = await this.ctx.storage.get<unknown>(CAPACITY_KEY);
+    const selfHosted = isSelfHostedPlatform(this.env);
     return stored === undefined
-      ? defaultInsightsCapacity(this.selfHosted())
-      : parseInsightsCapacity(stored, this.selfHosted());
+      ? defaultInsightsCapacity(selfHosted)
+      : parseInsightsCapacity(stored, selfHosted);
   }
 
   private async state(): Promise<InsightsState> {
@@ -1551,21 +1439,16 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
-    if (request.method === 'POST' && url.pathname === '/poke') {
-      const body = await request.json().catch(() => null);
+    if (request.method === 'POST' && (url.pathname === '/poke' || url.pathname === '/tier2')) {
+      const body = url.pathname === '/poke' ? await request.json().catch(() => null) : null;
       if (typeof body === 'object' && body !== null && 'capacity' in body) {
         await this.ctx.storage.put(
           CAPACITY_KEY,
-          parseInsightsCapacity(body.capacity, this.selfHosted()),
+          parseInsightsCapacity(body.capacity, isSelfHostedPlatform(this.env)),
         );
       }
-      // The hourly poke also makes the Tier 2 lane look at Postgres once (a backstop).
-      await this.ctx.storage.put(TIER2_POKE_KEY, Date.now());
-      await this.armSoon();
-      return Response.json({ ok: true });
-    }
-    if (request.method === 'POST' && url.pathname === '/tier2') {
-      // A report was submitted, approved or resumed: the next tick reads the due work.
+      // /tier2: a report was submitted, approved or resumed. The hourly /poke also makes
+      // the Tier 2 lane look at Postgres once (a backstop).
       await this.ctx.storage.put(TIER2_POKE_KEY, Date.now());
       await this.armSoon();
       return Response.json({ ok: true });
@@ -1666,7 +1549,8 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
 
   async alarm(): Promise<void> {
     const now = Date.now();
-    if (await insightsWorkPaused(this.env)) {
+    // The same stop as the cron: a disabled or staged platform reads nothing.
+    if (await securityWorkPaused(this.env)) {
       await this.ctx.storage.setAlarm(now + PAUSED_RECHECK_MS);
       return;
     }
@@ -1696,13 +1580,19 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         query: (sql) => queryInsightsAnalytics(this.env, budget, sql),
         db: () => createDb(this.env.HYPERDRIVE.connectionString),
         tier2PokedAt: (await this.ctx.storage.get<number>(TIER2_POKE_KEY)) ?? null,
-        selfHosted: this.selfHosted(),
+        selfHosted: isSelfHostedPlatform(this.env),
       });
       await this.ctx.storage.put(STATE_KEY, result.state);
       if (queued.length > 0) {
         // Keep what /boost queued while the tick ran; the rest is in the state now.
         const left = (await this.boostQueue()).filter(
-          (boost) => !queued.some((taken) => sameBoost(taken, boost)),
+          (boost) =>
+            !queued.some(
+              (taken) =>
+                taken.projectId === boost.projectId &&
+                taken.ownerId === boost.ownerId &&
+                taken.at === boost.at,
+            ),
         );
         await this.ctx.storage.put(BOOST_QUEUE_KEY, left);
       }

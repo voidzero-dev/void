@@ -711,7 +711,7 @@ export async function resolveTarget(
   return { client, projectId: linked.projectId, slug: linked.slug };
 }
 
-function print(args: Args, value: unknown, lines: Array<string>): void {
+export function print(args: { json: boolean }, value: unknown, lines: Array<string>): void {
   if (args.json) {
     console.log(JSON.stringify(value));
   } else {

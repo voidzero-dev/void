@@ -542,11 +542,8 @@ export async function loadPlansPage(context: AdminContext, path: string) {
   if (selectedPlanId && !data.catalog.plans.some((plan) => plan.id === selectedPlanId)) {
     throw new OperatorError(404, 'Plan not found.');
   }
-  const insightsCaps = await loadPlanInsightsCaps(
-    context.get('db'),
-    context.env,
-    data.catalog.plans.map((plan) => plan.id),
-  );
+  const planIds = data.catalog.plans.map((plan) => plan.id);
+  const insightsCaps = await loadPlanInsightsCaps(context.get('db'), context.env, planIds);
   return {
     id: path,
     ...data,

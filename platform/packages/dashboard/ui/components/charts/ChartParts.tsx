@@ -3,7 +3,7 @@
 import { formatFull } from './format.ts';
 import { chartColor } from './scale.ts';
 
-export type LegendItem = Readonly<{ key: string; name: string; total: number }>;
+export type LegendItem = Readonly<{ key: string; name: string; total?: number }>;
 
 export function ChartLegend({ items }: { items: ReadonlyArray<LegendItem> }) {
   return (
@@ -11,7 +11,13 @@ export function ChartLegend({ items }: { items: ReadonlyArray<LegendItem> }) {
       {items.map((item, index) => (
         <li key={item.key}>
           <span className="chart-swatch" style={{ background: chartColor(index) }} aria-hidden />
-          {item.name} <span className="chart-legend-value">{formatFull(item.total)}</span>
+          {item.name}
+          {item.total === undefined ? null : (
+            <>
+              {' '}
+              <span className="chart-legend-value">{formatFull(item.total)}</span>
+            </>
+          )}
         </li>
       ))}
     </ul>
@@ -25,7 +31,7 @@ export function NumbersTable({
 }: {
   caption: string;
   columns: ReadonlyArray<string>;
-  rows: ReadonlyArray<Readonly<{ label: string; values: ReadonlyArray<number> }>>;
+  rows: ReadonlyArray<Readonly<{ label: string; values: ReadonlyArray<number | string> }>>;
 }) {
   return (
     <details className="chart-numbers">
@@ -47,7 +53,9 @@ export function NumbersTable({
               <tr key={row.label}>
                 <th scope="row">{row.label}</th>
                 {row.values.map((value, index) => (
-                  <td key={columns[index + 1] ?? index}>{formatFull(value)}</td>
+                  <td key={columns[index + 1] ?? index}>
+                    {typeof value === 'string' ? value : formatFull(value)}
+                  </td>
                 ))}
               </tr>
             ))}

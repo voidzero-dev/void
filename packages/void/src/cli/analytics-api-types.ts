@@ -3,19 +3,19 @@ import type { VisitRangeId } from '@void/edge/visit-analytics';
 /**
  * Replies of the project visit analytics routes, as the CLI reads them. They mirror
  * `ProjectAnalyticsBody`, `ProjectAnalyticsBreakdownBody` and `ProjectAnalyticsSettingsBody` in
- * `platform/packages/api/src/analytics/visit-queries.ts` and the Insights report bodies in
- * `platform/packages/api/src/analytics/insights/report-types.ts`; SDK packages cannot import
- * from `platform/`.
+ * `platform/packages/api/src/analytics/visit-queries.ts`; SDK packages cannot import
+ * from `platform/`. The Insights report bodies keep only the fields the CLI reads; the full
+ * shapes are in `platform/packages/api/src/analytics/insights/report-types.ts`.
  */
 
 export type VisitTraffic = 'human' | 'bots' | 'all';
 
+export const INSIGHT_TIERS = ['5m', '15m', '30m', '1h', '1d'] as const;
 /** The 5 Insights refresh tiers. */
-export type InsightTier = '5m' | '15m' | '30m' | '1h' | '1d';
+export type InsightTier = (typeof INSIGHT_TIERS)[number];
 
 /**
- * Freshness fields of a body served from the Insights rollups. Mirrors `InsightsMeta` in
- * `platform/packages/api/src/analytics/insights/report-types.ts`. Older platforms and the live
+ * Freshness fields of a body served from the Insights rollups. Older platforms and the live
  * `--path` read leave them out.
  */
 export type InsightsMeta = {
@@ -34,8 +34,6 @@ export type InsightsMeta = {
     nextUpdateAt: string | null;
     complete: boolean;
     provisional: boolean;
-    /** 30d/90d lists from the daily build; older platforms leave it out. */
-    prebuilt?: boolean;
   };
 };
 
@@ -75,7 +73,7 @@ export type ProjectAnalyticsBody = Partial<InsightsMeta> & {
   /** `null` when paths are not recorded. */
   topPages: Array<{ path: string; views: number }> | null;
   /** `host: ''` is a direct visit or an unknown referrer; `null` when not recorded. */
-  referrers: Array<{ host: string; views: number; visits?: number }> | null;
+  referrers: Array<{ host: string; views: number }> | null;
   countries: Array<{ code: string; views: number }>;
   devices: Array<{ device: string; views: number }>;
   browsers: Array<{ browser: string; views: number }>;
@@ -97,6 +95,8 @@ export type ProjectAnalyticsQuery = {
   host: string;
   path: string;
   traffic: VisitTraffic;
+  /** One Insights report instead of the overview. */
+  report?: InsightReportName;
 };
 
 export const INSIGHT_REPORTS = [
@@ -111,29 +111,18 @@ export const INSIGHT_REPORTS = [
 ] as const;
 export type InsightReportName = (typeof INSIGHT_REPORTS)[number];
 
-type Stale = { cachedAt: string; reason: 'rate_limited'; retryAfterSeconds: number };
-
 /** Common fields of `GET /projects/:id/analytics?report=<name>`. */
-export type InsightsReportBase = InsightsMeta & {
-  projectId: string;
+type InsightsReportBase = InsightsMeta & {
   range: VisitRangeId;
-  from: string;
-  to: string;
-  bucketSeconds: number;
-  enabled: boolean;
-  settingPending: boolean;
   pathsHidden: boolean;
-  hosts: Array<string>;
-  filter: { host: string | null; path: null; traffic: VisitTraffic };
-  stale?: Stale;
-  /** Production deploys that went live inside the range; older platforms leave it out. */
-  markers?: Array<{ id: string; deployedAt: string }>;
+  filter: { host: string | null };
+  stale?: { retryAfterSeconds: number };
 };
 
 /** Why a list is `null`: minimal runtime logs, or the analytics switch is off. */
-export type InsightsHidden = 'not_recorded' | 'analytics_off' | null;
+type InsightsHidden = 'not_recorded' | 'analytics_off' | null;
 
-export type TrafficReportBody = InsightsReportBase & {
+type TrafficReportBody = InsightsReportBase & {
   report: 'traffic';
   requestsWholeProject: boolean;
   viewsHidden: boolean;
@@ -142,8 +131,6 @@ export type TrafficReportBody = InsightsReportBase & {
     bytes: number;
     views: number;
     visits: number;
-    botRequests: number;
-    botViews: number;
     apiRequests: number;
     botShare: number;
     cachedShare: number | null;
@@ -154,32 +141,21 @@ export type TrafficReportBody = InsightsReportBase & {
       visits: number | null;
     };
   };
-  series: Array<{
-    t: string;
-    requests: number;
-    bytes: number;
-    views: number;
-    botViews: number;
-    visits: number;
-    byType: Record<string, { requests: number; bytes: number }>;
-    cache: { hit: number; stale: number; miss: number; bypass: number; storage: number };
-  }>;
+  series: Array<{ byType: Record<string, { requests: number }> }>;
 };
 
-export type PageEntry = { host: string; path: string; views: number; visits: number };
+type PageEntry = { host: string; path: string; views: number; visits: number };
 
-export type PagesReportBody = InsightsReportBase & {
+type PagesReportBody = InsightsReportBase & {
   report: 'pages';
   hidden: InsightsHidden;
   pages: Array<PageEntry> | null;
   landing: Array<PageEntry> | null;
-  kinds: { document: number; nav: number } | null;
-  other: { views: number; visits: number } | null;
 };
 
-export type ReferrerGroup = 'direct' | 'search' | 'social' | 'ai' | 'other';
+type ReferrerGroup = 'direct' | 'search' | 'social' | 'ai' | 'other';
 
-export type SourcesReportBody = InsightsReportBase & {
+type SourcesReportBody = InsightsReportBase & {
   report: 'sources';
   hidden: InsightsHidden;
   referrers: Array<{
@@ -188,18 +164,14 @@ export type SourcesReportBody = InsightsReportBase & {
     views: number;
     visits: number;
   }> | null;
-  groups: Record<ReferrerGroup, { views: number; visits: number }> | null;
-  directShare: number | null;
-  refPages: Array<{ referrer: string; path: string; views: number; visits: number }> | null;
+  groups: Record<ReferrerGroup, { views: number }> | null;
 };
 
-type AudienceEntry = { views: number; requests: number };
-
-export type AudienceReportBody = InsightsReportBase & {
+type AudienceReportBody = InsightsReportBase & {
   report: 'audience';
-  countries: Array<AudienceEntry & { code: string }>;
-  devices: Array<AudienceEntry & { device: string }>;
-  browsers: Array<AudienceEntry & { browser: string }>;
+  countries: Array<{ code: string; views: number; requests: number }>;
+  devices: Array<{ device: string; views: number }>;
+  browsers: Array<{ browser: string; views: number }>;
 };
 
 export type BotsReportBody = InsightsReportBase & {
@@ -257,45 +229,27 @@ export type ErrorsReportBody = InsightsReportBase & {
   topPaths: { s5xx: Array<FailingPath>; s404: Array<FailingPath> } | null;
 };
 
-type LatencyPoint = { p50: number | null; p95: number | null; exact: boolean };
-
-export type PerformanceReportBody = InsightsReportBase & {
+type PerformanceReportBody = InsightsReportBase & {
   report: 'performance';
   byType: Array<{ type: string; requests: number; p50: number | null; p95: number | null }>;
-  series: Array<{ t: string; byType: Record<string, LatencyPoint> }>;
-  slowPaths: Array<{
-    path: string;
-    type: string;
-    requests: number;
-    p50: number | null;
-    p95: number | null;
-  }> | null;
+  slowPaths: Array<{ path: string; type: string; requests: number; p95: number | null }> | null;
 };
 
-type DeployWindowStats = { requests: number; rate4xx: number; rate5xx: number; p95: number | null };
-
-export type DeploysReportBody = InsightsReportBase & {
+type DeploysReportBody = InsightsReportBase & {
   report: 'deploys';
   deploys: Array<{
     id: string;
     deployedAt: string;
     commit: string | null;
-    firstSeen: string | null;
-    lastSeen: string | null;
-    requests: number;
     requestsPerHour: number | null;
-    rate4xx: number | null;
     rate5xx: number | null;
-    p50Approx: number | null;
     p95Approx: number | null;
     vsPrevious: {
-      window: '60m';
       enoughTraffic: boolean;
-      before: DeployWindowStats | null;
-      after: DeployWindowStats | null;
+      before: { rate5xx: number } | null;
+      after: { rate5xx: number } | null;
     };
   }>;
-  series48h: Array<{ t: string; byDeploy: Record<string, number> }>;
   rollbacks: Array<{ t: string; from: string; to: string }>;
 };
 
@@ -308,10 +262,6 @@ export type InsightsReportBody =
   | ErrorsReportBody
   | PerformanceReportBody
   | DeploysReportBody;
-
-export type ProjectAnalyticsReportQuery = Omit<ProjectAnalyticsQuery, 'path'> & {
-  report: InsightReportName;
-};
 
 /** A column `--by` groups views on. The CLI's `ua` is `userAgent`. */
 export type AnalyticsBreakdownColumn = 'path' | 'userAgent';
