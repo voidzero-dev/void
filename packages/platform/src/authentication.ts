@@ -332,7 +332,7 @@ export function parsePlatformLoginConfiguration(value: unknown): PlatformLoginCo
         !/^[a-z0-9-]+\.cloudflareaccess\.com$/.test(url.hostname) ||
         url.port ||
         !url.pathname.startsWith(prefix) ||
-        decodeURIComponent(url.pathname.slice(prefix.length).replace(/\/$/, '')) !== clientId
+        decodePathSegment(url.pathname.slice(prefix.length).replace(/\/$/, '')) !== clientId
       ) {
         throw new Error(
           'Cloudflare Access login requires its application issuer URL and matching client ID. Use generic OIDC for another issuer.',
@@ -341,6 +341,15 @@ export function parsePlatformLoginConfiguration(value: unknown): PlatformLoginCo
     }
   }
   return { ...descriptor, clientId, ...(issuer ? { issuer } : {}), allowedDomains, requiredGroups };
+}
+
+/** Malformed percent-encoding cannot name a client ID, so it fails the issuer match. */
+function decodePathSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return null;
+  }
 }
 
 export function parsePlatformAccessProtection(value: unknown): PlatformAccessProtection | null {
@@ -413,6 +422,12 @@ export function validatePlatformAdmissionPolicy(
       (connection.kind === 'google' && connection.allowedDomains.length === 0)
     ) {
       throw new Error('Unrestricted social login does not establish company membership.');
+    }
+    // An OIDC issuer can be public, so only the connection's own restriction proves membership.
+    if (connection.kind === 'oidc' && connection.requiredGroups.length === 0) {
+      throw new Error(
+        `Company admission through OIDC login ${id} requires a required group. Without one, any account at its issuer could join.`,
+      );
     }
   }
 }

@@ -160,7 +160,11 @@ describe('platform authentication configuration', () => {
     });
     expect(() => validatePlatformAdmissionPolicy(policy, [], null)).toThrow('enabled connection');
     expect(() =>
-      validatePlatformAdmissionPolicy(policy, [parsePlatformLoginConfiguration(company)], null),
+      validatePlatformAdmissionPolicy(
+        policy,
+        [parsePlatformLoginConfiguration({ ...company, requiredGroups: ['employees'] })],
+        null,
+      ),
     ).not.toThrow();
     const social = parsePlatformAdmissionPolicy({
       mode: 'company',
@@ -177,6 +181,118 @@ describe('platform authentication configuration', () => {
         null,
       ),
     ).not.toThrow();
+  });
+
+  describe('company admission through generic OIDC', () => {
+    const policy = parsePlatformAdmissionPolicy({
+      mode: 'company',
+      access: false,
+      connections: ['company'],
+    });
+    // Any HTTPS issuer is accepted for OIDC, including a public one where anyone has an account.
+    const publicIssuer = { ...company, issuer: 'https://accounts.google.com' };
+    const setup = (configuration: Record<string, unknown>) => ({
+      connections: [{ configuration, clientSecret: 'secret' }],
+      administratorConnectionId: 'company',
+      bootstrapCredentialHash: 'a'.repeat(64),
+      admission: policy,
+      protection: null,
+    });
+    const unrestricted =
+      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.';
+
+    it('refuses an OIDC connection without required groups, whatever its issuer', () => {
+      for (const configuration of [company, publicIssuer]) {
+        expect(() =>
+          validatePlatformAdmissionPolicy(
+            policy,
+            [parsePlatformLoginConfiguration(configuration)],
+            null,
+          ),
+        ).toThrow(new Error(unrestricted));
+        expect(() => parsePlatformAuthenticationSetup(setup(configuration))).toThrow(
+          new Error(unrestricted),
+        );
+      }
+    });
+
+    it('accepts an OIDC connection with required groups', () => {
+      const restricted = { ...publicIssuer, requiredGroups: ['employees'] };
+      expect(() =>
+        validatePlatformAdmissionPolicy(
+          policy,
+          [parsePlatformLoginConfiguration(restricted)],
+          null,
+        ),
+      ).not.toThrow();
+      expect(parsePlatformAuthenticationSetup(setup(restricted)).admission).toEqual(policy);
+    });
+
+    it('still refuses OIDC email-domain restrictions, which nothing would enforce', () => {
+      expect(() =>
+        parsePlatformLoginConfiguration({ ...publicIssuer, allowedDomains: ['example.com'] }),
+      ).toThrow('Workspace domain restrictions are only supported by Google login.');
+      expect(() =>
+        parsePlatformLoginConfiguration({
+          ...publicIssuer,
+          allowedDomains: ['example.com'],
+          requiredGroups: ['employees'],
+        }),
+      ).toThrow('Workspace domain restrictions are only supported by Google login.');
+    });
+
+    it('leaves OIDC usable for invited signup and Access logins trusted without groups', () => {
+      expect(() =>
+        validatePlatformAdmissionPolicy(
+          { mode: 'restricted' },
+          [parsePlatformLoginConfiguration(publicIssuer)],
+          null,
+        ),
+      ).not.toThrow();
+      const access = parsePlatformLoginConfiguration({
+        ...company,
+        kind: 'cloudflare-access',
+        issuer: 'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client',
+      });
+      expect(() => validatePlatformAdmissionPolicy(policy, [access], null)).not.toThrow();
+    });
+  });
+
+  describe('Access login issuer', () => {
+    const access = { ...company, kind: 'cloudflare-access', clientId: 'client' };
+    const refusal =
+      'Cloudflare Access login requires its application issuer URL and matching client ID. Use generic OIDC for another issuer.';
+
+    it.each([
+      'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/%',
+      'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/%E0%A4%A',
+      'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client%ZZ',
+    ])('reports malformed percent-encoding in %s as a validation error', (issuer) => {
+      expect(() => parsePlatformLoginConfiguration({ ...access, issuer })).toThrow(
+        new Error(refusal),
+      );
+    });
+
+    it.each([
+      'https://example.cloudflareaccess.com.evil.example/cdn-cgi/access/sso/oidc/client',
+      'https://example.cloudflareaccess.com:8443/cdn-cgi/access/sso/oidc/client',
+      'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/other',
+      'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client/extra',
+      'https://example.cloudflareaccess.com/elsewhere/cdn-cgi/access/sso/oidc/client',
+    ])('refuses a mismatched Access issuer %s', (issuer) => {
+      expect(() => parsePlatformLoginConfiguration({ ...access, issuer })).toThrow(
+        new Error(refusal),
+      );
+    });
+
+    it('accepts an encoded client ID that decodes to the configured one', () => {
+      expect(
+        parsePlatformLoginConfiguration({
+          ...access,
+          issuer: 'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/%63lient/',
+        }).issuer,
+      ).toBe('https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/%63lient/');
+    });
   });
 
   it('matches stable signup identities exactly without treating them as email grants', () => {
