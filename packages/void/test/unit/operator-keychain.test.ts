@@ -1,0 +1,136 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, expect, it, vi } from 'vite-plus/test';
+import { OPERATOR_KEYRING_SERVICE, removeOperatorToken } from '../../src/cli/operator-auth.ts';
+import { platformCredentialAccount } from '../../src/cli/platform-registry.ts';
+
+const keychain = vi.hoisted(() => ({
+  failure: null as 'read' | 'delete' | null,
+  passwords: new Map<string, string>(),
+}));
+
+vi.mock('@napi-rs/keyring', () => ({
+  Entry: class {
+    readonly account: string;
+
+    constructor(service: string, account: string) {
+      this.account = `${service}:${account}`;
+    }
+
+    getPassword() {
+      if (keychain.failure === 'read') {
+        throw new Error('User interaction is not allowed');
+      }
+      return keychain.passwords.get(this.account) ?? null;
+    }
+
+    deletePassword() {
+      if (keychain.failure === 'delete') {
+        throw new Error('User interaction is not allowed');
+      }
+      return keychain.passwords.delete(this.account);
+    }
+  },
+}));
+
+const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
+const roots: Array<string> = [];
+
+afterEach(() => {
+  keychain.failure = null;
+  keychain.passwords.clear();
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', () => {
+  const root = mkdtempSync(join(tmpdir(), 'void-operator-keychain-'));
+  roots.push(root);
+  mkdirSync(join(root, 'home'));
+  // Replace the native keychain binding with one whose store can't be used.
+  writeFileSync(
+    join(root, 'keyring.mjs'),
+    `export class Entry {
+  getPassword() { throw new Error('Platform secure storage failure: no keychain'); }
+}
+`,
+  );
+  const resolve = `export async function resolve(specifier, context, next) {
+  return specifier === '@napi-rs/keyring'
+    ? { url: ${JSON.stringify(pathToFileURL(join(root, 'keyring.mjs')).href)}, shortCircuit: true }
+    : next(specifier, context);
+}`;
+  writeFileSync(
+    join(root, 'register.mjs'),
+    `import { register } from 'node:module';
+register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(resolve)}`)});
+`,
+  );
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      pathToFileURL(join(root, 'register.mjs')).href,
+      cli,
+      'platform',
+      'user',
+      'list',
+      '--json',
+    ],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: join(root, 'home'),
+        USERPROFILE: join(root, 'home'),
+        VOID_API_URL: 'https://platform.example.test',
+        VOID_OPERATOR_TOKEN: '',
+        VOID_PLATFORM_REGISTRY_DIR: join(root, 'registry'),
+      },
+    },
+  );
+
+  expect(result.stdout).toBe('');
+  expect(JSON.parse(result.stderr)).toEqual({
+    error: 'keychain_unavailable',
+    message:
+      "The system keychain is locked or unavailable, so the operator session can't be read. Unlock or set up a system keychain, or set VOID_OPERATOR_TOKEN with an explicit origin.",
+  });
+  expect(result.status).toBe(1);
+});
+
+it.each(['read', 'delete'] as const)(
+  'reports a revoked operator session kept by a keychain that fails to %s',
+  (failure) => {
+    const origin = 'https://platform.example.test';
+    const account = `${OPERATOR_KEYRING_SERVICE}:${platformCredentialAccount(origin)}`;
+    keychain.passwords.set(account, 'operator-token');
+    keychain.failure = failure;
+
+    expect(() => removeOperatorToken(origin)).toThrow(
+      expect.objectContaining({
+        code: 'keychain_unavailable',
+        message:
+          'The operator session was revoked, but its local keychain entry could not be removed.',
+      }),
+    );
+    expect(keychain.passwords.get(account)).toBe('operator-token');
+  },
+);
+
+it('removes a saved operator session, and accepts one that is already gone', () => {
+  const origin = 'https://platform.example.test';
+  const account = `${OPERATOR_KEYRING_SERVICE}:${platformCredentialAccount(origin)}`;
+  keychain.passwords.set(account, 'operator-token');
+
+  removeOperatorToken(origin);
+  removeOperatorToken(origin);
+
+  expect(keychain.passwords.size).toBe(0);
+});
