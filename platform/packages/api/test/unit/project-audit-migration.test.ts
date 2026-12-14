@@ -9,7 +9,7 @@ const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'ut
 };
 const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_audit_events'))!;
 
-it('carries an existing installation’s team history into project_audit_events', async () => {
+it('carries an existing installation’s team and security history into project_audit_events', async () => {
   const db = new PGlite();
   try {
     for (const entry of journal.entries.filter((entry) => entry.idx < migration.idx)) {
@@ -23,12 +23,18 @@ it('carries an existing installation’s team history into project_audit_events'
       VALUES
         ('pae_1', 'project', 'owner', 'member', 'member@example.com', NULL, 'reader', 'invited', '2026-01-01T00:00:00Z'),
         ('pae_2', 'project', 'owner', 'member', NULL, 'reader', 'admin', 'role_changed', '2026-01-02T00:00:00Z');
+      INSERT INTO security_project_events
+        (id, project_id, actor_kind, actor_user_id, actor_role, action, cap_kind, old_cents, new_cents, request_id, request_state, created_at)
+      VALUES
+        ('spe_1', 'project', 'user', 'owner', 'owner', 'cap_changed', 'own', NULL, 500, NULL, NULL, '2026-01-03T00:00:00Z'),
+        ('spe_2', 'project', 'installation_admin', 'admin', NULL, 'protection_on', NULL, NULL, NULL, NULL, NULL, '2026-01-04T00:00:00Z'),
+        ('spe_3', 'project', 'system', NULL, NULL, 'public_held', NULL, NULL, NULL, 'spr_1', 'held_findings', '2026-01-05T00:00:00Z');
     `);
 
     await db.exec(readFileSync(resolve(root, `${migration.tag}.sql`), 'utf8'));
 
     const { rows } = await db.query(
-      `SELECT id, project_id, project_slug, actor_kind, actor_user_id, actor_role, action, subject_user_id, details, created_at::text AS created_at
+      `SELECT id, project_id, project_slug, actor_kind, actor_user_id, actor_role, action, subject_user_id, details, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS created_at
        FROM project_audit_events ORDER BY created_at`,
     );
     expect(rows).toEqual([
@@ -42,7 +48,7 @@ it('carries an existing installation’s team history into project_audit_events'
         action: 'invited',
         subject_user_id: 'member',
         details: { invitationEmail: 'member@example.com', newRole: 'reader' },
-        created_at: '2026-01-01 00:00:00',
+        created_at: '2026-01-01 00:00',
       },
       {
         id: 'pae_2',
@@ -54,13 +60,53 @@ it('carries an existing installation’s team history into project_audit_events'
         action: 'role_changed',
         subject_user_id: 'member',
         details: { previousRole: 'reader', newRole: 'admin' },
-        created_at: '2026-01-02 00:00:00',
+        created_at: '2026-01-02 00:00',
+      },
+      {
+        id: 'spe_1',
+        project_id: 'project',
+        project_slug: 'shop',
+        actor_kind: 'user',
+        actor_user_id: 'owner',
+        actor_role: 'owner',
+        action: 'cap_changed',
+        subject_user_id: null,
+        details: { capKind: 'own', oldCents: null, newCents: 500 },
+        created_at: '2026-01-03 00:00',
+      },
+      {
+        id: 'spe_2',
+        project_id: 'project',
+        project_slug: 'shop',
+        actor_kind: 'installation_admin',
+        actor_user_id: 'admin',
+        actor_role: null,
+        action: 'protection_on',
+        subject_user_id: null,
+        details: {},
+        created_at: '2026-01-04 00:00',
+      },
+      {
+        id: 'spe_3',
+        project_id: 'project',
+        project_slug: 'shop',
+        actor_kind: 'system',
+        actor_user_id: null,
+        actor_role: null,
+        action: 'public_held',
+        subject_user_id: null,
+        details: { requestId: 'spr_1', requestState: 'held_findings' },
+        created_at: '2026-01-05 00:00',
       },
     ]);
-    // The previous runtime may still write the old table while the upgrade rolls out.
-    expect((await db.query('SELECT count(*)::int AS n FROM project_access_events')).rows).toEqual([
-      { n: 2 },
-    ]);
+    // The previous runtime may still write the old tables while the upgrade rolls out.
+    expect(
+      (
+        await db.query(
+          'SELECT (SELECT count(*)::int FROM project_access_events) AS team, (SELECT count(*)::int FROM security_project_events) AS security',
+        )
+      ).rows,
+    ).toEqual([{ team: 2, security: 3 }]);
   } finally {
     await db.close();
   }

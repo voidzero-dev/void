@@ -637,7 +637,9 @@ export const projectAuditEvents = pgTable(
     action: text('action').notNull().$type<ProjectAuditAction>(),
     subject_user_id: text('subject_user_id'),
     details: jsonb('details').$type<ProjectAuditDetails>().notNull().default({}),
-    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
   },
   (table) => [
     index('idx_project_audit_events_project_created').on(

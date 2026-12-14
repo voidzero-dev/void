@@ -32,7 +32,7 @@ To keep a name from being claimed after the hold ends, sign in as a platform adm
 
 ### Project History {#project-history}
 
-Void records who changed a project's team, secrets and database URL, and who deleted it. Read the history newest first with the project ID:
+Void records who changed a project's team, secrets, database URL and security settings, and who deleted it. Read the history newest first with the project ID:
 
 ```sh
 void platform project events <project-id>
@@ -46,9 +46,12 @@ The history stays after the project is deleted, so you can still find out who de
 | Invitations, joining, leaving, role changes and member removals | The member and, where it applies, the roles |
 | A secret set or deleted                                         | The secret's name                           |
 | The database URL set                                            | That it changed                             |
+| [Zero Trust protection](./zero-trust.md) turned on or off       | Who changed it                              |
+| The project's monthly security scan cap changed                 | The old and new cap                         |
+| A request to make the project public, and its outcome           | The request and the state it reached        |
 | The project deleted                                             | Who deleted it                              |
 
-Secret values and database URLs are never recorded. Changes to [Zero Trust protection](./zero-trust.md) and security review settings are not part of this history.
+Secret values and database URLs are never recorded.
 
 ### Platform Administrators
 

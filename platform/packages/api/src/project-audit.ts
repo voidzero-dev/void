@@ -2,6 +2,7 @@ import { count, desc, eq, sql } from 'drizzle-orm';
 import type { DbOrTx } from './db.ts';
 import { generateId } from './id.ts';
 import { projectAuditEvents, projects } from './schema.ts';
+import type { SecurityPublicRequestState } from './security/schema.ts';
 import type { ProjectMemberRole } from './types.ts';
 
 export const PROJECT_AUDIT_ACTIONS = [
@@ -19,6 +20,16 @@ export const PROJECT_AUDIT_ACTIONS = [
   'secret_set',
   'secret_deleted',
   'database_url_set',
+  // Security
+  'cap_changed',
+  'public_requested',
+  'public_held',
+  'public_passed',
+  'public_canceled',
+  'scan_bypassed',
+  /** Zero Trust protection turned on or off; the admin dashboard flags frequent changes. */
+  'protection_on',
+  'protection_off',
   // Lifecycle
   'project_deleted',
 ] as const;
@@ -40,6 +51,13 @@ export type ProjectAuditDetails = Readonly<{
   invitationEmail?: string;
   previousRole?: ProjectMemberRole;
   newRole?: ProjectMemberRole;
+  /** For `cap_changed`: the project's own cap or the administrator's ceiling, in cents. */
+  capKind?: 'own' | 'ceiling';
+  oldCents?: number | null;
+  newCents?: number | null;
+  /** For public-request events: the request and the state it moved to. */
+  requestId?: string;
+  requestState?: SecurityPublicRequestState;
 }>;
 
 export type ProjectAuditEvent = Readonly<{
