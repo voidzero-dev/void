@@ -313,6 +313,9 @@ const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
  */
 function claimDocumentReload(url: string): boolean {
   try {
+    // The initial load names the document's URL, a navigation its path.
+    const target = new URL(url, window.location.origin);
+    url = target.pathname + target.search + target.hash;
     const now = Date.now();
     const previous = JSON.parse(sessionStorage.getItem(DOCUMENT_RELOAD_KEY) ?? 'null') as {
       url?: unknown;
@@ -1999,7 +2002,11 @@ export async function createPageNavigationEngine<Component>(
       component: initialComponent,
       layouts: initialLayouts,
     } = recovered);
-    document.getElementById('app')?.setAttribute('data-void-ssr', 'false');
+    // The boundary renders in the browser in place of the server's markup, as on a page with
+    // `ssr = false`. Svelte and Solid mount next to existing content, so remove it.
+    const app = document.getElementById('app');
+    app?.setAttribute('data-void-ssr', 'false');
+    app?.replaceChildren();
   }
 
   if (
