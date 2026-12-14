@@ -12,6 +12,7 @@ import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import {
   freshEntitlement,
+  insertRunningScan,
   insertSecurityScan,
   saveSecurityPolicy,
   securityBindings,
@@ -97,4 +98,34 @@ it('sweeps, backfills and catches up only projects with the Always rule under Se
     .from(securityScans)
     .where(ne(securityScans.status, 'skipped'));
   expect(rows).toEqual([{ project: chosen.project.id, trigger: 'sweep' }]);
+});
+
+// The reaper stops the container sooner than its hard cap; a refused stop is logged, not dropped.
+it('logs a reaped scan whose cancel the controller refused', async () => {
+  const { project, deployment } = await storedLiveProject(env, 'reaped-app');
+  await insertRunningScan(env, 'ss_reaped', project.id, deployment.id, {
+    lease_until: new Date(Date.now() - 1000).toISOString(),
+  });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  cloudflare();
+  const report = await runSecurityMaintenance(onEnv(), env.db, Date.now(), {
+    controller: {
+      start: async () => ({ ok: true }),
+      cancel: async () => {
+        throw new Error('http_500');
+      },
+    },
+    forget: async () => {
+      throw new Error('ledger unavailable');
+    },
+    poke: async () => {},
+    probe: async () => {},
+    reapCopies: async () => 0,
+    gatewayCosts: async () => 0,
+  });
+  expect(report).toMatchObject({ reaped: 1 });
+  expect(warn.mock.calls).toEqual([
+    ['[security-scan] controller cancel failed', { scanId: 'ss_reaped', error: 'http_500' }],
+    ['[security-scan] ledger forget failed', { scanId: 'ss_reaped', error: 'ledger unavailable' }],
+  ]);
 });
