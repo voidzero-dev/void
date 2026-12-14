@@ -70,9 +70,9 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | Setting                          | Limit                                                                                       |
 | -------------------------------- | ------------------------------------------------------------------------------------------- |
 | `requestsPerMonth`               | Application requests per account billing month                                              |
-| `cpuMsPerRequest`                | Default CPU milliseconds per application request                                            |
+| `cpuMsPerRequest`                | Default CPU milliseconds per application request or scheduled job run                       |
 | `maxCpuMsPerRequest`             | Highest CPU limit an application can request                                                |
-| `subRequestsPerInvocation`       | Subrequests per invocation                                                                  |
+| `subRequestsPerInvocation`       | Subrequests per application request or scheduled job run                                    |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
 | `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
