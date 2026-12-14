@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
-import { dispatchToWorker } from './dispatch.ts';
+import { dispatchToWorker, INVALID_REST_KEY, restObjectUrl } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
 
@@ -44,10 +44,12 @@ r2.post('/get', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    { headers: cfHeaders(context.env.CF_API_TOKEN) },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, { headers: cfHeaders(context.env.CF_API_TOKEN) });
 
   if (cfRes.status === 404) {
     return context.json(null);
@@ -122,17 +124,19 @@ r2.on('POST', ['/put', '/put-conditional'], async (context) => {
     ? Uint8Array.from(atob(base64), (ch) => ch.charCodeAt(0))
     : new TextEncoder().encode(String(body.value ?? ''));
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    {
-      method: 'PUT',
-      headers: {
-        ...cfHeaders(context.env.CF_API_TOKEN),
-        'Content-Type': asString(body.contentType) ?? 'application/octet-stream',
-      },
-      body: data,
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    method: 'PUT',
+    headers: {
+      ...cfHeaders(context.env.CF_API_TOKEN),
+      'Content-Type': asString(body.contentType) ?? 'application/octet-stream',
     },
-  );
+    body: data,
+  });
 
   if (!cfRes.ok) {
     return context.json({ error: 'R2 put failed', status: cfRes.status }, 502);
@@ -181,14 +185,21 @@ r2.post('/delete', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
+  // Refuse the whole batch before deleting anything.
+  const urls: Array<string> = [];
   for (const key of keys) {
-    const cfRes = await fetch(
-      `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-      {
-        method: 'DELETE',
-        headers: cfHeaders(context.env.CF_API_TOKEN),
-      },
-    );
+    const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+    if (!url) {
+      return context.json({ error: INVALID_REST_KEY }, 400);
+    }
+    urls.push(url);
+  }
+
+  for (const url of urls) {
+    const cfRes = await fetch(url, {
+      method: 'DELETE',
+      headers: cfHeaders(context.env.CF_API_TOKEN),
+    });
     if (!cfRes.ok && cfRes.status !== 404) {
       return context.json({ error: 'R2 delete failed', status: cfRes.status }, 502);
     }
@@ -303,13 +314,15 @@ r2.post('/head', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const cfRes = await fetch(
-    `${CF_API}/accounts/${context.env.CF_ACCOUNT_ID}/r2/buckets/${bucket}/objects/${encodeURIComponent(key)}`,
-    {
-      method: 'HEAD',
-      headers: cfHeaders(context.env.CF_API_TOKEN),
-    },
-  );
+  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'r2', bucket, key);
+  if (!url) {
+    return context.json({ error: INVALID_REST_KEY }, 400);
+  }
+
+  const cfRes = await fetch(url, {
+    method: 'HEAD',
+    headers: cfHeaders(context.env.CF_API_TOKEN),
+  });
 
   if (cfRes.status === 404) {
     return context.json(null);

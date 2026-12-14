@@ -145,3 +145,33 @@ export async function dispatchToWorker(
         );
   }
 }
+
+const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
+
+/** Error for a key {@link restObjectUrl} refuses. */
+export const INVALID_REST_KEY =
+  'key must not be empty, "." or ".." when the project has no deployed Worker';
+
+/**
+ * The REST fallback URL of one KV value or R2 object, or null when the key
+ * can't be a single path segment. `encodeURIComponent` keeps dots, so an
+ * empty, `.` or `..` key would resolve to the namespace or bucket itself,
+ * which the installation token can read, overwrite or delete. Every other
+ * key encodes to one segment. The Worker binding path takes keys as data and
+ * never builds this URL.
+ */
+export function restObjectUrl(
+  accountId: string,
+  store: 'kv' | 'r2',
+  resourceId: string,
+  key: string,
+): string | null {
+  if (key === '' || key === '.' || key === '..') {
+    return null;
+  }
+  const objects =
+    store === 'kv'
+      ? `storage/kv/namespaces/${resourceId}/values`
+      : `r2/buckets/${resourceId}/objects`;
+  return `${CLOUDFLARE_API}/accounts/${accountId}/${objects}/${encodeURIComponent(key)}`;
+}
