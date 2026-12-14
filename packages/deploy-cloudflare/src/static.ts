@@ -3,6 +3,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -12,7 +13,8 @@ import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
-import { basename, dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslash';
+import type { PlatformPath } from 'pathslash';
 import { setJsoncValue } from './config.ts';
 import { workflowExports } from './workflows.ts';
 
@@ -51,9 +53,49 @@ export function renderCloudflareStaticEntry(options: {
   ].join('\n');
 }
 
-function isInside(directory: string, path: string): boolean {
-  const fromDirectory = relative(directory, path);
-  return fromDirectory === '' || (fromDirectory !== '..' && !fromDirectory.startsWith('../'));
+/**
+ * Whether `path` is `directory` or below it. A `relative()` result that is still absolute means
+ * the paths share no root, such as two Windows drives, so the path is outside.
+ */
+export function isPathInside(
+  directory: string,
+  path: string,
+  paths: Pick<PlatformPath, 'isAbsolute' | 'relative'> = { isAbsolute, relative },
+): boolean {
+  const fromDirectory = paths.relative(directory, path);
+  return (
+    fromDirectory === '' ||
+    (!paths.isAbsolute(fromDirectory) && fromDirectory !== '..' && !fromDirectory.startsWith('../'))
+  );
+}
+
+/** Resolve symlinks and, on case-insensitive filesystems, the on-disk spelling. */
+function realPath(path: string): string {
+  return resolve(realpathSync.native(path));
+}
+
+/**
+ * Copy around `excluded`, which lies inside `source`. `cpSync` refuses to copy a directory into
+ * its own subdirectory, so only the folders leading to `excluded` are walked here.
+ */
+function copyDirectoryExcept(
+  source: string,
+  destination: string,
+  excluded: string,
+  filter: (path: string) => boolean,
+): void {
+  mkdirSync(destination, { recursive: true });
+  for (const name of readdirSync(source)) {
+    const from = join(source, name);
+    if (from === excluded) {
+      continue;
+    }
+    if (isPathInside(from, excluded)) {
+      copyDirectoryExcept(from, join(destination, name), excluded, filter);
+    } else {
+      cpSync(from, join(destination, name), { recursive: true, filter });
+    }
+  }
 }
 
 /**
@@ -69,26 +111,23 @@ export function stageCloudflareStaticAssets(options: {
   destinationDirectory: string;
   headers?: string;
 }): void {
-  const sourceDirectory = resolve(options.sourceDirectory);
-  const destinationDirectory = resolve(options.destinationDirectory);
-
-  // Staging replaces the destination, so a source at or below it would be deleted before it is
-  // copied. Compare real paths so symlinks and case-insensitive spellings can't hide the overlap.
+  // Both overlap checks compare real paths, so symlinks, case-insensitive spellings and
+  // aliases such as /var and /private/var can't hide one directory inside the other.
   // `rmSync` removes a symlinked destination without following it, so only the link's own
-  // location is at risk then; otherwise resolve the destination itself when it exists.
-  mkdirSync(dirname(destinationDirectory), { recursive: true });
-  const destinationEntry = lstatSync(destinationDirectory, { throwIfNoEntry: false });
-  const realDestination =
+  // location is replaced then; otherwise the destination itself is resolved when it exists.
+  const requestedDestination = resolve(options.destinationDirectory);
+  mkdirSync(dirname(requestedDestination), { recursive: true });
+  const destinationEntry = lstatSync(requestedDestination, { throwIfNoEntry: false });
+  const destinationDirectory =
     destinationEntry && !destinationEntry.isSymbolicLink()
-      ? resolve(realpathSync.native(destinationDirectory))
-      : join(
-          resolve(realpathSync.native(dirname(destinationDirectory))),
-          basename(destinationDirectory),
-        );
-  if (isInside(realDestination, resolve(realpathSync.native(sourceDirectory)))) {
+      ? realPath(requestedDestination)
+      : join(realPath(dirname(requestedDestination)), basename(requestedDestination));
+  const sourceDirectory = realPath(options.sourceDirectory);
+  if (isPathInside(destinationDirectory, sourceDirectory)) {
     throw new Error(
-      `deploy: static output directory "${sourceDirectory}" is inside the staging directory ` +
-        `"${destinationDirectory}", which every deploy replaces. Build the static output outside it.`,
+      `deploy: static output directory "${resolve(options.sourceDirectory)}" is inside the ` +
+        `staging directory "${requestedDestination}", which every deploy replaces. ` +
+        'Build the static output outside it.',
     );
   }
 
@@ -96,15 +135,16 @@ export function stageCloudflareStaticAssets(options: {
     join(sourceDirectory, '_headers'),
     join(sourceDirectory, '_redirects'),
   ]);
+  const filter = (path: string): boolean => !reserved.has(resolve(path));
 
   rmSync(destinationDirectory, { recursive: true, force: true });
-  cpSync(sourceDirectory, destinationDirectory, {
-    recursive: true,
-    filter(path) {
-      const absolute = resolve(path);
-      return !reserved.has(absolute) && !isInside(destinationDirectory, absolute);
-    },
-  });
+  // A source that contains the staging directory, such as `void deploy --dir .`, is copied
+  // without the staging directory itself.
+  if (isPathInside(sourceDirectory, destinationDirectory)) {
+    copyDirectoryExcept(sourceDirectory, destinationDirectory, destinationDirectory, filter);
+  } else {
+    cpSync(sourceDirectory, destinationDirectory, { recursive: true, filter });
+  }
   if (options.headers !== undefined) {
     writeFileSync(join(destinationDirectory, '_headers'), options.headers);
   }

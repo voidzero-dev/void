@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { win32 } from 'pathslash';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   parseRootWranglerConfig,
@@ -16,6 +17,7 @@ import {
   stageCloudflareStaticAssets,
   writeCloudflareStaticDeployConfig,
 } from '../../src/index.ts';
+import { isPathInside } from '../../src/static.ts';
 
 describe('Cloudflare static deployment', () => {
   it.each([true, false, undefined])(
@@ -292,6 +294,42 @@ describe('Cloudflare static deployment', () => {
     expect(lstatSync(destinationDirectory).isSymbolicLink()).toBe(false);
     expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
     expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+  });
+  it('stages a source that contains the staging directory without copying staging into itself', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    const staging = join(root, '.void/deploy/cloudflare');
+    const destinationDirectory = join(staging, 'assets');
+    mkdirSync(join(destinationDirectory, 'old'), { recursive: true });
+    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
+    writeFileSync(join(root, '_redirects'), '/* /index.html 200\n');
+    writeFileSync(join(staging, 'static-edge.mjs'), 'export default {};');
+    // An alias of the root, as /var and /private/var are on macOS, must not hide the overlap.
+    const alias = join(mkdtempSync(join(tmpdir(), 'void-static-alias-')), 'root');
+    symlinkSync(root, alias, 'junction');
+
+    for (const sourceDirectory of [root, alias]) {
+      stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory });
+
+      expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+      expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
+      expect(existsSync(join(destinationDirectory, 'old'))).toBe(false);
+      expect(
+        readFileSync(join(destinationDirectory, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8'),
+      ).toBe('export default {};');
+      expect(existsSync(join(destinationDirectory, '.void/deploy/cloudflare/assets'))).toBe(false);
+    }
+  });
+
+  it.each([
+    ['C:/site', 'C:/site', true],
+    ['C:/site', 'C:/site/public', true],
+    ['C:/site', 'c:/SITE/public', true],
+    ['C:/site/public', 'C:/site', false],
+    ['C:/site', 'C:/site-public', false],
+    ['C:/proj/.void/deploy/cloudflare/assets', 'D:/site', false],
+    ['D:/site', 'C:/proj/.void/deploy/cloudflare/assets', false],
+  ])('treats Windows path %s as containing %s: %s', (directory, path, expected) => {
+    expect(isPathInside(directory, path, win32)).toBe(expected);
   });
 });
 
