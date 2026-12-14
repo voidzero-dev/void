@@ -8,7 +8,7 @@ import type { ProjectPaths } from '../project-paths.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
 import { DECLARATION_GLOB, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
-import { detectHttpExports } from './detect-exports.ts';
+import { detectRouteExports } from './detect-exports.ts';
 import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
 import { isRouteEnabledForEnvironment, parseRouteFilename } from './parse-filename.ts';
@@ -76,14 +76,29 @@ export async function scanRoutes(
   });
   const routes = inventory.routes
     .map((route) => {
-      const methods = detectHttpExports(join(paths.routesDir, route.filePath));
+      const { methods, prerender, hasGetPrerenderPaths } = detectRouteExports(
+        join(paths.routesDir, route.filePath),
+      );
       // Hono runs the GET handler for HEAD requests and has no way to register a HEAD one.
       if (methods.includes('HEAD')) {
         throw new Error(
           `routes: '${route.filePath}' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.`,
         );
       }
-      return { ...route, methods };
+      if (prerender) {
+        if (!methods.includes('GET')) {
+          throw new Error(`routes: '${route.filePath}' must export GET to use prerender = true.`);
+        }
+        if (route.catchAll && route.pattern.split('/').includes('*')) {
+          throw new Error(`routes: '${route.filePath}' needs a named catch-all to prerender.`);
+        }
+        if ((route.params.length > 0 || route.catchAll) && !hasGetPrerenderPaths) {
+          throw new Error(
+            `routes: '${route.filePath}' must export getPrerenderPaths() to prerender.`,
+          );
+        }
+      }
+      return { ...route, methods, ...(prerender && { prerender }) };
     })
     .sort(compareRouteSpecificity);
   return { ...inventory, routes, pages };

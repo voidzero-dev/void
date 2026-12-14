@@ -10,6 +10,7 @@ import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { MimeError, parseAddress } from './runtime/email/mime.ts';
 import type { SandboxConfig, SandboxInstanceType } from './sandbox/config.ts';
+import { normalizePrerenderPaths } from './shared/prerender-routes.ts';
 
 /** Redirect destination — string (302) or object with explicit status. */
 export type RedirectDestination = string | { to: string; status?: 301 | 302 | 303 | 307 | 308 };
@@ -448,10 +449,11 @@ export function validateConfig(config: unknown, source: string = CONFIG_FILE): V
   }
 }
 
-function validateConfigObject(obj: unknown): VoidConfig {
-  if (!isRecord(obj)) {
+function validateConfigObject(input: unknown): VoidConfig {
+  if (!isRecord(input)) {
     throw new Error(`config: ${CONFIG_FILE} must be a JSON object.`);
   }
+  let obj = input;
 
   // Check for old flat keys that have moved
   for (const [key, message] of Object.entries(MIGRATION_ERRORS)) {
@@ -667,21 +669,10 @@ function validateConfigObject(obj: unknown): VoidConfig {
     }
 
     if (routing.prerender !== undefined) {
-      if (
-        !Array.isArray(routing.prerender) ||
-        !routing.prerender.every((p) => typeof p === 'string')
-      ) {
-        throw new Error(
-          `config: "routing.prerender" in ${CONFIG_FILE} must be an array of strings.`,
-        );
-      }
-      for (const p of routing.prerender) {
-        if (!p.startsWith('/')) {
-          throw new Error(
-            `config: "routing.prerender" path '${p}' in ${CONFIG_FILE} must start with "/".`,
-          );
-        }
-      }
+      const prerender = [
+        ...new Set(normalizePrerenderPaths(routing.prerender, `${CONFIG_FILE} routing.prerender`)),
+      ];
+      obj = { ...obj, routing: { ...routing, prerender } };
     }
 
     if (routing.headers !== undefined) {

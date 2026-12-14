@@ -561,7 +561,7 @@ Query parameters to keep in ISR cache keys. Keys are source URL patterns, values
 
 #### `routing.prerender`
 
-Paths to prerender as static HTML at deploy time. Each path must start with `/`. See [Edge Prerendering](../guide/edge/prerendering.md) for details.
+Pathnames to prerender as static HTML at deploy time. Each must start with a single `/` and omit query strings and fragments. Unicode and spaces are accepted; `/café` and `/caf%C3%A9` select the same page. The `/__void/prerendered/` directory is reserved for build output. See [Edge Prerendering](../guide/edge/prerendering.md) for details.
 
 ```json
 {

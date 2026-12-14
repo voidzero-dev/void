@@ -9,6 +9,7 @@ import type { Plugin } from 'vite';
 import { findVoidDependentPackages } from './installed-packages.ts';
 import { PRECOMPRESSED_ASSET_DIR, precompressAssets } from './precompress-assets.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { isPrerenderAssetPath } from './shared/prerender-routes.ts';
 
 /** Imports that require CF bindings and are not available in Node.js mode. */
 export const CF_ONLY_IMPORTS: Array<string> = [
@@ -42,6 +43,14 @@ function honoMiddleware(
 ) {
   return async (req: IncomingMessage, res: ServerResponse, next: (err?: unknown) => void) => {
     try {
+      if (
+        req.url?.startsWith('/') &&
+        isPrerenderAssetPath(new URL(`http://localhost${req.url}`).pathname)
+      ) {
+        res.statusCode = 404;
+        res.end('Not Found');
+        return;
+      }
       // Let Vite handle its own internal requests (HMR, modules, etc.)
       if (
         !req.url ||
@@ -233,8 +242,6 @@ export function nodeTargetPlugin(
     // Orchestrate the builds. Vite runs this hook with either builder. API-only apps use
     // the legacy single-environment builder, which creates only the `ssr` environment.
     async buildApp(builder) {
-      // SSR must build first so that dist/ssr/app.js exists when the
-      // prerender plugin runs in the client environment's closeBundle hook.
       const ssr = builder.environments.ssr;
       await builder.build(ssr);
       const client = builder.environments.client;

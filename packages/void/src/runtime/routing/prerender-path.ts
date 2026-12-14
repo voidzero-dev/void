@@ -1,3 +1,4 @@
+import { normalizePrerenderPath } from '../../shared/prerender-routes.ts';
 import { parseRouteSegment } from '../../shared/route-segment.ts';
 import { interpolateRouteParams } from './route-url.ts';
 
@@ -60,10 +61,26 @@ export function buildPrerenderPath(
   file: string,
   index: number,
 ): string {
+  const source = `${file} getPrerenderPaths()[${index}]`;
+  let path: string;
   try {
-    return interpolateRouteParams(pattern, routeParams(pattern, params), true);
+    path = interpolateRouteParams(pattern, routeParams(pattern, params), true);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new TypeError(`${file} getPrerenderPaths()[${index}]: ${message}`, { cause: error });
+    throw new TypeError(`${source}: ${message}`, { cause: error });
   }
+  return normalizePrerenderPath(path, source);
+}
+
+export function buildPrerenderPaths(
+  pattern: string,
+  entries: unknown,
+  file: string,
+): Array<string> {
+  if (!Array.isArray(entries)) {
+    throw new TypeError(`${file} getPrerenderPaths() must return an array of param objects.`);
+  }
+  return Array.from(entries, (params: unknown, index) =>
+    buildPrerenderPath(pattern, params, file, index),
+  );
 }

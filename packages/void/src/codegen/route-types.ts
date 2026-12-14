@@ -272,7 +272,7 @@ export function generateRouteTypes(
     'type ExtractOutput<S> =',
     '  S extends StandardSchemaV1 ? StandardSchemaV1.InferOutput<S> : never;',
     '',
-    'type RouteParams<P extends readonly string[]> =',
+    'type ParamsFromNames<P extends readonly string[]> =',
     '  P extends readonly [] ? Record<string, never> : { [K in P[number]]: string };',
     '',
     'declare module "void/routes" {',
@@ -283,6 +283,8 @@ export function generateRouteTypes(
     // Projects resolve void/routes to this generated declaration through their
     // tsconfig paths, so keep the standalone helper's declarations here as well.
     '  export type RoutePath = keyof RoutePathMap & string;',
+    '  export type RouteParams<P extends RoutePath> = P extends RoutePath',
+    '    ? { [K in Exclude<RoutePathMap[P], "*"> & string]: string } : never;',
     '  export type RouteQueryValue = string | number | boolean | null | undefined;',
     '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.
@@ -669,7 +671,7 @@ export function generateRouteTypes(
     });
     lines.push(
       `    ${JSON.stringify(publicRoutePattern(pattern))}: {`,
-      `      params: RouteParams<${JSON.stringify(sources[0].params)}>;`,
+      `      params: ParamsFromNames<${JSON.stringify(sources[0].params)}>;`,
       `      client: ${imports.map((source) => `ExtractInput<${source}["client"]>`).join(' & ')};`,
       `      server: ${imports.map((source) => `ExtractOutput<${source}["server"]>`).join(' | ')};`,
     );

@@ -105,10 +105,12 @@ let savedProject: string | undefined;
 type Captured = {
   /** Bodies PUT to R2, keyed by upload URL. */
   workerPuts: Map<string, Buffer>;
+  assetPaths?: Array<string>;
   finalizeBody: {
     workerInput?: Record<string, unknown>;
     manifest?: {
       pages?: unknown;
+      prerender?: Array<string>;
       alwaysUseHttps?: boolean;
       bindings?: Record<string, unknown>;
       vars?: Record<string, string>;
@@ -156,7 +158,8 @@ function installPlatformMocks(
       const body = JSON.parse(reqInit.body as string) as {
         assetManifest?: Record<string, unknown>;
       };
-      const total = Object.keys(body.assetManifest ?? {}).length;
+      captured.assetPaths = Object.keys(body.assetManifest ?? {});
+      const total = captured.assetPaths.length;
       return json({ needed: [], total, skipped: total });
     }
 
@@ -442,6 +445,24 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     const captured = installPlatformMocks();
     await runDeploy(fixture, { skipBuild: true });
     expect(captured.finalizeBody?.manifest).not.toHaveProperty('workerReadiness');
+  });
+
+  it('uploads build-time GET responses separately from the Pages warm list', async () => {
+    const routes = join(fixture, 'routes');
+    mkdirSync(routes);
+    onTestFinished(() => rmSync(routes, { recursive: true, force: true }));
+    writeFileSync(
+      join(routes, 'feed.xml.ts'),
+      `export const prerender = true;
+       export const GET = () => new Response('<rss/>', {
+         headers: { 'content-type': 'application/xml' },
+       });`,
+    );
+    const captured = installPlatformMocks();
+    await runDeploy(fixture, { platform: 'void' });
+    expect(captured.assetPaths).toContain('/__void/prerendered/manifest.json');
+    expect(captured.assetPaths).not.toContain('/feed.xml');
+    expect(captured.finalizeBody?.manifest?.prerender ?? []).not.toContain('/feed.xml');
   });
 
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {

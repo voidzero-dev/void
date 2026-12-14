@@ -1,0 +1,12 @@
+{
+  "extends": "./.void/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "types": ["void/env"]
+  },
+  "include": ["routes", "vite.config.ts"]
+}

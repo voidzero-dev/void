@@ -731,21 +731,23 @@ describe('readConfig', () => {
   });
 
   it('accepts routing.prerender paths', () => {
-    setup(JSON.stringify({ routing: { prerender: ['/', '/about', '/docs/intro'] } }));
+    setup(JSON.stringify({ routing: { prerender: ['/', '/café', '/caf%C3%A9', '/docs/intro'] } }));
     const config = readConfig(tmpDir);
-    expect(config.routing?.prerender).toEqual(['/', '/about', '/docs/intro']);
+    expect(config.routing?.prerender).toEqual(['/', '/caf%C3%A9', '/docs/intro']);
     cleanup();
   });
 
   it('throws on non-array routing.prerender', () => {
     setup(JSON.stringify({ routing: { prerender: '/about' } }));
-    expect(() => readConfig(tmpDir)).toThrow('"routing.prerender" in void.json must be an array');
+    expect(() => readConfig(tmpDir)).toThrow('void.json routing.prerender must be an array');
     cleanup();
   });
 
   it('throws on routing.prerender path not starting with /', () => {
     setup(JSON.stringify({ routing: { prerender: ['about'] } }));
-    expect(() => readConfig(tmpDir)).toThrow('must start with "/"');
+    expect(() => readConfig(tmpDir)).toThrow(
+      'void.json routing.prerender[0]: "about" must start with a single "/"',
+    );
     cleanup();
   });
 

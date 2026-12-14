@@ -14,6 +14,7 @@ import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runt
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
+import { normalizePrerenderPath } from '../shared/prerender-routes.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
@@ -247,6 +248,8 @@ export function compileRouteTable(
   const lines: Array<string> = [];
   const auth = options.auth;
   const webSockets = scan.websockets ?? [];
+  const prerenderRoutes = options.dev ? [] : scan.routes.filter((route) => route.prerender);
+  const projectRouteFile = (file: string) => relative(options.projectRoot, `${routesDir}/${file}`);
   const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
   if (directoryDiagnostic && !options.dev) {
     throw new Error(directoryDiagnostic);
@@ -270,7 +273,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPaths as __buildPrerenderPaths, normalizePrerenderPaths as __normalizePrerenderPaths } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -345,6 +348,13 @@ export function compileRouteTable(
   }
 
   lines.push(`const app = new Hono();`);
+  if (prerenderRoutes.length > 0) {
+    lines.push(
+      `import { collectPrerenderRoutePaths as __collectRoutes, createPrerenderedRouteHandlers as __prerenderedHandlers, withPrerenderRouteCapture as __capturePrerender } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      'const __prerenderedGet = __prerenderedHandlers();',
+      'app.fetch = __capturePrerender(app.fetch, (env) => __getRawEnv()?.__VOID_PRERENDER === "1" || env?.__VOID_PRERENDER === "1");',
+    );
+  }
   // Route files may use dotted names (`feed.xml.ts`), so `c.rewrite()` must still reach them.
   const routePatterns: Array<string> = [];
   for (const r of scan.routes) {
@@ -491,7 +501,10 @@ export function compileRouteTable(
     }
 
     const handler = (method: string) => {
-      const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
+      const unguarded =
+        !options.dev && route.prerender && method === 'GET'
+          ? `__prerenderedGet(${loaderName}, ${JSON.stringify(encodeURIComponent(projectRouteFile(route.filePath)))})`
+          : `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
       return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
     };
@@ -630,7 +643,21 @@ export function compileRouteTable(
     );
   }
 
-  compilePrerenderCollector(lines, scan, ssr, options, pageNames, pages?.pagesDirRelative);
+  const routeSources = prerenderRoutes.map((route) => {
+    const source = `${JSON.stringify(route.pattern)}, ${JSON.stringify(projectRouteFile(route.filePath))}`;
+    return route.params.length > 0 || route.catchAll
+      ? `[${source}, _load_${routeNames(route.filePath)}]`
+      : `[${source}]`;
+  });
+  compilePrerenderCollector(
+    lines,
+    scan,
+    ssr,
+    options,
+    pageNames,
+    pages?.pagesDirRelative,
+    routeSources,
+  );
 
   if (ssr) {
     lines.push(
@@ -1052,10 +1079,16 @@ function compilePrerenderCollector(
   options: CompileOptions,
   pageNames: (componentId: string) => string,
   pagesDirRelative: string | undefined,
+  routeSources: Array<string>,
 ): void {
   const staticPaths = scan.pages.pages
     .filter((page) => page.shouldPrerender && page.params.length === 0 && !page.catchAll)
-    .map((page) => page.pattern);
+    .map((page) =>
+      normalizePrerenderPath(
+        page.pattern,
+        [pagesDirRelative, page.componentPath].filter(Boolean).join('/'),
+      ),
+    );
   const dynamicPages = scan.pages.pages.filter(
     (page) =>
       page.shouldPrerender &&
@@ -1073,6 +1106,13 @@ function compilePrerenderCollector(
   } else {
     lines.push(`    return requestContext.run({ request, executionCtx: ctx }, async () => {`);
   }
+  if (routeSources.length > 0) {
+    lines.push(
+      `      const scope = new URL(request.url).searchParams.get("scope");`,
+      `      const routes = scope === "routes" || scope === "all" ? await __collectRoutes([${routeSources.join(', ')}]) : [];`,
+      `      if (scope === "routes") return { paths: [], routes };`,
+    );
+  }
   lines.push(`      const paths = [];`);
 
   for (const path of staticPaths) {
@@ -1081,38 +1121,28 @@ function compilePrerenderCollector(
 
   for (const page of dynamicPages) {
     const loaderName = `_pload_${pageNames(page.componentId)}`;
-    lines.push(
-      `      {`,
-      `        const mod = await ${loaderName}();`,
-      `        if (typeof mod.getPrerenderPaths === "function") {`,
-      `          const paramSets = await mod.getPrerenderPaths();`,
-      `          if (Array.isArray(paramSets)) {`,
-    );
     // Name the file that defines getPrerenderPaths() in build errors.
     const file = [pagesDirRelative, page.serverPath ?? page.componentPath]
       .filter(Boolean)
       .join('/');
     lines.push(
-      `            for (let index = 0; index < paramSets.length; index++) {`,
-      `              paths.push(__buildPrerenderPath(${JSON.stringify(page.pattern)}, paramSets[index], ${JSON.stringify(file)}, index));`,
-      `            }`,
-      `          }`,
+      `      {`,
+      `        const mod = await ${loaderName}();`,
+      `        if (typeof mod.getPrerenderPaths === "function") {`,
+      `          for (const path of __buildPrerenderPaths(${JSON.stringify(page.pattern)}, await mod.getPrerenderPaths(), ${JSON.stringify(file)})) paths.push(path);`,
       `        }`,
       `      }`,
     );
   }
 
   if (ssr) {
+    const source = `${relative(options.projectRoot, ssr.serverEntryPath)} getPrerenderPaths()`;
     lines.push(
       `      {`,
       `        const mod = await import(${JSON.stringify(ssr.serverEntryPath)});`,
       `        if (typeof mod.getPrerenderPaths === "function") {`,
       `          const ssrPaths = await mod.getPrerenderPaths();`,
-      `          if (Array.isArray(ssrPaths)) {`,
-      `            for (const path of ssrPaths) {`,
-      `              if (typeof path === "string") paths.push(path);`,
-      `            }`,
-      `          }`,
+      `          for (const path of __normalizePrerenderPaths(ssrPaths, ${JSON.stringify(source)})) paths.push(path);`,
       `        }`,
       `      }`,
     );
@@ -1122,10 +1152,11 @@ function compilePrerenderCollector(
     lines.push(`      paths.push(${JSON.stringify(path)});`);
   }
 
+  const uniquePaths = options.trailingSlash
+    ? '[...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))]'
+    : '[...new Set(paths)]';
   lines.push(
-    options.trailingSlash
-      ? `      return [...new Set(paths.map((path) => path.endsWith("/") ? path : path + "/"))];`
-      : `      return [...new Set(paths)];`,
+    `      return ${routeSources.length > 0 ? `{ paths: ${uniquePaths}, routes }` : uniquePaths};`,
     `    });`,
     `  });`,
     `}`,
@@ -1761,7 +1792,7 @@ import { parseAccept } from ${JSON.stringify(fileURLToPath(import.meta.resolve('
 ${precompressedImport}import { fileURLToPath } from "node:url";
 import innerApp, { __voidCollectPrerenderPaths, __voidRenderStaticNotFound } from "virtual:void-routes";
 export { __voidIsDirectoryDenial } from "virtual:void-routes";
-import { Hono, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+import { Hono, isPrerenderAssetPath, prerenderPathsResponse as __prerenderPathsResponse } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 ${envSchemaImport}
 // dist/client, created on first use so a server that supplies its own ASSETS
 // (a single executable, for one) never looks for a directory it doesn't have.
@@ -1785,6 +1816,7 @@ ${precompressedMiddleware}    assetApp.get("*", serveStatic(options));
 };
 const assetsFor = (c) => (typeof c.env?.ASSETS?.fetch === "function" ? c.env.ASSETS : clientAssets());
 const app = new Hono();
+app.use("*", (c, next) => isPrerenderAssetPath(new URL(c.req.url).pathname) ? c.text("Not Found", 404) : next());
 ${envMiddleware}app.post("/__void/prerender-paths", async (c) => {
   if (c.env?.__VOID_PRERENDER !== "1") return c.notFound();
   return __prerenderPathsResponse(() => __voidCollectPrerenderPaths(c.req.raw));

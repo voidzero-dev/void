@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
-import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { getNativeWorkerSourceFiles } from '../../src/application-analysis.ts';
 import { analyzeApplication } from '../../src/application-routing.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
@@ -10,7 +10,15 @@ import { readConfig } from '../../src/config.ts';
 import type { RouteEnvironment } from '../../src/router/parse-filename.ts';
 import { scanRoutePatternsSync } from '../../src/router/scan.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_scan_test__');
+let TMP: string;
+
+beforeEach(() => {
+  TMP = createPackageFixtureDir(join(import.meta.dirname, '..', '..'), 'scan-');
+});
+
+afterEach(() => {
+  rmSync(TMP, { recursive: true, force: true });
+});
 
 async function scanRoutes(root: string, options?: { environment?: RouteEnvironment }) {
   const config = readConfig(root);
@@ -24,14 +32,6 @@ function createFile(path: string, content = 'export const GET = () => {}') {
 }
 
 describe('scanRoutes', () => {
-  beforeEach(() => {
-    mkdirSync(TMP, { recursive: true });
-  });
-
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
-  });
-
   it.each([
     ['a Void Pages app', {}, true],
     ['a Nuxt app, whose pages/ nests routes', { nuxt: '1.0.0' }, false],
@@ -497,14 +497,6 @@ export default () => {};`,
 });
 
 describe('sync scanners', () => {
-  beforeEach(() => {
-    mkdirSync(TMP, { recursive: true });
-  });
-
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
-  });
-
   it('scanRoutePatternsSync filters routes by environment', () => {
     createFile('routes/api/always.ts');
     createFile('routes/api/hello.dev.ts');
