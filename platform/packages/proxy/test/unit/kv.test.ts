@@ -423,31 +423,33 @@ describe('KV proxy endpoints', () => {
     // A dot segment survives encodeURIComponent, and URL parsing then removes
     // it, so the request would reach the namespace itself with the
     // installation token. DELETE on that URL deletes the whole namespace.
-    it.each(OPERATIONS.flatMap((operation) => ['.', '..'].map((key) => ({ ...operation, key }))))(
-      'refuses the dot-segment key "$key" on $path without calling Cloudflare',
-      async ({ path, body, key }) => {
-        const cloudflare = vi.fn(async () => Response.json({ success: true }));
-        globalThis.fetch = asFetchMock(cloudflare);
+    it.each(
+      OPERATIONS.flatMap((operation) =>
+        ['.', '..', '\uD800', 'a\uDC00b'].map((key) => ({ ...operation, key })),
+      ),
+    )('refuses the key $key on $path without calling Cloudflare', async ({ path, body, key }) => {
+      const cloudflare = vi.fn(async () => Response.json({ success: true }));
+      globalThis.fetch = asFetchMock(cloudflare);
 
-        const env = createEnv({ 'proj_000000000001:kv:CACHE': 'kv-ns-123' });
-        const res = await worker.fetch(
-          post(path, {
-            ...body,
-            binding: 'CACHE',
-            key,
-            projectId: 'proj_000000000001',
-            aiToken: token,
-          }),
-          env,
-        );
+      const env = createEnv({ 'proj_000000000001:kv:CACHE': 'kv-ns-123' });
+      const res = await worker.fetch(
+        post(path, {
+          ...body,
+          binding: 'CACHE',
+          key,
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
 
-        expect(res.status).toBe(400);
-        expect(await res.json()).toEqual({
-          error: 'key must not be empty, "." or ".." when the project has no deployed Worker',
-        });
-        expect(cloudflare).not.toHaveBeenCalled();
-      },
-    );
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error:
+          'key must be well-formed Unicode and not empty, "." or ".." when the project has no deployed Worker',
+      });
+      expect(cloudflare).not.toHaveBeenCalled();
+    });
 
     it.each(
       OPERATIONS.flatMap((operation) =>

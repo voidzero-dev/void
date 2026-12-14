@@ -523,7 +523,10 @@ describe('R2 proxy endpoints', () => {
     // token.
     it.each([
       ...OPERATIONS.flatMap((operation) =>
-        ['.', '..'].map((key) => ({ ...operation, body: { ...operation.body, key } })),
+        ['.', '..', '\uD800', 'a\uDC00b'].map((key) => ({
+          ...operation,
+          body: { ...operation.body, key },
+        })),
       ),
       { path: '/r2/delete', body: { key: '' } },
       { path: '/r2/delete', body: { keys: [''] } },
@@ -536,7 +539,8 @@ describe('R2 proxy endpoints', () => {
 
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({
-        error: 'key must not be empty, "." or ".." when the project has no deployed Worker',
+        error:
+          'key must be well-formed Unicode and not empty, "." or ".." when the project has no deployed Worker',
       });
       expect(cloudflare).not.toHaveBeenCalled();
     });

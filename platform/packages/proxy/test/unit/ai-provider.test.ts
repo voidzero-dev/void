@@ -80,8 +80,10 @@ describe('POST /ai/provider', () => {
     'openai/../../x',
     '..',
     '.',
-    'OpenAI',
+    'my.llm',
+    'custom-my_llm',
     'open ai',
+    'open\tai',
     'openai?x',
   ])('rejects the provider %j before resolving a gateway URL', async (provider) => {
     const { res, gateway, getUrl } = await send({ provider });
@@ -92,7 +94,7 @@ describe('POST /ai/provider', () => {
     expect(gateway).not.toHaveBeenCalled();
   });
 
-  it.each(['TRACE', 'CONNECT', 'FOO', 'GET /x'])(
+  it.each(['TRACE', 'CONNECT', 'OPTIONS', 'FOO', 'GET /x'])(
     'rejects the method %j before calling the gateway',
     async (method) => {
       const { res, gateway } = await send({ method });
@@ -108,7 +110,7 @@ describe('POST /ai/provider', () => {
   it.each([
     { provider: 'openai', method: undefined, expected: 'POST' },
     { provider: 'google-ai-studio', method: 'get', expected: 'GET' },
-    { provider: 'custom-my_llm', method: 'DELETE', expected: 'DELETE' },
+    { provider: 'custom-My-LLM', method: 'DELETE', expected: 'DELETE' },
     { provider: 'workers-ai', method: 'patch', expected: 'PATCH' },
   ])('forwards $provider with method $method', async ({ provider, method, expected }) => {
     const { res, gateway, getUrl } = await send({ provider, method });
@@ -119,5 +121,30 @@ describe('POST /ai/provider', () => {
     const [url, init] = gateway.mock.calls[0];
     expect(url).toBe(`https://gateway.test/v1/account/void/${provider}/models`);
     expect(init?.method).toBe(expected);
+  });
+
+  // URL parsing drops tab, LF and CR before it resolves dot segments, so a
+  // path can spell `..` in ways a per-segment check doesn't see.
+  it.each([
+    '.\t./.\t./other-gateway/openai/chat',
+    '.\n./x',
+    '.\r./x',
+    '%2e\t./%2E\n./other-gateway/openai/chat',
+    'x/../../other-gateway/openai/chat',
+  ])('rejects the path %j that resolves outside the provider', async (path) => {
+    const { res, gateway } = await send({ path });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'path must be relative' });
+    expect(gateway).not.toHaveBeenCalled();
+  });
+
+  it('forwards a path that resolves inside the provider', async () => {
+    const { res, gateway } = await send({ path: '/v1/x/../models?limit=2' });
+
+    expect(res.status).toBe(200);
+    expect(gateway.mock.calls[0][0]).toBe(
+      'https://gateway.test/v1/account/void/openai/v1/models?limit=2',
+    );
   });
 });
