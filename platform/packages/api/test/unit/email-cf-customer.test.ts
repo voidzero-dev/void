@@ -289,16 +289,62 @@ describe('cf-customer client', () => {
       );
     });
 
-    it('throws at the page cap rather than returning a partial list', async () => {
-      fetchMock.mockImplementation(async () =>
-        cfSuccess(Array.from({ length: 50 }, (_, index) => ({ name: `sub-${index}.acme.com` }))),
-      );
+    // 1,000 entries is the most a list may hold; 1,001 must never come back as 1,000.
+    const subdomainPage = (
+      page: number,
+      size: number,
+      info?: Readonly<{ total_pages?: number; total_count?: number }>,
+    ) =>
+      Response.json({
+        success: true,
+        errors: [],
+        result: Array.from({ length: size }, (_, index) => ({
+          name: `sub-${page}-${index}.acme.com`,
+          enabled: true,
+        })),
+        ...(info && { result_info: info }),
+      });
+    const pageOf = (url: string) => Number(new URL(url).searchParams.get('page'));
+
+    it.each([
+      ['total_pages', { total_pages: 20 }],
+      ['total_count', { total_count: 1000 }],
+    ])('returns exactly 1,000 entries when %s says page 20 is the last', async (_, info) => {
+      fetchMock.mockImplementation(async (url: string) => subdomainPage(pageOf(url), 50, info));
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(20);
+    });
+
+    it.each([
+      ['total_pages', { total_pages: 21 }],
+      ['total_count', { total_count: 1001 }],
+    ])('throws without reading page 21 when %s promises 1,001 entries', async (_, info) => {
+      fetchMock.mockImplementation(async (url: string) => subdomainPage(pageOf(url), 50, info));
       const client = createCfCustomerClient(CREDENTIAL);
 
       await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
         'Cloudflare sending subdomains list exceeded 1,000 entries',
       );
       expect(fetchMock).toHaveBeenCalledTimes(20);
+    });
+
+    it('reads page 21 without totals to tell 1,000 entries from 1,001', async () => {
+      let lastPageSize = 0;
+      fetchMock.mockImplementation(async (url: string) => {
+        const page = pageOf(url);
+        return subdomainPage(page, page <= 20 ? 50 : lastPageSize);
+      });
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      await expect(client.listSendingSubdomains(ZONE)).resolves.toHaveLength(1000);
+      expect(fetchMock).toHaveBeenCalledTimes(21);
+
+      lastPageSize = 1;
+      await expect(client.listSendingSubdomains(ZONE)).rejects.toThrow(
+        'Cloudflare sending subdomains list exceeded 1,000 entries',
+      );
     });
   });
 

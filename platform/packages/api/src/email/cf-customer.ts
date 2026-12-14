@@ -12,7 +12,7 @@ import {
 
 export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
 const LIST_PAGE_SIZE = 50;
-const LIST_PAGE_CAP = 20;
+const LIST_ENTRY_CAP = 1000;
 
 /**
  * cfFetch with a customer credential: same envelope handling and typed error,
@@ -23,7 +23,7 @@ async function cfCustomerFetch<T>(
   credential: string,
   init?: RequestInit,
   checkResponse?: (response: Response) => Promise<Response>,
-): Promise<T> {
+) {
   const headers = new Headers(init?.headers);
   if (!headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${credential}`);
@@ -37,8 +37,7 @@ async function cfCustomerFetch<T>(
     headers,
   });
   await checkResponse?.(response);
-  const { result } = await readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
-  return result;
+  return readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
 }
 
 export type CfTokenVerification = Readonly<{
@@ -218,30 +217,47 @@ export function createCfCustomerClient(
   options: CfCustomerClientOptions = {},
 ): CfCustomerClient {
   const { beforeRequest, checkResponse } = options;
-  const call = async <T>(path: string, init?: RequestInit): Promise<T> => {
+  const callEnvelope = async <T>(path: string, init?: RequestInit) => {
     await beforeRequest?.();
     return cfCustomerFetch<T>(`${CF_CUSTOMER_API_BASE}${path}`, credential, init, checkResponse);
   };
+  const call = async <T>(path: string, init?: RequestInit): Promise<T> =>
+    (await callEnvelope<T>(path, init)).result;
   /**
-   * Reads every page of a list. The envelope's result_info is not kept, so a short
-   * page is the last. A page of the wrong shape, or a list past the page cap, throws:
+   * Reads every page of a list, up to 1,000 entries. The envelope's page totals say
+   * whether another page follows. Without them a full page might be the last, so the
+   * next page is read to find out. A page of the wrong shape, or a longer list, throws:
    * callers act on what is absent, so a partial list must never look complete.
    */
   const callList = async (path: string, what: string): Promise<Array<unknown>> => {
     const rows: Array<unknown> = [];
+    const exceeded = () =>
+      new Error(
+        `Cloudflare ${what} list exceeded ${LIST_ENTRY_CAP.toLocaleString('en-US')} entries`,
+      );
     for (let page = 1; ; page++) {
-      const result = await call<unknown>(`${path}?page=${page}&per_page=${LIST_PAGE_SIZE}`);
+      const { result, result_info: info } = await callEnvelope<unknown>(
+        `${path}?page=${page}&per_page=${LIST_PAGE_SIZE}`,
+      );
       if (!Array.isArray(result)) {
         throw new Error(`Cloudflare ${what} response was not an array`);
       }
       rows.push(...(result as Array<unknown>));
-      if (result.length < LIST_PAGE_SIZE) {
+      if (rows.length > LIST_ENTRY_CAP) {
+        throw exceeded();
+      }
+      const known =
+        info?.total_pages !== undefined
+          ? page < info.total_pages
+          : info?.total_count !== undefined
+            ? rows.length < info.total_count
+            : undefined;
+      if (result.length === 0 || !(known ?? result.length === LIST_PAGE_SIZE)) {
         return rows;
       }
-      if (page === LIST_PAGE_CAP) {
-        throw new Error(
-          `Cloudflare ${what} list exceeded ${(LIST_PAGE_SIZE * LIST_PAGE_CAP).toLocaleString('en-US')} entries`,
-        );
+      // The totals promise entries past the cap; reading them would only confirm it.
+      if (known !== undefined && rows.length === LIST_ENTRY_CAP) {
+        throw exceeded();
       }
     }
   };
