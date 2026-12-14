@@ -604,7 +604,7 @@ describe('a production build behind Void platform dispatch', () => {
 
   beforeAll(async () => {
     dispatched = {
-      'cf-access-jwt-assertion': await sign(),
+      'cf-access-jwt-assertion': 'void-stripped',
       'void-access-email': 'Person@Example.test',
       'void-access-sub': 'person-id',
       'void-access-name': encodeURIComponent('Person Example'),
@@ -660,8 +660,7 @@ describe('a production build behind Void platform dispatch', () => {
     expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
     expect(jar.sessionToken()).toBeDefined();
 
-    // Dispatch sets the identity whenever it forwards a verified token, so a token alone proves
-    // nothing here.
+    // Dispatch never forwards a token, so one arriving here proves nothing.
     const tokenOnly = await fetch(`${server.base}/me`, {
       headers: { cookie: jar.header(), 'cf-access-jwt-assertion': await sign() },
     });
