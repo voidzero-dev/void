@@ -28,6 +28,7 @@ import { validateSsrEntry } from '../ssr/entry.ts';
 import { managedWorkflowDefinitions } from '../workflows/config.ts';
 import { resolveDistDir, resolveWorkerDirName } from './build-output-dir.ts';
 import type { PlatformClient } from './client.ts';
+import { warnProtectedOwnSignIn } from './deploy-access-warning.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
 import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
@@ -96,10 +97,11 @@ export async function runFullDeploy(
   });
 
   // Before the build: an older platform refuses this app's manifest only after the upload starts.
-  const preBuildBindings = analyzeApplicationSync(root, {
+  const preBuildAnalysis = analyzeApplicationSync(root, {
     config: voidConfig,
     environment: 'prod',
-  }).bindings;
+  });
+  const preBuildBindings = preBuildAnalysis.bindings;
   if (resolveBrowserBinding(voidConfig, preBuildBindings) !== undefined) {
     await client.requireBrowserRunSupport();
   }
@@ -109,6 +111,14 @@ export async function runFullDeploy(
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
   }
+  await warnProtectedOwnSignIn({
+    root,
+    project: config,
+    config: voidConfig,
+    authEnabled: preBuildAnalysis.authEnabled,
+    authConfigPath: preBuildAnalysis.authConfigPath,
+    client,
+  });
 
   const progress = DeployProgress.forProject(client.apiUrl, config.projectId, {
     build: !skipBuild,

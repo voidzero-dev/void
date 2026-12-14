@@ -114,6 +114,19 @@ function resolveSchemaOptions(
   runtime: VoidAuthRuntimeOptions,
   env: Record<string, unknown>,
 ): BetterAuthOptions {
+  return resolveBuildAuthOptions(runtime, env).options;
+}
+
+/**
+ * The auth options a build sees, with placeholder credentials, and the `defaults` that `auth.ts`
+ * received. An option `auth.ts` passed on unchanged is the same object in both.
+ */
+export type VoidAuthBuildOptions = { defaults: BetterAuthOptions; options: BetterAuthOptions };
+
+export function resolveBuildAuthOptions(
+  runtime: VoidAuthRuntimeOptions,
+  env: Record<string, unknown>,
+): VoidAuthBuildOptions {
   const origin = 'http://localhost';
   const emailAndPassword = resolveEmailAndPassword(runtime.providers);
   const socialProviders = resolvePlaceholderSocialProviders(runtime.providers);
@@ -128,7 +141,10 @@ function resolveSchemaOptions(
     ...(socialProviders ? { socialProviders } : {}),
   };
 
-  return resolveSchemaUserConfig(runtime.userConfig, defaults, runtime.dialect, env);
+  return {
+    defaults,
+    options: resolveSchemaUserConfig(runtime.userConfig, defaults, runtime.dialect, env),
+  };
 }
 
 function resolveIdStrategy(options: BetterAuthOptions): AuthIdStrategy {
