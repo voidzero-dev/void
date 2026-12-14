@@ -4494,6 +4494,144 @@ describe('page client prefetch', () => {
       setTimeout(resolve, 5);
     });
 
+  it('gives each router a distinct scope across its facades and context factory', async () => {
+    const factory = vi.fn(() => ({}));
+    const config = { prefetchContext: async () => [{ default: factory }] };
+    const first = await createRouter(() => {}, config);
+    const second = await createRouter(() => {}, config);
+    await first.router.visit('/~ada');
+    await second.router.visit('/~ada');
+    expect(first.router.prefetchScope).not.toBe(second.router.prefetchScope);
+    expect(factory).toHaveBeenNthCalledWith(1, { prefetchScope: first.router.prefetchScope });
+    expect(factory).toHaveBeenNthCalledWith(2, { prefetchScope: second.router.prefetchScope });
+    const facade = createRouterFacade(first.router, () => '/~ada');
+    expect(facade.prefetchScope).toBe(first.router.prefetchScope);
+    expect(facade.prefetchSignal).toBe(first.router.prefetchSignal);
+  });
+
+  it.each([
+    [parseCacheFor('2s'), 2000],
+    [parseCacheFor(['5s', '1m']), 60_000],
+    [parseCacheFor('0s'), 30_000],
+  ] as const)(
+    'expires abandoned one-shot work and loader data after %j (%ims)',
+    async (prefetchDefaultCacheFor, lifetime) => {
+      const { router, pagePrefetch, fetch } = await createRouter(() => {}, {
+        prefetchDefaultCacheFor,
+      });
+      vi.useFakeTimers();
+      try {
+        await router.prefetch('/~ada', { cacheFor: '0s' });
+        await router.prefetch('/~grace', { cacheFor: '0s' });
+        const { signal } = pagePrefetch.mock.calls[0][0] as { signal: AbortSignal };
+        // A background tab may throttle timers. Check both sides of the deadline.
+        vi.setSystemTime(Date.now() + lifetime - 1);
+        await router.prefetch('/~grace', { cacheFor: '0s' });
+        expect(pagePrefetch).toHaveBeenCalledTimes(2);
+        expect(fetch).toHaveBeenCalledTimes(2);
+        vi.setSystemTime(Date.now() + 1);
+        expect(router.isPrefetched('/~grace')).toBe(false);
+        await router.prefetch('/~grace', { cacheFor: '0s' });
+        expect(pagePrefetch).toHaveBeenCalledTimes(3);
+        expect(fetch).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(lifetime);
+        expect(signal.aborted).toBe(true);
+      } finally {
+        router.flushAll();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('hands the one-shot signal to the rendered visit until it leaves', async () => {
+    const { router, pagePrefetch } = await createRouter(() => {});
+    await router.prefetch('/~ada', { cacheFor: '0s' });
+    const { signal } = pagePrefetch.mock.calls[0][0] as { signal: AbortSignal };
+    expect(signal.aborted).toBe(false);
+    await router.visit('/~ada');
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(router.prefetchSignal).toBe(signal);
+    expect(signal.aborted).toBe(false);
+    await router.visit('/~grace');
+    expect(signal.aborted).toBe(true);
+    expect(router.prefetchSignal).not.toBe(signal);
+  });
+
+  it('releases unused work on expiry, replacement, flush and rejection', async () => {
+    const signals: Array<AbortSignal> = [];
+    const { router } = await createRouter((args) => {
+      signals.push((args as { signal: AbortSignal }).signal);
+      if (signals.length === 4) {
+        throw new Error('offline');
+      }
+    });
+    await router.prefetch('/~ada', { cacheFor: 1 });
+    await settle();
+    expect(signals[0].aborted).toBe(true);
+    await router.prefetch('/~ada');
+    Object.assign(window.location, { pathname: '/~ada' });
+    await router.refresh();
+    expect(signals[1].aborted).toBe(true);
+    expect(signals[2].aborted).toBe(false);
+    router.flush('/~ada');
+    expect(signals[2].aborted).toBe(true);
+    await router.prefetch('/~ada');
+    await settle();
+    expect(signals[3].aborted).toBe(true);
+  });
+
+  it.each(['/people/ada?after', '/people/grace?before'])(
+    'does not pass the original prefetch to a redirect to %s on the same component',
+    async (url) => {
+      const { router, response, pagePrefetch } = await createRouter(() => {});
+      const redirect = peoplePage(url);
+      Object.defineProperties(redirect, {
+        redirected: { value: true },
+        url: { value: 'http://localhost' + url },
+      });
+      response.current = Promise.resolve(redirect);
+      const page = await router.visit('/people/ada?before', { _prefetchCacheFor: '0s' });
+      expect(pagePrefetch).toHaveBeenCalledOnce();
+      expect(page).toMatchObject({ url });
+      expect(router.prefetchSignal).toBeUndefined();
+      const { signal } = pagePrefetch.mock.calls[0][0] as { signal: AbortSignal };
+      expect(signal.aborted).toBe(true);
+    },
+  );
+
+  it('releases an expired prefetch when a pending loader fails', async () => {
+    const { router, response, pagePrefetch } = await createRouter(() => {});
+    const loader = controlledPromise<Response>();
+    response.current = loader.promise;
+    const visit = router.visit('/~ada', { _prefetchCacheFor: 1 });
+    await settle();
+    const { signal } = pagePrefetch.mock.calls[0][0] as { signal: AbortSignal };
+    expect(router.isPrefetched('/~ada')).toBe(false);
+    expect(signal.aborted).toBe(false);
+    loader.resolve(new Response('{', { headers: { 'X-VoidPages': 'true' } }));
+    await expect(visit).rejects.toThrow();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it('exposes the signal before a cold context resolves and skips a rerouted page', async () => {
+    const context = controlledPromise<object>();
+    const { router, pagePrefetch, response } = await createRouter(() => {}, {
+      prefetchContext: async () => [{ default: () => context.promise }],
+    });
+    await router.visit('/~ada');
+    const signal = router.prefetchSignal;
+    expect(signal).toBeDefined();
+    expect(pagePrefetch).not.toHaveBeenCalled();
+    context.resolve({});
+    await settle();
+    expect(pagePrefetch).toHaveBeenCalledWith(expect.objectContaining({ signal }));
+    response.current = Promise.resolve(peoplePage('/~ada'));
+    await router.visit('/~grace');
+    expect(router.prefetchSignal).toBeUndefined();
+    router.flushAll();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('calls the page prefetch once within cacheFor, with the rewritten params', async () => {
     const { router, pagePrefetch } = await createRouter(() => Promise.resolve());
 
@@ -4505,6 +4643,7 @@ describe('page client prefetch', () => {
       query: { tab: 'posts', tag: ['a', 'b'] },
       url: new URL('http://localhost/~ada?tab=posts&tag=a&tag=b'),
       context: {},
+      signal: expect.any(AbortSignal),
     });
 
     await router.prefetch('/~ada?tab=posts&tag=a&tag=b');
@@ -4916,6 +5055,48 @@ describe('page client prefetch', () => {
     await settle();
     expect(pagePrefetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each([true, false])(
+    'claims a one-shot entry before its context loads (hover: %s)',
+    async (hover) => {
+      const context = controlledPromise<object>();
+      const { router, pagePrefetch } = await createRouter(() => {}, {
+        prefetchContext: async () => [{ default: () => context.promise }],
+      });
+      if (hover) {
+        await router.prefetch('/~ada', { cacheFor: '0s' });
+      }
+      await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+      const first = router.prefetchSignal;
+      expect(first).toBeDefined();
+      await router.visit('/~ada', { _prefetchCacheFor: '0s' });
+      const second = router.prefetchSignal;
+      expect(second).not.toBe(first);
+      expect(first?.aborted).toBe(true);
+      context.resolve({});
+      await settle();
+      expect(pagePrefetch).toHaveBeenCalledOnce();
+      expect(pagePrefetch).toHaveBeenCalledWith(expect.objectContaining({ signal: second }));
+    },
+  );
+
+  it.each(['0s', '1ms'])(
+    'releases a departed visit while its context is pending (%s)',
+    async (cacheFor) => {
+      const context = controlledPromise<object>();
+      const { router, pagePrefetch } = await createRouter(() => {}, {
+        prefetchContext: async () => [{ default: () => context.promise }],
+      });
+      await router.visit('/~ada', { _prefetchCacheFor: cacheFor });
+      const first = router.prefetchSignal;
+      await router.visit('/~grace');
+      await settle();
+      expect(first?.aborted).toBe(true);
+      context.resolve({});
+      await settle();
+      expect(pagePrefetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it("lets a visit use up a pending prefetch with cacheFor '0s'", async () => {
     const call = controlledPromise<void>();
@@ -5463,15 +5644,18 @@ describe('page clientProps', () => {
   });
 
   it('fails the visit when clientProps throws and no error page can render it', async () => {
+    const prefetch = vi.fn((_args: { signal: AbortSignal }) => {});
     const { router, fetch } = await createRouter({
       default: {},
+      prefetch,
       clientProps: () => {
         throw new Error('broken');
       },
     });
 
-    await expect(router.visit('/~ada')).rejects.toThrow('broken');
+    await expect(router.visit('/~ada', { _prefetchCacheFor: '0s' })).rejects.toThrow('broken');
     expect(fetch).not.toHaveBeenCalled();
+    expect(prefetch.mock.calls[0][0].signal.aborted).toBe(true);
   });
 
   it('turns a returned promise into a deferred prop', async () => {

@@ -67,6 +67,8 @@ export type PagePrefetchArgs<Params = Record<string, string>> = {
   query: Record<string, string | Array<string>>;
   /** The destination URL, before `routing.rewrites` apply. */
   url: URL;
+  /** Aborts when the prefetch is discarded. Shared with the visit that consumes it. */
+  signal: AbortSignal;
   context: PagePrefetchContext;
 };
 
