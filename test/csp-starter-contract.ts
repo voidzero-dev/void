@@ -6,10 +6,6 @@ import { stripVTControlCharacters } from 'node:util';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import {
-  SCAFFOLD_FRAMEWORKS,
-  createPagesStarterTemplate,
-} from '../packages/void/src/cli/template.ts';
-import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
@@ -19,6 +15,21 @@ import type { IsolatedPlayground, StartedServer } from './integration-helpers.ts
 import { launchPagesBrowser } from './pages-browser.ts';
 
 const ROOT = join(import.meta.dirname, '..');
+
+type StarterFramework = { adapterImport: string; adapterPlugin: string; pageExtension: string };
+// Adapter packages typecheck their tests without Vite's client types, which the
+// template's `?raw` import needs, so load it at runtime instead of importing its types.
+const { SCAFFOLD_FRAMEWORKS, createPagesStarterTemplate } = (await import(
+  join(ROOT, 'packages/void/src/cli/template.ts')
+)) as {
+  SCAFFOLD_FRAMEWORKS: Record<CspStarterFramework['framework'], StarterFramework>;
+  createPagesStarterTemplate: (options: {
+    framework: CspStarterFramework['framework'];
+    starterMode: 'static';
+    voidPackageSpec: string;
+    adapterPackageSpec: string;
+  }) => { files: Record<string, string> };
+};
 
 type CspTestWindow = Window & { __cspViolations?: Array<string> };
 
