@@ -713,8 +713,11 @@ export async function applyAndVerifyRemoteD1Migrations(
     if (!isCleanCloudflareExit(migrate)) {
       log.error(
         `deploy: remote D1 migrations failed for "${d1MigrateToken}" (exit ${String(migrate.status)}). ` +
-          'Fix the migration and rerun. Note: D1 always enforces foreign_keys=ON — a Drizzle ' +
-          'table-rebuild using PRAGMA foreign_keys=OFF must use PRAGMA defer_foreign_keys instead.' +
+          'Fix the migration and rerun. Note: D1 always enforces foreign_keys=ON, so PRAGMA ' +
+          'foreign_keys=OFF in a Drizzle table rebuild has no effect. PRAGMA defer_foreign_keys ' +
+          'works only when no other table references the rebuilt table. If one does, copy the ' +
+          "referencing table's rows aside and drop it, rebuild, then restore it: dropping the " +
+          'referenced table fails, or with ON DELETE CASCADE deletes the child rows.' +
           restoreHint,
       );
       return false;
