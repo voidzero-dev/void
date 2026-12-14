@@ -171,6 +171,44 @@ describe('platform registry', () => {
       expect(readFileSync(lockPath, 'utf8')).toBe(other);
     });
 
+    it('lets only one of two processes remove the same stale lifecycle lock', () => {
+      const directory = temporaryRegistry();
+      const lockPath = lifecycleLockPath(directory);
+      writeFileSync(lockPath, owner(deadPid));
+      const kill = process.kill.bind(process);
+      let other: (() => void) | Error | undefined;
+      let raced = false;
+      vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid !== deadPid) {
+          return kill(pid, signal);
+        }
+        // Once the first process has judged the lock stale, a second one does the same, and
+        // runs its takeover while the first is between checking the lock and removing it.
+        if (!raced) {
+          raced = true;
+          race.afterStat = () => {
+            try {
+              other = acquirePlatformLifecycleLock('account_123', 'example', directory);
+            } catch (error) {
+              other = error as Error;
+            }
+          };
+        }
+        throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+      });
+
+      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+      expect(other).toEqual(
+        new Error(
+          'platform: Another lifecycle operation is active for example in account account_123.',
+        ),
+      );
+      expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+      release();
+      expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+    });
+
     it('takes over a lifecycle lock left by a crashed process', () => {
       const directory = temporaryRegistry();
       const lockPath = lifecycleLockPath(directory);
@@ -187,6 +225,27 @@ describe('platform registry', () => {
       expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
       release();
       expect(existsSync(lockPath)).toBe(false);
+      expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+    });
+
+    it('takes over a lifecycle lock after a crash during an earlier takeover', () => {
+      const directory = temporaryRegistry();
+      const lockPath = lifecycleLockPath(directory);
+      writeFileSync(lockPath, owner(deadPid));
+      writeFileSync(`${lockPath}.takeover`, '');
+      const minuteAgo = new Date(Date.now() - 60 * 1000);
+      utimesSync(`${lockPath}.takeover`, minuteAgo, minuteAgo);
+      const kill = process.kill.bind(process);
+      vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+        if (pid === deadPid) {
+          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+        }
+        return kill(pid, signal);
+      });
+
+      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+      expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
+      release();
       expect(readdirSync(join(directory, 'locks'))).toEqual([]);
     });
 

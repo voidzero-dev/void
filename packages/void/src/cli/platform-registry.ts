@@ -2,7 +2,6 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import {
   closeSync,
   fstatSync,
-  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -185,7 +184,7 @@ function acquireLockFile(
         throw busy();
       }
       if (lock) {
-        removeLockFile(path, lock.stats.ino);
+        takeOverLockFile(path, lock.stats.ino, busy);
       }
       continue;
     }
@@ -225,26 +224,60 @@ function readLockFile(path: string): LockFile | null {
 }
 
 /**
- * Remove the lock at `path` only if it is still file `ino`. Another process may have replaced
- * it since it was read. Renaming claims whichever file is there in one step, so two processes
- * can't both remove the same lock, and a claimed replacement is linked back.
+ * Remove the stale lock `ino`. Takers hold `<path>.takeover` while they check and remove it, so
+ * of several processes that judged the same lock stale, only one removes it, and none removes the
+ * lock that replaced it. Whoever then creates the lock exclusively wins.
  */
-function removeLockFile(path: string, ino: bigint): void {
-  const claimed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
+function takeOverLockFile(path: string, ino: bigint, busy: () => Error): void {
+  const guard = `${path}.takeover`;
+  let descriptor: number;
   try {
-    renameSync(path, claimed);
+    descriptor = openSync(guard, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+      throw error;
+    }
+    // A takeover holds the guard for a few system calls. An older guard was left by a crash.
+    if (Date.now() - fileModifiedAt(guard) < 10_000) {
+      throw busy();
+    }
+    rmSync(guard, { force: true });
+    return;
+  }
+  try {
+    removeLockFile(path, ino);
+  } finally {
+    closeSync(descriptor);
+    rmSync(guard, { force: true });
+  }
+}
+
+/** Remove the lock at `path` if it is still file `ino`. */
+function removeLockFile(path: string, ino: bigint): void {
+  // Renaming first frees the name on Windows, even while another process has the file open.
+  const removed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    if (statSync(path, { bigint: true }).ino !== ino) {
+      return;
+    }
+    renameSync(path, removed);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return;
     }
     throw error;
   }
+  rmSync(removed, { force: true });
+}
+
+function fileModifiedAt(path: string): number {
   try {
-    if (statSync(claimed, { bigint: true }).ino !== ino) {
-      linkSync(claimed, path);
+    return statSync(path).mtimeMs;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return 0;
     }
-  } finally {
-    rmSync(claimed, { force: true });
+    throw error;
   }
 }
 
