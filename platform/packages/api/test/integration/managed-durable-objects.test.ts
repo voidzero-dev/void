@@ -4102,9 +4102,12 @@ describe('managed native Durable Objects', () => {
           })
           .where(eq(deployments.id, abandonedId));
         const uploads = recordHostUploads([worker]);
+        // The takeover's first read of the committed snapshot fails once.
+        const read = failSnapshotReadOnce(first.id!);
 
         const winner = await deploy('three');
 
+        expect(read.failed).toBe(true);
         expect(winner.id).toBeDefined();
         expect(uploads).toEqual([
           { release: first.id, locks: 0 },
