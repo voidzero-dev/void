@@ -16,6 +16,8 @@ Choose the relevant page under that docs root.
 - Use `reference/api.md` for public `void` and `@void/*` imports and `reference/config.md`
   for authored settings. Feature guides live under `guide/`.
 - For tests, read `guide/testing.md`. Use `void/testing` for local bindings, not `void/_env`.
+- For a Content Security Policy, send one with Hono's `secureHeaders` and pass `useNonce()` to
+  inline `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
   `guide/self-hosted-platform.md` for platform installation and recovery.
