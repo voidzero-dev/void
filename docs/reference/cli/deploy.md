@@ -122,7 +122,7 @@ After `--skip-migrations`, direct Cloudflare deployment history shows the applie
 
 When using an API token, grant **Workers Admin** to create the Worker or **Workers Editor** to update it. See [Cloudflare CI credentials](../../integrations/cloudflare.md#deploying-from-ci) for zone and resource permissions. Commit `void.lock.json` after the first deploy before using other machines or CI. If the deploy creates `void.config.ts`, commit it and any `.gitignore` changes too.
 
-Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. Run `void db generate` and commit schema changes before deploying.
+Use `void secret put <NAME>` for production server values. Local `.env` values are never deployed. A redeploy keeps the secrets set on the live Worker and uploads every binding and tail consumer from your Cloudflare config. Run `void db generate` and commit schema changes before deploying.
 
 Sandbox requires [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans), Docker, and Containers access. API tokens need Account / Containers: Edit and Account / Cloudchamber: Edit.
 
