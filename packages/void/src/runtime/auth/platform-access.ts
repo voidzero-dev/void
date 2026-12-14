@@ -68,5 +68,6 @@ export function withPlatformAccess(
     return options;
   }
   const plugin = platformAccessPlugin(bound);
-  return plugin ? { ...options, plugins: [...(options.plugins ?? []), plugin] } : options;
+  // First, so its 404 answers before another plugin's `onRequest` sees the request.
+  return plugin ? { ...options, plugins: [plugin, ...(options.plugins ?? [])] } : options;
 }

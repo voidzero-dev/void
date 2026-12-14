@@ -198,8 +198,8 @@ export function accessSessionPlugin(options: {
   return {
     id: options.id,
     onRequest: async (request, ctx) => {
-      const basePath = ctx.options.basePath ?? '/api/auth';
-      if (!isAllowedAuthPath(new URL(request.url).pathname, basePath)) {
+      // The same base path Better Auth's router strips before matching an endpoint.
+      if (!isAllowedAuthPath(new URL(request.url).pathname, new URL(ctx.baseURL).pathname)) {
         return { response: new Response('Not Found', { status: 404 }) };
       }
       return undefined;
