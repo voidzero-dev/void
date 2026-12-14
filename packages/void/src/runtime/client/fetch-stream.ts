@@ -120,8 +120,8 @@ export async function* fetchStream<
           continue;
         }
 
-        if (trimmed.startsWith('data: ')) {
-          const data = trimmed.slice(6);
+        const data = dataValue(trimmed);
+        if (data !== undefined) {
           terminal(data);
           if (data === '[DONE]') {
             return;
@@ -136,8 +136,8 @@ export async function* fetchStream<
 
     // The stream may end without a trailing newline.
     const trimmed = buffer.trim();
-    if (trimmed.startsWith('data: ')) {
-      const data = trimmed.slice(6);
+    const data = dataValue(trimmed);
+    if (data !== undefined) {
       terminal(data);
       const chunk = data === '[DONE]' ? undefined : chunkText(data);
       if (chunk !== undefined) {
@@ -147,6 +147,15 @@ export async function* fetchStream<
   } finally {
     reader.releaseLock();
   }
+}
+
+/** The value of an SSE `data:` line, without the one optional space the spec allows after the colon. */
+function dataValue(line: string): string | undefined {
+  if (!line.startsWith('data:')) {
+    return undefined;
+  }
+  const value = line.slice(5);
+  return value.startsWith(' ') ? value.slice(1) : value;
 }
 
 /** Workers AI frames carry text in `response`; other JSON with that key (e.g. usage metadata) is skipped. */

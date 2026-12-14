@@ -244,3 +244,14 @@ it('preserves ordinary HTTP errors', async () => {
   vi.mocked(ofetch.raw).mockRejectedValue(error);
   await expect(fetchStream('/api/stream').next()).rejects.toBe(error);
 });
+
+it('delivers data frames without a space after the colon', async () => {
+  vi.mocked(ofetch.raw).mockResolvedValue({
+    _data: makeSSEStream(['data:x\n\n', 'data:  indented\n\n', 'data:{"response":"y"}']),
+  } as never);
+  const chunks: Array<string> = [];
+  for await (const chunk of fetchStream('/api/stream')) {
+    chunks.push(chunk);
+  }
+  expect(chunks).toEqual(['x', ' indented', 'y']);
+});
