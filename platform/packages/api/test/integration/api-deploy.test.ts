@@ -2167,6 +2167,44 @@ describe('POST /projects/:id/deploy', () => {
     });
   });
 
+  it('writes the queue routing entry with the plan the owner has at cutover', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'queue-plan-change');
+    mockCfApi();
+    const cloudflare = globalThis.fetch;
+    // An administrator moves the owner to the unlimited Custom plan mid-deploy.
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/workers/dispatch/') && init?.method === 'PUT') {
+        await env.db.update(users).set({ plan: 'custom' }).where(eq(users.id, user.id));
+      }
+      return cloudflare(input, init);
+    });
+
+    const res = await app.fetch(
+      await buildDeployRequest(env, project.id, user.jwt, {
+        manifest: {
+          version: 3,
+          bindings: {},
+          queues: [{ name: 'emails', bindingName: 'QUEUE_EMAILS' }],
+        },
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+
+    const queueName = `${project.id}-emails`.toLowerCase().replaceAll('_', '-');
+    const queueRouting = await env.ROUTING.get<Record<string, unknown>>(
+      `queue:${queueName}`,
+      'json',
+    );
+    expect(queueRouting).toMatchObject({ queueName: 'emails' });
+    expect(queueRouting).not.toHaveProperty('limits');
+    expect(
+      await env.ROUTING.get<Record<string, unknown>>('queue-plan-change', 'json'),
+    ).not.toHaveProperty('limits');
+  });
+
   it('issues generation 1 on the first deploy of a new project', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'queue-kv-floor-app');
