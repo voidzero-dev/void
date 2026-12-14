@@ -6,6 +6,9 @@ import { normalizePlatformApiUrl, platformCredentialAccount } from './platform-r
 
 const ACCESS_KEYRING_SERVICE = 'dev.void.cli.access';
 const keyringTokens = new Map<string, string | null>();
+// The keychain is optional here. When an origin's entry can't be read, its token stays in process
+// memory, and is never written over an entry that may still exist.
+const unreadableKeyringOrigins = new Set<string>();
 
 function usableToken(token: string): boolean {
   try {
@@ -89,7 +92,13 @@ export function ensurePlatformAccessToken(
         keyringTokens.delete(oldest.value);
       }
     }
-    keyringTokens.set(origin, readKeyringPassword(ACCESS_KEYRING_SERVICE, account));
+    let saved: string | null = null;
+    try {
+      saved = readKeyringPassword(ACCESS_KEYRING_SERVICE, account);
+    } catch {
+      unreadableKeyringOrigins.add(origin);
+    }
+    keyringTokens.set(origin, saved);
   }
   const stored = keyringTokens.get(origin);
   if (!challenged && stored && usableToken(stored)) {
@@ -132,7 +141,9 @@ export function ensurePlatformAccessToken(
   rememberOriginToken(origin, token);
   keyringTokens.set(origin, token);
   // Keychain failure keeps the credential only in process memory, never in a plaintext file.
-  writeKeyringPassword(ACCESS_KEYRING_SERVICE, account, token);
+  if (!unreadableKeyringOrigins.has(origin)) {
+    writeKeyringPassword(ACCESS_KEYRING_SERVICE, account, token);
+  }
 }
 
 /**
