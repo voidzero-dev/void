@@ -13,6 +13,7 @@ type TestForm = {
   hasChanges: boolean;
   pending: boolean;
   wasSuccessful: boolean;
+  readonly result: unknown;
   post(): Promise<void>;
   reset: (...args: Array<string | { initial?: boolean }>) => void;
 };
@@ -493,4 +494,29 @@ it('clears the object-level error after removing an undefined key', async () => 
   );
   app.provide('__void_router', {});
   await renderToString(app);
+});
+
+describe('useForm action results', () => {
+  it('reports the result of a reload: false action', async () => {
+    const router = {
+      visit: async (_target: string, options: { _onActionResult?: (result: unknown) => void }) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      },
+    } as unknown as VoidRouter;
+    const form = await mountForm({}, undefined, router);
+
+    await form.post();
+
+    expect(form.result).toEqual({ remaining: 2 });
+    expect(form.wasSuccessful).toBe(true);
+  });
+
+  it('leaves the result undefined when the action reloads the page', async () => {
+    const form = await mountForm({});
+
+    await form.post();
+
+    expect(form.result).toBeUndefined();
+  });
 });

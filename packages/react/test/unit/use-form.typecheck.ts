@@ -18,7 +18,49 @@ declare module 'void/routes' {
     '/__form-options/nested': {
       body: { profile: { name: string }; contacts: Array<{ email: string }> };
     };
+    '/__form-results/report': { body: { reason: string }; result: { remaining: number } };
+    '/__form-results/named': {
+      actions: { send: { body: { reason: string }; result: number } };
+    };
   }
+}
+
+export function checkActionResults(): void {
+  const report = useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        const remaining: number = result.remaining;
+        void remaining;
+      },
+    },
+  );
+  const remaining: number | undefined = report.result?.remaining;
+  void remaining;
+
+  useForm(
+    '/__form-results/named?send',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        const sent: number = result;
+        void sent;
+      },
+    },
+  );
+
+  const notes = useForm('/__form-options/notes?create', { title: '' });
+  const noResult: undefined = notes.result;
+  void noResult;
+  useForm(
+    '/__form-options/notes?create',
+    { title: '' },
+    {
+      // @ts-expect-error An action that reloads the page has no result.
+      onSuccess: (result: { title: string }) => {},
+    },
+  );
 }
 
 export function checkNestedErrorPaths(): void {

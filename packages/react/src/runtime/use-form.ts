@@ -21,7 +21,12 @@ import {
   submitAction,
 } from 'void/pages-client';
 import type { FormResetOptions, FormState, VoidActionError } from 'void/pages-client';
-import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
+import type {
+  ActionFormOptions,
+  ActionUrl,
+  ResolveActionBody,
+  ResolveActionResult,
+} from 'void/routes';
 import { RouterContext } from './context.ts';
 
 type SubmitPayload = {
@@ -32,7 +37,7 @@ type SubmitPayload = {
 
 type SubmissionOutcome =
   | { status: 'idle'; defaults: Record<string, unknown> }
-  | { status: 'success'; defaults: Record<string, unknown> }
+  | { status: 'success'; defaults: Record<string, unknown>; result?: unknown }
   | { status: 'validation'; defaults: Record<string, unknown>; errors: Record<string, string> }
   | { status: 'error'; defaults: Record<string, unknown>; error: VoidActionError };
 
@@ -55,7 +60,7 @@ function resolveOutcomeErrors(
 }
 
 // Submit methods are native form actions that take FormData.
-type FormReturn<TData> = FormState<TData, 'setters'> &
+type FormReturn<TData, TResult = undefined> = FormState<TData, 'setters', TResult> &
   Readonly<{
     setData: <K extends keyof TData & string>(field: K, value: TData[K]) => void;
     post(formData: FormData): void;
@@ -69,7 +74,7 @@ type FormOptions = {
   resetOnSuccess?: boolean;
   throwOnError?: boolean;
   preserveScroll?: boolean;
-  onSuccess?: () => void | Promise<void>;
+  onSuccess?: (result: unknown) => void | Promise<void>;
   onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>;
 };
 
@@ -77,14 +82,16 @@ type FormOptions = {
 export function useForm<U extends ActionUrl & string>(
   url: U,
   defaults: ResolveActionBody<U>,
-  options?: ActionFormOptions<U> & Pick<FormOptions, 'onSuccess' | 'onError' | 'preserveScroll'>,
-): FormReturn<ResolveActionBody<U>>;
+  options?: ActionFormOptions<U> &
+    Pick<FormOptions, 'onError' | 'preserveScroll'> &
+    Readonly<{ onSuccess?: (result: ResolveActionResult<U>) => void | Promise<void> }>,
+): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
   options?: FormOptions,
-): FormReturn<Record<string, unknown>> {
+): FormReturn<Record<string, unknown>, unknown> {
   const router = useContext(RouterContext);
   const [data, setDataState] = useState<Record<string, unknown>>(() => cloneFormValue(defaults));
   const [initialDefaults] = useState<Record<string, unknown>>(() => cloneFormValue(defaults));
@@ -164,11 +171,15 @@ export function useForm(
       const nextDefaults = options?.resetOnSuccess
         ? cloneFormValue(initialDefaults)
         : cloneFormValue(payload.snapshot);
-      const nextOutcome: SubmissionOutcome = { status: 'success', defaults: nextDefaults };
+      const nextOutcome: SubmissionOutcome = {
+        status: 'success',
+        defaults: nextDefaults,
+        result: result.result,
+      };
       // Helpers called after an await still belong to this successful submission.
       callbackOutcomeRef.current = nextOutcome;
       try {
-        await options?.onSuccess?.();
+        await options?.onSuccess?.(result.result);
       } finally {
         if (callbackOutcomeRef.current === nextOutcome) {
           callbackOutcomeRef.current = null;
@@ -276,6 +287,7 @@ export function useForm(
       : outcome.error;
   const wasSuccessful = !pending && outcome.status === 'success';
   const recentlySuccessful = wasSuccessful && expiredOutcome !== outcome;
+  const result = pending || outcome.status !== 'success' ? undefined : outcome.result;
 
   useEffect(() => {
     if (outcome.status !== 'success') {
@@ -312,6 +324,7 @@ export function useForm(
     hasChanges,
     wasSuccessful,
     recentlySuccessful,
+    result,
     post,
     put,
     patch,
