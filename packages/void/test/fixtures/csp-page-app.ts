@@ -134,9 +134,9 @@ export async function requestCspPage(
   expect(html).toContain('__resolveDeferred');
 
   const navigation = await app.request('/', {
-    headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
   });
-  expect(navigation.headers.get('X-VoidPages')).toBe('true');
+  expect(navigation.headers.get('X-Void-Pages')).toBe('true');
   const json = await navigation.text();
   expect(json).toContain('window.__head = 1');
   expect(json).not.toContain(cspNonce(navigation));

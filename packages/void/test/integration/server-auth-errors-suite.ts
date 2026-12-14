@@ -139,10 +139,10 @@ function pageActions(page: Page, expect: TestContext['expect']) {
     // Pages negotiates redirects as HTTP 200 so fetch can read Location (including
     // fragments). Document requests keep the original HTTP redirect status.
     expect(response.status()).toBe(enhanced ? 200 : status);
-    expect(await response.request().headerValue('X-VoidPages-Redirect')).toBe(
+    expect(await response.request().headerValue('X-Void-Pages-Redirect')).toBe(
       enhanced ? 'manual' : null,
     );
-    expect(await response.headerValue('X-VoidPages-Redirect')).toBe(
+    expect(await response.headerValue('X-Void-Pages-Redirect')).toBe(
       enhanced ? String(status) : null,
     );
     expect(await response.headerValue('location')).toBe(destination);
@@ -189,7 +189,7 @@ function authStateSuite(signedIn: boolean): void {
         expect(await response.headerValue('content-type')).toContain(
           visit === 'Client navigation' ? 'application/json' : 'text/html',
         );
-        expect(await response.headerValue('X-VoidPages')).toBe(
+        expect(await response.headerValue('X-Void-Pages')).toBe(
           visit === 'Client navigation' ? 'true' : null,
         );
         expect(await response.headerValue('cache-control')).toBe('no-store');

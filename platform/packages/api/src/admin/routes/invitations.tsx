@@ -9,12 +9,13 @@ import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audi
 import { OperatorError } from '../../operator/common.ts';
 import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
+import { isPagesRequest } from '../pages-request.ts';
 
 const app = new Hono<ApiEnv>();
 app.onError(renderOperationError);
 
 app.get('/', async (context) =>
-  context.req.header('X-VoidPages') === 'true'
+  isPagesRequest(context.req.raw)
     ? renderFateListPage(context, 'invitations')
     : context.redirect('/admin/signup-control'),
 );

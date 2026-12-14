@@ -717,7 +717,7 @@ describe('real authenticated Better Auth session cache policy', () => {
   describe('a public loader policy on a Pages route', () => {
     it.each([
       ['HTML', { accept: 'text/html' }],
-      ['Pages JSON', { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }],
+      ['Pages JSON', { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }],
     ])(
       'applies no-store to the %s response, which carries shared data',
       async (_label, headers) => {

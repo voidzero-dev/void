@@ -5,14 +5,14 @@ import type { Context } from 'hono';
  * the answer resolves deferred props inline; unlike one, the file serves client
  * navigations, so the loader sees a client navigation.
  */
-export const PAGES_PRERENDER_HEADER = 'X-VoidPages-Prerender';
+export const PAGES_PRERENDER_HEADER = 'X-Void-Pages-Prerender';
 
 // Pages whose loader asked how the page was requested, by request context.
 const kindReaders = new WeakSet<Context>();
 
 /** A page-data request from the Pages client, for a navigation or a prefetch. */
 function isPagesRequest(c: Context): boolean {
-  return c.req.header('X-VoidPages') === 'true';
+  return c.req.header('X-Void-Pages') === 'true';
 }
 
 /** Whether the Pages client sent this page-data request to prefetch the page. */

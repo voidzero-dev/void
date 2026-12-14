@@ -29,7 +29,7 @@ db/
 - **Companion `.server.ts` files** — co-located server handlers for each page:
   - `loader()` returns props on GET (read-only data fetching)
   - `action()` handles mutations on POST/PUT (form submissions)
-- **SSR + client hydration** — initial load returns SSR HTML; subsequent navigations return JSON via Pages protocol (`X-VoidPages` header)
+- **SSR + client hydration** — initial load returns SSR HTML; subsequent navigations return JSON via Pages protocol (`X-Void-Pages` header)
 - **Layout nesting** — `layout.vue` wraps child pages with shared nav using `<slot />`
 - **`useForm` composable** — form state management with `hasChanges`, `pending`, `wasSuccessful`, `recentlySuccessful`, `errors`, `form.post()` / `form.put()`
 - **`useShared` composable** — accesses middleware-set shared data (e.g. `appName` set in `01.shared.ts`)

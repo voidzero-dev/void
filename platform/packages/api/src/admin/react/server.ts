@@ -1,9 +1,11 @@
+import { PAGES_HEADER_NAMES, pagesHeaderNames } from '@void/edge';
 import { renderReactPage } from '@void/react/pages-server';
 import type { Context } from 'hono';
 import type { PageObject } from 'void/pages-protocol';
 import type { ApiEnv } from '../../env.ts';
 import { formatPlatformPageTitle } from '../../platform-identity.ts';
 import type { createAdminFateClient } from '../fate/client.ts';
+import { isPagesRequest } from '../pages-request.ts';
 import { loadSecurityChrome } from '../security-data.ts';
 import { adminComponents, adminLayoutTree } from './pages.ts';
 import type { AdminPageId } from './pages.ts';
@@ -48,12 +50,14 @@ export async function renderAdminPage(
       link: [{ rel: 'icon', type: 'image/svg+xml', href: '/admin/favicon.svg' }],
     },
   };
+  // A tab from before the rename asks with the old names, and reads them back.
+  const names = pagesHeaderNames(context.req.raw.headers) ?? PAGES_HEADER_NAMES;
   const headers = {
     'Cache-Control': 'private, no-store',
-    Vary: 'X-VoidPages',
-    'X-VoidPages': 'true',
+    Vary: names.pages,
+    [names.pages]: 'true',
   };
-  if (context.req.header('X-VoidPages') === 'true') {
+  if (isPagesRequest(context.req.raw)) {
     return Response.json(pageObj, { headers, status: options.status ?? 200 });
   }
   const stream = await renderReactPage({

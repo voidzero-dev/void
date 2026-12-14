@@ -93,7 +93,7 @@ async function preview(action: string, id: string, fields: Record<string, string
   const response = await request(
     `${home}/preview`,
     { action, id, revision: String(revision), ...fields },
-    { 'X-VoidPages': 'true' },
+    { 'X-Void-Pages': 'true' },
   );
   expect(response.status).toBe(200);
   return decodePageData<{ props: { preview: AdminPlanPreview } }>(await response.json()).props
@@ -108,7 +108,7 @@ function apply(change: AdminPlanPreview) {
       revision: String(change.expectedRevision),
       body: JSON.stringify(change.body),
     },
-    { 'X-VoidPages': 'true' },
+    { 'X-Void-Pages': 'true' },
   );
 }
 async function editFields(id: string) {
@@ -174,7 +174,7 @@ describe('administrator plan dashboard', () => {
         expect(html).toContain('Review changes');
         expect(html).toContain('Replacement plan');
       }
-      const navigation = await request(path, undefined, { 'X-VoidPages': 'true' });
+      const navigation = await request(path, undefined, { 'X-Void-Pages': 'true' });
       expect(decodePageData(await navigation.json())).toMatchObject({
         component: path === home ? 'plans' : 'planEdit',
       });

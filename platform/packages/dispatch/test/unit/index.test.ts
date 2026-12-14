@@ -1008,7 +1008,7 @@ describe('ISR (stale-while-revalidate)', () => {
         'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
         currentSharedCacheResponse(
           new Response('{"component":"Dashboard","props":{"v":1}}', {
-            headers: { 'content-type': 'application/json', 'X-VoidPages': 'true' },
+            headers: { 'content-type': 'application/json', 'X-Void-Pages': 'true' },
           }),
         ),
       );
@@ -1016,12 +1016,12 @@ describe('ISR (stale-while-revalidate)', () => {
         routing,
         workerResponse: Response.json(
           { component: 'Dashboard', props: { v: 2 } },
-          { headers: { 'X-VoidPages': 'true' } },
+          { headers: { 'X-Void-Pages': 'true' } },
         ),
       });
       const response = await app.fetch(
         new Request('https://my-app.void.app/dashboard', {
-          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
         env,
         createCtx(),
@@ -1059,12 +1059,12 @@ describe('ISR (stale-while-revalidate)', () => {
       for (let i = 0; i < 2; i++) {
         const response = await app.fetch(
           new Request('https://my-app.void.app/dashboard', {
-            headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+            headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
           }),
           env,
           createCtx(),
         );
-        expect(response.headers.get('X-VoidPages')).toBe('true');
+        expect(response.headers.get('X-Void-Pages')).toBe('true');
         expect(await response.json()).toEqual(JSON.parse(page));
       }
       expect(workerFetch).not.toHaveBeenCalled();
@@ -1097,12 +1097,12 @@ describe('ISR (stale-while-revalidate)', () => {
       });
       const { env, workerFetch } = createEnv({
         routing,
-        workerFetchImpl: async () => Response.json(pageB, { headers: { 'X-VoidPages': 'true' } }),
+        workerFetchImpl: async () => Response.json(pageB, { headers: { 'X-Void-Pages': 'true' } }),
       });
       const navigate = () =>
         app.fetch(
           new Request('https://my-app.void.app/dashboard', {
-            headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+            headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
           }),
           env,
           createCtx(),
@@ -3638,13 +3638,13 @@ describe('ISR JSON edge cache (pages protocol)', () => {
       });
       const response = await app.fetch(
         new Request('https://my-app.void.app/dashboard', {
-          headers: { 'X-VoidPages': 'true', ...(version && { 'X-VoidPages-Version': version }) },
+          headers: { 'X-Void-Pages': 'true', ...(version && { 'X-Void-Pages-Version': version }) },
         }),
         env,
         createCtx(),
       );
       expect(workerFetch).toHaveBeenCalledOnce();
-      expect(response.headers.has('X-VoidPages')).toBe(false);
+      expect(response.headers.has('X-Void-Pages')).toBe(false);
       expect(await response.text()).toBe('');
       expect(edgeCacheStore.has(key)).toBe(true);
     },
@@ -3665,7 +3665,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       createCtx(),
@@ -3685,7 +3685,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
           headers: {
             'content-type': 'application/json',
             'x-isr-cache': 'HIT',
-            'X-VoidPages-Build': 'build-1',
+            'X-Void-Pages-Build': 'build-1',
           },
         }),
       ),
@@ -3694,16 +3694,16 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const { env, workerFetch } = createEnv({
       routing: isrRouting,
       workerResponse: new Response(pageData, {
-        headers: { 'content-type': 'application/json', 'X-VoidPages-Build': 'build-2' },
+        headers: { 'content-type': 'application/json', 'X-Void-Pages-Build': 'build-2' },
       }),
     });
 
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          'X-VoidPages-Build': 'build-2',
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Build': 'build-2',
         },
       }),
       env,
@@ -3712,7 +3712,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
     // The entry holds props this client cannot render, so the app answers.
     expect(workerFetch).toHaveBeenCalledOnce();
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
     // Clients of the build that rendered it can still use it.
     expect(
       edgeCacheStore.has('https://my-app.void.app/dashboard?__void=json&__void_isr=legacy'),
@@ -3723,7 +3723,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const { env, workerFetch } = createEnv({
       routing: isrRouting,
       workerResponse: new Response(pageHtml(), {
-        headers: { 'Content-Type': 'text/html', 'X-VoidPages-Build': 'build-2' },
+        headers: { 'Content-Type': 'text/html', 'X-Void-Pages-Build': 'build-2' },
       }),
     });
     const documentCtx = createCtx();
@@ -3733,9 +3733,9 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          'X-VoidPages-Build': 'build-2',
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Build': 'build-2',
         },
       }),
       env,
@@ -3743,7 +3743,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     );
 
     expect(workerFetch).toHaveBeenCalledOnce();
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
     expect(await response.json()).toEqual(JSON.parse(pageData));
   });
 
@@ -3759,8 +3759,8 @@ describe('ISR JSON edge cache (pages protocol)', () => {
           ? new Response(navigationData, {
               headers: {
                 'content-type': 'application/json',
-                'X-VoidPages': 'true',
-                Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+                'X-Void-Pages': 'true',
+                Vary: 'X-Void-Pages, X-Void-Pages-Version, Purpose',
               },
             })
           : new Response(
@@ -3778,7 +3778,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const ctx = createCtx();
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       ctx,
@@ -3806,7 +3806,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
       workerResponse: new Response(pageData, {
         headers: {
           'content-type': 'application/json',
-          'X-VoidPages': 'true',
+          'X-Void-Pages': 'true',
           'Cache-Control': 'no-store',
         },
       }),
@@ -3815,7 +3815,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
     await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       ctx,
@@ -3862,7 +3862,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
         headers: {
           'Cache-Control': 'no-store',
           'Content-Type': contentType,
-          ...(answeredBuild === null ? {} : { 'X-VoidPages-Build': answeredBuild }),
+          ...(answeredBuild === null ? {} : { 'X-Void-Pages-Build': answeredBuild }),
         },
       }),
     });
@@ -3871,9 +3871,9 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          'X-VoidPages-Build': 'build-1',
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Build': 'build-1',
         },
       }),
       env,
@@ -3897,7 +3897,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       createCtx(),
@@ -3913,7 +3913,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     const { env, workerFetch } = createEnv({
       routing: isrRouting,
       workerResponse: new Response(pageHtml(), {
-        headers: { 'Content-Type': 'text/html', Vary: 'X-VoidPages, X-VoidPages-Version' },
+        headers: { 'Content-Type': 'text/html', Vary: 'X-Void-Pages, X-Void-Pages-Version' },
       }),
     });
 
@@ -3940,18 +3940,18 @@ describe('ISR JSON edge cache (pages protocol)', () => {
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
     );
     expect(jsonCached).toBeDefined();
-    expect(jsonCached!.headers.get('X-VoidPages')).toBe('true');
-    expect(jsonCached!.headers.get('Vary')).toBe('X-VoidPages, X-VoidPages-Version');
+    expect(jsonCached!.headers.get('X-Void-Pages')).toBe('true');
+    expect(jsonCached!.headers.get('Vary')).toBe('X-Void-Pages, X-Void-Pages-Version');
     const navigation = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       createCtx(),
     );
     expect(workerFetch).toHaveBeenCalledOnce();
-    expect(navigation.headers.get('X-VoidPages')).toBe('true');
-    expect(navigation.headers.get('Vary')).toBe('X-VoidPages, X-VoidPages-Version');
+    expect(navigation.headers.get('X-Void-Pages')).toBe('true');
+    expect(navigation.headers.get('Vary')).toBe('X-Void-Pages, X-Void-Pages-Version');
     expect(await navigation.json()).toEqual(JSON.parse(pageData));
   });
 
@@ -3979,7 +3979,7 @@ describe('ISR JSON edge cache (pages protocol)', () => {
 
     const json = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       createCtx(),
@@ -4020,13 +4020,13 @@ describe('ISR JSON edge cache (pages protocol)', () => {
       'https://my-app.void.app/dashboard?__void=json&__void_isr=legacy',
     );
     expect(jsonCached).toBeDefined();
-    expect(jsonCached!.headers.get('X-VoidPages')).toBe('true');
-    expect(jsonCached!.headers.get('Vary')).toBe('X-VoidPages, X-VoidPages-Version');
+    expect(jsonCached!.headers.get('X-Void-Pages')).toBe('true');
+    expect(jsonCached!.headers.get('Vary')).toBe('X-Void-Pages, X-Void-Pages-Version');
     expect(await jsonCached!.text()).toBe(pageData);
     expect(jsonCached!.headers.get('x-isr-cache')).toBe('HIT');
   });
 
-  it('background revalidation strips X-VoidPages from request', async () => {
+  it('background revalidation strips X-Void-Pages from request', async () => {
     const { env, workerFetch } = createEnv({
       routing: isrRouting,
       assets: {
@@ -4043,15 +4043,15 @@ describe('ISR JSON edge cache (pages protocol)', () => {
     });
 
     const ctx = createCtx();
-    // Initial request has X-VoidPages but ISR serves from KV (HTML path)
+    // Initial request has X-Void-Pages but ISR serves from KV (HTML path)
     await app.fetch(new Request('https://my-app.void.app/dashboard'), env, ctx);
 
     // Wait for background revalidation
     await waitForBackgroundTasks(ctx);
 
-    // Verify the revalidation request does NOT have X-VoidPages
+    // Verify the revalidation request does NOT have X-Void-Pages
     const revalRequest = workerFetch.mock.calls[0][0];
-    expect(revalRequest.headers.has('X-VoidPages')).toBe(false);
+    expect(revalRequest.headers.has('X-Void-Pages')).toBe(false);
   });
 
   it('opt-out (ttl=0) deletes JSON edge cache too', async () => {
@@ -6520,7 +6520,7 @@ describe('static asset caching', () => {
   });
 
   // Only a Pages answer may vary on Purpose; a document that does stays live.
-  it.each(['Accept-Language', '*', 'X-VoidPages, Origin', 'Purpose'])(
+  it.each(['Accept-Language', '*', 'X-Void-Pages, Origin', 'Purpose'])(
     'does not share ISR responses with unsupported Vary: %s',
     async (vary) => {
       let renderedLanguage = 'en';
@@ -8003,7 +8003,7 @@ describe('page-view fields on the usage row', () => {
           // Same headers jsonCacheResponse stores with a page-data entry.
           headers: {
             'content-type': 'application/json',
-            'X-VoidPages': 'true',
+            'X-Void-Pages': 'true',
             'x-isr-cache': 'HIT',
           },
         }),
@@ -8016,7 +8016,7 @@ describe('page-view fields on the usage row', () => {
     const ctx = createCtx();
     const response = await app.fetch(
       new Request('https://my-app.void.app/dashboard', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
       env,
       ctx,

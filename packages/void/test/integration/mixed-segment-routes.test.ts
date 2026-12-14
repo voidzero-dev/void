@@ -160,7 +160,7 @@ describe('fixed text around a param in generated Workers', () => {
 
   it('serves page data and actions with the param alone', async () => {
     const protocol = await fetchApp('/~ada', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const data = decodePageData<{ props: unknown; params?: unknown }>(await protocol.json());
     expect(data.params).toEqual({ username: 'ada' });

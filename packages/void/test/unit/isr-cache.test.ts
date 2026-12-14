@@ -634,7 +634,7 @@ describe('handleIsr', () => {
   });
 
   // Only a Pages answer may vary on Purpose; a document that does renders live.
-  it.each(['Accept-Language', 'Origin', '*', 'X-VoidPages, ACCEPT-language', 'Purpose'])(
+  it.each(['Accept-Language', 'Origin', '*', 'X-Void-Pages, ACCEPT-language', 'Purpose'])(
     'renders each request live when Vary is unsupported: %s',
     async (vary) => {
       const { store, kv } = createKvMock();
@@ -938,13 +938,13 @@ describe('handleIsr', () => {
       const { render, spy } = createRender(() =>
         Response.json(
           { component: 'Post', props: { v: 2 } },
-          { headers: { 'X-VoidPages': 'true' } },
+          { headers: { 'X-Void-Pages': 'true' } },
         ),
       );
       const response = await handleIsr(
         htmlRequest('/blog/post', {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         }),
         makeEnv(kv),
         createCtx().ctx,
@@ -976,15 +976,15 @@ describe('handleIsr', () => {
       for (let i = 0; i < 2; i++) {
         const response = await handleIsr(
           htmlRequest('/blog/post', {
-            'X-VoidPages': 'true',
-            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+            'X-Void-Pages': 'true',
+            'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           }),
           makeEnv(kv),
           createCtx().ctx,
           OPTS,
           render,
         );
-        expect(response!.headers.get('X-VoidPages')).toBe('true');
+        expect(response!.headers.get('X-Void-Pages')).toBe('true');
         expect(await response!.json()).toEqual(JSON.parse(page));
       }
       expect(spy).not.toHaveBeenCalled();
@@ -1016,13 +1016,13 @@ describe('handleIsr', () => {
         return response;
       });
       const { render, spy } = createRender(() =>
-        Response.json(pageB, { headers: { 'X-VoidPages': 'true' } }),
+        Response.json(pageB, { headers: { 'X-Void-Pages': 'true' } }),
       );
       const navigate = async () =>
         (await handleIsr(
           htmlRequest('/blog/post', {
-            'X-VoidPages': 'true',
-            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+            'X-Void-Pages': 'true',
+            'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           }),
           makeEnv(kv),
           createCtx().ctx,
@@ -1083,8 +1083,8 @@ describe('handleIsr', () => {
       const { ctx, flush } = createCtx();
       const response = await handleIsr(
         htmlRequest('/blog/post', {
-          'X-VoidPages': 'true',
-          ...(version && { 'X-VoidPages-Version': version }),
+          'X-Void-Pages': 'true',
+          ...(version && { 'X-Void-Pages-Version': version }),
         }),
         makeEnv(kv),
         ctx,
@@ -1093,13 +1093,13 @@ describe('handleIsr', () => {
       );
       await flush();
       expect(spy).toHaveBeenCalledOnce();
-      expect(response!.headers.has('X-VoidPages')).toBe(false);
+      expect(response!.headers.has('X-Void-Pages')).toBe(false);
       expect(await response!.text()).toBe('');
       expect(edge.store.has(key)).toBe(true);
     },
   );
 
-  it('JSON (X-VoidPages) MISS → renders live JSON and never writes the edge or KV', async () => {
+  it('JSON (X-Void-Pages) MISS → renders live JSON and never writes the edge or KV', async () => {
     const { store, kv } = createKvMock();
     const env = makeEnv(kv);
     const { render, spy, requests } = createRender(
@@ -1110,8 +1110,8 @@ describe('handleIsr', () => {
 
     const res = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       }),
       env,
       ctx,
@@ -1121,14 +1121,14 @@ describe('handleIsr', () => {
 
     expect(res!.status).toBe(200);
     expect(await res!.text()).toBe('{"component":"Blog"}');
-    expect(requests[0].headers.has('X-VoidPages')).toBe(true);
+    expect(requests[0].headers.has('X-Void-Pages')).toBe(true);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(tasks).toHaveLength(0);
     expect(edge.store.size).toBe(0);
     expect(store.size).toBe(0);
   });
 
-  it('cached JSON variant (warmed by an HTML render) carries X-VoidPages + Vary on a later navigation HIT', async () => {
+  it('cached JSON variant (warmed by an HTML render) carries X-Void-Pages + Vary on a later navigation HIT', async () => {
     const { kv } = createKvMock();
     const env = makeEnv(kv);
     const { render } = createRender(
@@ -1137,7 +1137,7 @@ describe('handleIsr', () => {
           headers: {
             'content-type': 'text/html',
             'x-void-page-data': '{"component":"Blog","props":{}}',
-            Vary: 'X-VoidPages, X-VoidPages-Version',
+            Vary: 'X-Void-Pages, X-Void-Pages-Version',
           },
         }),
     );
@@ -1151,8 +1151,8 @@ describe('handleIsr', () => {
     const { ctx: ctx2 } = createCtx();
     const res = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       }),
       env,
       ctx2,
@@ -1162,8 +1162,8 @@ describe('handleIsr', () => {
 
     expect(spy2).not.toHaveBeenCalled();
     // The client parses JSON only with this header; without it the page hard-reloads.
-    expect(res!.headers.get('X-VoidPages')).toBe('true');
-    expect(res!.headers.get('Vary')).toBe('X-VoidPages, X-VoidPages-Version');
+    expect(res!.headers.get('X-Void-Pages')).toBe('true');
+    expect(res!.headers.get('Vary')).toBe('X-Void-Pages, X-Void-Pages-Version');
     expect(res!.headers.get('content-type')).toBe('application/json');
     expect(res!.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
     expect(res!.headers.get('x-isr-cache')).toBe('HIT');
@@ -1180,7 +1180,7 @@ describe('handleIsr', () => {
             'content-type': 'text/html',
             'x-void-page-data':
               '{"__void":"devalue","data":[{"component":1},"Blog"],"documentProps":true}',
-            Vary: 'X-VoidPages, X-VoidPages-Version',
+            Vary: 'X-Void-Pages, X-Void-Pages-Version',
           },
         }),
     );
@@ -1196,16 +1196,16 @@ describe('handleIsr', () => {
         new Response('{"component":"Blog","props":{"kind":"navigation"}}', {
           headers: {
             'content-type': 'application/json',
-            'X-VoidPages': 'true',
-            Vary: 'X-VoidPages, X-VoidPages-Version, Purpose',
+            'X-Void-Pages': 'true',
+            Vary: 'X-Void-Pages, X-Void-Pages-Version, Purpose',
           },
         }),
     );
     const second = createCtx();
     const res = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       }),
       env,
       second.ctx,
@@ -1228,7 +1228,7 @@ describe('handleIsr', () => {
           headers: {
             'content-type': 'text/html',
             'x-void-page-data': '{"component":"Blog","props":{}}',
-            'X-VoidPages-Build': 'build-1',
+            'X-Void-Pages-Build': 'build-1',
           },
         }),
     );
@@ -1238,9 +1238,9 @@ describe('handleIsr', () => {
     expect(edge.store.has(jsonEdgeKey(HOST, '/blog/post', DPL))).toBe(true);
 
     const pagesHeaders = (build: string) => ({
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      'X-VoidPages-Build': build,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages-Build': build,
     });
 
     // Same build: the cached payload answers and names the build it came from.
@@ -1255,7 +1255,7 @@ describe('handleIsr', () => {
       hitRender,
     );
     expect(hitSpy).not.toHaveBeenCalled();
-    expect(hit!.headers.get('X-VoidPages-Build')).toBe('build-1');
+    expect(hit!.headers.get('X-Void-Pages-Build')).toBe('build-1');
 
     // A client that sends no build id cannot be shown a reload; the payload stays.
     const { render: legacyRender, spy: legacySpy } = createRender(
@@ -1263,8 +1263,8 @@ describe('handleIsr', () => {
     );
     const legacy = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       }),
       env,
       createCtx().ctx,
@@ -1272,7 +1272,7 @@ describe('handleIsr', () => {
       legacyRender,
     );
     expect(legacySpy).not.toHaveBeenCalled();
-    expect(legacy!.headers.get('X-VoidPages-Build')).toBe('build-1');
+    expect(legacy!.headers.get('X-Void-Pages-Build')).toBe('build-1');
 
     // Another build: the app answers instead, which reloads the stale tab.
     const { render: liveRender, spy: liveSpy } = createRender(
@@ -1280,8 +1280,8 @@ describe('handleIsr', () => {
         new Response('{"component":"Blog","props":{"fresh":true}}', {
           headers: {
             'content-type': 'application/json',
-            'X-VoidPages': 'true',
-            'X-VoidPages-Build': 'build-2',
+            'X-Void-Pages': 'true',
+            'X-Void-Pages-Build': 'build-2',
           },
         }),
     );
@@ -1293,7 +1293,7 @@ describe('handleIsr', () => {
       liveRender,
     );
     expect(liveSpy).toHaveBeenCalledTimes(1);
-    expect(live!.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(live!.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 
   it('still evicts shared copies when the app answers a bypassed entry with no-store', async () => {
@@ -1306,7 +1306,7 @@ describe('handleIsr', () => {
       jsonKey,
       currentSharedCacheResponse(
         new Response('{"component":"Blog","props":{}}', {
-          headers: { 'content-type': 'application/json', 'X-VoidPages-Build': 'build-1' },
+          headers: { 'content-type': 'application/json', 'X-Void-Pages-Build': 'build-1' },
         }),
       ),
     );
@@ -1316,7 +1316,7 @@ describe('handleIsr', () => {
         new Response('{"component":"Blog","props":{"me":true}}', {
           headers: {
             'content-type': 'application/json',
-            'X-VoidPages': 'true',
+            'X-Void-Pages': 'true',
             'Cache-Control': 'private, no-store',
           },
         }),
@@ -1325,9 +1325,9 @@ describe('handleIsr', () => {
 
     await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        'X-VoidPages-Build': 'build-2',
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages-Build': 'build-2',
       }),
       env,
       ctx,
@@ -1356,17 +1356,17 @@ describe('handleIsr', () => {
         new Response('{"component":"Blog","props":{"fresh":true}}', {
           headers: {
             'content-type': 'application/json',
-            'X-VoidPages': 'true',
-            'X-VoidPages-Build': 'build-2',
+            'X-Void-Pages': 'true',
+            'X-Void-Pages-Build': 'build-2',
           },
         }),
     );
 
     const res = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        'X-VoidPages-Build': 'build-2',
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages-Build': 'build-2',
       }),
       env,
       createCtx().ctx,
@@ -1375,7 +1375,7 @@ describe('handleIsr', () => {
     );
 
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(res!.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(res!.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 
   it.each([
@@ -1412,7 +1412,7 @@ describe('handleIsr', () => {
           headers: {
             'Cache-Control': 'no-store',
             'Content-Type': contentType,
-            ...(answeredBuild === null ? {} : { 'X-VoidPages-Build': answeredBuild }),
+            ...(answeredBuild === null ? {} : { 'X-Void-Pages-Build': answeredBuild }),
           },
         }),
     );
@@ -1420,9 +1420,9 @@ describe('handleIsr', () => {
 
     const res = await handleIsr(
       htmlRequest('/blog/post', {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        'X-VoidPages-Build': 'build-1',
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages-Build': 'build-1',
       }),
       env,
       ctx,

@@ -86,7 +86,7 @@ function honoMiddleware(
         !app.__voidIsDirectoryDenial?.(request) &&
         ((await isViteFile?.(request)) ||
           (!response.headers.get('content-type')?.includes('text/html') &&
-            !response.headers.has('X-VoidPages')))
+            !response.headers.has('X-Void-Pages')))
       ) {
         next();
         return;

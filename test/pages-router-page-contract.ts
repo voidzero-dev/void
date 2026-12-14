@@ -201,7 +201,7 @@ export const loader = defineHandler((c) => {
       await page.route('**/*', async (route) => {
         const request = route.request();
         const pageData =
-          request.headers()['x-voidpages'] === 'true' ||
+          request.headers()['x-void-pages'] === 'true' ||
           new URL(request.url()).pathname.startsWith('/_void/pages/');
         if (holding && pageData) {
           await new Promise<void>((resolve) => {

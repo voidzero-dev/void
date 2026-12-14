@@ -1,16 +1,100 @@
 /** Current Pages wire version; a missing header identifies legacy clients. */
 export const PAGES_PROTOCOL_VERSION = '2';
 
+/** Marks a Pages client's request for page data, and the page-data answer. */
+export const PAGES_HEADER = 'X-Void-Pages';
+
+/** The Pages wire version (`PAGES_PROTOCOL_VERSION`) a client speaks. */
+export const PAGES_VERSION_HEADER = 'X-Void-Pages-Version';
+
 /**
  * The build a request or response belongs to. Unlike the protocol version it
  * changes with every deploy, so a tab that outlives a deployment can tell that
  * the chunks it still holds are gone.
  */
-export const PAGES_BUILD_HEADER = 'X-VoidPages-Build';
+export const PAGES_BUILD_HEADER = 'X-Void-Pages-Build';
 
-export const PAGE_ACTION_RESULT_HEADER = 'X-VoidPages-Action-Result';
+/** The Pages headers that platform code reads, under one generation's names. */
+export type PagesHeaderNames = {
+  readonly pages: string;
+  readonly version: string;
+  readonly build: string;
+  readonly redirect: string;
+};
+
+export const PAGES_HEADER_NAMES: PagesHeaderNames = {
+  pages: PAGES_HEADER,
+  version: PAGES_VERSION_HEADER,
+  build: PAGES_BUILD_HEADER,
+  redirect: 'X-Void-Pages-Redirect',
+};
+
+/**
+ * The names the Pages headers had before they joined the `x-void-*` family.
+ * A tab opened before a deploy that crossed the rename still sends and reads
+ * them, and platform dispatch also serves apps built with those releases.
+ */
+export const LEGACY_PAGES_HEADER_NAMES: PagesHeaderNames = {
+  pages: 'X-VoidPages',
+  version: 'X-VoidPages-Version',
+  build: 'X-VoidPages-Build',
+  redirect: 'X-VoidPages-Redirect',
+};
+
+/**
+ * The names a Pages request was sent with, or `null` for a request that isn't
+ * one. Its answer uses the same names.
+ */
+export function pagesHeaderNames(headers: Headers): PagesHeaderNames | null {
+  if (headers.has(PAGES_HEADER)) {
+    return PAGES_HEADER_NAMES;
+  }
+  return headers.has(LEGACY_PAGES_HEADER_NAMES.pages) ? LEGACY_PAGES_HEADER_NAMES : null;
+}
+
+/** Whether a header name, such as one listed in `Vary`, belongs to either generation. */
+export function isPagesHeaderName(name: string, ...suffixes: Array<string>): boolean {
+  const lower = name.trim().toLowerCase();
+  return suffixes.some(
+    (suffix) => lower === `x-void-pages${suffix}` || lower === `x-voidpages${suffix}`,
+  );
+}
+
+/**
+ * Copies `source` with every Pages header, and every Pages name that `Vary`
+ * lists, under `names`' generation. Other headers, each Set-Cookie included,
+ * are kept as they are.
+ */
+export function withPagesHeaderNames(source: Headers, names: PagesHeaderNames): Headers {
+  const to = names.pages.toLowerCase();
+  const from = to === 'x-void-pages' ? 'x-voidpages' : 'x-void-pages';
+  const renamed = (name: string): string => {
+    const lower = name.trim().toLowerCase();
+    return lower.startsWith(from) ? to + lower.slice(from.length) : name;
+  };
+  const headers = new Headers(source);
+  for (const name of [...source.keys()]) {
+    if (renamed(name) !== name) {
+      headers.delete(name);
+      headers.set(renamed(name), source.get(name) ?? '');
+    }
+  }
+  const vary = source.get('Vary');
+  if (vary) {
+    headers.set(
+      'Vary',
+      vary
+        .split(',')
+        .map((token) => renamed(token.trim()))
+        .join(', '),
+    );
+  }
+  return headers;
+}
+
+export const PAGE_ACTION_RESULT_HEADER = 'X-Void-Pages-Action-Result';
 export const PAGE_ACTION_RESULT_TYPE = 'application/vnd.void.action-result+json';
-export const PAGE_ACTION_VALIDATION_HEADER = 'X-VoidPages-Action-Validation';
+export const PAGE_ACTION_VALIDATION_HEADER = 'X-Void-Pages-Action-Validation';
 
 export function isPageActionResult(headers: Headers): boolean {
   const type = headers.get('Content-Type')?.split(';', 1)[0]?.trim().toLowerCase();
@@ -77,12 +161,15 @@ export function pagesPayloadFitsBuild(
  * cached copies of the page, which other tabs still use.
  */
 export function isStaleBuildReload(request: Request, response: Response): boolean {
-  const sent = request.headers.get(PAGES_BUILD_HEADER);
-  const answered = response.headers.get(PAGES_BUILD_HEADER);
+  const names = pagesHeaderNames(request.headers);
+  if (!names) {
+    return false;
+  }
+  const sent = request.headers.get(names.build);
+  const answered = response.headers.get(names.build);
   const type = (response.headers.get('Content-Type') ?? '').split(';', 1)[0]?.trim();
   return (
-    request.headers.has('X-VoidPages') &&
-    !response.headers.has('X-VoidPages') &&
+    !response.headers.has(names.pages) &&
     type === 'text/plain' &&
     sent !== null &&
     answered !== null &&

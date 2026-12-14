@@ -67,7 +67,7 @@ function resultResponse(target: string): Response {
   return new Response('[{"result":1},"saved"]', {
     headers: {
       'Content-Type': 'application/vnd.void.action-result+json',
-      'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, location.origin)),
+      'X-Void-Pages-Action-Result': pageActionTargetId(new URL(target, location.origin)),
     },
   });
 }

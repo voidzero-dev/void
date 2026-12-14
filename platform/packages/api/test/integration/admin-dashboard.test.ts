@@ -415,10 +415,10 @@ describe('auth middleware', () => {
     expect(htmlResponse.headers.get('Cache-Control')).toBe('private, no-store');
 
     const navigation = await req('/admin/users', admin.adminJwt, {
-      headers: { 'X-VoidPages': 'true' },
+      headers: { 'X-Void-Pages': 'true' },
     });
-    expect(navigation.headers.get('X-VoidPages')).toBe('true');
-    expect(navigation.headers.get('Vary')).toBe('X-VoidPages');
+    expect(navigation.headers.get('X-Void-Pages')).toBe('true');
+    expect(navigation.headers.get('Vary')).toBe('X-Void-Pages');
     expect(navigation.headers.get('Cache-Control')).toBe('private, no-store');
     expect((await navigation.json<{ component: string }>()).component).toBe('users');
   });
@@ -1019,10 +1019,10 @@ describe('admin Zero Trust', () => {
   test('serves page-object navigation and a navigation link', async () => {
     const admin = await createTestUser(env.db, 'zt-nav', 'github', undefined, 'free', 'admin');
     const navigation = await req('/admin/zero-trust', admin.adminJwt, {
-      headers: { 'X-VoidPages': 'true' },
+      headers: { 'X-Void-Pages': 'true' },
     });
     expect(navigation.status).toBe(200);
-    expect(navigation.headers.get('X-VoidPages')).toBe('true');
+    expect(navigation.headers.get('X-Void-Pages')).toBe('true');
     expect(navigation.headers.get('Cache-Control')).toBe('no-store');
     expect(navigation.headers.get('Referrer-Policy')).toBe('strict-origin');
     const pageObject = await navigation.json<{ component: string; shared: object }>();

@@ -303,7 +303,7 @@ renderPage.preamble = () => ${JSON.stringify(preambleScript)};`;
       expect(clientOnlyHtml).toContain('data-void-ssr="false"');
       expect(clientOnlyHtml.includes('window.__fixturePreamble = true')).toBe(dev);
       const protocol = await runtime.dispatchFetch('https://app.test/', {
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
       expect(decodePageData<{ props: unknown }>(await protocol.json()).props).toEqual({
         title: 'real page loader',

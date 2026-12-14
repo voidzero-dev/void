@@ -67,35 +67,39 @@ describe('isStaleBuild', () => {
 describe('buildHeaders', () => {
   it('carries the build only when one is known', () => {
     expect(buildHeaders('')).toEqual({});
-    expect(buildHeaders('build-2')).toEqual({ 'X-VoidPages-Build': 'build-2' });
+    expect(buildHeaders('build-2')).toEqual({ 'X-Void-Pages-Build': 'build-2' });
   });
 });
 
 describe('isStaleBuildReload', () => {
   const request = new Request('https://app.test/next', {
-    headers: { 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-1' },
+    headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Build': 'build-1' },
   });
   const answer = (headers: Record<string, string>) => new Response(null, { headers });
 
   it.each([
     [
       'the reload answer',
-      { 'Content-Type': 'text/plain; charset=utf-8', 'X-VoidPages-Build': 'build-2' },
+      { 'Content-Type': 'text/plain; charset=utf-8', 'X-Void-Pages-Build': 'build-2' },
       true,
     ],
     [
       'page data',
-      { 'Content-Type': 'application/json', 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-2' },
+      {
+        'Content-Type': 'application/json',
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Build': 'build-2',
+      },
       false,
     ],
     [
       'rendered HTML from another build',
-      { 'Content-Type': 'text/html', 'X-VoidPages-Build': 'build-2' },
+      { 'Content-Type': 'text/html', 'X-Void-Pages-Build': 'build-2' },
       false,
     ],
     [
       'an answer from the same build',
-      { 'Content-Type': 'text/plain', 'X-VoidPages-Build': 'build-1' },
+      { 'Content-Type': 'text/plain', 'X-Void-Pages-Build': 'build-1' },
       false,
     ],
     ['an answer that names no build', { 'Content-Type': 'text/plain' }, false],

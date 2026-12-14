@@ -115,12 +115,12 @@ blob8 is the page path and blob17 is the data file. Proxy Browser Run rows
 
 `page-view.ts` counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
 document load or a Void Pages client navigation on a `void` or `static` app:
-an `X-VoidPages: true` request answered with page data (marked `X-VoidPages`)
+an `X-Void-Pages: true` request answered with page data (marked `X-Void-Pages`)
 or with a static HTML page, or a `/_void/pages/*.json` page-data file mapped back
 to its page path. Prefetches (`Purpose`, `Sec-Purpose`, `X-Moz`, `X-Purpose`),
-page-data fetches that follow an HTML answer (`X-VoidPages-Followup`), an HTML
+page-data fetches that follow an HTML answer (`X-Void-Pages-Followup`), an HTML
 answer to a page-data file (a fallback for a missing file), Pages
-redirects (`X-VoidPages-Redirect`), previews and uptime monitors are not counted.
+redirects (`X-Void-Pages-Redirect`), previews and uptime monitors are not counted.
 
 The per-project off switch is the `project-analytics-off:<projectId>` ROUTING key
 (`projectAnalyticsOffKey`). Dispatch starts that read for GET requests right

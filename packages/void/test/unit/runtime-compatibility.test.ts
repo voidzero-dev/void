@@ -14,8 +14,8 @@ describe('cloneWithoutVoidPages', () => {
     const original = new Request(`https://${HOST}/blog/post`, {
       method: 'GET',
       headers: {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         'X-Test-Marker': 'keep',
         Accept: 'text/html',
       },
@@ -23,8 +23,8 @@ describe('cloneWithoutVoidPages', () => {
 
     const cleaned = cloneWithoutVoidPages(original);
 
-    expect(cleaned.headers.has('X-VoidPages')).toBe(false);
-    expect(cleaned.headers.has('X-VoidPages-Version')).toBe(false);
+    expect(cleaned.headers.has('X-Void-Pages')).toBe(false);
+    expect(cleaned.headers.has('X-Void-Pages-Version')).toBe(false);
     expect(cleaned.headers.get('X-Test-Marker')).toBe('keep');
     expect(cleaned.headers.get('Accept')).toBe('text/html');
     expect(cleaned.method).toBe('GET');

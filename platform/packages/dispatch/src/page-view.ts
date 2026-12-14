@@ -1,3 +1,4 @@
+import { LEGACY_PAGES_HEADER_NAMES, PAGES_HEADER_NAMES, pagesHeaderNames } from '@void/edge';
 import { parseUserAgent } from '@void/edge/visit-analytics';
 import type { VisitDevice } from '@void/edge/visit-analytics';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
@@ -50,8 +51,9 @@ function isPrefetch(request: Request): boolean {
  * view. A browser load of the same URL gets a real 30x, which is not counted.
  */
 /** Set by the Pages client on a page-data fetch that follows an HTML answer. */
-const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
-const PAGES_REDIRECT_HEADER = 'X-VoidPages-Redirect';
+// Apps built before the Pages headers joined the `x-void-*` family, and tabs
+// opened before an app crossed the rename, use the old names.
+const PAGE_DATA_FOLLOWUP_HEADERS = ['X-Void-Pages-Followup', 'X-VoidPages-Followup'];
 
 function isCountedStatus(status: number): boolean {
   return status === 304 || (status >= 200 && status < 300 && status !== 204 && status !== 206);
@@ -145,7 +147,12 @@ export function classifyPageView(
   if (isPrefetch(request)) {
     return null;
   }
-  if (!isCountedStatus(response.status) || response.headers.has(PAGES_REDIRECT_HEADER)) {
+  const pages = pagesHeaderNames(request.headers);
+  if (
+    !isCountedStatus(response.status) ||
+    response.headers.has(PAGES_HEADER_NAMES.redirect) ||
+    response.headers.has(LEGACY_PAGES_HEADER_NAMES.redirect)
+  ) {
     return null;
   }
 
@@ -160,21 +167,25 @@ export function classifyPageView(
     // that was already counted on that answer. An HTML answer to the file
     // itself (an SPA or catch-all fallback for a missing file) is not page
     // data: the client rejects it and requests the page, which is the view.
-    if (headerIs(request, PAGE_DATA_FOLLOWUP_HEADER, 'true') || isHtmlResponse(response)) {
+    if (
+      PAGE_DATA_FOLLOWUP_HEADERS.some((name) => headerIs(request, name, 'true')) ||
+      isHtmlResponse(response)
+    ) {
       return null;
     }
     kind = 'nav';
     path = pageDataPath;
   } else if (
     pagesApp &&
-    headerIs(request, 'X-VoidPages', 'true') &&
-    (response.headers.has('X-VoidPages') || isHtmlResponse(response))
+    pages &&
+    headerIs(request, pages.pages, 'true') &&
+    (response.headers.has(pages.pages) || isHtmlResponse(response))
   ) {
-    // The client uses either answer: page data (marked `X-VoidPages`), or a
+    // The client uses either answer: page data (marked `X-Void-Pages`), or a
     // static page whose HTML carries the page data. The stale-build reload
     // answer is neither; the full page load after it is the counted view.
     kind = 'nav';
-  } else if (!request.headers.has('X-VoidPages') && isDocumentRequest(request, response)) {
+  } else if (!pages && isDocumentRequest(request, response)) {
     kind = 'document';
   } else {
     return null;

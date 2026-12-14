@@ -1,4 +1,10 @@
-import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } from '@void/edge';
+import {
+  hasAccessIdentityHeaders,
+  isPagesHeaderName,
+  matchLiteralPattern,
+  matchSegmentPattern,
+  pagesHeaderNames,
+} from '@void/edge';
 
 /**
  * Bump when a cached response accepted by an older writer can no longer be
@@ -323,7 +329,7 @@ export function shouldBypassIsr(request: Request): boolean {
 
 /** Only document navigations may read a framework's shared HTML cache. */
 export function isFrameworkDocumentRequest(request: Request): boolean {
-  if (request.method !== 'GET' || request.headers.has('X-VoidPages')) {
+  if (request.method !== 'GET' || pagesHeaderNames(request.headers)) {
     return false;
   }
   if (new URL(request.url).pathname.startsWith('/__void/')) {
@@ -355,8 +361,11 @@ export function hasSharedCacheOptOut(response: Response): boolean {
   // Only the Pages protocol has a separate cache representation. Every other
   // header-dependent response must render live, including Vary: *. A Pages
   // answer varies on Purpose when its loader tells prefetches from navigations;
-  // Pages answers are never stored, so that keeps the page's cached HTML.
-  const pagesAnswer = response.headers.get('X-VoidPages') === 'true';
+  // Pages answers are never stored, so that keeps the page's cached HTML. Apps
+  // built before the Pages headers joined the `x-void-*` family use the old names.
+  const pagesAnswer =
+    response.headers.get('X-Void-Pages') === 'true' ||
+    response.headers.get('X-VoidPages') === 'true';
   if (
     response.headers
       .get('Vary')
@@ -365,8 +374,7 @@ export function hasSharedCacheOptOut(response: Response): boolean {
         const header = name.trim().toLowerCase();
         return (
           header !== '' &&
-          header !== 'x-voidpages' &&
-          header !== 'x-voidpages-version' &&
+          !isPagesHeaderName(header, '', '-version') &&
           !(pagesAnswer && header === 'purpose')
         );
       })

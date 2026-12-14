@@ -4,6 +4,7 @@ import {
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
+  LEGACY_PAGES_HEADER_NAMES,
 } from '@void/edge';
 import {
   buildVariantOriginalUrl,
@@ -346,13 +347,13 @@ function jsonCacheResponse(
     headers: {
       'content-type': 'application/json',
       // Match the live Pages JSON response: the client parses JSON only when
-      // `X-VoidPages` is present, and otherwise reloads the whole page.
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      // `X-Void-Pages` is present, and otherwise reloads the whole page.
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       // Kept with the payload: a hit for a client from another build must not
       // pass off this render's props as its own.
       ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
-      Vary: 'X-VoidPages, X-VoidPages-Version',
+      Vary: 'X-Void-Pages, X-Void-Pages-Version',
       'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
       'x-isr-cache': state,
     },
@@ -410,7 +411,13 @@ export async function pagesJsonFromCachedHtml(
     }
     const pageData = extractPageDataFromHtml(await html.text());
     return pageData
-      ? jsonCacheResponse(pageData, 0, 'HIT', html.headers.get(PAGES_BUILD_HEADER))
+      ? jsonCacheResponse(
+          pageData,
+          0,
+          'HIT',
+          // Platform dispatch also reads HTML from apps on Pages' older header names.
+          html.headers.get(PAGES_BUILD_HEADER) ?? html.headers.get(LEGACY_PAGES_HEADER_NAMES.build),
+        )
       : null;
   } catch {
     return null;
@@ -472,6 +479,8 @@ async function deleteSharedIsrVariants(
  */
 export function cloneWithoutVoidPages(request: Request): Request {
   const headers = new Headers(request.headers);
+  headers.delete('X-Void-Pages');
+  headers.delete('X-Void-Pages-Version');
   headers.delete('X-VoidPages');
   headers.delete('X-VoidPages-Version');
   // Construct from the Request, not its URL string, so workerd keeps `request.cf`.
@@ -555,7 +564,7 @@ export async function handleFrameworkIsr(
  * (not GET, `/api`, Range, `shouldBypassIsr`, or no TTL), a cache read failed,
  * or a miss carries query params outside the allowlist.
  *
- * Pages-protocol (`X-VoidPages`) requests read only the JSON edge cache, and a
+ * Pages-protocol (`X-Void-Pages`) requests read only the JSON edge cache, and a
  * miss renders live without caching; HTML renders fill the JSON variant. HTML
  * requests read the edge cache, then KV. A stale hit is served while it
  * revalidates in the background, and a cacheable miss fills KV and the edge
@@ -617,10 +626,10 @@ async function handleIsrInternal(
   const jsonKey = jsonEdgeKey(host, pathname, deploymentId, variantUrl);
 
   // Pages protocol: JSON edge cache only (cold colo re-renders JSON).
-  if (request.headers.has('X-VoidPages')) {
+  if (request.headers.has('X-Void-Pages')) {
     // The app decides how to serve older clients. A cached rich payload would
     // bypass its reload response; a legacy request must not evict the new cache.
-    if (request.headers.get('X-VoidPages-Version') !== PAGES_PROTOCOL_VERSION) {
+    if (request.headers.get('X-Void-Pages-Version') !== PAGES_PROTOCOL_VERSION) {
       return render(request);
     }
     let jsonCached: Response | undefined;

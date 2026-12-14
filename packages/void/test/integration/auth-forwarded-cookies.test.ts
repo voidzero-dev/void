@@ -1109,13 +1109,13 @@ describe('cookies from auth.api calls in Pages actions', () => {
     const jar = await signIn(app);
 
     const response = await submit(app, jar, 'Pages action', {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      'X-VoidPages-Redirect': 'manual',
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages-Redirect': 'manual',
     });
 
     expect(response.status).toBe(200);
-    expect(response.headers.get('X-VoidPages-Redirect')).toBe('303');
+    expect(response.headers.get('X-Void-Pages-Redirect')).toBe('303');
     expect(response.headers.get('location')).toBe('/settings');
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(authCookies(response, 'session_data')).toHaveLength(1);

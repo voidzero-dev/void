@@ -358,7 +358,7 @@ function defineTransitionAwaitTests(getBase: () => string, serverOutput: () => s
                 (response) =>
                   new URL(response.url()).pathname === '/transition-await' &&
                   response.request().method() === 'GET' &&
-                  Boolean(response.request().headers()['x-voidpages']),
+                  Boolean(response.request().headers()['x-void-pages']),
               ),
               (async () => {
                 await button.click();
@@ -414,7 +414,7 @@ function defineTransitionAwaitTests(getBase: () => string, serverOutput: () => s
           page.waitForResponse(
             (response) =>
               new URL(response.url()).pathname === '/transition-await' &&
-              Boolean(response.request().headers()['x-voidpages']),
+              Boolean(response.request().headers()['x-void-pages']),
           ),
           (async () => {
             await button.click();
@@ -476,7 +476,7 @@ function defineTransitionAwaitTests(getBase: () => string, serverOutput: () => s
               (response) =>
                 new URL(response.url()).pathname === '/transition-await' &&
                 response.request().method() === method &&
-                Boolean(response.request().headers()['x-voidpages']),
+                Boolean(response.request().headers()['x-void-pages']),
             ),
             (async () => {
               await button.click();
@@ -755,7 +755,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
 
     try {
       await page.route('**/users?keep-visible=1', async (route) => {
-        if (route.request().headers()['x-voidpages']) {
+        if (route.request().headers()['x-void-pages']) {
           await new Promise((resolve) => {
             setTimeout(resolve, 750);
           });
@@ -1235,10 +1235,10 @@ describe('react-pages client (dev)', () => {
     expect(userHtml).toContain('<meta property="og:title" content="Alice">');
 
     const inertiaRoot = await fetch(`${DEV_BASE}/`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(inertiaRoot.status).toBe(200);
-    expect(inertiaRoot.headers.get('X-VoidPages')).toBe('true');
+    expect(inertiaRoot.headers.get('X-Void-Pages')).toBe('true');
     const rootPage = decodePageData<{
       component: string;
       props: Record<string, unknown>;
@@ -1259,7 +1259,7 @@ describe('react-pages client (dev)', () => {
     );
 
     const inertiaUsers = await fetch(`${DEV_BASE}/users`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(inertiaUsers.status).toBe(200);
     const usersPage = decodePageData<{
@@ -1278,8 +1278,8 @@ describe('react-pages client (dev)', () => {
     const postValid = await fetch(`${DEV_BASE}/users`, {
       method: 'POST',
       headers: {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ name: 'Charlie', email: 'charlie@example.com' }),
@@ -1297,8 +1297,8 @@ describe('react-pages client (dev)', () => {
     const postInvalid = await fetch(`${DEV_BASE}/users`, {
       method: 'POST',
       headers: {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ name: '', email: '' }),
@@ -1315,7 +1315,7 @@ describe('react-pages client (dev)', () => {
     expect(invalidPage.props.users.length).toBeGreaterThanOrEqual(2);
 
     const inertiaUser = await fetch(`${DEV_BASE}/users/1`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(inertiaUser.status).toBe(200);
     const userPage = decodePageData<{
@@ -1328,7 +1328,7 @@ describe('react-pages client (dev)', () => {
     expect(userPage.head.title).toBe('Alice | React Pages Demo');
 
     const inertiaCharlie = await fetch(`${DEV_BASE}/users/3`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(inertiaCharlie.status).toBe(200);
     const charliePage = decodePageData<{
@@ -1340,11 +1340,11 @@ describe('react-pages client (dev)', () => {
     expect(charliePage.props.user.email).toBe('charlie@example.com');
 
     const inertiaBlog = await fetch(`${DEV_BASE}/blog`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(inertiaBlog.status).toBe(200);
     expect(inertiaBlog.headers.get('content-type')).toContain('text/html');
-    expect(inertiaBlog.headers.get('X-VoidPages')).toBeNull();
+    expect(inertiaBlog.headers.get('X-Void-Pages')).toBeNull();
     const inertiaBlogHtml = await inertiaBlog.text();
     expect(inertiaBlogHtml).toContain('data-island=');
 
@@ -1368,7 +1368,7 @@ describe('react-pages client (dev)', () => {
     expect(validBlog.success).toBe(true);
 
     const deferredInertia = await fetch(`${DEV_BASE}/deferred`, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     expect(deferredInertia.headers.get('content-type')).toContain('application/x-ndjson');
     const ndjsonText = await deferredInertia.text();

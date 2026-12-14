@@ -267,14 +267,14 @@ export async function renderPrerenderPaths(
             writeFileSync(outputPath, html);
             // Reuse the page object the HTML embeds for hydration, re-stringified to drop
             // the \u003c-style escapes. Deferred props embed unresolved, so those pages
-            // still make the X-VoidPages request. HTML without the script gets no JSON.
+            // still make the X-Void-Pages request. HTML without the script gets no JSON.
             const embeddedPageData = extractPageDataFromHtml(html);
             let pageData: unknown;
             if (embeddedPageData !== null) {
               pageData = JSON.parse(embeddedPageData);
             } else if (fetchPageData && html.includes(PAGE_DATA_SCRIPT_ID)) {
               const pageDataResponse = await fetchPageData(path);
-              if (pageDataResponse.headers.get('X-VoidPages')) {
+              if (pageDataResponse.headers.get('X-Void-Pages')) {
                 pageData = await pageDataResponse.json();
               }
             }

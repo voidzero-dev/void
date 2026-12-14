@@ -41,7 +41,7 @@ export function searchWithoutActionKey(search: string): string {
  * Names the page query that an action request carries only because it posts
  * to the page it runs on. Redirects leave that query out.
  */
-export const PRESERVED_QUERY_HEADER = 'X-VoidPages-Preserved-Query';
+export const PRESERVED_QUERY_HEADER = 'X-Void-Pages-Preserved-Query';
 
 /** A fixed-size FNV-1a identity check for the concrete action target, not a security boundary. */
 export function pageActionTargetId(url: URL): string {

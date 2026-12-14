@@ -5,6 +5,7 @@ import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
+import { withLegacyPagesHeaders } from './legacy-pages-headers.ts';
 import { withPrerender } from './prerender-context.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
@@ -319,8 +320,11 @@ export function createWorkerFetch(
   };
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
+  // Before ISR, which keys on the Pages headers too.
   return (request, env, ctx) =>
-    env.__VOID_PRERENDER === '1'
-      ? withPrerender(() => handle(request, env, ctx, true))
-      : handle(request, env, ctx, false);
+    withLegacyPagesHeaders(request, (request) =>
+      env.__VOID_PRERENDER === '1'
+        ? withPrerender(() => handle(request, env, ctx, true))
+        : handle(request, env, ctx, false),
+    );
 }

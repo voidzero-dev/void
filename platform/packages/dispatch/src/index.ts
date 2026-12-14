@@ -2,10 +2,14 @@ import {
   hasAccessIdentityHeaders,
   isClientManifest,
   isStaleBuildReload,
+  LEGACY_PAGES_HEADER_NAMES,
   matchLiteralPattern,
+  pagesHeaderNames,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
+  PAGES_HEADER_NAMES,
   PAGES_PROTOCOL_VERSION,
+  withPagesHeaderNames,
   redirectToHttps,
 } from '@void/edge';
 import {
@@ -184,6 +188,15 @@ function staticAssetFailureResponse(kind: FailureKind): Response {
   });
 }
 
+/**
+ * The build a response or cache entry names. Apps built before the Pages
+ * headers joined the `x-void-*` family, and entries cached for them, use the old
+ * name.
+ */
+function answeringBuild(headers: Headers): string | null {
+  return headers.get(PAGES_BUILD_HEADER) ?? headers.get(LEGACY_PAGES_HEADER_NAMES.build);
+}
+
 function jsonCacheResponse(
   pageData: string,
   ttl: number,
@@ -193,11 +206,11 @@ function jsonCacheResponse(
   const response = new Response(pageData, {
     headers: {
       'content-type': 'application/json',
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       // Kept with the payload, so a client from another build skips this entry.
       ...(build ? { [PAGES_BUILD_HEADER]: build } : {}),
-      Vary: 'X-VoidPages, X-VoidPages-Version',
+      Vary: 'X-Void-Pages, X-Void-Pages-Version',
       'Cache-Control': `public, s-maxage=${ttl}, max-age=0, must-revalidate`,
       'x-isr-cache': state,
     },
@@ -222,7 +235,7 @@ async function populateJsonEdgeCache(
   }
   await cache.put(
     cacheKey,
-    jsonCacheResponse(pageData, ttl, state, response.headers.get(PAGES_BUILD_HEADER)),
+    jsonCacheResponse(pageData, ttl, state, answeringBuild(response.headers)),
   );
 }
 
@@ -1355,7 +1368,7 @@ const dispatcher = {
 
     // ISR: stale-while-revalidate for configured paths
     // Two-layer cache: Edge (per-colo) → KV → Worker (render)
-    // Pages protocol (X-VoidPages) uses a separate JSON edge cache; HTML uses KV+edge.
+    // Pages protocol (X-Void-Pages) uses a separate JSON edge cache; HTML uses KV+edge.
     // ISR applies to SSR page paths only. An API route or an asset-extension
     // path that happens to match a catch-all page pattern must render live and
     // never enter the ISR cache — mirrors the write-back path check below and
@@ -1364,6 +1377,9 @@ const dispatcher = {
       routing.ssr === true &&
       (routing.type !== 'framework' || isFrameworkDocumentRequest(request)) &&
       isIsrEligiblePath(pathname, routing.pages, routing.revalidate, routing.pathRevalidate);
+    // The names a Pages request was sent with: apps on older Void releases, and
+    // tabs from before an app crossed the rename, use the old ones.
+    const pagesHeaders = pagesHeaderNames(request.headers);
     if (isSsrPath && (routing.revalidate || routing.pages?.length)) {
       const isrTtl = resolvePageTtl(
         routing.pages,
@@ -1381,11 +1397,9 @@ const dispatcher = {
         request.method === 'GET' &&
         !request.headers.has('Range') &&
         // Let the app negotiate older clients instead of serving a rich JSON cache hit.
-        (!request.headers.has('X-VoidPages') ||
-          request.headers.get('X-VoidPages-Version') === PAGES_PROTOCOL_VERSION) &&
+        (!pagesHeaders || request.headers.get(pagesHeaders.version) === PAGES_PROTOCOL_VERSION) &&
         !shouldBypassIsr(request)
       ) {
-        const isPagesRequest = request.headers.has('X-VoidPages');
         const isrDeploymentId = routing.version ?? 'legacy';
         const cache = applicationEdgeCache;
         const isrOriginalUrlVariant = buildFallbackOriginalUrlVariant(
@@ -1422,7 +1436,7 @@ const dispatcher = {
         sharedIsrEntry = isrEntry;
 
         // Pages protocol: check JSON edge cache, fall through on miss
-        if (isPagesRequest) {
+        if (pagesHeaders) {
           const jsonCached = await cache.match(jsonCacheKey);
           let jsonEntry =
             jsonCached && hasCurrentPagesJsonCachePolicy(jsonCached) ? jsonCached : null;
@@ -1438,14 +1452,22 @@ const dispatcher = {
           if (
             jsonEntry &&
             pagesPayloadFitsBuild(
-              jsonEntry.headers.get(PAGES_BUILD_HEADER),
-              request.headers.get(PAGES_BUILD_HEADER),
+              answeringBuild(jsonEntry.headers),
+              request.headers.get(pagesHeaders.build),
             )
           ) {
             requestType = 'isr';
-            return meter(clientRevalidateResponse(jsonEntry));
+            const hit = clientRevalidateResponse(jsonEntry);
+            // Answer with the names the client sent, whichever names the entry has.
+            return meter(
+              new Response(hit.body, {
+                status: hit.status,
+                statusText: hit.statusText,
+                headers: withPagesHeaderNames(hit.headers, pagesHeaders),
+              }),
+            );
           }
-          // Miss — fall through to general dispatch (worker returns JSON for X-VoidPages)
+          // Miss — fall through to general dispatch (worker returns JSON for X-Void-Pages)
         } else {
           // HTML path: Edge → KV → Worker
           const purgePoisonedIsrEntry = async (): Promise<void> => {
@@ -2150,7 +2172,7 @@ const dispatcher = {
       if (
         (routing.revalidate || routing.pages?.length) &&
         !isEventStream &&
-        !request.headers.has('X-VoidPages') &&
+        !pagesHeaderNames(request.headers) &&
         request.method === 'GET' &&
         !request.headers.has('Range') &&
         (routing.type !== 'framework' || isFrameworkDocumentRequest(request)) &&
@@ -2611,7 +2633,7 @@ function getWorker(env: Env, routing: RoutingEntry): Fetcher {
 
 /**
  * Revalidate an ISR page in the background.
- * Dispatches to the user worker (always as HTML, no X-VoidPages), writes HTML
+ * Dispatches to the user worker (always as HTML, no X-Void-Pages), writes HTML
  * to KV + HTML edge cache, and populates JSON edge cache from embedded page data.
  * Errors are caught and logged — serve stale, don't retry.
  */
@@ -2636,8 +2658,10 @@ async function revalidateInBackground(
     // survives the rebuild — otherwise the background re-render runs with
     // cf === undefined and writes wrong-geo/wrong-bot HTML into the ISR cache.
     const cleanRequest = rebuildRequest(request, request.url, (headers) => {
-      headers.delete('X-VoidPages');
-      headers.delete('X-VoidPages-Version');
+      for (const names of [PAGES_HEADER_NAMES, LEGACY_PAGES_HEADER_NAMES]) {
+        headers.delete(names.pages);
+        headers.delete(names.version);
+      }
     });
     let response = await withTimeout(
       worker.fetch(cleanRequest),
@@ -2873,7 +2897,7 @@ function isSharedStaticCacheRequestEligible(request: Request): boolean {
   return Boolean(
     request.method === 'GET' &&
     !request.headers.has('Range') &&
-    !request.headers.has('X-VoidPages') &&
+    !pagesHeaderNames(request.headers) &&
     !shouldBypassIsr(request),
   );
 }

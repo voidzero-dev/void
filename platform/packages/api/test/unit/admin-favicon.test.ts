@@ -21,7 +21,7 @@ describe('admin favicon', () => {
 
   it('keeps the favicon in client navigation payloads', async () => {
     const response = await adminApp().request('/admin/page', {
-      headers: { 'X-VoidPages': 'true' },
+      headers: { 'X-Void-Pages': 'true' },
     });
     const page = await response.json<{ head: { link?: Array<Record<string, string>> } }>();
     expect(page.head.link).toEqual([

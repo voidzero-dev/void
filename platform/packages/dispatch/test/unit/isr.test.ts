@@ -534,9 +534,9 @@ describe('shouldBypassIsr', () => {
     },
   );
 
-  it('returns false for X-VoidPages header (uses JSON edge cache instead)', () => {
+  it('returns false for X-Void-Pages header (uses JSON edge cache instead)', () => {
     const request = new Request('https://example.com', {
-      headers: { 'X-VoidPages': 'true' },
+      headers: { 'X-Void-Pages': 'true' },
     });
     expect(shouldBypassIsr(request)).toBe(false);
   });

@@ -66,14 +66,14 @@ it('leaves ordinary redirects intact and preserves cookies for negotiated redire
   const ordinary = await app.request('/from', { method: 'POST' });
   expect(ordinary.status).toBe(303);
   expect(ordinary.headers.get('Location')).toBe('/to#details');
-  expect(ordinary.headers.get('Vary')).toContain('X-VoidPages-Redirect');
+  expect(ordinary.headers.get('Vary')).toContain('X-Void-Pages-Redirect');
   const manual = await app.request('/from', {
     method: 'POST',
-    headers: { 'X-VoidPages-Redirect': 'manual' },
+    headers: { 'X-Void-Pages-Redirect': 'manual' },
   });
   expect(manual.status).toBe(200);
   expect(manual.headers.get('Location')).toBe('/to#details');
-  expect(manual.headers.get('X-VoidPages-Redirect')).toBe('303');
+  expect(manual.headers.get('X-Void-Pages-Redirect')).toBe('303');
   expect(manual.headers.get('Cache-Control')).toBe('no-store');
   expect(manual.headers.getSetCookie()).toEqual(['first=1; Path=/', 'second=2; Path=/']);
 });

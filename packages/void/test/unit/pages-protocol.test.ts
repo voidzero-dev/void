@@ -153,7 +153,7 @@ describe('handlePageGet', () => {
       expect(render).toHaveBeenCalledOnce();
       const c = await createTestContext('POST', '/rich', {
         shared: values,
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
       const response = await handlePageMutation(
         () => undefined,
@@ -204,25 +204,27 @@ describe('handlePageGet', () => {
       const response = await app.request('/users', {
         headers: {
           'Accept-Language': 'de',
-          ...(spa ? { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION } : {}),
+          ...(spa
+            ? { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
+            : {}),
         },
       });
       await response.text();
       expect(response.headers.get('Content-Type')).toBe(contentType);
       expect(response.headers.get('Vary')).toBe(
-        'Accept-Language, X-VoidPages, X-VoidPages-Version',
+        'Accept-Language, X-Void-Pages, X-Void-Pages-Version',
       );
     });
 
     it.each([
-      { existing: undefined, expected: 'X-VoidPages, X-VoidPages-Version' },
+      { existing: undefined, expected: 'X-Void-Pages, X-Void-Pages-Version' },
       {
         existing: 'Accept-Language',
-        expected: 'Accept-Language, X-VoidPages, X-VoidPages-Version',
+        expected: 'Accept-Language, X-Void-Pages, X-Void-Pages-Version',
       },
       {
-        existing: 'Accept-Language, x-voidpages',
-        expected: 'Accept-Language, x-voidpages, X-VoidPages-Version',
+        existing: 'Accept-Language, x-void-pages',
+        expected: 'Accept-Language, x-void-pages, X-Void-Pages-Version',
       },
       { existing: '*', expected: '*' },
     ])(
@@ -246,13 +248,13 @@ describe('handlePageGet', () => {
         );
         const response = await app.request('/users', {
           headers: spa
-            ? { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+            ? { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
             : {},
         });
         // Consume streams even if a header assertion fails.
         await response.text();
         expect(response.headers.get('Content-Type')).toBe(contentType);
-        expect(response.headers.get('X-VoidPages')).toBe(spa ? 'true' : null);
+        expect(response.headers.get('X-Void-Pages')).toBe(spa ? 'true' : null);
         expect(response.headers.get('Vary')).toBe(expected);
       },
     );
@@ -260,7 +262,7 @@ describe('handlePageGet', () => {
 
   it.each([false, true])('does not vary HTML-only island pages (deferred=%s)', async (deferred) => {
     const c = await createTestContext('GET', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const response = await handlePageGet(
       () => (deferred ? { users: defer(async () => []) } : { users: [] }),
@@ -277,9 +279,9 @@ describe('handlePageGet', () => {
     expect(response.headers.get('Vary')).toBeNull();
   });
 
-  it('returns JSON page object when X-VoidPages header present', async () => {
+  it('returns JSON page object when X-Void-Pages header present', async () => {
     const c = await createTestContext('GET', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const handler = vi.fn(() => ({ users: [1, 2, 3] }));
@@ -292,8 +294,8 @@ describe('handlePageGet', () => {
       mockGetAssetTags,
     );
 
-    expect(response.headers.get('X-VoidPages')).toBe('true');
-    expect(response.headers.get('Vary')).toBe('X-VoidPages, X-VoidPages-Version');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
+    expect(response.headers.get('Vary')).toBe('X-Void-Pages, X-Void-Pages-Version');
     const body = await json<PageResponse>(response);
     expect(body.component).toBe('users');
     expect(body.props).toEqual({ users: [1, 2, 3] });
@@ -302,9 +304,9 @@ describe('handlePageGet', () => {
     expect(body.deferred).toBeUndefined();
   });
 
-  it('preserves headers set by loaders on X-VoidPages JSON responses', async () => {
+  it('preserves headers set by loaders on X-Void-Pages JSON responses', async () => {
     const c = await createTestContext('GET', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const handler = vi.fn((ctx: CloudContext) => {
@@ -321,12 +323,12 @@ describe('handlePageGet', () => {
     );
 
     expect(response.headers.get('Set-Cookie')).toContain('void_auth_nonce=abc');
-    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
   });
 
   it('includes route params in page objects without requiring loader props', async () => {
     const c = await createTestContext('GET', '/posts/abc-123?preview=true', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       routePattern: '/posts/:id',
     });
 
@@ -366,7 +368,7 @@ describe('handlePageGet', () => {
     );
   });
 
-  it('calls renderFn and returns HTML when no X-VoidPages header', async () => {
+  it('calls renderFn and returns HTML when no X-Void-Pages header', async () => {
     const c = await createTestContext('GET', '/users');
 
     const handler = vi.fn(() => ({ users: [] }));
@@ -427,9 +429,9 @@ describe('handlePageGet', () => {
     expect(renderFn).not.toHaveBeenCalled();
   });
 
-  it('island=true always renders HTML even with X-VoidPages header', async () => {
+  it('island=true always renders HTML even with X-Void-Pages header', async () => {
     const c = await createTestContext('GET', '/', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const renderFn = vi.fn(async () => '<html>island</html>');
@@ -652,7 +654,7 @@ describe('handlePageGet', () => {
 
   it('includes shared data from context', async () => {
     const c = await createTestContext('GET', '/', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       shared: { auth: { user: { name: 'Test' } } },
     });
 
@@ -679,7 +681,7 @@ describe('handlePageGet', () => {
           () => ({}),
           head,
           await createTestContext('GET', '/', {
-            headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+            headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
           }),
           'index',
           mockRenderFn,
@@ -698,7 +700,7 @@ describe('handlePageGet', () => {
 
   it('uses shared data the loader updates', async () => {
     const c = await createTestContext('GET', '/', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       shared: { count: 2 },
     });
 
@@ -720,8 +722,8 @@ describe('handlePageGet', () => {
   it('prefetch request — resolves deferred props inline as plain JSON', async () => {
     const c = await createTestContext('GET', '/dashboard', {
       headers: {
-        'x-voidpages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'x-void-pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         purpose: 'prefetch',
       },
     });
@@ -741,7 +743,7 @@ describe('handlePageGet', () => {
     );
 
     expect(response.headers.get('content-type')).not.toContain('ndjson');
-    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
 
     const body = await json<PageResponse & { props: { usage: { requests: number } } }>(response);
     expect(body.props.usage).toEqual({ requests: 1200 });
@@ -759,8 +761,8 @@ describe('handlePageGet', () => {
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const c = await createTestContext('GET', '/dashboard', {
         headers: {
-          'x-voidpages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'x-void-pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           purpose: 'prefetch',
         },
       });
@@ -801,8 +803,8 @@ describe('handlePageGet', () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const c = await createTestContext('GET', '/dashboard', {
       headers: {
-        'x-voidpages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'x-void-pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         purpose: 'prefetch',
       },
     });
@@ -855,35 +857,44 @@ describe('handlePageMutation', () => {
         method: 'POST',
         headers: {
           'Accept-Language': 'de',
-          ...(spa ? { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION } : {}),
+          ...(spa
+            ? { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
+            : {}),
         },
       });
       await response.text();
       expect(response.headers.get('Vary')).toBe(
-        'Accept-Language, X-VoidPages, X-VoidPages-Version',
+        'Accept-Language, X-Void-Pages, X-Void-Pages-Version',
       );
     },
   );
 
-  it.each([false, true])('varies re-rendered action pages by X-VoidPages (spa=%s)', async (spa) => {
-    const c = await createTestContext('POST', '/users', {
-      headers: spa ? { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION } : {},
-    });
-    const response = await handlePageMutation(
-      () => undefined,
-      (ctx) => {
-        ctx.header('Vary', 'Accept-Language');
-        return { users: [] };
-      },
-      undefined,
-      c,
-      'users',
-      mockRenderFn,
-      mockGetAssetTags,
-    );
-    await response.text();
-    expect(response.headers.get('Vary')).toBe('Accept-Language, X-VoidPages, X-VoidPages-Version');
-  });
+  it.each([false, true])(
+    'varies re-rendered action pages by X-Void-Pages (spa=%s)',
+    async (spa) => {
+      const c = await createTestContext('POST', '/users', {
+        headers: spa
+          ? { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
+          : {},
+      });
+      const response = await handlePageMutation(
+        () => undefined,
+        (ctx) => {
+          ctx.header('Vary', 'Accept-Language');
+          return { users: [] };
+        },
+        undefined,
+        c,
+        'users',
+        mockRenderFn,
+        mockGetAssetTags,
+      );
+      await response.text();
+      expect(response.headers.get('Vary')).toBe(
+        'Accept-Language, X-Void-Pages, X-Void-Pages-Version',
+      );
+    },
+  );
 
   it.each<Record<string, string>>([
     { origin: 'https://attacker.test' },
@@ -948,7 +959,7 @@ describe('handlePageMutation', () => {
 
   it('void return — re-runs GET, returns fresh props', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const mutationHandler = vi.fn(() => undefined);
@@ -971,7 +982,7 @@ describe('handlePageMutation', () => {
 
   it('includes the request query string in mutation page object URLs', async () => {
     const c = await createTestContext('POST', '/users?page=2', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageMutation(
@@ -990,7 +1001,7 @@ describe('handlePageMutation', () => {
 
   it('preserves default parameters on a composed loader', async () => {
     const c = await createTestContext('GET', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const loader = defineHandler(
       async (_c, next) => next(),
@@ -1023,7 +1034,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('GET', '/users?page=2&q=ada', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageGet(
@@ -1053,7 +1064,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('GET', '/users?page=2', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const response = await handlePageGet(
       defineHandler.withValidator({ query })(() => new Response(null, { status: 404 })),
@@ -1085,7 +1096,7 @@ describe('handlePageMutation', () => {
     const loader = defineHandler.withValidator({ query })(() => ({ users: [] }));
     const read = async (options?: { exposeQuery?: boolean }) => {
       const c = await createTestContext('GET', '/users?page=2', {
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
       const response = await handlePageGet(
         loader,
@@ -1126,7 +1137,7 @@ describe('handlePageMutation', () => {
       return { users: [] };
     });
     const c = await createTestContext('GET', '/users?page=2', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const response = await handlePageGet(
       defineHandler(async (_c, next) => next(), loader),
@@ -1155,7 +1166,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('GET', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     await expect(
@@ -1183,7 +1194,7 @@ describe('handlePageMutation', () => {
         },
       } satisfies StandardSchemaV1;
       const c = await createTestContext('GET', '/users?tag=ada&tag=bea', {
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
 
       const response = await handlePageGet(
@@ -1205,7 +1216,7 @@ describe('handlePageMutation', () => {
 
   it('keeps the raw query in the URL when the loader has no schema', async () => {
     const c = await createTestContext('GET', '/users?tag=a&tag=b&q=ada', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageGet(
@@ -1224,7 +1235,7 @@ describe('handlePageMutation', () => {
 
   it('leaves inherited-name query keys in the URL', async () => {
     const c = await createTestContext('GET', '/users?toString=x&constructor=y&__proto__=z', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageGet(
@@ -1244,7 +1255,7 @@ describe('handlePageMutation', () => {
 
   it('drops the action key from the page query on a mutation re-render', async () => {
     const c = await createTestContext('POST', '/books?delete&page=2', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     markActionKey(c.req.raw);
 
@@ -1278,7 +1289,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('POST', '/books?delete&page=2&term=%FF', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     markActionKey(c.req.raw);
     const response = await handlePageMutation(
@@ -1307,7 +1318,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('POST', '/books?delete&page=2', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     markActionKey(c.req.raw);
     const response = await handlePageMutation(
@@ -1338,7 +1349,7 @@ describe('handlePageMutation', () => {
       },
     } satisfies StandardSchemaV1;
     const c = await createTestContext('POST', '/books?coupon=SPRING', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageMutation(
@@ -1362,7 +1373,7 @@ describe('handlePageMutation', () => {
 
   it('Response redirect — passes through', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const redirect = new Response(null, {
@@ -1387,7 +1398,7 @@ describe('handlePageMutation', () => {
 
   it('ValidationError thrown — re-runs GET with errors', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const mutationHandler = vi.fn(() => {
@@ -1415,7 +1426,7 @@ describe('handlePageMutation', () => {
     async (pagesRequest) => {
       const c = await createTestContext('POST', '/users', {
         headers: pagesRequest
-          ? { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+          ? { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
           : {},
         shared: { count: 2 },
       });
@@ -1442,7 +1453,7 @@ describe('handlePageMutation', () => {
 
   it('keeps the shared data an action updated before a ValidationError', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       shared: { count: 2 },
     });
 
@@ -1466,7 +1477,7 @@ describe('handlePageMutation', () => {
 
   it('keeps the middleware shared data when the action leaves it alone', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       shared: { count: 2 },
     });
 
@@ -1515,7 +1526,7 @@ describe('handlePageMutation', () => {
 
   it('Response 400 (withValidator) — extracts errors, re-runs GET', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const validationResponse = Response.json(
@@ -1559,7 +1570,7 @@ describe('handlePageMutation', () => {
     },
   ])('Response 400 with $name passes through unchanged', async ({ response, body }) => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const getHandler = vi.fn(() => ({ users: [] }));
 
@@ -1587,7 +1598,7 @@ describe('handlePageMutation', () => {
   }>([
     {
       name: 'void action passes through a loader redirect',
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       action: () => undefined,
       loader: (c: CloudContext) => c.redirect('/posts'),
       status: 302,
@@ -1601,7 +1612,7 @@ describe('handlePageMutation', () => {
     },
     {
       name: 'ValidationError passes through a loader redirect',
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       action: () => {
         throw new ValidationError({ title: 'required' });
       },
@@ -1629,7 +1640,7 @@ describe('handlePageMutation', () => {
 
   it('Response 204 (void from withValidator) — re-runs GET', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const voidResponse = new Response(null, { status: 204 });
@@ -1679,7 +1690,7 @@ describe('handlePageMutation', () => {
 
   it('re-throws non-ValidationError errors', async () => {
     const c = await createTestContext('POST', '/users', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const mutationHandler = vi.fn(() => {
@@ -1807,7 +1818,7 @@ describe('handlePageMutation', () => {
 describe('handlePageGet with deferred props', () => {
   it('SPA — streams NDJSON with immediate props first, then deferred', async () => {
     const c = await createTestContext('GET', '/dashboard', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const handler = vi.fn(() => ({
@@ -1848,7 +1859,7 @@ describe('handlePageGet with deferred props', () => {
 
   it('SPA — streams null for a deferred resolver that returns undefined', async () => {
     const c = await createTestContext('GET', '/post', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const response = await handlePageGet(
@@ -1871,7 +1882,7 @@ describe('handlePageGet with deferred props', () => {
   it('SPA — dev streams the raw error for a failed deferred resolver', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const c = await createTestContext('GET', '/dashboard', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const handler = vi.fn(() => ({
@@ -1908,7 +1919,7 @@ describe('handlePageGet with deferred props', () => {
   it('SPA — production streams a generic error and logs the original', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const c = await createTestContext('GET', '/dashboard', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
     const error = new Error('db 10.0.0.5 refused');
 
@@ -1966,7 +1977,7 @@ describe('handlePageGet with deferred props', () => {
   it('SPA — production keeps HTTPException messages for deferred props', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const c = await createTestContext('GET', '/dashboard', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     try {
@@ -2092,7 +2103,7 @@ describe('handlePageGet with deferred props', () => {
 
   it('deferred named group — resolves all keys together', async () => {
     const c = await createTestContext('GET', '/dashboard', {
-      headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
     });
 
     const analyticsResolver = () =>
@@ -2141,9 +2152,9 @@ describe('Pages build recovery', () => {
   function pagesContext(method: 'GET' | 'POST', build: string | null) {
     return createTestContext(method, '/blog/post', {
       headers: {
-        'x-voidpages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-        ...(build === null ? {} : { 'X-VoidPages-Build': build }),
+        'x-void-pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+        ...(build === null ? {} : { 'X-Void-Pages-Build': build }),
       },
     });
   }
@@ -2165,10 +2176,10 @@ describe('Pages build recovery', () => {
     // Nothing from this build may reach a client that cannot import it.
     expect(handler).not.toHaveBeenCalled();
     expect(render).not.toHaveBeenCalled();
-    expect(response.headers.get('X-VoidPages')).toBeNull();
+    expect(response.headers.get('X-Void-Pages')).toBeNull();
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     // The client reloads because this build differs from its own.
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 
   it('serves the payload to the build that rendered it', async () => {
@@ -2183,8 +2194,8 @@ describe('Pages build recovery', () => {
       mockGetAssetTags,
     );
 
-    expect(response.headers.get('X-VoidPages')).toBe('true');
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 
   it('names its build on the HTML document, which ISR copies into its JSON cache', async () => {
@@ -2200,7 +2211,7 @@ describe('Pages build recovery', () => {
     );
 
     expect(response.headers.get('content-type')).toContain('text/html');
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 
   it('keeps its response for a stale mutation, so the action never replays', async () => {
@@ -2218,8 +2229,8 @@ describe('Pages build recovery', () => {
     );
 
     expect(action).toHaveBeenCalledOnce();
-    expect(response.headers.get('X-VoidPages')).toBe('true');
-    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('build-2');
   });
 });
 
@@ -2267,9 +2278,9 @@ describe('flattenValidationErrors', () => {
 it('negotiates result-only page actions on the resolved target', async () => {
   const app = new Hono<CloudEnv>();
   const runtime = createRoutingRuntime(app as unknown as Hono, { nodeTarget: true });
-  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultHeader = 'X-Void-Pages-Action-Result';
   const resultType = 'application/vnd.void.action-result+json';
-  const headers = { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION };
+  const headers = { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION };
   const result = { date: new Date('2026-11-08'), count: 42n, map: new Map([['x', 1]]) };
   const mutate = vi.fn((c: CloudContext) => {
     c.header('Set-Cookie', 'action=ran; Path=/');
@@ -2370,7 +2381,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
   const reply = await post(target);
   expect(reply.headers.get('Content-Type')).toBe(resultType);
   expect(reply.headers.get(resultHeader)).toBe(actionTargetId(target));
-  expect(reply.headers.get('X-VoidPages')).toBeNull();
+  expect(reply.headers.get('X-Void-Pages')).toBeNull();
   expect(reply.headers.getSetCookie()).toEqual(['action=ran; Path=/']);
   expect(reply.headers.get('Cache-Control')).toBe('no-store');
   for (const [name] of cacheRules.slice(1)) {
@@ -2411,7 +2422,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
   expect(parse(await (await post('/items/2?empty')).text())).toStrictEqual({ result: undefined });
   for (const source of ['app', 'route']) {
     const replaced = await post(target, target, { replace: source });
-    expect(replaced.headers.get('X-VoidPages')).toBeNull();
+    expect(replaced.headers.get('X-Void-Pages')).toBeNull();
     expect(await replaced.json()).toEqual({ replaced: source });
   }
   expect(await (await post('/items/2?json')).json()).toEqual({ explicit: true });
@@ -2419,7 +2430,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
   expect((await post(target, target, { Authorization: '' })).status).toBe(401);
   expect((await post(target, target, { Origin: 'https://elsewhere.test' })).status).toBe(403);
   expect((await post(target, target, { 'app-error': '1' })).status).toBe(500);
-  const skew = { 'X-VoidPages-Version': 'unsupported' };
+  const skew = { 'X-Void-Pages-Version': 'unsupported' };
   for (const [url, expected, extra] of [
     ['/items/2?throws', 'action', {}],
     ['/items/2?invalid', 'Required', {}],
@@ -2432,7 +2443,7 @@ it('negotiates result-only page actions on the resolved target', async () => {
   }
   const unsupported = await post(target, target, skew);
   expect(await unsupported.text()).toBe('');
-  expect(unsupported.headers.get('X-VoidPages')).toBeNull();
+  expect(unsupported.headers.get('X-Void-Pages')).toBeNull();
   expect(mutate).toHaveBeenCalledTimes(10);
   expect(loader).toHaveBeenCalledTimes(7);
   expect(await json(await app.request(target, { headers }))).toMatchObject({
@@ -2510,8 +2521,8 @@ it.each(['native', 'hosted'])(
       const response = await app.request(path, {
         method: 'POST',
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           [PAGE_ACTION_RESULT_HEADER]: actionTargetId(path),
           ...extra,
         },
@@ -2546,8 +2557,8 @@ it('keeps the unwrapped action wire bytes with the new capability header', async
   const request = async (capability: Record<string, string>) => {
     const c = await createTestContext('POST', '/legacy', {
       headers: {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         ...capability,
       },
     });
@@ -2563,15 +2574,15 @@ it('keeps the unwrapped action wire bytes with the new capability header', async
     return { status: response.status, headers: [...response.headers], body: await response.text() };
   };
   const legacy = await request({});
-  const advertised = await request({ 'X-VoidPages-Action-Result': actionTargetId('/legacy') });
+  const advertised = await request({ 'X-Void-Pages-Action-Result': actionTargetId('/legacy') });
   expect(advertised).toEqual(legacy);
   expect(advertised.status).toBe(200);
   expect(advertised.headers).toEqual([
     ['content-type', 'application/json'],
-    ['vary', 'X-VoidPages, X-VoidPages-Version'],
+    ['vary', 'X-Void-Pages, X-Void-Pages-Version'],
     ['x-powered-by', 'Void'],
-    ['x-voidpages', 'true'],
-    ['x-voidpages-version', PAGES_PROTOCOL_VERSION],
+    ['x-void-pages', 'true'],
+    ['x-void-pages-version', PAGES_PROTOCOL_VERSION],
   ]);
   expect(advertised.body).toBe(
     serializePageData({

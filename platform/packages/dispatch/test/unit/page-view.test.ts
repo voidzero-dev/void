@@ -31,10 +31,10 @@ function json(status = 200): Response {
   return new Response('{}', { status, headers: { 'Content-Type': 'application/json' } });
 }
 
-/** A Pages page-data answer, which the server marks with `X-VoidPages`. */
+/** A Pages page-data answer, which the server marks with `X-Void-Pages`. */
 function pageData(): Response {
   return new Response('{}', {
-    headers: { 'Content-Type': 'application/json', 'X-VoidPages': 'true' },
+    headers: { 'Content-Type': 'application/json', 'X-Void-Pages': 'true' },
   });
 }
 
@@ -131,7 +131,7 @@ describe('classifyPageView', () => {
 
   it('counts a client navigation answered with page data as nav', () => {
     const request = page('/about', {
-      headers: { 'X-VoidPages': 'true', Accept: 'application/json' },
+      headers: { 'X-Void-Pages': 'true', Accept: 'application/json' },
     });
     expect(classify(request, pageData())).toMatchObject({ kind: 'nav', path: '/about' });
   });
@@ -139,15 +139,15 @@ describe('classifyPageView', () => {
   it('counts a client navigation answered with a static HTML page as nav', () => {
     // The client reads the page data embedded in the HTML and makes no other request.
     const request = page('/about', {
-      headers: { 'X-VoidPages': 'true', Accept: 'application/json' },
+      headers: { 'X-Void-Pages': 'true', Accept: 'application/json' },
     });
     expect(classify(request, html())).toMatchObject({ kind: 'nav', path: '/about' });
   });
 
   it('does not count a client navigation answered with the stale-build reload', () => {
-    // The reload answer has no X-VoidPages header and no HTML; the full page load
+    // The reload answer has no X-Void-Pages header and no HTML; the full page load
     // after it is the counted view.
-    const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
+    const request = page('/about', { headers: { 'X-Void-Pages': 'true' } });
     const reload = new Response(null, {
       status: 200,
       headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -158,7 +158,7 @@ describe('classifyPageView', () => {
 
   it('does not count a page-data file fetched after an HTML answer', () => {
     const request = page('/_void/pages/about.json', {
-      headers: { 'X-VoidPages-Followup': 'true', Accept: 'application/json' },
+      headers: { 'X-Void-Pages-Followup': 'true', Accept: 'application/json' },
     });
     expect(classify(request, json())).toBeNull();
     expect(classify(request, json(), { type: 'static' })).toBeNull();
@@ -167,24 +167,24 @@ describe('classifyPageView', () => {
   it('does not count a client navigation answered with a Pages redirect', () => {
     // fetchPages asks for redirects as a 200 and then fetches the target.
     const request = page('/dashboard', {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Redirect': 'manual' },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Redirect': 'manual' },
     });
     const response = new Response(null, {
       status: 200,
-      headers: { 'X-VoidPages-Redirect': '302', Location: '/login' },
+      headers: { 'X-Void-Pages-Redirect': '302', Location: '/login' },
     });
     expect(classify(request, response)).toBeNull();
   });
 
-  it('does not count a dynamic X-VoidPages prefetch', () => {
+  it('does not count a dynamic X-Void-Pages prefetch', () => {
     const request = page('/about', {
-      headers: { 'X-VoidPages': 'true', Purpose: 'prefetch', Accept: 'application/json' },
+      headers: { 'X-Void-Pages': 'true', Purpose: 'prefetch', Accept: 'application/json' },
     });
     expect(classify(request, json())).toBeNull();
   });
 
-  it('does not count an X-VoidPages request on a project that is not a Void app', () => {
-    const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
+  it('does not count an X-Void-Pages request on a project that is not a Void app', () => {
+    const request = page('/about', { headers: { 'X-Void-Pages': 'true' } });
     expect(classify(request, json(), { type: 'framework' })).toBeNull();
     // An HTML answer is still not a document load: the browser asked for data.
     expect(classify(request, html(), { type: 'framework' })).toBeNull();
@@ -196,7 +196,7 @@ describe('classifyPageView', () => {
   });
 
   it('does not count the HTML a fallback serves for a missing page-data file', () => {
-    // The client rejects the HTML and then requests the page with X-VoidPages,
+    // The client rejects the HTML and then requests the page with X-Void-Pages,
     // which is the counted view.
     const request = page('/_void/pages/blog/missing.json', {
       headers: { Accept: 'application/json' },
@@ -239,9 +239,9 @@ describe('classifyPageView', () => {
     });
   });
 
-  it('counts the X-VoidPages request a static deploy answers with HTML', () => {
-    // A follow-up page-data fetch carries X-VoidPages-Followup and is not counted.
-    const request = page('/about', { headers: { 'X-VoidPages': 'true' } });
+  it('counts the X-Void-Pages request a static deploy answers with HTML', () => {
+    // A follow-up page-data fetch carries X-Void-Pages-Followup and is not counted.
+    const request = page('/about', { headers: { 'X-Void-Pages': 'true' } });
     expect(classify(request, html(), { type: 'static' })).toMatchObject({
       kind: 'nav',
       path: '/about',

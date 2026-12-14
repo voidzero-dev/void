@@ -54,7 +54,7 @@ it.each([
       route.fulfill({
         status: 200,
         contentType: 'application/json',
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         body: JSON.stringify({
           component: 'dashboard',
           props: {},
@@ -149,7 +149,7 @@ it('shows the destination fallback before page data resolves', async () => {
     releaseResponse = resolve;
   });
   await page.route('**/dashboard', async (route) => {
-    if (route.request().headers()['x-voidpages'] !== 'true') {
+    if (route.request().headers()['x-void-pages'] !== 'true') {
       await route.continue();
       return;
     }
@@ -157,7 +157,7 @@ it('shows the destination fallback before page data resolves', async () => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       body: JSON.stringify({
         component: 'dashboard',
         props: {},
@@ -194,7 +194,7 @@ it('restores the previous page when the destination request fails', async () => 
     await route.fulfill({
       status: 500,
       contentType: 'application/json',
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       body: 'invalid json',
     });
   });
@@ -220,7 +220,7 @@ it('returns to the initial page before its shell refresh finishes', async () => 
     releaseRefresh = resolve;
   });
   await page.route('**/*', async (route) => {
-    if (route.request().headers()['x-voidpages'] !== 'true') {
+    if (route.request().headers()['x-void-pages'] !== 'true') {
       await route.continue();
       return;
     }
@@ -231,7 +231,7 @@ it('returns to the initial page before its shell refresh finishes', async () => 
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       body: JSON.stringify({
         component: path === '/' ? 'home' : 'dashboard',
         props: {},
@@ -297,7 +297,7 @@ it('shows a visited page without remounting the fallback while refreshing it', a
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       body: JSON.stringify({
         component: 'dashboard',
         props: {},

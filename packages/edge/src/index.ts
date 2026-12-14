@@ -16,15 +16,23 @@ export {
   hasProtectedPageActionContentType,
   isPageActionResult,
   isStaleBuild,
+  isPagesHeaderName,
   isStaleBuildReload,
+  LEGACY_PAGES_HEADER_NAMES,
   PAGE_ACTION_RESULT_HEADER,
   PAGE_ACTION_RESULT_TYPE,
   PAGE_ACTION_VALIDATION_HEADER,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
+  PAGES_HEADER,
+  PAGES_HEADER_NAMES,
+  pagesHeaderNames,
   PAGES_PROTOCOL_VERSION,
+  PAGES_VERSION_HEADER,
   protectPageActionResultCache,
+  withPagesHeaderNames,
 } from './pages-protocol.ts';
+export type { PagesHeaderNames } from './pages-protocol.ts';
 export { redirectToHttps } from './https.ts';
 export {
   applyHeaderRules,

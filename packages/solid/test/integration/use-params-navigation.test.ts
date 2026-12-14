@@ -113,9 +113,9 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
               next();
               return;
             }
-            if (req.headers['x-voidpages']) {
+            if (req.headers['x-void-pages']) {
               res.setHeader('Content-Type', 'application/json');
-              res.setHeader('X-VoidPages', 'true');
+              res.setHeader('X-Void-Pages', 'true');
               res.end(JSON.stringify(pageData(slug)));
               return;
             }

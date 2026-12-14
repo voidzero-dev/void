@@ -354,8 +354,8 @@ async function createCloudflarePrerenderRunner(options: {
         headers: {
           Accept: 'application/json',
           [PAGES_PRERENDER_HEADER]: 'true',
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         },
       });
     },
@@ -483,7 +483,7 @@ async function renderPaths(paths) {
     paths, clientDir,
     (path) => fetch(new Request("http://localhost" + path)),
     (path) => fetch(new Request("http://localhost" + path, {
-      headers: { "Accept": "application/json", ${JSON.stringify(PAGES_PRERENDER_HEADER)}: "true", "X-VoidPages": "true", "X-VoidPages-Version": ${JSON.stringify(PAGES_PROTOCOL_VERSION)} },
+      headers: { "Accept": "application/json", ${JSON.stringify(PAGES_PRERENDER_HEADER)}: "true", "X-Void-Pages": "true", "X-Void-Pages-Version": ${JSON.stringify(PAGES_PROTOCOL_VERSION)} },
     })),
     undefined,
     "node",

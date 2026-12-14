@@ -298,7 +298,7 @@ function isPageDocumentRequest(c: Context): boolean {
   const destination = c.req.header('Sec-Fetch-Dest');
   const accept = c.req.header('Accept');
   return (
-    c.req.header('X-VoidPages') === 'true' ||
+    c.req.header('X-Void-Pages') === 'true' ||
     ((!destination || destination === 'document' || destination === 'empty') &&
       (!accept || accept.includes('text/html') || accept.includes('*/*')))
   );

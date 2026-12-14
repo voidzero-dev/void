@@ -4,6 +4,7 @@ import {
   buildHeaders,
   isPageActionResult,
   isStaleBuild,
+  LEGACY_PAGES_HEADER_NAMES,
   PAGE_ACTION_RESULT_HEADER,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
@@ -334,6 +335,15 @@ function claimDeployReload(build: string, url: string): boolean {
 }
 
 /**
+ * The build that answered a page-data request. A server from before the Pages
+ * headers joined the `x-void-*` family, such as one a deploy rolled back to,
+ * ignores the request's headers and names its build the old way.
+ */
+function answeringBuild(headers: Headers): string | null {
+  return headers.get(PAGES_BUILD_HEADER) ?? headers.get(LEGACY_PAGES_HEADER_NAMES.build);
+}
+
+/**
  * Loads `url` as a new document. Setting `location.href` to the current URL with
  * a fragment only scrolls, and that is the URL a refresh or a back/forward visit
  * asks for, so that case reloads the page instead.
@@ -469,7 +479,7 @@ type FetchPurpose = 'prefetch';
  * Sent on a page-data file fetch that follows an HTML answer to the same
  * navigation, so the server counts that navigation once.
  */
-const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
+const PAGE_DATA_FOLLOWUP_HEADER = 'X-Void-Pages-Followup';
 
 function variesOnPurpose(headers: Headers): boolean {
   return (
@@ -1165,8 +1175,8 @@ export async function createPageNavigationEngine<Component>(
     const result = await fetchPageResponse(url, {
       method: 'GET',
       headers: {
-        'X-VoidPages': 'true',
-        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-Void-Pages': 'true',
+        'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
         ...buildHeaders(pagesBuildId()),
         Accept: 'application/json',
         Purpose: 'prefetch',
@@ -1177,7 +1187,7 @@ export async function createPageNavigationEngine<Component>(
       return { data: null, reuse: 'visit' };
     }
     // A visit against a different deployment must take the guarded document reload path.
-    const servedBy = response.headers.get(PAGES_BUILD_HEADER);
+    const servedBy = answeringBuild(response.headers);
     if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
       stalePrefetches.set(url, servedBy);
       return { data: null, reuse: 'visit' };
@@ -1187,7 +1197,7 @@ export async function createPageNavigationEngine<Component>(
     if (result.redirectedTo || response.status === 204) {
       return { data: null, reuse };
     }
-    if (!response.headers.get('X-VoidPages')) {
+    if (!response.headers.get('X-Void-Pages')) {
       const file = await loadStaticPageData(
         url,
         response,
@@ -1497,15 +1507,15 @@ export async function createPageNavigationEngine<Component>(
 
     // A visit that fell back after the imports now requests data for the current session.
     commitTarget.session = _sessionChanges;
-    const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
+    const headers: Record<'X-Void-Pages' | 'X-Void-Pages-Version' | 'Accept', string> &
       Partial<
         Record<
           typeof PRESERVED_QUERY_HEADER | typeof PAGE_ACTION_RESULT_HEADER | 'Content-Type',
           string
         >
       > = {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       ...buildHeaders(pagesBuildId()),
       Accept: 'application/json',
     };
@@ -1627,7 +1637,7 @@ export async function createPageNavigationEngine<Component>(
       // so only a GET answer is allowed here, which includes the page a mutation was
       // redirected to with a 303. A response that names no build, from an older
       // Void, is not evidence of a new one.
-      const servedBy = response?.headers.get(PAGES_BUILD_HEADER) ?? null;
+      const servedBy = response ? answeringBuild(response.headers) : null;
       if (answeredMethod === 'GET' && servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
         // A newer visit owns the page now. Leaving it is not this visit's call, and
         // neither is the reload this tab may spend.
@@ -1680,7 +1690,7 @@ export async function createPageNavigationEngine<Component>(
         }
       }
 
-      if (response && !response.headers.get('X-VoidPages')) {
+      if (response && !response.headers.get('X-Void-Pages')) {
         if (method === 'GET') {
           const staticPageData = await loadStaticPageData(
             fetchUrl,
@@ -1780,7 +1790,7 @@ export async function createPageNavigationEngine<Component>(
         CACHE_VISITED_PAGE_DATA &&
         method === 'GET' &&
         response?.ok &&
-        response.headers.get('X-VoidPages') &&
+        response.headers.get('X-Void-Pages') &&
         pageData?.component === matchRoute(fetchUrl) &&
         !pageData.deferredKeys
       ) {

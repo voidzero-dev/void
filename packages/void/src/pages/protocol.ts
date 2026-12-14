@@ -159,7 +159,7 @@ type GetAssetTags = (
 ) => Promise<AssetTags>;
 
 function isPagesRequest(c: CloudContext): boolean {
-  return c.req.header('x-voidpages') === 'true';
+  return c.req.header('x-void-pages') === 'true';
 }
 
 function needsPageReload(c: CloudContext): boolean {
@@ -171,7 +171,7 @@ function needsPageReload(c: CloudContext): boolean {
   // Mutations keep their response: the action already ran, and a page load would
   // throw away its result.
   return (
-    c.req.header('X-VoidPages-Version') !== PAGES_PROTOCOL_VERSION ||
+    c.req.header('X-Void-Pages-Version') !== PAGES_PROTOCOL_VERSION ||
     (c.req.method === 'GET' && isStaleBuild(pagesBuildId(), c.req.header(PAGES_BUILD_HEADER)))
   );
 }
@@ -185,11 +185,11 @@ function legacyPageResponse(
   const headers = pageResponseHeaders(c, {
     'Content-Type': errors ? 'application/json' : 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
-    Vary: 'X-VoidPages, X-VoidPages-Version',
+    Vary: 'X-Void-Pages, X-Void-Pages-Version',
     // Tells the client why it is reloading, and from which build to reload.
     ...buildHeaders(pagesBuildId()),
   });
-  headers.delete('X-VoidPages');
+  headers.delete('X-Void-Pages');
   return new Response(errors ? JSON.stringify({ errors }) : null, {
     status: errors ? 422 : 200,
     headers,
@@ -223,8 +223,8 @@ function appendVary(headers: Headers, name: string): void {
 
 function varyPagesResponse(c: CloudContext): void {
   const headers = new Headers(c.res.headers);
-  appendVary(headers, 'X-VoidPages');
-  appendVary(headers, 'X-VoidPages-Version');
+  appendVary(headers, 'X-Void-Pages');
+  appendVary(headers, 'X-Void-Pages-Version');
   c.header('Vary', headers.get('Vary') ?? undefined);
 }
 
@@ -405,14 +405,14 @@ function pageJsonResponse(c: CloudContext, pageObj: PageObject): Response {
     // https://github.com/honojs/hono/blob/v4.13.17/src/context.ts#L652-L659
     status: c.newResponse(null).status,
     headers: pageResponseHeaders(c, {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       ...buildHeaders(pagesBuildId()),
       'Content-Type': 'application/json',
       // Not in Vary: the body does not depend on the build, and a per-build key
       // would split every shared cache entry. Only the reload response differs,
       // and it is no-store.
-      Vary: 'X-VoidPages, X-VoidPages-Version',
+      Vary: 'X-Void-Pages, X-Void-Pages-Version',
       ...POWERED_BY,
     }),
   });
@@ -1176,8 +1176,8 @@ async function runPageGet(
             return pageJsonResponse(c, pageObj);
           }
           // Stream NDJSON: first line is PageObject, subsequent lines are deferred groups
-          c.header('X-VoidPages', 'true');
-          c.header('X-VoidPages-Version', PAGES_PROTOCOL_VERSION);
+          c.header('X-Void-Pages', 'true');
+          c.header('X-Void-Pages-Version', PAGES_PROTOCOL_VERSION);
           const build = pagesBuildId();
           if (build !== '') {
             c.header(PAGES_BUILD_HEADER, build);
@@ -1438,7 +1438,7 @@ async function runPageMutation(
         'Content-Type': PAGE_ACTION_RESULT_TYPE,
         [PAGE_ACTION_RESULT_HEADER]: resultTargetId,
       });
-      headers.delete('X-VoidPages');
+      headers.delete('X-Void-Pages');
       protectPageActionResultCache(headers);
       return new Response(stringify({ result }), { headers });
     }

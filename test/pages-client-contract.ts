@@ -175,7 +175,7 @@ export function registerSharedClientTests({
     const page = await newPage();
     const pageDataRequests: Array<string> = [];
     page.on('request', (request) => {
-      if (request.url() === BASE + '/~1' && request.headers()['x-voidpages'] === 'true') {
+      if (request.url() === BASE + '/~1' && request.headers()['x-void-pages'] === 'true') {
         pageDataRequests.push(request.headers()['purpose'] ?? 'visit');
       }
     });
@@ -208,7 +208,7 @@ export function registerSharedClientTests({
     const pageDataRequests: Array<string> = [];
     page.on('request', (request) => {
       const url = new URL(request.url());
-      if (url.pathname === '/request-kind' && request.headers()['x-voidpages'] === 'true') {
+      if (url.pathname === '/request-kind' && request.headers()['x-void-pages'] === 'true') {
         pageDataRequests.push(`${url.search} ${request.headers()['purpose'] ?? 'visit'}`);
       }
     });
@@ -356,7 +356,7 @@ export function registerSharedClientTests({
       try {
         await page.route('**/~1', async (route) => {
           const headers = route.request().headers();
-          if (headers['x-voidpages'] === 'true' && headers['purpose'] !== 'prefetch') {
+          if (headers['x-void-pages'] === 'true' && headers['purpose'] !== 'prefetch') {
             await held;
           }
           await route.continue();
@@ -869,7 +869,7 @@ export function registerSharedClientTests({
       page.on('pageerror', (error) => pageErrors.push(error.message));
       const pageDataRequests: Array<string> = [];
       page.on('request', (request) => {
-        if (request.headers()['x-voidpages'] === 'true') {
+        if (request.headers()['x-void-pages'] === 'true') {
           const purpose = request.headers()['purpose'] ?? 'visit';
           pageDataRequests.push(`${new URL(request.url()).pathname} ${purpose}`);
         }
@@ -902,7 +902,7 @@ export function registerSharedClientTests({
       try {
         // Page data would never arrive, so the page can only render without it.
         await page.route('**/client-props/**', async (route) => {
-          if (route.request().headers()['x-voidpages'] === 'true') {
+          if (route.request().headers()['x-void-pages'] === 'true') {
             return;
           }
           await route.fallback();
@@ -1006,12 +1006,12 @@ export function registerSharedClientTests({
           let deployed = true;
           await page.route('**/*', async (route) => {
             const request = route.request();
-            if (request.headers()['x-voidpages'] === 'true') {
+            if (request.headers()['x-void-pages'] === 'true') {
               deployed = false;
               const response = await route.fetch();
               await route.fulfill({
                 response,
-                headers: { ...response.headers(), 'x-voidpages-build': 'newer-build' },
+                headers: { ...response.headers(), 'x-void-pages-build': 'newer-build' },
               });
             } else if (
               deployed &&
@@ -1117,9 +1117,9 @@ export function registerSharedClientTests({
     try {
       await page.route('**/users', async (route) => {
         const headers = route.request().headers();
-        if (headers['x-voidpages'] === 'true') {
-          versions.push(headers['x-voidpages-version']);
-          delete headers['x-voidpages-version'];
+        if (headers['x-void-pages'] === 'true') {
+          versions.push(headers['x-void-pages-version']);
+          delete headers['x-void-pages-version'];
           legacyRequests++;
         }
         await route.continue({ headers });
@@ -1152,7 +1152,7 @@ export function registerSharedClientTests({
   it('replaces shared data when a page response omits a previous key', async () => {
     const page = await newPage();
     await page.route('**/users', async (route) => {
-      if (route.request().headers()['x-voidpages'] !== 'true') {
+      if (route.request().headers()['x-void-pages'] !== 'true') {
         await route.continue();
         return;
       }

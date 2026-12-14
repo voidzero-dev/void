@@ -112,7 +112,7 @@ describe('prerender pool', () => {
       },
       async (path) => {
         dataRequests.push(path);
-        return Response.json({ path }, { headers: { 'X-VoidPages': 'true' } });
+        return Response.json({ path }, { headers: { 'X-Void-Pages': 'true' } });
       },
     );
     expect(peak).toBe(4);
@@ -149,7 +149,7 @@ describe('prerender pool', () => {
         expect(existsSync(join(root, 'deferred.html'))).toBe(true);
         return Response.json(
           { component: 'deferred', props: { stats: 1 }, deferredKeys: { stats: 'stats' } },
-          { headers: { 'X-VoidPages': 'true' } },
+          { headers: { 'X-Void-Pages': 'true' } },
         );
       },
     );
@@ -311,7 +311,7 @@ describe('prerender pool', () => {
       },
       async (path) => {
         dataRequests.push(path);
-        return Response.json({ path }, { headers: { 'X-VoidPages': 'true' } });
+        return Response.json({ path }, { headers: { 'X-Void-Pages': 'true' } });
       },
       (path, outputFile, error) => outputs.push([path, outputFile, error]),
     );

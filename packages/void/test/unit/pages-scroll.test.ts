@@ -246,7 +246,7 @@ describe('Pages scroll restoration', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+        Response.json({ component: 'home', props: {} }, { headers: { 'X-Void-Pages': 'true' } }),
       ),
     );
     const visit = page.engine.prepareVisit('/next');
@@ -267,7 +267,7 @@ describe('Pages scroll restoration', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+        Response.json({ component: 'home', props: {} }, { headers: { 'X-Void-Pages': 'true' } }),
       ),
     );
     for (const scrollY of [100, 200, 300]) {
@@ -316,7 +316,7 @@ describe('Pages scroll restoration', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () =>
-        Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+        Response.json({ component: 'home', props: {} }, { headers: { 'X-Void-Pages': 'true' } }),
       ),
     );
     const error = new DOMException('History blocked', 'SecurityError');
@@ -339,7 +339,7 @@ describe('Pages scroll restoration', () => {
       vi.stubGlobal(
         'fetch',
         vi.fn(async () =>
-          Response.json({ component: 'home', props: {} }, { headers: { 'X-VoidPages': 'true' } }),
+          Response.json({ component: 'home', props: {} }, { headers: { 'X-Void-Pages': 'true' } }),
         ),
       );
     }

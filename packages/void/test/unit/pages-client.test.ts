@@ -115,7 +115,7 @@ function stubClientGlobals(origin = 'http://localhost') {
 }
 
 function pageJson(body: unknown): Response {
-  return Response.json(body, { headers: { 'X-VoidPages': 'true' } });
+  return Response.json(body, { headers: { 'X-Void-Pages': 'true' } });
 }
 
 const loadComponent = async () => ({ default: {} });
@@ -159,7 +159,7 @@ afterEach(() => {
 describe('Pages build recovery', () => {
   function staleJson(body: unknown): Response {
     return Response.json(body, {
-      headers: { 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-1' },
+      headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Build': 'build-1' },
     });
   }
 
@@ -184,7 +184,7 @@ describe('Pages build recovery', () => {
     expect(fetch).toHaveBeenCalledWith(
       '/next?tab=1',
       expect.objectContaining({
-        headers: expect.objectContaining({ 'X-VoidPages-Build': 'build-2' }),
+        headers: expect.objectContaining({ 'X-Void-Pages-Build': 'build-2' }),
       }),
     );
     // A document load keeps the query and the fragment, and never renders stale props.
@@ -214,7 +214,7 @@ describe('Pages build recovery', () => {
     // An older Void names no build. It is not evidence of a new one.
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json(stalePage, { headers: { 'X-VoidPages': 'true' } })),
+      vi.fn(async () => Response.json(stalePage, { headers: { 'X-Void-Pages': 'true' } })),
     );
     const applyUpdate = vi.fn();
     const { router } = await createTestRouter({ adapter: { applyUpdate } });
@@ -237,7 +237,7 @@ describe('Pages build recovery', () => {
   // The shape the server actually sends: a reload response, not page props.
   const staleReloadResponse = () =>
     new Response(null, {
-      headers: { 'X-VoidPages-Build': 'build-1', 'Cache-Control': 'no-store' },
+      headers: { 'X-Void-Pages-Build': 'build-1', 'Cache-Control': 'no-store' },
     });
 
   it.each([
@@ -290,7 +290,7 @@ describe('Pages build recovery', () => {
           ? stale.promise
           : Response.json(
               { ...stalePage, url: '/new' },
-              { headers: { 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-2' } },
+              { headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Build': 'build-2' } },
             ),
       ),
     );
@@ -436,7 +436,7 @@ describe('Pages build recovery', () => {
       .fn()
       .mockResolvedValueOnce(
         new Response(null, {
-          headers: { 'X-VoidPages-Redirect': String(status), Location: '/items/1' },
+          headers: { 'X-Void-Pages-Redirect': String(status), Location: '/items/1' },
         }),
       )
       .mockResolvedValueOnce(answer);
@@ -534,7 +534,7 @@ describe('Pages serialization compatibility', () => {
       const result = await router.visit('/next', operation === 'action' ? { method: 'POST' } : {});
       expect(result).toMatchObject({ props: { date: new Date('2026-11-08'), count: 42n } });
       expect(requests).toHaveLength(1);
-      expect(requests[0].headers.get('X-VoidPages-Version')).toBe(PAGES_PROTOCOL_VERSION);
+      expect(requests[0].headers.get('X-Void-Pages-Version')).toBe(PAGES_PROTOCOL_VERSION);
       expect(window.location.href).toBeUndefined();
     },
   );
@@ -548,8 +548,8 @@ describe('Pages serialization compatibility', () => {
       const responses: Array<Response> = [];
       vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
         const request = new Request(new URL(url, 'http://localhost'), init);
-        // Reproduce a deployed client that only sends X-VoidPages: true.
-        request.headers.delete('X-VoidPages-Version');
+        // Reproduce a deployed client that only sends X-Void-Pages: true.
+        request.headers.delete('X-Void-Pages-Version');
         const response = await app.fetch(request);
         responses.push(response.clone());
         return response;
@@ -567,10 +567,10 @@ describe('Pages serialization compatibility', () => {
       expect(action).toHaveBeenCalledTimes(operation === 'action' ? 1 : 0);
       expect(responses).toHaveLength(1);
       expect(responses[0].status).toBe(200);
-      expect(responses[0].headers.has('X-VoidPages')).toBe(false);
+      expect(responses[0].headers.has('X-Void-Pages')).toBe(false);
       expect(responses[0].headers.get('Content-Type')).toContain('text/plain');
       expect(responses[0].headers.get('Cache-Control')).toBe('no-store');
-      expect(responses[0].headers.get('Vary')).toContain('X-VoidPages-Version');
+      expect(responses[0].headers.get('Vary')).toContain('X-Void-Pages-Version');
       expect(await responses[0].text()).toBe('');
       if (operation === 'action') {
         expect(responses[0].headers.get('Set-Cookie')).toContain('saved=yes');
@@ -583,7 +583,7 @@ describe('Pages serialization compatibility', () => {
     const { app, loader, action } = server(true);
     vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
       const request = new Request(new URL(url, 'http://localhost'), init);
-      request.headers.delete('X-VoidPages-Version');
+      request.headers.delete('X-Void-Pages-Version');
       return app.fetch(request);
     });
     const { router } = await createTestRouter();
@@ -624,7 +624,7 @@ describe('createVoidRouter', () => {
       const fetchMock = vi.fn(
         async (_input: string) =>
           new Response(serializePageData(page), {
-            headers: { 'X-VoidPages': 'true', 'Content-Type': 'application/json' },
+            headers: { 'X-Void-Pages': 'true', 'Content-Type': 'application/json' },
           }),
       );
       vi.stubGlobal('fetch', fetchMock);
@@ -753,7 +753,7 @@ describe('createVoidRouter', () => {
           expect(fetchMock).toHaveBeenCalledWith(
             url,
             expect.objectContaining({
-              headers: expect.objectContaining({ 'X-VoidPages': 'true' }),
+              headers: expect.objectContaining({ 'X-Void-Pages': 'true' }),
             }),
           );
         }
@@ -835,7 +835,7 @@ describe('createVoidRouter', () => {
         expect(
           fetchMock.mock.calls.map(([input, init]) => {
             const headers = new Headers(init?.headers);
-            return [input, headers.get('Purpose'), headers.get('X-VoidPages-Followup')];
+            return [input, headers.get('Purpose'), headers.get('X-Void-Pages-Followup')];
           }),
         ).toEqual([
           ...(fastPath ? [['/_void/pages/docs.json', purpose, null]] : []),
@@ -944,7 +944,7 @@ describe('createVoidRouter', () => {
     expect(fetch).toHaveBeenCalledWith(
       '/editor?save&page=2&search=foo',
       expect.objectContaining({
-        headers: expect.objectContaining({ 'X-VoidPages-Preserved-Query': 'page=2&search=foo' }),
+        headers: expect.objectContaining({ 'X-Void-Pages-Preserved-Query': 'page=2&search=foo' }),
       }),
     );
     expect(window.scrollTo).not.toHaveBeenCalled();
@@ -1777,7 +1777,7 @@ describe('createVoidRouter', () => {
                 controller.enqueue(encoder.encode(serializePageData(pageData) + '\n'));
               },
             }),
-            { headers: { 'X-VoidPages': 'true', 'Content-Type': 'application/x-ndjson' } },
+            { headers: { 'X-Void-Pages': 'true', 'Content-Type': 'application/x-ndjson' } },
           ),
         );
       }),
@@ -1951,7 +1951,7 @@ describe('createVoidRouter', () => {
     function noStorePageJson(body: unknown, init?: ResponseInit): Response {
       return Response.json(body, {
         ...init,
-        headers: { 'X-VoidPages': 'true', 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+        headers: { 'X-Void-Pages': 'true', 'Cache-Control': 'no-store', Pragma: 'no-cache' },
       });
     }
 
@@ -2236,7 +2236,7 @@ describe('createVoidRouter', () => {
     stubClientGlobals();
     const failure = new Response(
       JSON.stringify({ component: 'error-plan', props: { error: { status: 500 } } }),
-      { status: 500, headers: { 'X-VoidPages': 'true', 'Cache-Control': 'no-store' } },
+      { status: 500, headers: { 'X-Void-Pages': 'true', 'Cache-Control': 'no-store' } },
     );
     const fetchMock = vi
       .fn()
@@ -2873,9 +2873,9 @@ describe('createVoidRouter', () => {
       '/next',
       expect.objectContaining({
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          'X-VoidPages-Redirect': 'manual',
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Redirect': 'manual',
           Accept: 'application/json',
         },
       }),
@@ -2976,9 +2976,9 @@ describe('createVoidRouter', () => {
       '/docs',
       expect.objectContaining({
         headers: {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          'X-VoidPages-Redirect': 'manual',
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages-Redirect': 'manual',
           Accept: 'application/json',
         },
       }),
@@ -3233,7 +3233,7 @@ describe('createVoidRouter', () => {
             new Response(stream, {
               headers: {
                 'content-type': 'application/x-ndjson',
-                'X-VoidPages': 'true',
+                'X-Void-Pages': 'true',
               },
             }),
           );
@@ -3587,7 +3587,7 @@ describe('createVoidRouter other-origin visits', () => {
       '/users',
       expect.objectContaining({
         method: 'GET',
-        headers: expect.objectContaining({ 'X-VoidPages': 'true' }),
+        headers: expect.objectContaining({ 'X-Void-Pages': 'true' }),
       }),
     );
     expect(applyUpdate).toHaveBeenCalledTimes(1);
@@ -4209,8 +4209,8 @@ it('sends long preserved action queries within the Node HTTP header limit', asyn
     preserved: string | Array<string> | undefined;
   }> = [];
   const server = createServer((request, response) => {
-    requests.push({ url: request.url, preserved: request.headers['x-voidpages-preserved-query'] });
-    response.writeHead(200, { 'X-VoidPages': 'true', 'Content-Type': 'application/json' });
+    requests.push({ url: request.url, preserved: request.headers['x-void-pages-preserved-query'] });
+    response.writeHead(200, { 'X-Void-Pages': 'true', 'Content-Type': 'application/json' });
     response.end(JSON.stringify(page));
   });
   server.listen(0, '127.0.0.1');
@@ -4309,7 +4309,7 @@ it('releases a result-only navigation resource when its shell settles', async ()
   const result = new Response('[{"result":1},42]', {
     headers: {
       'Content-Type': 'application/vnd.void.action-result+json',
-      'X-VoidPages-Action-Result': pageActionTargetId(new URL(target, window.location.origin)),
+      'X-Void-Pages-Action-Result': pageActionTargetId(new URL(target, window.location.origin)),
     },
   });
   const page = { component: 'home', props: {}, errors: null, url: '/next' };
@@ -4347,7 +4347,7 @@ it('releases a result-only navigation resource when its shell settles', async ()
 
 it('settles result-only actions without a page commit and preserves newer visits', async () => {
   stubClientGlobals();
-  const resultHeader = 'X-VoidPages-Action-Result';
+  const resultHeader = 'X-Void-Pages-Action-Result';
   const resultType = 'application/vnd.void.action-result+json';
   window.location.pathname = '/preview/2';
   window.location.search = '?tab=profile';
@@ -4609,7 +4609,7 @@ describe('page client prefetch', () => {
     const { signal } = pagePrefetch.mock.calls[0][0] as { signal: AbortSignal };
     expect(router.isPrefetched('/~ada')).toBe(false);
     expect(signal.aborted).toBe(false);
-    loader.resolve(new Response('{', { headers: { 'X-VoidPages': 'true' } }));
+    loader.resolve(new Response('{', { headers: { 'X-Void-Pages': 'true' } }));
     await expect(visit).rejects.toThrow();
     expect(signal.aborted).toBe(true);
   });
@@ -5624,7 +5624,7 @@ describe('page clientProps', () => {
     fetch.mockImplementation(async () =>
       Response.json(
         { component: 'people/[username]', props: {}, url: '/~ada', errors: null },
-        { headers: { 'X-VoidPages': 'true', 'X-VoidPages-Build': 'build-2' } },
+        { headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Build': 'build-2' } },
       ),
     );
 

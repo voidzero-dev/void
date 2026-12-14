@@ -3,6 +3,7 @@ import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import { systemHealthCheckNames } from '../../operator/system-operations.ts';
 import { getPlatformDisplayName } from '../../platform-identity.ts';
+import { isPagesRequest } from '../pages-request.ts';
 import { renderAdminPage } from '../react/server.ts';
 import { createAdminFateClient } from './client.ts';
 import { fateServer } from './server.ts';
@@ -48,7 +49,7 @@ export async function renderDashboardFatePage(context: Context<ApiEnv>): Promise
   };
   // Page-object navigations carry a cheap route shell. The persistent browser
   // Fate client resolves it from cache or requests the missing view.
-  if (context.req.header('X-VoidPages') === 'true') {
+  if (isPagesRequest(context.req.raw)) {
     return renderAdminPage(context, 'dashboard', 'Dashboard', props);
   }
 
@@ -100,7 +101,7 @@ export async function renderFateListPage(
     platformName: getPlatformDisplayName(context.env, context.req.url),
     username: context.get('user').login,
   };
-  if (context.req.header('X-VoidPages') === 'true') {
+  if (isPagesRequest(context.req.raw)) {
     return renderAdminPage(context, page, title, props);
   }
 
@@ -176,7 +177,7 @@ export async function renderFateDetailPage(
     platformName: getPlatformDisplayName(context.env, context.req.url),
     username: context.get('user').login,
   };
-  if (context.req.header('X-VoidPages') === 'true') {
+  if (isPagesRequest(context.req.raw)) {
     return renderAdminPage(context, page, title, props);
   }
 

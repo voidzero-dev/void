@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono';
 import { etag } from 'hono/etag';
 import { HTTPException } from 'hono/http-exception';
 import { matchedRoutes } from 'hono/route';
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { routeUrl } from 'void/routes';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { defer } from '../../src/pages/defer.ts';
@@ -212,7 +212,7 @@ describe('typed HTTP execution', () => {
     app.get('/api/kind', (c) => c.json({ nav: c.isClientNavigation(), pre: c.isPrefetch() }));
     const response = await app.fetch(
       new Request('https://app.test/api/kind', {
-        headers: { 'X-VoidPages': 'true', Purpose: 'prefetch' },
+        headers: { 'X-Void-Pages': 'true', Purpose: 'prefetch' },
       }),
     );
     expect(await response.json()).toEqual({ nav: false, pre: false });
@@ -1300,7 +1300,7 @@ describe('typed Pages and SSR execution', () => {
           new Request('https://app.test' + path, {
             method: path.includes('update') ? 'PUT' : 'POST',
             headers: {
-              'X-VoidPages-Preserved-Query': preserved,
+              'X-Void-Pages-Preserved-Query': preserved,
               ...(through === 'middleware' ? { 'x-anon': '1' } : {}),
             },
           }),
@@ -1314,9 +1314,9 @@ describe('typed Pages and SSR execution', () => {
         new Request('https://app.test/named?save&page=2', {
           method: 'POST',
           headers: {
-            'x-voidpages': 'true',
-            'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-            'X-VoidPages-Preserved-Query': 'page=2',
+            'x-void-pages': 'true',
+            'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
+            'X-Void-Pages-Preserved-Query': 'page=2',
           },
         }),
       );
@@ -1347,7 +1347,7 @@ describe('typed Pages and SSR execution', () => {
       const response = await app.fetch(
         new Request('https://app.test/named?delete=confirm&page=2', {
           method: 'POST',
-          headers: { 'X-VoidPages-Preserved-Query': 'delete=confirm&page=2' },
+          headers: { 'X-Void-Pages-Preserved-Query': 'delete=confirm&page=2' },
         }),
       );
 
@@ -1393,7 +1393,7 @@ describe('typed Pages and SSR execution', () => {
         const response = await app.fetch(
           new Request('https://app.test/source?delete=confirm', {
             method: 'POST',
-            headers: { 'X-VoidPages-Preserved-Query': 'delete=confirm' },
+            headers: { 'X-Void-Pages-Preserved-Query': 'delete=confirm' },
           }),
         );
 
@@ -1433,7 +1433,7 @@ describe('typed Pages and SSR execution', () => {
       const response = await createNamedActionApp().fetch(
         new Request('https://app.test/named?save&page=2', {
           method: 'POST',
-          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
       expect(decodePageData<{ url: string }>(await response.json()).url).toBe('/named?page=2');
@@ -1479,7 +1479,7 @@ describe('typed Pages and SSR execution', () => {
       const response = await app.fetch(
         new Request('https://app.test' + path, {
           method,
-          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
       const page = decodePageData(await response.json());
@@ -1520,8 +1520,8 @@ describe('typed Pages and SSR execution', () => {
     const response = await app.fetch(
       new Request('https://app.test/page', {
         headers: {
-          'x-voidpages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'x-void-pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           Purpose: 'prefetch',
         },
       }),
@@ -1544,7 +1544,7 @@ describe('typed Pages and SSR execution', () => {
     );
     const response = await app.fetch(
       new Request('https://app.test/page', {
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       }),
     );
     expect(decodePageData<{ props: unknown }>(await response.json()).props).toEqual({
@@ -1577,7 +1577,7 @@ describe('typed Pages and SSR execution', () => {
     );
     const read = async (path: string) => {
       const response = await app.request(path + '?page=2', {
-        headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
       return decodePageData(await response.json());
     };
@@ -1608,7 +1608,7 @@ describe('typed Pages and SSR execution', () => {
     const title = async (path: string) => {
       const response = await app.fetch(
         new Request('https://app.test' + path, {
-          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
       return decodePageData<{ head?: { title?: string } }>(await response.json()).head?.title;
@@ -1640,7 +1640,7 @@ describe('typed Pages and SSR execution', () => {
     const title = async (path: string) => {
       const response = await app.fetch(
         new Request('https://app.test' + path, {
-          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
       return decodePageData<{ head?: { title?: string } }>(await response.json()).head?.title;
@@ -1664,7 +1664,7 @@ describe('typed Pages and SSR execution', () => {
     const head = async (path: string) => {
       const response = await app.fetch(
         new Request('https://app.test' + path, {
-          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+          headers: { 'x-void-pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
         }),
       );
       return decodePageData<{ head?: Record<string, unknown> }>(await response.json()).head;
@@ -1699,7 +1699,7 @@ describe('typed Pages and SSR execution', () => {
     [{}, true],
     [{ Accept: 'application/json' }, false],
     [{ Accept: '*/*', 'Sec-Fetch-Dest': 'image' }, false],
-    [{ Accept: 'application/json', 'X-VoidPages': 'true' }, true],
+    [{ Accept: 'application/json', 'X-Void-Pages': 'true' }, true],
   ] as const)(
     'uses the app not-found component only for page requests: %j',
     async (headers, page) => {
@@ -2318,8 +2318,8 @@ describe('page loaders and actions composed with defineHandler middleware', () =
   const get = (
     app: Hono,
     headers: Record<string, string> = {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
     },
   ) => app.fetch(new Request('https://app.test/db', { headers }));
   const post = (app: Hono, body: unknown, pages = true) =>
@@ -2327,7 +2327,7 @@ describe('page loaders and actions composed with defineHandler middleware', () =
       new Request('https://app.test/db?create', {
         method: 'POST',
         headers: {
-          ...(pages && { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }),
+          ...(pages && { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }),
           Origin: 'https://app.test',
           'Content-Type': 'application/json',
         },
@@ -2396,7 +2396,7 @@ describe('page loaders and actions composed with defineHandler middleware', () =
         expect(response.headers.get('Retry-After')).toBe('120');
         expect(response.headers.getSetCookie()).toEqual(['session=renewed; HttpOnly', 'locale=en']);
         if (format === 'Pages JSON') {
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           expect(decodePageData(JSON.parse(body))).toMatchObject({
             component: 'page',
             props: { message },
@@ -2420,7 +2420,7 @@ describe('page loaders and actions composed with defineHandler middleware', () =
         expect(response.status).toBe(429);
         if (format === 'Pages JSON') {
           expect(response.headers.get('Content-Type')).toBe('application/x-ndjson');
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           expect(body).toContain(
             serializePageData({ __deferred: 'slow', data: 'Try again later' }),
           );
@@ -2440,8 +2440,8 @@ describe('page loaders and actions composed with defineHandler middleware', () =
       }),
     });
     const response = await get(app, {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+      'X-Void-Pages': 'true',
+      'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
       Purpose: 'prefetch',
     });
     expect(response.status).toBe(503);
@@ -2508,8 +2508,8 @@ describe('page loaders and actions composed with defineHandler middleware', () =
     expect(
       (
         await get(app, {
-          'X-VoidPages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          'X-Void-Pages': 'true',
+          'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
           'If-None-Match': json,
         })
       ).status,
@@ -2639,5 +2639,114 @@ describe('page loaders and actions composed with defineHandler middleware', () =
     });
     lateApp.onError(() => new Response('failed', { status: 500 }));
     expect((await post(lateApp, {})).status).toBe(500);
+  });
+});
+
+describe('Pages requests under the header names from before the x-void-* rename', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  const pageOptions = {
+    componentId: 'notes',
+    render: async () => '<html></html>',
+    assets: async () => ({ css: '', body: '', preloads: '' }),
+    headConfig: undefined,
+    renderOptions: { renderMode: 'server' as const },
+  };
+
+  function pageWorker(
+    mod: Record<string, unknown>,
+    overrides: Partial<Parameters<typeof createWorkerFetch>[0]> = {},
+  ) {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    const load = async () => mod;
+    app.get('/notes', createPageGetHandler({ ...pageOptions, load }));
+    app.post('/notes', createPageMutationHandler({ ...pageOptions, load }));
+    return worker({ app: app as never, ...overrides });
+  }
+
+  // What a tab from a build before the rename sends.
+  const previousTab = (build: string, init: RequestInit = {}) =>
+    new Request('https://app.test/notes', {
+      ...init,
+      headers: {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        'X-VoidPages-Build': build,
+        ...(init.headers as Record<string, string>),
+      },
+    });
+
+  it('answers page data under the names the tab reads', async () => {
+    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    const fetch = pageWorker({ loader: () => ({ notes: ['a'] }) });
+
+    const response = await fetch(previousTab('build-2'), {}, context);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-VoidPages-Version')).toBe(PAGES_PROTOCOL_VERSION);
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages')).toBeNull();
+    expect(response.headers.get('Vary')).toContain('x-voidpages, x-voidpages-version');
+    const page = decodePageData<{ props: unknown }>(await response.json());
+    expect(page.props).toEqual({ notes: ['a'] });
+  });
+
+  it('reloads the tab with the build recovery answer once its build is gone', async () => {
+    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    const loader = vi.fn(() => ({ notes: ['a'] }));
+    const fetch = pageWorker({ loader });
+
+    const response = await fetch(previousTab('build-1'), {}, context);
+
+    // Never page data and never HTML: the tab sees another build and loads the document.
+    expect(loader).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toContain('text/plain');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('X-VoidPages')).toBeNull();
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(await response.text()).toBe('');
+  });
+
+  it('runs an action from the tab once and answers under the names it reads', async () => {
+    vi.stubEnv('__VOID_PAGES_BUILD_ID', 'build-2');
+    const action = vi.fn(() => ({ saved: true }));
+    const fetch = pageWorker({ loader: () => ({ notes: [] }), action });
+
+    const response = await fetch(
+      previousTab('build-1', {
+        method: 'POST',
+        headers: { Origin: 'https://app.test', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'a' }),
+      }),
+      {},
+      context,
+    );
+
+    expect(action).toHaveBeenCalledOnce();
+    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-VoidPages-Build')).toBe('build-2');
+    expect(response.headers.get('X-Void-Pages')).toBeNull();
+  });
+
+  it('hands ISR the current names, so it never serves the tab cached HTML', async () => {
+    const handle = vi.fn(async () => null);
+    const fetch = pageWorker(
+      { loader: () => ({ notes: [] }) },
+      { isr: { deploymentId: () => 'deployment', handle } },
+    );
+
+    await fetch(previousTab('build-1'), { ISR_CACHE: {} }, context);
+
+    expect(handle).toHaveBeenCalledOnce();
+    const seen = (handle.mock.calls[0] as unknown as [Request])[0];
+    expect(seen.headers.get('X-Void-Pages')).toBe('true');
+    expect(seen.headers.get('X-Void-Pages-Build')).toBe('build-1');
+    expect(seen.headers.has('X-VoidPages')).toBe(false);
   });
 });

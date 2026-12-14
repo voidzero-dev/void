@@ -237,14 +237,14 @@ describe('Pages loader boundary protocol', () => {
         const response = await app.request('https://app.test/items/1', {
           headers:
             format === 'Pages JSON'
-              ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+              ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
               : { Accept: 'text/html' },
         });
         const body = await response.text();
         expect(loaderCalls).toBe(1);
         expect(response.status).toBe(status);
         if (format === 'Pages JSON') {
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           expect(deserializePageData(body)).toMatchObject({
             component: 'items-error',
             props: { error: { status, message } },
@@ -287,11 +287,11 @@ describe('Pages loader boundary protocol', () => {
           const response = await app.request('https://app.test/', {
             headers:
               format === 'Pages JSON'
-                ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+                ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
                 : { Accept: 'text/html' },
           });
           expect(response.status).toBe(status);
-          expect(response.headers.has('X-VoidPages')).toBe(false);
+          expect(response.headers.has('X-Void-Pages')).toBe(false);
           expect(response.headers.get(status === 302 ? 'Location' : 'Retry-After')).toBe(
             status === 302 ? '/login' : '120',
           );
@@ -340,13 +340,13 @@ describe('Pages loader boundary protocol', () => {
         }),
       );
       const response = await app.request('https://app.test/items/1', {
-        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        headers: { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION },
       });
       expect(response.status).toBe(kind === 'unexpected' ? 500 : 404);
-      expect(response.headers.get('X-VoidPages')).toBe('true');
+      expect(response.headers.get('X-Void-Pages')).toBe('true');
       expect(response.headers.get('Cache-Control')).toBe('no-store');
       expect(response.headers.get('Vary')).toContain('Accept-Language');
-      expect(response.headers.get('Vary')).toContain('X-VoidPages-Version');
+      expect(response.headers.get('Vary')).toContain('X-Void-Pages-Version');
       expect(response.headers.get('X-Security')).toBe('retained');
       expect(response.headers.has('ETag')).toBe(false);
       if (kind === 'returned') {
@@ -405,7 +405,7 @@ describe('Pages loader boundary protocol', () => {
     expect(response.status).toBe(404);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Vary')).toContain('Accept-Language');
-    expect(response.headers.get('Vary')).toContain('X-VoidPages-Version');
+    expect(response.headers.get('Vary')).toContain('X-Void-Pages-Version');
     expect(response.headers.getSetCookie().sort()).toEqual([
       'loader=yes; HttpOnly',
       'middleware=yes; HttpOnly',
@@ -492,7 +492,7 @@ describe('loader not-found dispatch', () => {
       );
       const response = await app.request('https://app.test/items/1', {
         headers: pages
-          ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+          ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
           : {},
       });
       expect(response.status).toBe(404);
@@ -551,7 +551,7 @@ describe('loader not-found dispatch', () => {
         'https://app.test/items/missing',
         {
           headers: pages
-            ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+            ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
             : {},
         },
         {
@@ -666,8 +666,8 @@ describe.each([false, true])('boundary titles (Pages: %s)', (pages) => {
       const response = await app.request('https://app.test/', {
         headers: pages
           ? {
-              'X-VoidPages': 'true',
-              'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+              'X-Void-Pages': 'true',
+              'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
             }
           : {},
       });
@@ -734,7 +734,7 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
     );
     const response = await app.request('https://app.test/', {
       headers: pages
-        ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+        ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
         : {},
     });
     const body = await response.text();

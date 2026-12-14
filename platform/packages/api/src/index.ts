@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import { adminFateHandler } from './admin/fate/server.ts';
 import { adminAuthMiddleware } from './admin/middleware/auth.ts';
 import { adminCsrfMiddleware } from './admin/middleware/csrf.ts';
+import { isPagesRequest } from './admin/pages-request.ts';
 import adminAuthConfig from './admin/routes/auth-config.tsx';
 import adminBuilds from './admin/routes/builds.tsx';
 import connectedApps from './admin/routes/connected-apps.ts';
@@ -287,8 +288,7 @@ const app = new Hono<ApiEnv>()
       if (
         context.req.method === 'GET' &&
         (context.req.path === '/admin' || context.req.path.startsWith('/admin/')) &&
-        (context.req.header('Accept')?.includes('text/html') ||
-          context.req.header('X-VoidPages') === 'true')
+        (context.req.header('Accept')?.includes('text/html') || isPagesRequest(context.req.raw))
       ) {
         context.header('Cache-Control', 'private, no-store');
         return context.redirect('/admin/status', 302);

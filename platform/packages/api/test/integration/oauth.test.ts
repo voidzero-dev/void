@@ -942,7 +942,7 @@ describe('registered OAuth applications', () => {
       Origin: origin,
       Cookie: 'admin_token=' + admin.adminJwt,
       'Content-Type': 'application/x-www-form-urlencoded',
-      'X-VoidPages': 'true',
+      'X-Void-Pages': 'true',
     };
     expect(
       (

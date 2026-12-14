@@ -299,14 +299,14 @@ export const loader = defineHandler(c => {
       for (const pages of [false, true]) {
         const headers = {
           'X-Test-Guard': guard,
-          ...(pages && { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }),
+          ...(pages && { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }),
         };
         const response = await fetch(base + '/islands', { headers });
         expect(response.status).toBe(404);
         expect(response.headers.get('X-Security')).toBe('retained');
         const body = await response.text();
         if (pages) {
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           const data = deserializePageData<{ component: string }>(body);
           expect(data.component).toContain('_void:boundary:root-not-found:');
           expect(data).toMatchObject({
@@ -322,7 +322,7 @@ export const loader = defineHandler(c => {
           headers: { ...headers, 'X-Test-Guard': 'explicit' },
         });
         expect(explicit.status).toBe(404);
-        expect(explicit.headers.has('X-VoidPages')).toBe(false);
+        expect(explicit.headers.has('X-Void-Pages')).toBe(false);
         expect(await explicit.text()).toBe('Hidden by guard');
       }
     },
@@ -347,7 +347,7 @@ export const loader = defineHandler(c => {
         headers: {
           'X-Test-Error-Status': String(status),
           ...(format === 'Pages JSON'
-            ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+            ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
             : { Accept: 'text/html' }),
         },
       });
@@ -355,7 +355,7 @@ export const loader = defineHandler(c => {
       expect(response.status).toBe(status);
       expect(body).not.toContain('SECRET_');
       if (format === 'Pages JSON') {
-        expect(response.headers.get('X-VoidPages')).toBe('true');
+        expect(response.headers.get('X-Void-Pages')).toBe('true');
         expect(deserializePageData(body)).toMatchObject({
           props: { error: { status, message } },
           shared: { viewer: 'alice' },
@@ -384,7 +384,7 @@ export const loader = defineHandler(c => {
       for (const pages of [false, true]) {
         const response = await fetch(base + path, {
           headers: pages
-            ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+            ? { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION }
             : { Accept: 'text/html' },
         });
         expect(response.status, path).toBe(status);
@@ -394,7 +394,7 @@ export const loader = defineHandler(c => {
         expect(text).not.toContain('SECRET_');
         const title = `${status === 404 ? 'Page not found' : 'Internal Server Error'} | Error tests`;
         if (pages) {
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           expect(deserializePageData(text)).toMatchObject({
             url: path,
             shared: { viewer: 'alice' },
@@ -443,12 +443,12 @@ export const loader = defineHandler(c => {
         const navigation = page.waitForResponse(
           (response) =>
             response.url() === base + path &&
-            response.request().headers()['x-voidpages'] === 'true',
+            response.request().headers()['x-void-pages'] === 'true',
         );
         await page.evaluate(`window.testRouter.visit(${JSON.stringify(path)})`);
         const response = await navigation;
         expect(response.status()).toBe(status);
-        expect(response.headers()['x-voidpages']).toBe('true');
+        expect(response.headers()['x-void-pages']).toBe('true');
         await expect.poll(() => page.locator('h1').textContent()).toBe('Status page');
         expect(await page.locator('nav').getAttribute('data-retained')).toBe('yes');
       }

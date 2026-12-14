@@ -1,7 +1,7 @@
 import { PAGE_ACTION_RESULT_HEADER } from '@void/edge';
 import { isSameOrigin } from './url.ts';
 
-const REDIRECT_HEADER = 'X-VoidPages-Redirect';
+const REDIRECT_HEADER = 'X-Void-Pages-Redirect';
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** Opt-in transport: fetch hides redirect Location headers and drops fragments from response.url. */

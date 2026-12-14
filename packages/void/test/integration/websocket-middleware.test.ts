@@ -397,7 +397,7 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
     const headers = {
       Authorization: 'Bearer allowed',
       'x-directory-deny': 'throw',
-      'X-VoidPages': 'true',
+      'X-Void-Pages': 'true',
     };
     for (const url of [
       '/upgrade-only/overlap',
@@ -415,7 +415,11 @@ export default { __kind: "socket", messages: { client: schema, server: schema } 
     expect(await page.text()).toContain('Page winner');
     expect(page.headers.get('x-directory-guard')).toBeNull();
     const legacy = await miniflare.dispatchFetch('http://localhost/upgrade-only/overlap', {
-      headers: { Authorization: headers.Authorization, 'X-VoidPages': 'true', 'x-page-error': '1' },
+      headers: {
+        Authorization: headers.Authorization,
+        'X-Void-Pages': 'true',
+        'x-page-error': '1',
+      },
     });
     expect(legacy.status).toBe(200);
     expect(await legacy.text()).toBe('');

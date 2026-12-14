@@ -21,8 +21,8 @@ function readDocumentMarker() {
 
 const repository = join(import.meta.dirname, '../../../..');
 const pagesHeaders = {
-  'X-VoidPages': 'true',
-  'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+  'X-Void-Pages': 'true',
+  'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION,
 };
 const renderedExamples = [
   {
@@ -197,7 +197,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
             expect(body).toContain('window.__resolveDeferred("details"');
           }
         } else {
-          expect(response.headers.get('X-VoidPages')).toBe('true');
+          expect(response.headers.get('X-Void-Pages')).toBe('true');
           const lines = body.trim().split('\n');
           const data = deserializePageData<PageData>(lines[0]);
           expect(data.url).toBe(example.path);
@@ -304,7 +304,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
               response.url() === base + example.path &&
               (navigation === 'Document load'
                 ? response.request().isNavigationRequest()
-                : response.request().headers()['x-voidpages'] === 'true'),
+                : response.request().headers()['x-void-pages'] === 'true'),
           );
           await page
             .locator(`a[href="${example.path}"]`)
@@ -317,7 +317,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
             expect(response.headers()['content-type']).toContain('text/html');
             await waitForToastToOpen(page);
           } else {
-            expect(response.headers()['x-voidpages']).toBe('true');
+            expect(response.headers()['x-void-pages']).toBe('true');
           }
           await expect.poll(() => page.locator('main h1').textContent()).toBe(example.heading);
           await expect
@@ -404,7 +404,7 @@ function httpErrorsSuite(mode: HttpErrorsMode): void {
         expect(response.status()).toBe(429);
         expect(response.headers()['retry-after']).toBe('120');
         expect(response.headers()['content-type']).toContain('application/json');
-        expect(response.request().headers()['x-voidpages-version']).toBe(PAGES_PROTOCOL_VERSION);
+        expect(response.request().headers()['x-void-pages-version']).toBe(PAGES_PROTOCOL_VERSION);
         expect(deserializePageData(await response.text())).toMatchObject({
           props: { details: 'Too many requests' },
         });

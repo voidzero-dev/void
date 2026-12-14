@@ -15,7 +15,7 @@ import {
 } from '../../src/runtime/routing/pages.ts';
 import type { PageRouteOptions } from '../../src/runtime/routing/pages.ts';
 
-const pagesHeaders = { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION };
+const pagesHeaders = { 'X-Void-Pages': 'true', 'X-Void-Pages-Version': PAGES_PROTOCOL_VERSION };
 const origins = ['loader', 'handler middleware', 'application middleware'] as const;
 type Origin = (typeof origins)[number];
 
@@ -99,7 +99,7 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
     expect(response.headers.getSetCookie()).toEqual(['session=retained; Path=/']);
     const component = origin === 'application middleware' ? 'root-error' : 'nested-error';
     if (pages) {
-      expect(response.headers.get('X-VoidPages')).toBe('true');
+      expect(response.headers.get('X-Void-Pages')).toBe('true');
       expect(deserializePageData(await response.text())).toMatchObject({
         component,
         props: { error: { status: 403, message: 'Access denied' } },
@@ -133,7 +133,7 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
     });
     const response = await app.request('/items/123', { headers: pagesHeaders });
     expect(response.status).toBe(status);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(response.headers.get('Location')).toBe('/login');
     expect(response.headers.get('Content-Disposition')).toContain('attachment');
     expect(await response.text()).toBe('Explicit response');
@@ -143,7 +143,7 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
     const { app } = fixture({ origin, fail: (c) => c.text('Explicit response', 503) });
     const response = await app.request('/items/123', { headers: pagesHeaders });
     expect(response.status).toBe(503);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(await response.text()).toBe('Explicit response');
   });
 
@@ -151,7 +151,7 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
     const { app } = fixture({ origin });
     const response = await app.request('/items/123', { method: 'POST', headers: pagesHeaders });
     expect(response.status).toBe(403);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(await response.text()).toBe('Access denied');
   });
 
@@ -159,7 +159,7 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
     const { app } = fixture({ origin });
     const response = await app.request('/api/profile', { headers: pagesHeaders });
     expect(response.status).toBe(403);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(await response.text()).toBe('Access denied');
   });
 
@@ -173,9 +173,9 @@ describe.each(origins)('Pages HTTP errors from %s', (origin) => {
 
   it('keeps unsupported Pages clients on the document fallback', async () => {
     const { app } = fixture({ origin });
-    const response = await app.request('/items/123', { headers: { 'X-VoidPages': 'true' } });
+    const response = await app.request('/items/123', { headers: { 'X-Void-Pages': 'true' } });
     expect(response.status).toBe(200);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(await response.text()).toBe('');
   });
@@ -267,7 +267,7 @@ describe('Pages HTTP error recovery compatibility', () => {
     );
     const response = await app.request('/', { headers: pagesHeaders });
     expect(response.status).toBe(401);
-    expect(response.headers.get('X-VoidPages')).toBe('true');
+    expect(response.headers.get('X-Void-Pages')).toBe('true');
     expect(deserializePageData(await response.text())).toMatchObject({
       component: 'root-error',
       props: { error: { status: 401, message: 'Unauthorized' } },
@@ -292,7 +292,7 @@ describe('Pages HTTP error recovery compatibility', () => {
     const { app } = fixture({ boundaries: { errors: [] } });
     const response = await app.request('/items/123', { headers: pagesHeaders });
     expect(response.status).toBe(403);
-    expect(response.headers.has('X-VoidPages')).toBe(false);
+    expect(response.headers.has('X-Void-Pages')).toBe(false);
     expect(await response.text()).toBe('Access denied');
   });
 

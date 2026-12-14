@@ -168,7 +168,7 @@ describe('email disabled on this platform', () => {
     for (const path of ['/admin/email', `/admin/email/${projectId}`]) {
       const page = await app.fetch(
         new Request(`http://localhost${path}`, {
-          headers: { ...headers, 'X-VoidPages': 'true' },
+          headers: { ...headers, 'X-Void-Pages': 'true' },
         }),
         bindings,
       );
