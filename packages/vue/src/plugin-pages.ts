@@ -469,7 +469,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       navigation.method = next.method;
       navigation.page = next.page;
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
+  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl.value, () => params, () => query);
 
@@ -521,7 +521,7 @@ const app = createVoidApp({
 hydrateAppState(appHooks);`
       : ''
   }
-if (Object.keys(boundaryManifest.plans).length) ${errorHandler}
+${errorHandler}
 
 app.mount(appEl);
 appEl.setAttribute("data-hydrated", "true");
