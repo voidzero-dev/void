@@ -1,7 +1,7 @@
 /**
- * D1 setup and reset for `void/testing`. Void's own database gets the app's migrations and
- * auth tables once. A reset then deletes rows instead of rebuilding the schema, unless the
- * schema has changed since or rows alone can't bring it back to a fresh migrate.
+ * Both test harnesses apply the app's migrations and auth tables to Void's own D1.
+ * createTestApp recreates storage on reset. createTestEnv can often restore the
+ * original database by deleting rows and keeping the migrated schema.
  */
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
 import { applySqliteAuthMigrations } from '../runtime/auth/migrations.ts';

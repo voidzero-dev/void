@@ -21,9 +21,13 @@ export async function resolveLocalVoidAuthMigration(
   root: string,
   dialect: VoidAuthDialect,
   configPath: string | null = findVoidAuthConfig(root),
-  databaseUrl?: string,
-  importModule?: ModuleImporter,
+  options: {
+    databaseUrl?: string;
+    importModule?: ModuleImporter;
+    env?: Record<string, unknown>;
+  } = {},
 ): Promise<{ migrationSchema: VoidAuthMigrationSchema; connectionString: string | undefined }> {
+  const { databaseUrl, importModule } = options;
   const authConfig = await loadVoidAuthConfig(
     configPath,
     importModule ?? projectAuthConfigImporter(root),
@@ -33,6 +37,13 @@ export async function resolveLocalVoidAuthMigration(
     providers: readConfig(root).auth?.providers ?? null,
     userConfig: authConfig,
   };
+  // Built Worker tests resolve their schema with the same explicit values as the Worker.
+  if (options.env) {
+    return {
+      migrationSchema: resolveVoidAuthMigrationSchema(runtime, options.env),
+      connectionString: databaseUrl,
+    };
+  }
   const localEnv = loadLocalEnv(root);
   const connectionString =
     databaseUrl ?? (process.env.DATABASE_URL || localEnv.DATABASE_URL || undefined);
@@ -63,8 +74,7 @@ export async function runLocalVoidAuthMigrations(
     root,
     dialect,
     configPath,
-    databaseUrl,
-    importModule,
+    { databaseUrl, importModule },
   );
 
   if (dialect === 'sqlite') {

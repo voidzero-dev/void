@@ -1,5 +1,5 @@
 /**
- * void/testing: run app code against local D1, KV and R2 in Vitest.
+ * void/testing: run app code against local bindings or serve the built Worker in Vitest.
  *
  * Node-only. Bindings come from Miniflare outside the Worker, and `run()` enters the
  * same request and auth scope as a Void route, room or queue handler. With `rooms`,
@@ -27,6 +27,8 @@ import { buildRoomWorker } from './room-build.ts';
 import { createRoomDriver, testEnvMiniflare } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
+export { createTestApp } from './app.ts';
+export type { TestApp, TestAppLog, TestAppOptions } from './app.ts';
 export type { TestConnectOptions } from './rooms.ts';
 
 export type TestEnvOptions = {
