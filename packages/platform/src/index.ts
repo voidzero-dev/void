@@ -64,8 +64,14 @@ export {
   type PlatformDeploymentManifest,
   type PlatformDeploymentManifestInput,
   type PlatformResourceNames,
+  type PlatformNetworkSettings,
   type PlatformRuntimeLogs,
 } from './manifest.ts';
+export {
+  parsePlatformOutboundDenyEntry,
+  platformOutboundDenied,
+  type PlatformOutboundPolicy,
+} from './network.ts';
 export {
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,

@@ -117,11 +117,13 @@ Changing the default does not move existing accounts. Give a team that needs mor
 
 ## Hold Names Others Rely On {#hold-names}
 
-A project's name is its hostname, `<name>.<your domain>`, and its mail address. Deleting a project frees its name at once, and whoever claims it next receives its traffic and mail. To keep a name such as `hr` or `payroll` for later, deploy a placeholder to it from an administrator account:
+Void [reserves names](./projects.md#reserved-project-names) such as `hr` and `payroll`. When you delete a project, Void [holds its name and email alias for 30 days](./projects.md#deleted-project-names). During that time, only the former owner or a platform administrator can claim either name.
+
+To keep another name such as `handbook` beyond those 30 days, deploy a placeholder from an administrator account before the hold ends:
 
 ```sh
 mkdir placeholder && echo 'Reserved' > placeholder/index.html
-void deploy --project hr --dir placeholder
+void deploy --project handbook --dir placeholder
 ```
 
 Nobody else can create a project with that name while the placeholder exists. Names of five characters or fewer need a plan that allows short slugs. Every built-in plan except `free` does.

@@ -68,7 +68,7 @@ Use these commands to recover, update, pause, or remove an installation:
 
 ```sh
 void platform discover [--account <id>] [--installation <id-or-name>]
-void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--runtime-logs <full|minimal>] [--storage-location <hint|automatic>] [--plan] [--yes]
+void platform upgrade [id] [--runtime <path>] [--control-plane-domain <hostname>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--runtime-logs <full|minimal>] [--outbound <on|off>] [--outbound-deny <list>] [--storage-location <hint|automatic>] [--plan] [--yes]
 void platform rollback [id] --runtime <earlier-path> [--from-runtime <current-path>] [--plan] [--yes]
 void platform repair [id] [--runtime <path>] [--dashboard-url <origin>] [--custom-domains] [--security-audits] [--images] [--auth-config <path>] [--plan] [--yes]
 void platform disable [id] [--plan] [--yes]
@@ -85,6 +85,8 @@ Use the installation slug shown beside its name in `void platform list`. Install
 `upgrade --images` or `repair --images` lets projects bind [Cloudflare Images](../../guide/images.md#void-platform), except `draw()`, `text()` and `hosted`. Transformations run on the platform account and share its allowance: Images Free includes 5,000 unique transformations a month for all projects together. For more, [upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/). Each plan sets a monthly [transformation limit](../../guide/platform/administration/plans.md). Once on, Images stays on.
 
 `upgrade --runtime-logs <full|minimal>` changes what runtime logs record; without it, upgrades keep the current setting. See [Choose what runtime logs record](../../guide/platform/installation/setup.md#runtime-logs).
+
+`upgrade --outbound <on|off>` turns the outbound network policy on or off, and `upgrade --outbound-deny <list>` replaces its deny list and turns it on. Without them, upgrades keep the current setting. See [Outbound network policy](../../guide/platform/administration/operations.md#outbound-network-policy).
 
 `upgrade --storage-location <hint|automatic>` changes the default location hint for new project R2 buckets. Omission keeps the current setting; `automatic` clears it. Existing buckets stay in place. See [Choose a default storage location](../../guide/platform/installation/setup.md#choose-a-default-storage-location).
 

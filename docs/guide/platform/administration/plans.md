@@ -30,11 +30,14 @@ The `custom` plan has no limits. An installation that had accounts before `stand
 void platform config plans default standard --yes
 ```
 
-If you saved plan changes before `standard` existed, your catalog doesn't have it. Copy `pro` into a plan with the ID `standard`, then make it the default. Using that ID gives the plan `standard`'s defaults for limits added in later releases.
+If you saved plan changes before `standard` existed, your catalog doesn't have it. Resetting it adds the built-in plan with its current limits, and later releases keep its defaults up to date. Then make it the default:
 
 ```sh
-void platform config plans add standard --copy pro --name "Standard" --yes
+void platform config plans reset standard --yes
+void platform config plans default standard --yes
 ```
+
+If your catalog already has a plan of your own with the ID `standard`, upgrading leaves it unchanged. Resetting it replaces its limits with the built-in ones; the preview shows the difference.
 
 ## Use the Dashboard
 
@@ -231,7 +234,7 @@ void platform config plans remove team --replacement pro --plan
 void platform config plans remove team --replacement pro --yes
 ```
 
-Removing the default also requires a replacement. An unused plan that is not the default can be removed without one. Accounts keep their usage when moved to a replacement plan. Restore the original limits and build size of a built-in plan with `void platform config plans reset <plan-id>`; custom plans have no built-in reset values.
+Removing the default also requires a replacement. An unused plan that is not the default can be removed without one. Accounts keep their usage when moved to a replacement plan. Restore the original limits and build size of a built-in plan with `void platform config plans reset <plan-id>`, which also adds a built-in plan the catalog doesn't have. Custom plans have no built-in reset values.
 
 The removal review shows the replacement plan and any changes to its limits, build size, and short-slug permission before you confirm.
 

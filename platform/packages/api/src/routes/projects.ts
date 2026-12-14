@@ -30,6 +30,7 @@ import {
   getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getAccessibleProjectsByUserId,
   getAccessibleProjectBySlug,
   getLatestDeploymentsByProjectIds,
@@ -82,7 +83,7 @@ import {
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
+import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { projectWithUrl } from '../project-url.ts';
@@ -3626,6 +3627,10 @@ export async function createUserProject(
     (await getProjectByEmailAlias(context.get('db'), body.slug));
   if (existing) {
     return context.json({ error: 'slug already taken' }, 409);
+  }
+  const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
+  if (heldUntil) {
+    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
   }
 
   const userId = context.get('user').id;

@@ -12,6 +12,7 @@ import {
   getEmailDestinationsByProjectId,
   getProject,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getProjectBySlug,
   getUser,
   promoteEmailDestinationWithOwnerAudit,
@@ -52,7 +53,7 @@ import {
   ProjectNotFoundError,
   projectAccessErrorBody,
 } from '../project-access.ts';
-import { projectNameError } from '../project-names.ts';
+import { heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { runEmailDestinationCleanup } from '../provisioning/email-destination-cleanup.ts';
 import {
   addDestination,
@@ -641,6 +642,10 @@ const app = new Hono<ApiEnv>()
     }
     if ((await getProjectBySlug(db, alias)) ?? (await getProjectByEmailAlias(db, alias))) {
       return context.json({ error: 'this name is already taken' }, 409);
+    }
+    const heldUntil = await projectNameHeldUntil(db, alias, context.get('user'));
+    if (heldUntil) {
+      return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
     }
     try {
       await checkSharedEmailAliasRoutable(db, context.env, access.project.slug, alias);

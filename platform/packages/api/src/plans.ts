@@ -77,7 +77,7 @@ export async function readPlanCatalog(
 /**
  * The plan the catalog defaults to before an operator saves one. Installations that
  * already had accounts under the earlier `custom` default had that catalog saved by
- * migration 0073, so this only applies to new installations.
+ * migration 0074, so this only applies to new installations.
  */
 export function initialPlanDefaultFor(env: {
   PLATFORM_INSTALLATION_ID?: string | undefined;
@@ -124,7 +124,7 @@ const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
  * those runtimes require them; nothing reads them.
  */
 function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
-  const defaults: Record<string, number> = missingPlanLimitDefaults(plan.id);
+  const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
   return {
     ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
     ...Object.fromEntries(
