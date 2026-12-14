@@ -1569,12 +1569,36 @@ async function readRemoteOwnership(
 }
 
 /** `previous` is the installed deployment, so a changed setting shows what it was. */
+/**
+ * Apps can set cookies for their zone, or for the account's workers.dev subdomain in testing mode,
+ * and browsers treat every host there as the same site. Warn when the API or dashboard is one.
+ */
+export function platformSharedSiteWarning(
+  plan: Pick<PlatformInstallPlan, 'apiUrl' | 'deployment'>,
+): string | undefined {
+  const { zoneName, baseDomain } = plan.deployment.application;
+  const site = (zoneName || baseDomain).toLowerCase();
+  const dashboardUrl = platformDashboardUrl(plan.deployment);
+  const shared = [
+    ['API', plan.apiUrl],
+    ['dashboard', dashboardUrl],
+  ].flatMap(([label, url]) => {
+    const host = url ? new URL(url).hostname.toLowerCase() : '';
+    return host && (host === site || host.endsWith(`.${site}`)) ? [`${label} at ${host}`] : [];
+  });
+  if (!shared.length) {
+    return undefined;
+  }
+  return `The ${shared.join(' and ')} ${shared.length > 1 ? 'share' : 'shares'} ${site} with your apps. Apps can set cookies the platform receives, and browsers treat them as the same site. Move the platform to a domain apps don't use.`;
+}
+
 export function formatPlatformInstallPlan(
   plan: PlatformInstallPlan,
   previous?: PlatformDeploymentManifest,
 ): string {
   const runtimeLogs = plan.deployment.runtimeLogs ?? 'full';
   const previousRuntimeLogs = previous ? (previous.runtimeLogs ?? 'full') : runtimeLogs;
+  const sharedSite = platformSharedSiteWarning(plan);
   const lines = [
     `${pc.bold(`${plan.deployment.displayName} in ${plan.account.name}`)}`,
     `${pc.bold('Account:')} ${plan.account.id}`,
@@ -1605,6 +1629,7 @@ export function formatPlatformInstallPlan(
       : []),
     `${pc.bold('Login callback:')} ${plan.apiUrl}/auth/callback`,
     `${pc.bold('Database:')} ${plan.externalHyperdrive?.database || 'PostgreSQL'} via Hyperdrive ${plan.deployment.resources.hyperdrive}`,
+    ...(sharedSite ? [`${pc.yellow(pc.bold('Warning:'))} ${sharedSite}`] : []),
     '',
   ];
   for (const action of plan.actions) {

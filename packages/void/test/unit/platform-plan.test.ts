@@ -66,6 +66,25 @@ const input = {
   zoneName: 'example.app',
 };
 
+it('warns when the API or dashboard shares the apps’ site, whatever the app access', async () => {
+  const text = async (overrides: Partial<typeof input> & Record<string, unknown>) =>
+    stripVTControlCharacters(
+      formatPlatformInstallPlan(
+        await createPlatformInstallPlan(client(), { ...input, ...overrides }, null),
+      ),
+    );
+  // The API stays on workers.dev, apart from example.app.
+  expect(await text({})).not.toContain('Warning');
+  expect(await text({ dashboardUrl: 'https://dash.example.org' })).not.toContain('Warning');
+  expect(await text({ dashboardUrl: 'https://dash.example.app', appAccess: 'public' })).toContain(
+    'Warning: The dashboard at dash.example.app shares example.app with your apps.',
+  );
+  // Testing apps and the workers.dev API share the account's workers.dev subdomain.
+  expect(await text({ applicationDomain: '', zoneName: '', workersDev: true })).toMatch(
+    /Warning: The API at \S+\.example\.workers\.dev shares example\.workers\.dev/,
+  );
+});
+
 it('retains the storage location and changes it only on upgrade', async () => {
   const initial = await createPlatformInstallPlan(
     client(),
