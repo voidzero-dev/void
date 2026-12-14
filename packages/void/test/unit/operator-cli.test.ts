@@ -412,11 +412,25 @@ describe('operator argument and help coverage', () => {
       'policy-1',
       '--token-stdin',
     ]);
+    // Without a new-project choice the platform keeps the saved one, so a rerun never
+    // makes new projects public again.
     expect(reconfigure.body).toEqual({
       identityProviderIds: ['idp-1'],
       policyIds: ['policy-1'],
-      protectNewProjects: false,
     });
+    const selection = ['--identity-providers', 'idp-1', '--policies', 'policy-1', '--token-stdin'];
+    expect(
+      parseOperatorArgs(['zero-trust', 'configure', ...selection, '--public-new-projects']).body,
+    ).toMatchObject({ protectNewProjects: false });
+    expect(() =>
+      parseOperatorArgs([
+        'zero-trust',
+        'configure',
+        ...selection,
+        '--protect-new-projects',
+        '--public-new-projects',
+      ]),
+    ).toThrow('choose --protect-new-projects or --public-new-projects, not both');
     // Without --public-approval the platform keeps its saved choice.
     const approval = (value: string, ...extra: Array<string>) =>
       parseOperatorArgs([
