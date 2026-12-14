@@ -763,4 +763,116 @@ describe('platform hostnames under account Default-Deny', () => {
     await ensurePlatformAccessHealthChecks(input);
     expect(env.apps.size).toBe(0);
   });
+
+  it('creates the public application when only a bookmark points at the hostname', async () => {
+    const { env, input, plan } = publicInstall();
+    const apiHost = new URL(plan.apiUrl).hostname;
+    const bookmark = { id: 'bookmark', name: 'Platform API', type: 'bookmark', domain: apiHost };
+    env.apps.set(bookmark.id, bookmark);
+    // A bookmark only links from the App Launcher, so it holds no hostname.
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method !== 'POST') {
+          return env.transport.request(path, init);
+        }
+        env.apps.delete(bookmark.id);
+        try {
+          return await env.transport.request(path, init);
+        } finally {
+          env.apps.set(bookmark.id, bookmark);
+        }
+      },
+    );
+    await ensurePlatformAccessHealthChecks(input);
+    expect(
+      [...env.apps.values()].flatMap((app) => (app.domain === apiHost ? [app.type] : [])),
+    ).toEqual(['bookmark', 'self_hosted']);
+  });
+
+  function installed(options: { email?: boolean } = {}) {
+    const { env, input, plan } = publicInstall(options);
+    const completedAt = new Date().toISOString();
+    const ready = (key: string, name: string) => ({
+      configHash: 'hash',
+      id: name,
+      key,
+      kind: 'worker' as const,
+      name,
+      ownership: 'created' as const,
+      state: 'ready' as const,
+    });
+    const { apiWorker, emailGatewayWorker } = plan.deployment.resources;
+    const manifest = recordInstallationStep(
+      {
+        ...input.manifest,
+        resources: [
+          ready('api-worker', apiWorker),
+          ...(options.email ? [ready('email-gateway-worker', emailGatewayWorker)] : []),
+        ],
+        endpoints: { apiUrl: plan.apiUrl, proxyUrl: plan.proxyUrl, dashboardUrl: null },
+      },
+      { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+      completedAt,
+    );
+    return { env, input, plan, manifest };
+  }
+
+  it('removes the public application of a hostname the platform no longer uses', async () => {
+    const { env, input, plan, manifest } = installed();
+    await ensurePlatformAccessHealthChecks(input);
+    const oldHost = new URL(plan.apiUrl).hostname;
+    const old = [...env.apps.values()].find((app) => app.domain === oldHost);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks({
+      ...input,
+      manifest,
+      plan: { ...plan, apiUrl: 'https://platform.example.com' },
+    });
+    expect(env.apps.has(String(old?.id))).toBe(false);
+    expect(domains(env)).toContain('platform.example.com');
+    expect(
+      Object.keys(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources),
+    ).toEqual(
+      expect.not.arrayContaining([
+        platformPublicAccessTargets(plan).find((target) => target.label === 'API')?.key,
+      ]),
+    );
+  });
+
+  it('removes the email gateway public application once email is turned off', async () => {
+    const { env, input, plan, manifest } = installed({ email: true });
+    await ensurePlatformAccessHealthChecks(input);
+    const gateway = `${plan.deployment.resources.emailGatewayWorker}.account.workers.dev`;
+    expect(domains(env)).toContain(gateway);
+    const deployment = createPlatformDeploymentManifest({
+      ...plan.deployment,
+      capabilities: { ...plan.deployment.capabilities, email: false },
+    });
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks({
+      ...input,
+      manifest: { ...manifest, deployment },
+      plan: { ...plan, actions: [], deployment },
+    });
+    expect(domains(env)).not.toContain(gateway);
+  });
+
+  it('reports every platform application that could not be created', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const failing = [input.plan.apiUrl, input.plan.proxyUrl].map((url) => new URL(url).hostname);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { domain?: string }) : {};
+        if (init?.method === 'POST' && failing.includes(String(body.domain))) {
+          throw new PlatformCloudflareApiError(`Cloudflare API error: ${body.domain}`, 500);
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    const error = await ensurePlatformAccessHealthChecks(input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect((error as AggregateError).errors.map((entry: Error) => entry.message).sort()).toEqual(
+      failing.map((hostname) => `Cloudflare API error: ${hostname}`).sort(),
+    );
+  });
 });
