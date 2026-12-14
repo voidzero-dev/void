@@ -559,6 +559,17 @@ export async function recoverFailedDeployment(input: {
       wasCanceled ? { force: true } : undefined,
     ).catch(() => {});
     input.currentStatus = wasCanceled ? 'canceled' : 'failed';
+    // The deployment never went live, so no route reads the pages it
+    // prerendered, and nothing else ever names its cache again.
+    await clearIsrCache(
+      createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE),
+      projectId,
+      deployment.id,
+    ).catch((e: unknown) =>
+      logger.error('catch', 'isr_cache_clear_failed', e, {
+        deploymentId: deployment.id,
+      }),
+    );
     if (!failedInRestore) {
       const terminal = await getDeployment(context.get('db'), deployment.id).catch(() => null);
       if (terminal && TERMINAL_DEPLOYMENT_STATUSES.includes(terminal.status)) {
