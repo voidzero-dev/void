@@ -214,7 +214,10 @@ describe('the root void entry outside Vite', () => {
   it('typechecks the documented import', () => {
     writeFileSync(
       join(root, 'consumer.ts'),
-      `import { defineHandler, getAccessIdentity, type AccessIdentity } from 'void';
+      `import { defineHandler, getAccessIdentity, ValidationError, type AccessIdentity } from 'void';
+
+// Exported from the handler entry, so it must reach the package root too.
+export const isValidationError = (error: unknown) => error instanceof ValidationError;
 
 export const GET = defineHandler((c) => {
   const visitor: AccessIdentity | null = getAccessIdentity(c.req.raw);
@@ -250,11 +253,11 @@ export const GET = defineHandler((c) => {
       [
         '--input-type=module',
         '--eval',
-        "import { getAccessIdentity } from 'void'; console.log(JSON.stringify(getAccessIdentity(new Request('https://app.test/'))));",
+        "import { getAccessIdentity, ValidationError } from 'void'; console.log(JSON.stringify({ identity: getAccessIdentity(new Request('https://app.test/')), validationError: typeof ValidationError }));",
       ],
       { cwd: root, encoding: 'utf8', timeout: 60_000 },
     );
     expect(load.status, load.stderr).toBe(0);
-    expect(load.stdout.trim()).toBe('null');
+    expect(JSON.parse(load.stdout)).toEqual({ identity: null, validationError: 'function' });
   });
 });
