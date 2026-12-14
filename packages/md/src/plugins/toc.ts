@@ -1,7 +1,7 @@
 import type { RuleBlock, StateBlock, Token } from 'markdown-exit';
 import type MarkdownExit from 'markdown-exit';
 import type { Heading } from '../compile.ts';
-import { extractHeadings } from '../metadata.ts';
+import { extractHeadings } from './heading-anchor.ts';
 
 const TOC_RE = /^\[\[toc\]\]$/i;
 const TOC_LEVELS = new Set([2, 3]);
