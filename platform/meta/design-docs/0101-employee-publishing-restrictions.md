@@ -7,11 +7,13 @@ created: 2026-12-13
 # Restrictions for installations where any employee can publish
 
 Background: [project Zero Trust](./0083-project-zero-trust.md),
-[installation plans](./0090-installation-plans.md), [platform login](./0080-platform-login-methods.md),
+[installation plans](./0090-installation-plans.md),
+[platform login](./0080-platform-login-methods.md),
 [security audits](./0095-security-audits.md). Cross-project Access token replay and
-`__VOID_PROXY_TOKEN` are covered by
-[0102 cross-project Access token replay](https://github.com/voidzero-dev/void/pull/1194). No code
-has changed. Code is cited at `1be481dd5`; `api/src/` means `platform/packages/api/src/`.
+`__VOID_PROXY_TOKEN` are covered by the proposed
+[0102 cross-project Access token replay](./0102-cross-project-access-token-replay.md) record.
+No code has changed. Code is cited at `0e92d0d3e`. `api/src/` means `platform/packages/api/src/`;
+`administration/` and `installation/` mean the folders under `docs/guide/platform/`.
 
 ## Problem
 
@@ -29,7 +31,7 @@ Each item is an **operator setting today** (works now; document it), a **new ope
 Today:
 
 - New projects are public unless the operator passed `--protect-new-projects`
-  (`docs/guide/platform/administration/zero-trust.md:42`).
+  (`administration/zero-trust.md:42`).
 - Any project admin or owner can set `protected:false`; the route checks only the `settings`
   capability (`api/src/routes/project-zero-trust.ts:148-150`, `api/src/project-access.ts:14-19`).
 - "Scan before a project goes public" is optional. With it on, a project admin can still bypass
@@ -42,17 +44,23 @@ Proposal:
 - **New operator setting** `zeroTrust.publicApproval: 'project' | 'admin'`. With `admin`, a
   request from anyone but a platform administrator to make a project public opens a public
   request (the record the scan gate already uses) instead of applying it. A platform administrator
-  approves or rejects it in the admin dashboard or the CLI. The setting also makes gate bypass and
-  resolving or downgrading an urgent finding platform-administrator only.
-- **Operator setting today**, new default: `void platform zero-trust configure` protects new
-  projects unless `--public-new-projects` is passed. The new default applies only when no
-  configuration is saved; a later run without either flag keeps the saved value.
+  approves or rejects it in the admin dashboard or the CLI. Operators set it with
+  `void platform zero-trust configure --public-approval admin|project` or the matching control on
+  the admin dashboard's Zero Trust page. The setting also makes gate bypass and resolving or
+  downgrading an urgent finding platform-administrator only.
+- **Code fix**, new default: every `void platform zero-trust configure` run sends
+  `protectNewProjects: flags.has('protect-new-projects')`
+  (`packages/void/src/cli/operator-args.ts:922`), so a rerun without the flag makes new projects
+  public again. `--protect-new-projects` and a new `--public-new-projects` set the value; with
+  neither, a saved configuration keeps its value and a first configuration protects new projects.
 
 Defaults: new installations that enable Zero Trust get protected new projects and `admin`
 approval. Existing installations keep their saved `protectNewProjects`, and a missing
 `publicApproval` reads as `project`, so nothing changes on upgrade.
 `void platform zero-trust status --check` recommends both. Without Zero Trust every project is
-public; the docs say so and recommend enabling it for internal installations. Docs: `administration/zero-trust.md`, `administration/security-audits.md`.
+public; the docs say so and recommend enabling it for internal installations.
+
+Docs: `administration/zero-trust.md`, `administration/security-audits.md`.
 
 ## 2. Bounded quotas by default
 
@@ -87,7 +95,9 @@ Defaults: `initialPlanDefaultFor` decides the signup default until a catalog is 
 (`api/src/plans.ts:61-77`), so changing it would silently move an existing installation's signup
 default. The same PR adds a migration that saves the catalog with `custom` as default for any
 installation that has accounts and no saved catalog. Existing accounts keep their plan. Projects
-already above a new limit keep working; only new creates and new resources are refused. Docs: `administration/plans.md`, `administration/projects.md`.
+already above a new limit keep working; only new creates and new resources are refused.
+
+Docs: `administration/plans.md`, `administration/projects.md`.
 
 ## 3. Plan CPU and subrequest limits on every entry point
 
@@ -98,11 +108,19 @@ already above a new limit keep working; only new creates and new resources are r
 [#1235](https://github.com/voidzero-dev/void/pull/1235) (`api/src/cron-fires-queue.ts:57-59`, read
 from the routing entry at line 178) and proxy since
 [#1237](https://github.com/voidzero-dev/void/pull/1237)
-(`platform/packages/proxy/src/dispatch.ts:111-113`). Only the queue relay still calls
-`DISPATCH.get` with no limits (`platform/packages/dispatch/src/index.ts:2314`). It should read
-`limits` from the routing entry when it relays, not from the message, so messages queued before
-the upgrade are limited too. Regression test: a project with `cpuMsPerRequest` set gets its
-`limits` on the queue relay.
+(`platform/packages/proxy/src/dispatch.ts:111-113`). Three paths still run tenant code with no
+limits:
+
+- the queue relay (`platform/packages/dispatch/src/index.ts:2314`);
+- the deploy's readiness probe, migration probe and migration run
+  (`api/src/deploy/migrate-worker.ts:111,181,229,270,282`);
+- the prerender prewarm, which renders the app's pages (`api/src/deploy/publish-worker.ts:338`).
+
+The queue relay should read `limits` from the routing entry when it relays, not from the message,
+so messages queued before the upgrade are limited too. The deploy-time calls run before the routing
+switch, so they compute the same limits it does: `computeDispatchLimits` from the owner's plan
+and the manifest (`api/src/deploy/publish-worker.ts:485-490`). Regression test: a project with `cpuMsPerRequest` set
+gets its `limits` on each of these paths.
 
 ## 4. Names
 
@@ -127,7 +145,9 @@ Proposal:
   common cases, and the docs describe the placeholder.
 
 Defaults: all apply to new installations and on upgrade. Existing projects keep their names;
-quarantine covers deletions after the upgrade. Docs: `administration/projects.md`, `administration/email.md`.
+quarantine covers deletions after the upgrade.
+
+Docs: `administration/projects.md`, `administration/email.md`.
 
 ## 5. Custom domains in company zones need a TXT record
 
@@ -140,7 +160,9 @@ Proposal: **new operator setting** `domains.verifiedZones`, empty by default. A 
 or under a listed zone needs a TXT record at `_void-challenge.<hostname>` with a per-domain token,
 checked before Void creates the custom hostname. A platform administrator can approve one without
 the record. Other hostnames keep today's behavior. Off for new and existing installations;
-existing domains are never re-checked. Docs: `installation/domains.md`.
+existing domains are never re-checked.
+
+Docs: `installation/domains.md`.
 
 ## 6. Sign-in and sessions
 
@@ -185,14 +207,17 @@ The dispatch namespace has no outbound Worker; tenant Worker metadata sets none
 
 Proposal: **new operator setting** `network.outbound`, off by default for new and existing
 installations. When on, Void deploys an outbound Worker and passes it on every `DISPATCH.get`
-that runs tenant code (the six paths in item 3). It refuses hosts and CIDRs on an operator deny list, which always includes the
-installation's own API and internal hostnames. The same setting turns off Sandbox internet access.
-Every subrequest becomes an extra Worker invocation, so it stays opt-in. Docs: new section in `administration/operations.md`.
+that runs tenant code (every path in item 3). It refuses hosts and CIDRs on an operator deny list,
+which always includes the installation's own API and internal hostnames. The same setting turns
+off Sandbox internet access. Every subrequest becomes an extra Worker invocation, so it stays
+opt-in.
+
+Docs: new section in `administration/operations.md`.
 
 ## 8. Shared cookie domain
 
 Apps on one application domain can set cookies their siblings receive, and with a nested domain,
-cookies for the parent (`docs/guide/platform/installation/domains.md:29`). The installer refuses
+cookies for the parent (`installation/domains.md:29`). The installer refuses
 an API hostname under the app wildcard only when app access isn't public
 (`packages/void/src/cli/platform-plan.ts:268-279`). The platform cookies `admin_token`
 (`api/src/auth/login.ts:788`), `void_oauth_user` (`api/src/routes/oauth.ts:43`) and the dashboard's
@@ -212,8 +237,11 @@ Docs: `installation/domains.md`.
 
 - **Code fix**: dispatch strips only a client-sent `X-Void-Original-URL`
   (`platform/packages/dispatch/src/index.ts:960-968`); the preview path strips `x-void-*` and
-  `cf-access-*`. Strip every client `x-void-*` on entry and leave `cf-access-*` to the token
-  replay record. No exploit is known.
+  `cf-access-*`. The token replay work in
+  [#1194](https://github.com/voidzero-dev/void/pull/1194) rewrites this block to also delete
+  client-sent `Void-Access-*` identity headers on every request. Phase 16 builds on that and
+  strips every client `x-void-*` too, a prefix `Void-Access-*` does not match. `cf-access-*`
+  stays with the token replay record. No exploit is known.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
   (`api/src/db/resources.ts:176`), `project_access_events` cascade (`api/src/schema.ts:579-581`),
   and secret writes (`api/src/db/secrets.ts`) record no actor. Add `project_audit_events`, with no
@@ -225,14 +253,15 @@ Docs: `installation/domains.md`.
 
 ## Phases
 
-One PR each, under about 100 production lines, in this order. Every setting phase tests the
+One PR each, in this order, aiming for about 100 production lines. Every setting phase tests the
 upgrade of an existing installation. No phase changes native Cloudflare deploys.
 
 | #   | Phase                                                                  | Kind                  |
 | --- | ---------------------------------------------------------------------- | --------------------- |
 | 1   | Employee installation guide: protection, bounded plan, company sign-in | Docs                  |
-| 2   | Limits on queue relay (cron and proxy are done; see item 3)            | Code fix              |
-| 3   | `zeroTrust.publicApproval`                                             | New operator setting  |
+| 2   | Limits on the queue relay and deploy-time calls (see item 3)           | Code fix              |
+| 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control         | New operator setting  |
+| 3b  | Gate bypass and urgent findings for platform administrators only       | Code fix              |
 | 4   | Protect new projects by default                                        | Code fix              |
 | 5   | `standard` initial plan with the catalog migration                     | Code fix              |
 | 6   | `maxProjects`                                                          | New operator setting  |
