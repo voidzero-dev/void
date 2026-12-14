@@ -1064,7 +1064,7 @@ it('fails a pinned upload when prepared _headers cannot be read', async () => {
   }
 });
 
-it('uploads Worker limits, placement and cache with pinned secrets', async () => {
+it('uploads Worker limits, placement, cache and tail consumers with pinned secrets', async () => {
   const prepared = await output({
     secrets: { required: ['AUTH_SECRET'] },
     limits: { cpu_ms: 30_000 },
@@ -1140,6 +1140,7 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
       limits: { cpu_ms: 30_000 },
       placement: { mode: 'smart' },
       cache_options: { enabled: true, cross_version_cache: true },
+      tail_consumers: [{ service: 'tail-worker' }],
       bindings: [
         {
           name: 'AUTH_SECRET',
@@ -1149,7 +1150,118 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
       ],
     });
     expect(uploads[0]).not.toHaveProperty('logpush');
-    expect(uploads[0]).not.toHaveProperty('tail_consumers');
+  } finally {
+    await prepared.dispose();
+  }
+});
+
+it('keeps every Build Output binding and tail consumer when uploading with pinned secrets', async () => {
+  const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
+  try {
+    await pinActiveWorkerSecrets({
+      output: prepared,
+      activeVersionId: '11111111-1111-4111-8111-111111111111',
+      bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+      requiredNames: ['AUTH_SECRET'],
+    });
+    const workerPath = getWorkerConfigPath(prepared.directory);
+    const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+    worker.env = {
+      ...worker.env,
+      EVENTS: { type: 'pipeline', streamId: 'stream-id' },
+      NETWORK: { type: 'vpc-network', tunnelId: 'tunnel-id' },
+      VIDEOS: { type: 'stream' },
+      LOGS: { type: 'logfwdr', destination: 'audit' },
+      TELEMETRY: { type: 'otlp' },
+      TOKEN: { type: 'oidc-token', audience: 'https://api.example.test', alg: 'ES256' },
+      AWS: {
+        type: 'federated-credential',
+        provider: 'aws',
+        roleArn: 'arn:aws:iam::123456789012:role/app',
+        region: 'us-east-1',
+      },
+      CALLS: { type: 'realtime-kit', id: 'app-id' },
+      MEMORY: { type: 'agent-memory', namespace: 'memories' },
+      SQL: { type: 'analytics-sql' },
+      FUTURE: {
+        type: 'unsafe:future_product',
+        setting: { level: 2 },
+        dev: { plugin: { package: 'future-dev', name: 'FutureProduct' } },
+      },
+    };
+    worker.tailConsumers = [{ worker: 'tail-worker' }];
+    worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
+    writeFileSync(workerPath, JSON.stringify(worker));
+    const uploads: Array<Record<string, unknown>> = [];
+    const server = createServer(async (request, response) => {
+      const chunks: Array<Buffer> = [];
+      for await (const chunk of request) {
+        chunks.push(Buffer.from(chunk));
+      }
+      if (request.method === 'POST') {
+        uploads.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          success: true,
+          errors: [],
+          result:
+            request.method === 'GET'
+              ? {
+                  id: '11111111-1111-4111-8111-111111111111',
+                  bindings: [{ name: 'AUTH_SECRET', type: 'secret_text' }],
+                }
+              : { id: '22222222-2222-4222-8222-222222222222', urls: [] },
+        }),
+      );
+    });
+    await uploadPinnedCloudflareVersion({
+      output: prepared,
+      accountId: 'account-id',
+      apiBaseUrl: await listen(server),
+      workerName: 'void-test',
+      token: 'synthetic-token',
+      atomic: false,
+      verifyUploader: () => true,
+    });
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]).toMatchObject({
+      tail_consumers: [{ service: 'tail-worker' }],
+      streaming_tail_consumers: [{ service: 'streaming-tail-worker' }],
+    });
+    expect(uploads[0]?.bindings).toEqual(
+      expect.arrayContaining([
+        {
+          name: 'AUTH_SECRET',
+          type: 'inherit',
+          version_id: '11111111-1111-4111-8111-111111111111',
+        },
+        { name: 'EVENTS', type: 'pipelines', stream: 'stream-id' },
+        { name: 'NETWORK', type: 'vpc_network', tunnel_id: 'tunnel-id' },
+        { name: 'VIDEOS', type: 'stream' },
+        { name: 'LOGS', type: 'logfwdr', destination: 'audit' },
+        { name: 'TELEMETRY', type: 'otlp' },
+        {
+          name: 'TOKEN',
+          type: 'oidc_token',
+          audience: 'https://api.example.test',
+          alg: 'ES256',
+        },
+        {
+          name: 'AWS',
+          type: 'federated_credential',
+          provider: 'aws',
+          role_arn: 'arn:aws:iam::123456789012:role/app',
+          region: 'us-east-1',
+        },
+        { name: 'CALLS', type: 'realtimekit', app_id: 'app-id' },
+        { name: 'MEMORY', type: 'agent_memory', namespace: 'memories' },
+        { name: 'SQL', type: 'analytics' },
+        { name: 'FUTURE', type: 'future_product', setting: { level: 2 } },
+      ]),
+    );
+    expect(uploads[0]?.bindings).toHaveLength(12);
   } finally {
     await prepared.dispose();
   }
@@ -1399,12 +1511,7 @@ it.each(['missing', 'owned', 'foreign', 'malformed', 'unrelated 404'] as const)(
   },
 );
 
-serialIt.each([
-  'unsafe binding',
-  'unknown export',
-  'scheduler Container',
-  'explicit secret collision',
-] as const)(
+serialIt.each(['unknown export', 'scheduler Container', 'explicit secret collision'] as const)(
   'refuses unsupported pinned output before provider or image mutations: %s',
   async (mode) => {
     const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
@@ -1419,9 +1526,6 @@ serialIt.each([
       ).toBe(true);
       const workerPath = getWorkerConfigPath(prepared.directory);
       const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
-      if (mode === 'unsafe binding') {
-        worker.env.BAD = { type: 'unsafe:unknown_product', value: 'unapproved' };
-      }
       if (mode === 'unknown export') {
         worker.exports = { Job: { type: 'unapproved', name: 'jobs' } };
       }
@@ -1465,9 +1569,7 @@ serialIt.each([
           ? 'invalid Worker config'
           : mode === 'scheduler Container'
             ? 'Scheduler-managed'
-            : mode === 'explicit secret collision'
-              ? 'invalid explicit value or binding'
-              : 'Cloudflare binding BAD cannot be uploaded with pinned secrets.',
+            : 'invalid explicit value or binding',
       );
       expect(fetch).not.toHaveBeenCalled();
       expect(runCf).not.toHaveBeenCalled();

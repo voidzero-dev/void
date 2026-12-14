@@ -16,6 +16,8 @@ import mime from 'mime';
 import { extname, join, relative } from 'pathslash';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record as object } from './cf-config-migrate.ts';
+import { cloudflareUploadBinding } from './cf-upload-binding.ts';
+import type { CloudflareUploadBinding } from './cf-upload-binding.ts';
 import { getVoidUserAgent } from './cf-user-agent.ts';
 import { remainingCloudflareTimeMs } from './cloudflare-operation-timeout.ts';
 import { Buffer } from './node-buffer.ts';
@@ -49,13 +51,6 @@ function assertUploaderUnchanged(verifyUploader: () => boolean): void {
 
 function requiredString(value: unknown, label: string): string {
   if (typeof value !== 'string' || !value) {
-    throw new Error(`The Cloudflare ${label} is missing from the verified Worker output.`);
-  }
-  return value;
-}
-
-function textValue(value: unknown, label: string): string {
-  if (typeof value !== 'string') {
     throw new Error(`The Cloudflare ${label} is missing from the verified Worker output.`);
   }
   return value;
@@ -105,20 +100,20 @@ const moduleContentTypes = new Map([
 ]);
 
 function bindingsFromOutput(
-  env: Json,
+  env: NonNullable<ParsedBuildOutputWorkerConfig['env']>,
   workerName: string,
   activeSecrets: NonNullable<CfBuildOutput['activeSecrets']>,
   explicitSecrets: Json,
-): Array<Json> {
+): Array<CloudflareUploadBinding> {
   const inherited = new Map(activeSecrets.bindings.map((binding) => [binding.name, binding.type]));
   const names = new Set([
     ...Object.keys(env),
     ...inherited.keys(),
     ...Object.keys(explicitSecrets),
   ]);
-  const bindings: Array<Json> = [];
+  const bindings: Array<CloudflareUploadBinding> = [];
   for (const name of names) {
-    const value = object(env[name]);
+    const value = env[name];
     const explicit = explicitSecrets[name];
     if (explicit !== undefined) {
       if (
@@ -141,192 +136,7 @@ function bindingsFromOutput(
     if (!value) {
       throw new Error(`Cloudflare binding ${name} is missing from the Worker output.`);
     }
-    switch (value.type) {
-      case 'text':
-        bindings.push({ name, type: 'plain_text', text: textValue(value.value, name) });
-        break;
-      case 'json':
-        bindings.push({ name, type: 'json', json: value.value });
-        break;
-      case 'kv':
-        bindings.push({ name, type: 'kv_namespace', namespace_id: requiredString(value.id, name) });
-        break;
-      case 'd1':
-        bindings.push({ name, type: 'd1', database_id: requiredString(value.id, name) });
-        break;
-      case 'r2':
-        bindings.push({
-          name,
-          type: 'r2_bucket',
-          bucket_name: requiredString(value.name, name),
-          ...(value.jurisdiction ? { jurisdiction: value.jurisdiction } : {}),
-        });
-        break;
-      case 'durable-object':
-        bindings.push({
-          name,
-          type: 'durable_object_namespace',
-          class_name: requiredString(value.exportName, name),
-          ...(value.worker !== workerName
-            ? { script_name: requiredString(value.worker, name) }
-            : {}),
-        });
-        break;
-      case 'unsafe:durable_object_namespace':
-        // The config translator uses this exact local form for Container DOs.
-        // Do not turn arbitrary unsafe bindings into upload metadata.
-        if (Object.keys(value).some((key) => !['type', 'class_name', 'dev'].includes(key))) {
-          throw new Error(`Cloudflare binding ${name} is not a verified local Durable Object.`);
-        }
-        bindings.push({
-          name,
-          type: 'durable_object_namespace',
-          class_name: requiredString(value.class_name, name),
-        });
-        break;
-      case 'queue':
-        bindings.push({
-          name,
-          type: 'queue',
-          queue_name: requiredString(value.name, name),
-          ...(value.deliveryDelay === undefined ? {} : { delivery_delay: value.deliveryDelay }),
-        });
-        break;
-      case 'rate-limit':
-        bindings.push({
-          name,
-          type: 'ratelimit',
-          namespace_id: requiredString(value.namespace, name),
-          simple: value.simple,
-        });
-        break;
-      case 'ai':
-      case 'browser':
-      case 'images':
-      case 'media':
-        bindings.push({ name, type: value.type });
-        break;
-      case 'ai-search':
-        bindings.push({ name, type: 'ai_search', instance_name: requiredString(value.name, name) });
-        break;
-      case 'ai-search-namespace':
-      case 'artifacts':
-        bindings.push({
-          name,
-          type: value.type.replaceAll('-', '_'),
-          namespace: requiredString(value.namespace, name),
-        });
-        break;
-      case 'flagship':
-        bindings.push({ name, type: 'flagship', app_id: requiredString(value.id, name) });
-        break;
-      case 'hyperdrive':
-        bindings.push({ name, type: 'hyperdrive', id: requiredString(value.id, name) });
-        break;
-      case 'k2':
-        bindings.push({ name, type: 'k2', stream: requiredString(value.id, name) });
-        break;
-      case 'mtls-certificate':
-        bindings.push({
-          name,
-          type: 'mtls_certificate',
-          certificate_id: requiredString(value.id, name),
-        });
-        break;
-      case 'secrets-store-secret':
-        bindings.push({
-          name,
-          type: 'secrets_store_secret',
-          store_id: requiredString(value.storeId, name),
-          secret_name: requiredString(value.secretName, name),
-        });
-        break;
-      case 'vpc-service':
-        bindings.push({ name, type: 'vpc_service', service_id: requiredString(value.id, name) });
-        break;
-      case 'worker':
-        bindings.push({
-          name,
-          type: 'service',
-          service: requiredString(value.worker, name),
-          ...(value.exportName === undefined ? {} : { entrypoint: value.exportName }),
-          ...(value.props === undefined ? {} : { props: value.props }),
-        });
-        break;
-      case 'workflow':
-        bindings.push({
-          name,
-          type: 'workflow',
-          workflow_name: requiredString(value.name, name),
-          ...(value.worker === workerName
-            ? { class_name: requiredString(value.exportName, name) }
-            : { script_name: requiredString(value.worker, name) }),
-        });
-        break;
-      case 'send-email':
-        bindings.push({
-          name,
-          type: 'send_email',
-          ...(value.destinationAddress === undefined
-            ? {}
-            : { destination_address: value.destinationAddress }),
-          ...(value.allowedDestinationAddresses === undefined
-            ? {}
-            : { allowed_destination_addresses: value.allowedDestinationAddresses }),
-          ...(value.allowedSenderAddresses === undefined
-            ? {}
-            : { allowed_sender_addresses: value.allowedSenderAddresses }),
-        });
-        break;
-      case 'analytics-engine-dataset':
-        bindings.push({
-          name,
-          type: 'analytics_engine',
-          ...(value.name === undefined ? {} : { dataset: value.name }),
-        });
-        break;
-      case 'vectorize':
-        bindings.push({
-          name,
-          type: 'vectorize',
-          index_name: requiredString(value.name, name),
-        });
-        break;
-      case 'dispatch-namespace': {
-        const outbound = object(value.outbound);
-        bindings.push({
-          name,
-          type: 'dispatch_namespace',
-          namespace: requiredString(value.namespace, name),
-          ...(outbound
-            ? {
-                outbound: {
-                  worker: { service: requiredString(outbound.worker, name) },
-                  ...(Array.isArray(outbound.parameters)
-                    ? {
-                        params: (outbound.parameters as Array<unknown>).map((parameter) => ({
-                          name: parameter,
-                        })),
-                      }
-                    : {}),
-                },
-              }
-            : {}),
-        });
-        break;
-      }
-      case 'assets':
-        bindings.push({ name, type: 'assets' });
-        break;
-      case 'version-metadata':
-        bindings.push({ name, type: 'version_metadata' });
-        break;
-      case 'worker-loader':
-        bindings.push({ name, type: 'worker_loader' });
-        break;
-      default:
-        throw new Error(`Cloudflare binding ${name} cannot be uploaded with pinned secrets.`);
-    }
+    bindings.push(cloudflareUploadBinding(name, value, workerName));
   }
   return bindings;
 }
@@ -1197,13 +1007,17 @@ export async function uploadPinnedCloudflareVersion(options: {
         'limits',
         'placement',
         'cache',
-        // Worker-level settings that version uploads cannot set. Observability and
-        // Logpush are published separately during post-activation trigger
-        // synchronization; tail consumers are not applied.
-        'logpush',
         'tailConsumers',
+        'experimental',
+        // Version uploads cannot set Logpush. Observability and Logpush are published
+        // separately during post-activation trigger synchronization.
+        'logpush',
       ]).has(key),
   );
+  const experimental = config.experimental ?? {};
+  if (Object.keys(experimental).some((key) => key !== 'streamingTailConsumers')) {
+    unsupported.push('experimental');
+  }
   if (unsupported.length) {
     throw new Error(
       `Cloudflare Worker setting ${unsupported[0]} cannot be uploaded with pinned secrets.`,
@@ -1354,6 +1168,17 @@ export async function uploadPinnedCloudflareVersion(options: {
         ? { limits: { cpu_ms: config.limits.cpuMs, subrequests: config.limits.subrequests } }
         : {}),
       ...(placement ? { placement } : {}),
+      // As cf does, keep the Worker's tail consumers with each version it uploads.
+      ...(config.tailConsumers?.length
+        ? { tail_consumers: config.tailConsumers.map(({ worker }) => ({ service: worker })) }
+        : {}),
+      ...(experimental.streamingTailConsumers?.length
+        ? {
+            streaming_tail_consumers: experimental.streamingTailConsumers.map(({ worker }) => ({
+              service: worker,
+            })),
+          }
+        : {}),
       ...(config.cache
         ? {
             cache_options: {
