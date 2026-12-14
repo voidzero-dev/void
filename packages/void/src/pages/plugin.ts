@@ -9,7 +9,7 @@ import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
 import { escapeRegex } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
-import { assertLinkPrefetchValue } from './prefetch.ts';
+import { assertLinkPrefetchValue, DEFAULT_CACHE_FOR } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
 import { componentExports, scanPages } from './scan.ts';
@@ -75,7 +75,7 @@ export function resolvePrefetchConfig(
   return {
     defaultStrategy,
     hoverDelay: prefetch?.hoverDelay ?? 75,
-    cacheFor: prefetch?.cacheFor ?? '30s',
+    cacheFor: prefetch?.cacheFor ?? DEFAULT_CACHE_FOR,
   };
 }
 

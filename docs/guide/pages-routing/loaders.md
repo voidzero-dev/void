@@ -510,6 +510,6 @@ The browser matches `params` before the request reaches middleware. A [configure
 
 Void downloads the page code alongside the loader request and runs `prefetch` once the code arrives. Hovering gives the download a head start over a tap or keyboard visit.
 
-`prefetch` also receives the URL's `query`, the `url` itself, and a `context` value you set once for the app. See [Prefetch context](../../reference/api/pages.md#prefetch-context).
+`prefetch` also receives the URL's `query`, the `url` itself, and a [context](../../reference/api/pages.md#prefetch-context) you set once for the app. If your cache needs to hold the result until the visit, use the [prefetch signal](../../reference/api/pages.md#keeping-prefetched-data-alive) to release it.
 
 Void ignores a rejected promise, and the next hover or press tries again. The page still needs to fetch and show its own errors. To find out whether a destination's `prefetch` already started its requests, call [`router.isPrefetched(href)`](../../reference/api/pages.md#is-prefetched).

@@ -50,9 +50,10 @@ export async function reconcilePlatformInstallationResources(
   writeRemoteInstallationCheckpoint: InstallationCheckpointWriter,
   onManifestChange: (manifest: PlatformInstallationManifest) => void,
 ): Promise<PlatformInstallationManifest> {
-  for (const action of plan.actions.filter(
-    (entry) => entry.key !== 'routing-kv' && entry.kind !== 'zone' && entry.kind !== 'worker',
-  )) {
+  for (const action of plan.actions) {
+    if (action.key === 'routing-kv' || action.kind === 'zone' || action.kind === 'worker') {
+      continue;
+    }
     const retainedManifest = retainReplacedInstallationResource(manifest, action, now());
     if (retainedManifest !== manifest) {
       manifest = retainedManifest;
