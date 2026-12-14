@@ -6,7 +6,7 @@ import {
   pageFallbackDevDetail,
   pageFallbackDocument,
   pageFallbackMarkup,
-} from '../../src/pages/page-fallback.ts';
+} from '../../src/pages/page-fallback/index.ts';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -45,7 +45,7 @@ describe('Pages fallback screen', () => {
     expect(html.startsWith('<!doctype html>')).toBe(true);
     expect(html).toContain('<style nonce="abc">');
     expect(html).toContain('<script nonce="abc">');
-    expect(html).toContain('prefers-color-scheme:dark');
+    expect(html).toContain('prefers-color-scheme: dark');
     expect(html).not.toMatch(/<(?:link|img)\b|\bsrc=/);
   });
 

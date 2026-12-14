@@ -578,7 +578,7 @@ const config = defineConfig({
         test: {
           name: 'cli-unit',
           fsModuleCache: true,
-          css: { include: [/starter-ui\.css(?:\?|$)/] },
+          css: { include: [/(?:starter-ui|page-fallback\/style)\.css(?:\?|$)/] },
           include: cliUnitTests,
           pool: 'threads',
           maxWorkers,
@@ -593,7 +593,7 @@ const config = defineConfig({
         test: {
           name: 'unit',
           fsModuleCache: true,
-          css: { include: [/starter-ui\.css(?:\?|$)/] },
+          css: { include: [/(?:starter-ui|page-fallback\/style)\.css(?:\?|$)/] },
           include: unitTestGlobs,
           exclude: [...cliUnitTests, ...sdkPgliteUnitTests],
           sequence: { groupOrder: 2 },

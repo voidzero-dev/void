@@ -3,7 +3,7 @@ import { nonceAttr } from '../../pages/head.ts';
 import { requestNonce } from '../../pages/nonce.ts';
 import { logPageError } from '../../pages/page-error-log.ts';
 import { requestPageErrorId } from '../../pages/page-error.ts';
-import { pageFallbackDevDetail, pageFallbackDocument } from '../../pages/page-fallback.ts';
+import { pageFallbackDevDetail, pageFallbackDocument } from '../../pages/page-fallback/index.ts';
 import { renderDefaultNotFoundPage } from './error-pages/index.ts';
 import type { RuntimeEnvironment } from './worker.ts';
 

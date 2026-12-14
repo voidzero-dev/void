@@ -168,7 +168,7 @@ export default defineConfig({
       {
         name: 'void:raw-assets',
         load: {
-          filter: { id: /\.(?:css|html|js)\?raw$/ },
+          filter: { id: /\.(?:css|html|js|svg)\?raw$/ },
           handler(id) {
             const file = id.slice(0, -'?raw'.length);
             this.addWatchFile(file);

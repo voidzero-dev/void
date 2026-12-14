@@ -1,7 +1,11 @@
 import { isVoidActionError } from './action-result.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { newPageErrorId } from './page-error.ts';
-import { pageFallbackDevDetail, pageFallbackMarkup, PAGE_FALLBACK_STYLE } from './page-fallback.ts';
+import {
+  pageFallbackDevDetail,
+  pageFallbackMarkup,
+  PAGE_FALLBACK_STYLE,
+} from './page-fallback/index.ts';
 import type { PageError } from './types.ts';
 import { isSameOrigin } from './url.ts';
 

@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import type { Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
-import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback.ts';
+import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback/index.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
 
 const BINDING_HINT_VIRTUAL = 'virtual:void/binding-hint';
