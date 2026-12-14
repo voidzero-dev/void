@@ -6,6 +6,7 @@ import { getActiveDeployment, getDeployment, getProjectResources } from './db.ts
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { getProjectDeploymentWorkerName, getProjectQueueName } from './naming.ts';
+import { resolvePlanLimits } from './plans.ts';
 import { hasProjectCapability, projectRoleForUser } from './project-access.ts';
 import { requireNormalizedProject } from './project-state.ts';
 import { verifyManagedDurableObjectOwnership } from './provisioning/durable-objects.ts';
@@ -24,6 +25,8 @@ import {
 } from './proxy-token-rotation-request.ts';
 import type { ProxyTokenRotationReason } from './proxy-token-rotation-request.ts';
 import { deriveProxyToken, proxyTokenStateKey, serializeProxyTokenState } from './proxy-token.ts';
+import { computeDispatchLimits } from './routing-limits.ts';
+import { serializeQueueRoute } from './routing-records.ts';
 import { deployments, projectCleanupJobs, projects, resources, users } from './schema.ts';
 import { isAdminSuspended } from './suspension.ts';
 import type { DeployManifest, Project, ProjectRole } from './types.ts';
@@ -497,25 +500,44 @@ function hasTokenCopies(project: Project, active: ActiveWorker | null): active i
  * manifest, never from what KV holds.
  */
 async function writeCopies(
+  tx: DbOrTx,
   env: ProxyTokenRotationEnv,
-  projectId: string,
+  project: Project,
   active: ActiveWorker,
   proxyToken: string,
 ): Promise<void> {
+  const projectId = project.id;
   if (active.manifest?.schedules?.length) {
     const state = await snapshotCronScheduler(env, projectId);
     if (state && state.workerName === active.workerName) {
       await syncCronScheduler(env, projectId, { ...state, proxyToken });
     }
   }
-  for (const queue of active.manifest?.queues ?? []) {
+  const queues = active.manifest?.queues ?? [];
+  if (queues.length === 0) {
+    return;
+  }
+  const [owner] = await tx
+    .select({ plan: users.plan })
+    .from(users)
+    .where(eq(users.id, project.user_id))
+    .limit(1);
+  if (!owner) {
+    throw new Error(`project ${projectId} has no owner`);
+  }
+  const limits = computeDispatchLimits(
+    await resolvePlanLimits(tx, owner.plan),
+    active.manifest?.limits,
+  );
+  for (const queue of queues) {
     await env.ROUTING.put(
       `queue:${getProjectQueueName(projectId, queue.name)}`,
-      JSON.stringify({
+      serializeQueueRoute({
         workerName: active.workerName,
         projectId,
         queueName: queue.name,
         proxyToken,
+        limits,
       }),
     );
   }
@@ -626,7 +648,7 @@ async function patchNext(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Prom
   if (patched && row.active) {
     const active = await activeWorker(tx, project);
     if (hasTokenCopies(project, active)) {
-      await writeCopies(ctx.env, ctx.projectId, active, token);
+      await writeCopies(tx, ctx.env, project, active, token);
     }
   }
   if (row.proxyTokenGen !== gen) {
@@ -748,7 +770,7 @@ async function revoke(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Promise
     }
     // An active Worker without the binding keeps the copies of the token it holds.
     if (current && hasTokenCopies(project, active)) {
-      await writeCopies(ctx.env, ctx.projectId, active, token);
+      await writeCopies(tx, ctx.env, project, active, token);
     }
   }
   // Written before COMMIT: KV may only run ahead, and every patched Worker holds T.

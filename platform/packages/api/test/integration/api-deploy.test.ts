@@ -2162,6 +2162,8 @@ describe('POST /projects/:id/deploy', () => {
       projectId: project.id,
       queueName: 'emails',
       proxyToken: await deriveProxyToken(JWT_SECRET, project.id, 1),
+      // The relay applies the plan's limits, as fetch does from the project's route.
+      limits: { cpuMs: 10, subRequests: 50 },
     });
   });
 

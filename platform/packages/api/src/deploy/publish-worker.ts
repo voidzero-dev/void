@@ -38,6 +38,7 @@ import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
 import { getLimitedUserWorker } from '../routing-limits.ts';
+import { serializeQueueRoute } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
@@ -264,11 +265,12 @@ export async function publishWorkerDeployment(input: {
       const queueKey = `queue:${outcome.queueBinding.queue_name}`;
       await putTrackedRouting(
         queueKey,
-        JSON.stringify({
+        serializeQueueRoute({
           workerName,
           projectId,
           queueName: outcome.q.name,
           proxyToken,
+          limits: computeDispatchLimits(input.planLimits, manifest.limits),
         }),
       );
     }

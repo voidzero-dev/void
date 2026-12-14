@@ -221,6 +221,18 @@ export function readQueueRoute(raw: string): QueueRoutingEntry | null {
   return { workerName, queueName, projectId, proxyToken, limits };
 }
 
+/**
+ * Serialize a `queue:` routing entry. Every writer goes through this, so each
+ * entry carries the plan limits the relay applies, or none when the plan sets none.
+ */
+export function serializeQueueRoute(
+  entry: Omit<QueueRoutingEntry, 'limits'> &
+    Readonly<{ limits: QueueRoutingEntry['limits'] | null }>,
+): string {
+  const { limits, ...rest } = entry;
+  return JSON.stringify(limits ? { ...rest, limits } : rest);
+}
+
 export function readProjectAlias(raw: string): PlatformApplicationProject | null {
   const value = readRecord(raw);
   return value && typeof value.id === 'string' && typeof value.slug === 'string'
