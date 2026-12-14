@@ -1324,6 +1324,7 @@ export {
   definePageAction,
   defineMiddleware,
   basicAuth,
+  getAccessIdentity,
   defineScheduled,
   defineRender,
   defineHead,
@@ -1333,6 +1334,7 @@ export {
 } from './runtime/handler/index.ts';
 
 export type {
+  AccessIdentity,
   CloudContext,
   CloudContextVariables,
   CloudBindings,

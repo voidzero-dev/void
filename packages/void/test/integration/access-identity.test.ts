@@ -193,3 +193,68 @@ globalThis.__accessIdentityResult = {
     });
   }, 150_000);
 });
+
+describe('the root void entry outside Vite', () => {
+  let root: string;
+
+  beforeAll(() => {
+    // The built package as a consumer installs it, with no Void plugin to redirect `void`.
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-root-entry-')));
+    mkdirSync(join(root, 'node_modules'));
+    symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  });
+
+  afterAll(() => {
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('typechecks the documented import', () => {
+    writeFileSync(
+      join(root, 'consumer.ts'),
+      `import { defineHandler, getAccessIdentity, type AccessIdentity } from 'void';
+
+export const GET = defineHandler((c) => {
+  const visitor: AccessIdentity | null = getAccessIdentity(c.req.raw);
+  return visitor ? c.json({ email: visitor.email, sub: visitor.sub }) : c.text('Not signed in', 401);
+});
+`,
+    );
+    writeFileSync(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          skipLibCheck: true,
+          noEmit: true,
+        },
+        files: ['consumer.ts'],
+      }),
+    );
+    const typecheck = spawnSync(
+      process.execPath,
+      [join(packageRoot, '../../node_modules/tsrs/bin/tsrs'), '--project', root],
+      { encoding: 'utf8' },
+    );
+    expect(typecheck.status, typecheck.stdout + typecheck.stderr).toBe(0);
+  });
+
+  it('loads it from the built package root', () => {
+    const load = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        "import { getAccessIdentity } from 'void'; console.log(JSON.stringify(getAccessIdentity(new Request('https://app.test/'))));",
+      ],
+      { cwd: root, encoding: 'utf8', timeout: 60_000 },
+    );
+    expect(load.status, load.stderr).toBe(0);
+    expect(load.stdout.trim()).toBe('null');
+  });
+});
