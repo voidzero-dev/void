@@ -22,7 +22,10 @@ import {
 } from '../config.ts';
 import type { DatabaseCasing, DatabaseDialect } from '../config.ts';
 import type { DatabaseProviderAdapter } from '../database-provider.ts';
-import type { SqliteTriggerChangeKind } from '../drizzle/sqlite-triggers.ts';
+import type {
+  SqliteTriggerChangeKind,
+  SqliteTriggerDefinition,
+} from '../drizzle/sqlite-triggers.ts';
 import { resolveLocalD1Target } from '../local-d1.ts';
 import type { LocalD1Target } from '../local-d1.ts';
 import {
@@ -486,12 +489,29 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
 
   const { databasePath, migrationsTable } = getLocalD1Target(root);
   mkdirSync(dirname(databasePath), { recursive: true });
+  const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
+  const { applySqliteTriggers, dropSqliteTrigger, isManagedTrigger, readSqliteTriggers } =
+    await import('../drizzle/sqlite-triggers.ts');
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const declared = readSchemaSqliteTriggers(root);
+  // drizzle-kit doesn't know triggers. Drop the ones generate owns, so a table change that
+  // refers to them can't fail, and recreate them from the schema after the push.
+  let before: Array<SqliteTriggerDefinition> = [];
+  if (existsSync(databasePath)) {
+    using db = new DatabaseSync(databasePath);
+    before = readSqliteTriggers(db);
+    for (const trigger of before.filter((stored) => isManagedTrigger(stored.sql))) {
+      dropSqliteTrigger(db, trigger.name);
+    }
+  }
   await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
     additionalSchemas,
     tablesFilter: [...INTERNAL_TABLES, '_migrations', '_cf_KV', migrationsTable].map(
       (table) => `!${escape(table, { magicalBraces: true })}`,
     ),
   });
+  using db = new DatabaseSync(databasePath);
+  applySqliteTriggers(db, { before, declared });
 }
 
 const TRIGGER_CHANGE_LABELS: Record<SqliteTriggerChangeKind, string> = {
@@ -521,12 +541,12 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   try {
     if (dialect === 'sqlite') {
       const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
-      const { readDeclaredSqliteTriggers } = await import('../drizzle/sqlite-trigger-probe.ts');
+      const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
       const changes = await generateValidatedSqliteMigrations(
         readProjectPaths(root).migrationsDir,
         () => runDrizzleKit(root, ['generate', '--config', configPath]),
         {
-          declared: () => readDeclaredSqliteTriggers(root),
+          declared: () => readSchemaSqliteTriggers(root),
           generateCustom: () =>
             runDrizzleKit(root, [
               'generate',

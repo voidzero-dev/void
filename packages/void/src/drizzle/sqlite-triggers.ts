@@ -271,3 +271,56 @@ export function verifySqliteTriggers({
   }
   return problems;
 }
+
+export function dropSqliteTrigger(db: DatabaseSync, name: string): void {
+  db.exec(`DROP TRIGGER \`${name.replaceAll('`', '``')}\``);
+}
+
+/**
+ * Bring a live database's triggers in line with the schema, for `void db push`. `before` holds
+ * the triggers read before drizzle-kit pushed: a trigger the schema doesn't declare that the
+ * push's table rebuild deleted is put back from its original SQL.
+ */
+export function applySqliteTriggers(
+  db: DatabaseSync,
+  {
+    before,
+    declared,
+  }: { before: Array<SqliteTriggerDefinition>; declared: Array<SqliteTriggerDefinition> },
+): void {
+  const current = new Map(
+    readSqliteTriggers(db).map((trigger) => [trigger.name.toLowerCase(), trigger]),
+  );
+  const tables = readSqliteTables(db);
+  const wanted = new Set(declared.map((trigger) => trigger.name.toLowerCase()));
+  for (const trigger of declared) {
+    const stored = current.get(trigger.name.toLowerCase());
+    if (
+      stored &&
+      isManagedTrigger(stored.sql) &&
+      canonicalTriggerSql(stored.sql) === canonicalTriggerSql(trigger.sql)
+    ) {
+      continue;
+    }
+    if (stored) {
+      dropSqliteTrigger(db, stored.name);
+    }
+    db.exec(trigger.sql);
+  }
+  for (const trigger of current.values()) {
+    if (isManagedTrigger(trigger.sql) && !wanted.has(trigger.name.toLowerCase())) {
+      dropSqliteTrigger(db, trigger.name);
+    }
+  }
+  for (const trigger of before) {
+    const name = trigger.name.toLowerCase();
+    if (
+      !wanted.has(name) &&
+      !isManagedTrigger(trigger.sql) &&
+      !current.has(name) &&
+      tables.has(trigger.table.toLowerCase())
+    ) {
+      db.exec(trigger.sql);
+    }
+  }
+}
