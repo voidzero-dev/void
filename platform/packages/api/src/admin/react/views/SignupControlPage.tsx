@@ -14,6 +14,7 @@ import {
 } from '@astryxdesign/core/Table';
 import { Heading } from '@astryxdesign/core/Text';
 import { TextInput } from '@astryxdesign/core/TextInput';
+import type { PlatformSignupAllowlistEntry } from '@void/platform';
 import { Link } from '@void/react';
 import { Check, Copy } from 'lucide-react';
 import { createElement, useState } from 'react';
@@ -58,6 +59,23 @@ function CopyValue({ label, value }: { label: string; value: string }) {
       </InputGroup>
       {failed && <span role="status">Select the value to copy it manually.</span>}
     </div>
+  );
+}
+
+/** Removal names the grant by value, so a concurrent edit cannot redirect it to another grant. */
+function GrantFields({ entry }: { entry: PlatformSignupAllowlistEntry }) {
+  return (
+    <>
+      <input type="hidden" name="type" defaultValue={entry.type} />
+      {entry.type !== 'identity' ? (
+        <input type="hidden" name="pattern" defaultValue={entry.pattern} />
+      ) : (
+        <>
+          <input type="hidden" name="connectionId" defaultValue={entry.connectionId} />
+          <input type="hidden" name="subject" defaultValue={entry.subject} />
+        </>
+      )}
+    </>
   );
 }
 
@@ -207,6 +225,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                   action="/admin/signup-control/toggle"
                   className="void-admin-access-form"
                 >
+                  <input type="hidden" name="enabled" defaultValue={String(!enabled)} />
                   <p>
                     Signup is{' '}
                     {enabled
@@ -389,7 +408,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                       </TableCell>
                       <TableCell>
                         <form method="post" action="/admin/signup-control/delete">
-                          <input type="hidden" name="index" defaultValue={entry.index} />
+                          <GrantFields entry={entry} />
                           <Button type="submit" label="Remove" variant="destructive" size="sm" />
                         </form>
                       </TableCell>
@@ -472,11 +491,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                         )}
                         {invitation.status === 'accepted' && invitation.grantIndex !== null && (
                           <form method="post" action="/admin/signup-control/delete">
-                            <input
-                              type="hidden"
-                              name="index"
-                              defaultValue={invitation.grantIndex}
-                            />
+                            <GrantFields entry={{ type: 'email', pattern: invitation.email }} />
                             <Button
                               type="submit"
                               label="Remove signup grant"
