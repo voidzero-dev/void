@@ -1,9 +1,17 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
-import { dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative, resolve } from 'pathslash';
 import { setJsoncValue } from './config.ts';
 import { workflowExports } from './workflows.ts';
 
@@ -42,6 +50,11 @@ export function renderCloudflareStaticEntry(options: {
   ].join('\n');
 }
 
+function isInside(directory: string, path: string): boolean {
+  const fromDirectory = relative(directory, path);
+  return fromDirectory === '' || (fromDirectory !== '..' && !fromDirectory.startsWith('../'));
+}
+
 /**
  * Copy static assets into Void's deploy area without Cloudflare's reserved routing files.
  *
@@ -57,9 +70,18 @@ export function stageCloudflareStaticAssets(options: {
 }): void {
   const sourceDirectory = resolve(options.sourceDirectory);
   const destinationDirectory = resolve(options.destinationDirectory);
-  if (sourceDirectory === destinationDirectory) {
+
+  // Staging replaces the destination, so a source at or below it would be deleted before it is
+  // copied. Compare real paths so symlinks and case-insensitive spellings can't hide the overlap.
+  mkdirSync(dirname(destinationDirectory), { recursive: true });
+  const realDestination = join(
+    resolve(realpathSync.native(dirname(destinationDirectory))),
+    basename(destinationDirectory),
+  );
+  if (isInside(realDestination, resolve(realpathSync.native(sourceDirectory)))) {
     throw new Error(
-      'Cloudflare static asset staging requires distinct source and destination directories.',
+      `deploy: static output directory "${sourceDirectory}" is inside the staging directory ` +
+        `"${destinationDirectory}", which every deploy replaces. Build the static output outside it.`,
     );
   }
 
@@ -67,20 +89,13 @@ export function stageCloudflareStaticAssets(options: {
     join(sourceDirectory, '_headers'),
     join(sourceDirectory, '_redirects'),
   ]);
-  const isInsideDestination = (path: string): boolean => {
-    const fromDestination = relative(destinationDirectory, resolve(path));
-    return (
-      fromDestination === '' || (fromDestination !== '..' && !fromDestination.startsWith('../'))
-    );
-  };
 
   rmSync(destinationDirectory, { recursive: true, force: true });
-  mkdirSync(dirname(destinationDirectory), { recursive: true });
   cpSync(sourceDirectory, destinationDirectory, {
     recursive: true,
     filter(path) {
       const absolute = resolve(path);
-      return !reserved.has(absolute) && !isInsideDestination(absolute);
+      return !reserved.has(absolute) && !isInside(destinationDirectory, absolute);
     },
   });
   if (options.headers !== undefined) {

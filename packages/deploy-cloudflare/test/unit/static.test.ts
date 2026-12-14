@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -217,5 +224,37 @@ describe('Cloudflare static deployment', () => {
     stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory, headers });
     expect(readFileSync(join(destinationDirectory, '_headers'), 'utf8')).toBe(headers);
     expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
+  });
+
+  it.each(['assets/public', 'assets'])(
+    'refuses a source at staging path %s without deleting it',
+    (sourcePath) => {
+      const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+      const staging = join(root, '.void/deploy/cloudflare');
+      const sourceDirectory = join(staging, sourcePath);
+      const destinationDirectory = join(staging, 'assets');
+      mkdirSync(sourceDirectory, { recursive: true });
+      writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
+
+      expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
+        /is inside the staging directory/,
+      );
+      expect(readFileSync(join(sourceDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    },
+  );
+
+  it('refuses a symlinked source that resolves inside the staging directory', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    const target = join(destinationDirectory, 'public');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, 'index.html'), '<h1>Home</h1>');
+    const sourceDirectory = join(root, 'public');
+    symlinkSync(target, sourceDirectory, 'junction');
+
+    expect(() => stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory })).toThrow(
+      /is inside the staging directory/,
+    );
+    expect(readFileSync(join(target, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
   });
 });
