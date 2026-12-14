@@ -168,16 +168,19 @@ function createPlugin(
             }
             const current = readReturnedSession(ctx.context.returned);
             // Starting a session follows Void's rule for using the session cookie, so a
-            // cross-origin POST or WebSocket can't sign the visitor in. Without the request
-            // there is nothing to check, so no session starts.
+            // cross-origin POST can't sign the visitor in. An upgrade, such as a WebSocket,
+            // never starts one: a browser page's socket already sends its page's cookie, and a
+            // client that keeps no cookies would leave a session row per connection. Without
+            // the request there is nothing to check, so no session starts.
             const request = bound?.request ?? ctx.request;
             const action = decideSession({
               access: await source(headers),
               devIdentity,
               sessionEmail: current?.email ?? null,
-              allowStart: request
-                ? await isTrustedRequestOrigin(request, ctx.context.options, ctx.context)
-                : false,
+              allowStart:
+                request && !request.headers.has('upgrade')
+                  ? await isTrustedRequestOrigin(request, ctx.context.options, ctx.context)
+                  : false,
             });
             if (action.kind === 'keep') {
               return;
@@ -233,8 +236,10 @@ function createPlugin(
 /**
  * Signs visitors in from the Cloudflare Access token in front of the app. Each
  * session lookup verifies the request's `cf-access-jwt-assertion`, creates the
- * user from its claims on first sight, and starts a session. A session lasts
- * only while its requests carry a verified token for the same person.
+ * user from its claims on first sight, and starts a session. Page and API
+ * requests start sessions; WebSocket and other upgrade requests only use the
+ * session their cookie carries. A session lasts only while its requests carry a
+ * verified token for the same person.
  *
  * The app serves only Better Auth's `get-session` and `sign-out` endpoints.
  */
