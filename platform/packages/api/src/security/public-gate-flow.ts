@@ -36,9 +36,7 @@ export async function recheckPublicRequest(
   projectId: string,
   options: Readonly<{ routingBudget?: RoutingBudget }> = {},
 ): Promise<PublicRequestRow | null> {
-  if (!securityAuditsOn(env)) {
-    return null;
-  }
+  // Also without security audits: a request may wait for a platform administrator's approval.
   const open = await readOpenPublicRequest(db, projectId);
   if (!open) {
     return null;
@@ -143,9 +141,6 @@ export async function reconcilePendingPublicRequests(
   limit = 20,
   routingBudget: RoutingBudget = { remaining: MAX_ROUTING_KEYS_PER_RUN },
 ): Promise<number> {
-  if (!securityAuditsOn(env)) {
-    return 0;
-  }
   const rows = await db
     .select({ id: securityPublicRequests.id, projectId: securityPublicRequests.project_id })
     .from(securityPublicRequests)
@@ -175,7 +170,7 @@ export async function reconcilePendingPublicRequests(
       )
       .catch(() => undefined);
   }
-  if (judged > 0) {
+  if (judged > 0 && securityAuditsOn(env)) {
     await pokeSecurityScanScheduler(env);
   }
   return judged;

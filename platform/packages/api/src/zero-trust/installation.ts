@@ -159,11 +159,12 @@ export function assertExistingProjectsChoice(
     input.publicAccess &&
     (input.existingProjects === 'protected' ||
       input.protectNewProjects ||
+      input.publicApproval === 'admin' ||
       input.identityProviderIds.length ||
       input.policyIds.length)
   ) {
     throw new ZeroTrustUnavailableError(
-      'Public app access cannot require identities or protect new projects.',
+      'Public app access cannot require identities, protect new projects or require approval to go public.',
     );
   }
   if (input.publicAccess && current?.enabled && !current.publicAccess) {
@@ -279,6 +280,7 @@ export async function configurePlatformZeroTrust(
         }
         return {
           ...current,
+          publicApproval: input.publicApproval ?? current.publicApproval,
           revision: current.revision + 1,
           credential,
           teamDomain: selection.teamDomain,
@@ -299,6 +301,10 @@ export async function configurePlatformZeroTrust(
         revision: (current?.revision ?? 0) + 1,
         enabled: current?.enabled ?? false,
         protectNewProjects: input.protectNewProjects,
+        // Kept across configures; only a first protected configuration starts at `admin`.
+        publicApproval: input.publicAccess
+          ? 'project'
+          : (input.publicApproval ?? current?.publicApproval ?? 'admin'),
         accountId,
         teamDomain: selection.teamDomain,
         identityProviderIds: [...input.identityProviderIds],

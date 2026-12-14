@@ -12,6 +12,7 @@ import { OperatorError } from '../operator/common.ts';
 import { SECURITY_CLIENT_ASSETS_NOTE } from './input/build.ts';
 import { securityCfDefaultModel } from './models.ts';
 import { queueSecurityRescan } from './operator.ts';
+import { SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL } from './schema.ts';
 
 /** A failed scan older than this gets no fallback (the hourly backstop stops trying). */
 const SECURITY_FALLBACK_MAX_AGE_MS = 24 * 60 * 60_000;
@@ -68,7 +69,7 @@ export async function queueSecurityFallbackScans(
     SELECT latest.project_id, latest.id, latest.trigger, latest.coverage_notes,
            (SELECT r.id FROM security_public_requests r
              WHERE r.project_id = latest.project_id
-               AND r.state IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy')
+               AND r.state IN (${SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL})
              LIMIT 1) AS open_request_id
     FROM (
       SELECT DISTINCT ON (s.project_id)

@@ -35,7 +35,7 @@ import {
 import { reapSecurityRuntimeCopies } from './runtime-copy.ts';
 import { securityScanControllerClient } from './scheduler.ts';
 import type { SecurityScanController } from './scheduler.ts';
-import { securityScans } from './schema.ts';
+import { SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL, securityScans } from './schema.ts';
 import { queueSecuritySweeps } from './sweeps.ts';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -324,7 +324,7 @@ async function deleteOldSecurityScanRows(
         AND NOT EXISTS (
           SELECT 1 FROM security_public_requests r
           WHERE r.gate_scan_id = ranked.id
-            AND r.state IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy')
+            AND r.state IN (${SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL})
         )
       LIMIT ${RETENTION_DELETE_LIMIT}
     )

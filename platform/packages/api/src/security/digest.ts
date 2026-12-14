@@ -6,6 +6,7 @@
  */
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
+import { SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL } from './schema.ts';
 import { listSecurityProjectStreaks, rows } from './streaks.ts';
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -66,7 +67,7 @@ export async function readSecurityDigestCounts(db: DbOrTx, week: SecurityDigestW
           WHERE verdict = 'confirmed' AND state = 'open'
             AND COALESCE(severity_override, severity) IN ('critical', 'high')) AS urgent_projects,
         (SELECT count(*) FROM security_public_requests
-          WHERE state IN ('waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy')) AS open_requests,
+          WHERE state IN (${SECURITY_PUBLIC_REQUEST_OPEN_STATES_SQL})) AS open_requests,
         (SELECT count(*) FROM security_scan_bypasses
           WHERE created_at >= ${from}::timestamptz AND created_at < ${to}::timestamptz) AS bypasses`),
   );

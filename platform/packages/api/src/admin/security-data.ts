@@ -4,7 +4,7 @@ import {
   securityProviderNotice,
   securityModelThirdPartyHost,
 } from '@void/platform/security-models';
-import { and, count, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, lt, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { securityAuditsEnabled } from '../capabilities.ts';
 import type { Db } from '../db.ts';
@@ -48,6 +48,7 @@ import {
   securityFindings,
   securityPlatformSpend,
   securityProjectEvents,
+  SECURITY_PUBLIC_REQUEST_OPEN_STATES,
   securityPublicRequests,
   securityScanBypasses,
   securityScans,
@@ -185,9 +186,7 @@ export async function loadSecurityChrome(
         const [open] = await db
           .select({ total: count() })
           .from(securityPublicRequests)
-          .where(
-            sql`${securityPublicRequests.state} IN ('waiting_scan','held_findings','held_no_result','needs_deploy')`,
-          );
+          .where(inArray(securityPublicRequests.state, [...SECURITY_PUBLIC_REQUEST_OPEN_STATES]));
         const held = open?.total ?? 0;
         text += ` Projects waiting to go public stay protected (${held} public ${held === 1 ? 'request' : 'requests'} held). Those with no urgent finding open can be bypassed with a reason.`;
       }
@@ -488,9 +487,8 @@ async function loadRequests(
     staleIds: list.requests
       .filter(
         (request) =>
-          ['waiting_scan', 'held_findings', 'held_no_result', 'needs_deploy'].includes(
-            request.state,
-          ) && Date.parse(request.requestedAt ?? '') < cutoff,
+          (SECURITY_PUBLIC_REQUEST_OPEN_STATES as ReadonlyArray<string>).includes(request.state) &&
+          Date.parse(request.requestedAt ?? '') < cutoff,
       )
       .map((request) => request.id),
     bypasses: bypasses.bypasses.map((bypass) => ({
