@@ -11,16 +11,26 @@ export type AiLoggingRead =
   | Readonly<{ ok: true; mode: AiLoggingMode }>
   | Readonly<{ ok: false; response: Response }>;
 
+/** Why a project's AI logging mode could not be used, with the status and body to answer. */
+export type AiLoggingRefusal = Readonly<{
+  error: 'ai_logging_policy_unavailable' | 'ai_logging_policy_invalid';
+  message: string;
+}>;
+
 /**
  * Reads the project's published AI logging mode from ROUTING KV. A missing key
  * inherits the gateway setting. A failed read or an unknown value refuses the AI
  * call, so an operator's choice is never silently replaced by the gateway default.
  */
-export async function readAiLoggingMode(context: Context<ProxyEnv>): Promise<AiLoggingRead> {
-  const projectId = context.get('projectId');
+export async function readProjectAiLoggingMode(
+  env: Pick<ProxyEnv['Bindings'], 'ROUTING'>,
+  projectId: string,
+): Promise<
+  Readonly<{ ok: true; mode: AiLoggingMode }> | Readonly<{ ok: false; refusal: AiLoggingRefusal }>
+> {
   let value: string | null;
   try {
-    value = await context.env.ROUTING.get(aiLoggingKey(projectId), {
+    value = await env.ROUTING.get(aiLoggingKey(projectId), {
       cacheTtl: AI_LOGGING_CACHE_TTL_SECONDS,
     });
   } catch (error) {
@@ -31,15 +41,11 @@ export async function readAiLoggingMode(context: Context<ProxyEnv>): Promise<AiL
     });
     return {
       ok: false,
-      response: context.json(
-        {
-          error: 'ai_logging_policy_unavailable',
-          message:
-            'AI is temporarily unavailable because its logging setting could not be read. Try again shortly.',
-        },
-        503,
-        { 'Retry-After': '5' },
-      ),
+      refusal: {
+        error: 'ai_logging_policy_unavailable',
+        message:
+          'AI is temporarily unavailable because its logging setting could not be read. Try again shortly.',
+      },
     };
   }
   const mode = parsePublishedAiLogging(value);
@@ -52,17 +58,31 @@ export async function readAiLoggingMode(context: Context<ProxyEnv>): Promise<AiL
     });
     return {
       ok: false,
-      response: context.json(
-        {
-          error: 'ai_logging_policy_invalid',
-          message:
-            'AI is unavailable because the AI logging setting for this project is not valid. Ask a platform administrator to set the AI logging setting again.',
-        },
-        503,
-      ),
+      refusal: {
+        error: 'ai_logging_policy_invalid',
+        message:
+          'AI is unavailable because the AI logging setting for this project is not valid. Ask a platform administrator to set the AI logging setting again.',
+      },
     };
   }
   return { ok: true, mode };
+}
+
+/** `readProjectAiLoggingMode` for a proxy route, answering a refusal with a 503. */
+export async function readAiLoggingMode(context: Context<ProxyEnv>): Promise<AiLoggingRead> {
+  const read = await readProjectAiLoggingMode(context.env, context.get('projectId'));
+  if (read.ok) {
+    return read;
+  }
+  const { refusal } = read;
+  return {
+    ok: false,
+    response: context.json(
+      refusal,
+      503,
+      refusal.error === 'ai_logging_policy_unavailable' ? { 'Retry-After': '5' } : undefined,
+    ),
+  };
 }
 
 type LoggingControls = Readonly<{ collectLog: boolean; payload: boolean }>;
