@@ -74,9 +74,18 @@ type FormOptions = {
   resetOnSuccess?: boolean;
   throwOnError?: boolean;
   preserveScroll?: boolean;
-  onSuccess?: (result: unknown) => void | Promise<void>;
+  onSuccess?: (result?: unknown) => void | Promise<void>;
   onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>;
 };
+
+/**
+ * An action that answers with a page has no result to hand over, so its callback keeps the
+ * zero-argument signature. An action with a result can still redirect or be served by an older
+ * server, which calls the callback without one.
+ */
+type ActionSuccessCallback<U extends string> = [ResolveActionResult<U>] extends [undefined]
+  ? () => void | Promise<void>
+  : (result: ResolveActionResult<U> | undefined) => void | Promise<void>;
 
 // Typed overload — full inference from PageActionMap (requires codegen)
 export function useForm<U extends ActionUrl & string>(
@@ -84,7 +93,7 @@ export function useForm<U extends ActionUrl & string>(
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U> &
     Pick<FormOptions, 'onError' | 'preserveScroll'> &
-    Readonly<{ onSuccess?: (result: ResolveActionResult<U> | undefined) => void | Promise<void> }>,
+    Readonly<{ onSuccess?: ActionSuccessCallback<U> }>,
 ): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(
@@ -178,8 +187,10 @@ export function useForm(
       };
       // Helpers called after an await still belong to this successful submission.
       callbackOutcomeRef.current = nextOutcome;
+      // An action that answered with a page published no result, such as a redirect or an
+      // older server. The callback then runs the way it did before actions had results.
       try {
-        await options?.onSuccess?.(result.result);
+        await ('result' in result ? options?.onSuccess?.(result.result) : options?.onSuccess?.());
       } finally {
         if (callbackOutcomeRef.current === nextOutcome) {
           callbackOutcomeRef.current = null;

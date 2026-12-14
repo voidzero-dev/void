@@ -350,7 +350,7 @@ async function preview() {
 }
 ```
 
-In React, submit methods return nothing, so `onSuccess` receives the result and `form.result` holds it after the submission renders. Guard the argument: a redirect or an older server leaves it `undefined`.
+In React, submit methods return nothing, so `onSuccess` receives the result and `form.result` holds it after the submission renders. An action without `reload: false` keeps the zero-argument callback, so a helper such as `onSuccess: form.reset` works. An action with a result can still redirect or be answered by an older server, which calls the callback without one, so guard the value.
 
 ```tsx
 const form = useForm(

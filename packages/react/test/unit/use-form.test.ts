@@ -344,6 +344,35 @@ describe('useForm callbacks', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('calls onSuccess without arguments when the action answers with a page', async () => {
+    const onSuccess = vi.fn();
+    const { formRef } = await mountForm(
+      vi.fn(async () => ({})),
+      { onSuccess },
+    );
+
+    await submitPost(formRef.current!);
+
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(onSuccess.mock.calls[0]).toEqual([]);
+  });
+
+  it('passes an undefined result the action returned explicitly', async () => {
+    const onSuccess = vi.fn();
+    const { formRef } = await mountForm(
+      vi.fn(async (_url: string, options: Record<string, unknown>) => {
+        (options._onActionResult as (result: unknown) => void)(undefined);
+        return undefined;
+      }),
+      { onSuccess },
+    );
+
+    await submitPost(formRef.current!);
+
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(onSuccess.mock.calls[0]).toEqual([undefined]);
+  });
+
   it('keeps the action result until the next submission starts', async () => {
     const gate = deferred<void>();
     let submits = 0;

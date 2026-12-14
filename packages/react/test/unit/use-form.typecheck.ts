@@ -30,6 +30,21 @@ declare module 'void/routes' {
   }
 }
 
+declare function resetDraft(options?: { initial?: boolean }, ...fields: Array<string>): void;
+
+export function checkExistingCallbacks(): void {
+  // An action that answers with a page keeps main's zero-argument callback.
+  useForm('/__form-options/notes?create', { title: '' }, { onSuccess: resetDraft });
+  useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      // @ts-expect-error A action with a result hands the callback that result, not a reset helper.
+      onSuccess: resetDraft,
+    },
+  );
+}
+
 export function checkActionResults(): void {
   const report = useForm(
     '/__form-results/report',
