@@ -294,12 +294,14 @@ async function rollback(id: string) {
   );
 }
 /** Counts the transactions that currently hold the project row lock. */
-function trackProjectLocks() {
+/** Count the project locks held. `beforeTransaction` runs as each transaction starts. */
+function trackProjectLocks(beforeTransaction?: () => void) {
   const state = { held: 0 };
   const transaction = env.db.transaction.bind(env.db);
   vi.spyOn(env.db, 'transaction').mockImplementation(
-    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) =>
-      transaction(async (tx) => {
+    async (run: Parameters<typeof transaction>[0], config?: Parameters<typeof transaction>[1]) => {
+      beforeTransaction?.();
+      return transaction(async (tx) => {
         const execute = tx.execute.bind(tx);
         let locked = false;
         vi.spyOn(tx, 'execute').mockImplementation((async (
@@ -319,7 +321,8 @@ function trackProjectLocks() {
             state.held--;
           }
         }
-      }, config),
+      }, config);
+    },
   );
   return state;
 }
@@ -4020,8 +4023,8 @@ describe('managed native Durable Objects', () => {
       return state;
     }
     /** How many project locks were held at each upload to `worker`. */
-    function recordHostUploadLocks(worker: string) {
-      const locks = trackProjectLocks();
+    function recordHostUploadLocks(worker: string, beforeTransaction?: () => void) {
+      const locks = trackProjectLocks(beforeTransaction);
       const uploadLocks: Array<number> = [];
       const stubbed = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -4314,6 +4317,32 @@ describe('managed native Durable Objects', () => {
       );
       expect(currentRelease(worker)).toBe(first.id);
       expect(await activeDeploymentId()).toBe(first.id);
+    });
+
+    it('fails a rollback that finds a host off its target under the lock without writing it there', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const second = await deploy('two');
+      const secondHost = structuredClone(provider.state.hostScripts.get(worker)!);
+      // Once the rollback has moved the host to its target outside the lock,
+      // something else puts the second release back before the lock is taken,
+      // as a superseded deployment's restore would.
+      let moved = false;
+      const uploadLocks = recordHostUploadLocks(worker, () => {
+        if (!moved && currentRelease(worker) === first.id) {
+          moved = true;
+          provider.state.hostScripts.set(worker, structuredClone(secondHost));
+        }
+      });
+
+      const response = await rollback(first.id!);
+      await response.body?.cancel();
+
+      expect(moved).toBe(true);
+      expect(uploadLocks).toEqual([0]);
+      expect(response.status).not.toBe(200);
+      expect(await activeDeploymentId()).toBe(second.id);
+      expect(currentRelease(worker)).toBe(second.id);
     });
 
     it('logs a failed recovery restore and releases its claim', async () => {
