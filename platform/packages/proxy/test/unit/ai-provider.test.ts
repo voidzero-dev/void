@@ -81,7 +81,6 @@ describe('POST /ai/provider', () => {
     '..',
     '.',
     'my.llm',
-    'custom-my_llm',
     'open ai',
     'open\tai',
     'openai?x',
@@ -110,7 +109,7 @@ describe('POST /ai/provider', () => {
   it.each([
     { provider: 'openai', method: undefined, expected: 'POST' },
     { provider: 'google-ai-studio', method: 'get', expected: 'GET' },
-    { provider: 'custom-My-LLM', method: 'DELETE', expected: 'DELETE' },
+    { provider: 'custom-My_LLM-2', method: 'DELETE', expected: 'DELETE' },
     { provider: 'workers-ai', method: 'patch', expected: 'PATCH' },
   ])('forwards $provider with method $method', async ({ provider, method, expected }) => {
     const { res, gateway, getUrl } = await send({ provider, method });
@@ -131,6 +130,11 @@ describe('POST /ai/provider', () => {
     '.\r./x',
     '%2e\t./%2E\n./other-gateway/openai/chat',
     'x/../../other-gateway/openai/chat',
+    // An encoded slash keeps `..` inside one segment here, but a gateway that
+    // decodes it before routing would resolve it.
+    '..%2f..%2fother-gateway%2fopenai%2fchat',
+    '%2e%2e%2F%2E%2E%2Fx',
+    'a%5c..%5C..%5cx',
   ])('rejects the path %j that resolves outside the provider', async (path) => {
     const { res, gateway } = await send({ path });
 
