@@ -232,6 +232,82 @@ describe('installer login selection', () => {
     expect(secrets.bootstrapGitHubLogin).toBe('');
     expect(secrets.authSetupToken).toBe(result.authSetupToken);
   });
+  it('resumes a setup started before the company signup rule with the same login file', async () => {
+    vi.stubEnv('TEST_PLATFORM_OIDC_SECRET', 'oidc-secret');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const company = {
+      id: 'company',
+      kind: 'oidc',
+      label: 'Company SSO',
+      issuer: 'https://identity.example.com',
+      clientId: 'client',
+    };
+    const grouplessCompany = { mode: 'company', connections: ['company'], access: false };
+    const authFile = async (value: Record<string, unknown>) => {
+      const file = join(directory, 'auth.json');
+      await writeFile(
+        file,
+        JSON.stringify({
+          connections: [{ configuration: company, clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET' }],
+          admission: grouplessCompany,
+          ...value,
+        }),
+      );
+      return selectInstallationAuthentication(file);
+    };
+    // The checkpoint an earlier release saved for that file.
+    const code = 'c'.repeat(64);
+    const checkpoint = {
+      authenticationSetupJson: JSON.stringify(
+        parsePlatformAuthenticationSetup({
+          connections: [{ configuration: company, clientSecret: 'oidc-secret' }],
+          administratorConnectionId: 'company',
+          admission: grouplessCompany,
+          protection: null,
+          bootstrapCredentialHash: createHash('sha256').update(code).digest('hex'),
+        }),
+      ),
+      authBootstrapCode: code,
+      authSetupToken: 't'.repeat(64),
+    };
+    const collect = async (file: Record<string, unknown>, saved: Record<string, string>) =>
+      collectInstallationAuthentication(await authFile(file), plan, { ...saved }, () => {});
+    const refusal =
+      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.';
+
+    // Same file: nothing about admission changes, so the saved setup resumes as it is.
+    expect(await collect({}, checkpoint)).toEqual(checkpoint);
+    // A changed client ID leaves admission as it was, so it replaces the pending setup.
+    const rotated = await collect(
+      {
+        connections: [
+          {
+            configuration: { ...company, clientId: 'rotated' },
+            clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET',
+          },
+        ],
+      },
+      checkpoint,
+    );
+    expect(JSON.parse(rotated!.authenticationSetupJson)).toMatchObject({ resetPending: true });
+    // Changing who may join, or starting a new installation, meets the rule.
+    const partner = { ...company, id: 'partner', issuer: 'https://partner.example.com' };
+    await expect(
+      collect(
+        {
+          connections: [company, { ...partner, requiredGroups: ['staff'] }].map(
+            (configuration) => ({
+              configuration,
+              clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET',
+            }),
+          ),
+          admission: { ...grouplessCompany, connections: ['company', 'partner'] },
+        },
+        checkpoint,
+      ),
+    ).rejects.toThrow(new Error(refusal));
+    await expect(collect({}, {})).rejects.toThrow(new Error(refusal));
+  });
   it('rejects plaintext credential files and incompatible resume choices', async () => {
     const file = join(directory, 'auth.json');
     await writeFile(
