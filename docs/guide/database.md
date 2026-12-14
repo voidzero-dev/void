@@ -141,6 +141,66 @@ export const posts = pgTable('posts', {
 
 Omit `dialect` for D1. If your database already has tables, run `void db generate` after you change `casing` and review the migration before you apply it.
 
+### Triggers <Badge type="tip" text="D1" /> {#triggers}
+
+Declare SQLite triggers in your schema with `sqliteTrigger`. `void db generate` writes the `CREATE TRIGGER` statements into the same migration as your table changes, and updates them when you change the declaration.
+
+```ts
+// db/schema.ts
+import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  title: text('title').notNull(),
+  updatedAt: text('updated_at'),
+});
+
+export const postsTouch = sqliteTrigger('posts_touch', {
+  on: posts,
+  timing: 'after',
+  event: 'update',
+  of: [posts.title],
+  run: ({ NEW }) =>
+    sql`UPDATE ${posts} SET ${posts.updatedAt} = datetime('now') WHERE ${posts.id} = ${NEW.id}`,
+});
+```
+
+Export each trigger from your schema, as you do tables. `NEW` and `OLD` refer to the row being written, with your table's columns. Run `void db generate`, then rename a post: its `updated_at` changes.
+
+| Option   | Value                                                         |
+| -------- | ------------------------------------------------------------- |
+| `on`     | The table the trigger watches                                 |
+| `timing` | `'before'` or `'after'`                                       |
+| `event`  | `'insert'`, `'update'` or `'delete'`                          |
+| `of`     | Optional. For `'update'`, only fire when these columns change |
+| `when`   | Optional. `({ NEW, OLD }) => sql\`…\`` condition              |
+| `run`    | `({ NEW, OLD }) => sql\`…\``, or an array of statements       |
+
+#### Triggers from a package
+
+A package can return triggers for your tables. Export them from your schema:
+
+```ts
+// db/schema.ts
+import { eventTriggers } from 'your-events-package';
+
+export const [postInserted, postUpdated, postDeleted] = eventTriggers(posts, {
+  topic: 'post',
+  key: 'id',
+});
+```
+
+The package builds them with `sqliteTrigger`, so `void db generate` treats them like triggers you write yourself.
+
+#### How migrations handle triggers
+
+Generated triggers are marked `-- void:managed`. A changed trigger is dropped and recreated in the same migration. When a table change rebuilds a table, Void recreates that table's triggers after it. Removing or renaming a trigger is a destructive change: add `-- void:allow-destructive` to the migration after reviewing it.
+
+**Existing triggers.** If earlier migrations already create a trigger, declare it with the same definition. Your next `void db generate` adopts it without creating it twice. Triggers you don't declare are left in place, and put back when a table change rebuilds their table.
+
+PostgreSQL and MySQL don't support `sqliteTrigger`. Write their triggers in a migration from [`void gen migration`](#hand-written-migrations).
+
 ## Querying
 
 Void re-exports all common [Drizzle query operators](https://orm.drizzle.team/docs/select) from `void/db` so you don't need to install `drizzle-orm` separately. Import `db` from `void/db` and your tables from `@schema`:
@@ -433,7 +493,7 @@ To keep an existing migration history:
 
 Review and commit the metadata, then run `void deploy` again. If no database has applied the SQL yet, you can instead replace it with migrations from `void db generate`.
 
-For D1 migrations containing triggers, and MySQL migrations containing triggers, procedures, functions or events, add a `--> statement-breakpoint` line after each complete SQL statement, including the trigger's closing `END;`. Keep the trigger body together.
+On D1, declare triggers in your schema with [`sqliteTrigger`](#triggers) instead. For a D1 trigger you don't declare, and MySQL migrations containing triggers, procedures, functions or events, add a `--> statement-breakpoint` line after each complete SQL statement, including the trigger's closing `END;`. Keep the trigger body together.
 
 ## Scaffolding
 
