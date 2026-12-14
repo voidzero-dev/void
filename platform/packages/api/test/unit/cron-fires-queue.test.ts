@@ -37,7 +37,7 @@ function makeEnv(
       })),
     },
     ROUTING: {
-      get: vi.fn(async (key: string) => routes[key] ?? null),
+      get: vi.fn(async (key: string): Promise<string | null> => routes[key] ?? null),
     },
   };
   return env as typeof env & ApiEnv['Bindings'];
@@ -325,11 +325,15 @@ describe('processCronFiresBatch plan limits', () => {
       ['foo', ROUTE_READ],
       ['bar', ROUTE_READ],
     ]);
-    expect(env.DISPATCH.get.mock.calls).toEqual([
-      [WORKER, {}, { limits: { cpuMs: 50 } }],
-      [WORKER, {}, { limits: { cpuMs: 50 } }],
-      [BAR_WORKER, {}, { limits: { cpuMs: 30 } }],
-    ]);
+    // Messages run concurrently, so compare the calls without their order.
+    const calls = env.DISPATCH.get.mock.calls.map((call) => JSON.stringify(call)).sort();
+    expect(calls).toEqual(
+      [
+        [BAR_WORKER, {}, { limits: { cpuMs: 30 } }],
+        [WORKER, {}, { limits: { cpuMs: 50 } }],
+        [WORKER, {}, { limits: { cpuMs: 50 } }],
+      ].map((call) => JSON.stringify(call)),
+    );
     for (const msg of messages) {
       expect(msg.ack).toHaveBeenCalledOnce();
     }
@@ -393,6 +397,38 @@ describe('processCronFiresBatch plan limits', () => {
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(msg.ack).not.toHaveBeenCalled();
       expect(msg.retry).toHaveBeenCalledOnce();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('retries only the project whose routing read fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const env = makeEnv(ok);
+      const bar = route('proj_bar', BAR_WORKER, { cpuMs: 30 });
+      env.ROUTING.get.mockImplementation(async (key: string) => {
+        if (key === 'foo') {
+          throw new Error('KV unavailable');
+        }
+        return key === 'bar' ? bar : null;
+      });
+      const foo = [fire(), fire()];
+      const barFire = fire(BAR_WORKER);
+
+      await processCronFiresBatch(makeBatch([foo[0], barFire, foo[1]]), env);
+
+      expect(env.ROUTING.get.mock.calls).toEqual([
+        ['foo', ROUTE_READ],
+        ['bar', ROUTE_READ],
+      ]);
+      expect(env.DISPATCH.get.mock.calls).toEqual([[BAR_WORKER, {}, { limits: { cpuMs: 30 } }]]);
+      for (const msg of foo) {
+        expect(msg.retry).toHaveBeenCalledOnce();
+        expect(msg.ack).not.toHaveBeenCalled();
+      }
+      expect(barFire.ack).toHaveBeenCalledOnce();
+      expect(barFire.retry).not.toHaveBeenCalled();
     } finally {
       error.mockRestore();
     }
