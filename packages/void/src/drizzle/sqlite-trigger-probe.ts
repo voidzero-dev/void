@@ -1,0 +1,182 @@
+import { spawnSync } from 'node:child_process';
+import { globSync, readFileSync, writeSync } from 'node:fs';
+import { getTableColumns, getTableName, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
+import { CasingCache } from 'drizzle-orm/casing';
+import { join } from 'pathslash';
+import { createSeedModuleLoader } from '../cli/db-seed-loader.ts';
+import { getDatabaseCasing, readConfig } from '../config.ts';
+import type { DatabaseCasing } from '../config.ts';
+import { isSQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
+import type { SQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
+import { discoverSchema } from './discover.ts';
+import { MANAGED_TRIGGER_MARKER } from './sqlite-triggers.ts';
+import type { SqliteTriggerDefinition } from './sqlite-triggers.ts';
+
+/**
+ * Loads the project's Drizzle schema in a child process and renders the `sqliteTrigger`
+ * exports to SQL. Project code runs in the child, as it does in drizzle-kit, so callers choose
+ * its environment: the deploy drift check passes one without credentials. The child writes its
+ * result to fd 3, so schema modules may print freely.
+ */
+
+/** argv[2] marker that runs this module as the child. */
+const PROBE_MARKER = '__void-sqlite-trigger-probe__';
+const RESULT_FD = 3;
+
+type ProbeInput = { root: string; files: Array<string>; casing?: DatabaseCasing };
+type ProbeResult =
+  | { ok: true; triggers: Array<SqliteTriggerDefinition> }
+  | { ok: false; error: string };
+
+/** The schema modules drizzle-kit reads: `db/schema.ts`, or each `db/schema/*.ts`. */
+function schemaFiles(root: string): Array<string> {
+  const schema = discoverSchema(root);
+  if (!schema) {
+    return [];
+  }
+  return schema.type === 'file'
+    ? [schema.path]
+    : globSync('*.ts', { cwd: schema.path })
+        .filter((file) => !file.endsWith('.d.ts'))
+        .sort()
+        .map((file) => join(schema.path, file));
+}
+
+/**
+ * The triggers the project's schema declares, rendered as `void db generate` writes them.
+ * Throws when the schema cannot be loaded or a trigger is invalid.
+ */
+export function readDeclaredSqliteTriggers(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Array<SqliteTriggerDefinition> {
+  const files = schemaFiles(root);
+  if (files.length === 0) {
+    return [];
+  }
+  const input: ProbeInput = { root, files, casing: getDatabaseCasing(readConfig(root)) };
+  const child = spawnSync(process.execPath, [import.meta.filename, PROBE_MARKER], {
+    cwd: root,
+    env,
+    input: JSON.stringify(input),
+    stdio: ['pipe', 'inherit', 'inherit', 'pipe'],
+    encoding: 'utf8',
+  });
+  const output = child.output?.[RESULT_FD];
+  let result: ProbeResult | undefined;
+  try {
+    result = output ? (JSON.parse(String(output)) as ProbeResult) : undefined;
+  } catch {
+    result = undefined;
+  }
+  if (!result) {
+    throw new Error(
+      `db: Could not load the triggers from your Drizzle schema (${child.error?.message ?? `exit ${String(child.status ?? child.signal)}`}).`,
+    );
+  }
+  if (!result.ok) {
+    throw new Error(`db: Could not load the triggers from your Drizzle schema.\n${result.error}`);
+  }
+  return result.triggers;
+}
+
+const quote = (name: string) => `\`${name.replaceAll('`', '``')}\``;
+
+function renderSql(chunk: SQL, casing: CasingCache, trigger: string): string {
+  const query = chunk.toQuery({
+    casing,
+    escapeName: quote,
+    escapeParam: () => '?',
+    escapeString: (value) => `'${value.replaceAll("'", "''")}'`,
+    inlineParams: true,
+    // Render columns without their table, as drizzle-kit does for index expressions.
+    invokeSource: 'indexes',
+  });
+  if (query.params.length > 0) {
+    throw new Error(`Trigger ${trigger} has a value that cannot be written into SQL.`);
+  }
+  return query.sql.trim().replace(/;+$/, '');
+}
+
+export function renderSqliteTrigger(
+  trigger: SQLiteTrigger,
+  casing: CasingCache,
+): SqliteTriggerDefinition {
+  const { on, timing, event, of, when, run } = trigger.config;
+  if (!trigger.name) {
+    throw new Error('A trigger needs a name.');
+  }
+  if (of?.length && event !== 'update') {
+    throw new Error(
+      `Trigger ${trigger.name} sets \`of\`, which only applies to \`event: 'update'\`.`,
+    );
+  }
+  const columns = Object.entries(getTableColumns(on));
+  const row = (prefix: 'NEW' | 'OLD') =>
+    Object.fromEntries(
+      columns.map(([key, column]) => [
+        key,
+        sql.raw(`${prefix}.${quote(casing.getColumnCasing(column))}`),
+      ]),
+    ) as Record<string, SQL>;
+  const rows = { NEW: row('NEW'), OLD: row('OLD') };
+  const statements = [run(rows)]
+    .flat()
+    .map((statement) => renderSql(statement, casing, trigger.name));
+  if (statements.length === 0) {
+    throw new Error(`Trigger ${trigger.name} has no statements to run.`);
+  }
+  const table = getTableName(on);
+  const head =
+    `CREATE TRIGGER ${quote(trigger.name)} ${MANAGED_TRIGGER_MARKER}\n` +
+    `${timing.toUpperCase()} ${event.toUpperCase()}` +
+    (of?.length
+      ? ` OF ${of.map((column) => quote(casing.getColumnCasing(column))).join(', ')}`
+      : '') +
+    ` ON ${quote(table)}\nFOR EACH ROW` +
+    (when ? ` WHEN ${renderSql(when(rows), casing, trigger.name)}` : '');
+  return {
+    name: trigger.name,
+    table,
+    sql: `${head}\nBEGIN\n${statements.map((statement) => `  ${statement};`).join('\n')}\nEND;`,
+  };
+}
+
+async function runProbe(): Promise<void> {
+  let result: ProbeResult;
+  try {
+    const input = JSON.parse(readFileSync(0, 'utf8')) as ProbeInput;
+    const casing = new CasingCache(input.casing);
+    const loader = createSeedModuleLoader(input.root, input.files[0]);
+    try {
+      const found = new Map<string, SQLiteTrigger>();
+      for (const file of input.files) {
+        for (const value of Object.values(await loader.importModule(file))) {
+          if (!isSQLiteTrigger(value)) {
+            continue;
+          }
+          const key = value.name.toLowerCase();
+          const other = found.get(key);
+          if (other && other !== value) {
+            throw new Error(`Two triggers are named ${value.name}. Trigger names must be unique.`);
+          }
+          found.set(key, value);
+        }
+      }
+      result = {
+        ok: true,
+        triggers: [...found.values()].map((trigger) => renderSqliteTrigger(trigger, casing)),
+      };
+    } finally {
+      loader.close();
+    }
+  } catch (error) {
+    result = { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  writeSync(RESULT_FD, JSON.stringify(result));
+}
+
+if (process.argv[2] === PROBE_MARKER) {
+  await runProbe();
+}

@@ -22,6 +22,7 @@ import {
 } from '../config.ts';
 import type { DatabaseCasing, DatabaseDialect } from '../config.ts';
 import type { DatabaseProviderAdapter } from '../database-provider.ts';
+import type { SqliteTriggerChangeKind } from '../drizzle/sqlite-triggers.ts';
 import { resolveLocalD1Target } from '../local-d1.ts';
 import type { LocalD1Target } from '../local-d1.ts';
 import {
@@ -493,6 +494,15 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
   });
 }
 
+const TRIGGER_CHANGE_LABELS: Record<SqliteTriggerChangeKind, string> = {
+  new: pc.green('+') + ' new:',
+  changed: pc.yellow('~') + ' changed, drop and create:',
+  removed: pc.red('-') + ' removed:',
+  adopted: pc.blue('≡') + ' adopted from an earlier migration:',
+  recreated: pc.magenta('↻') + ' recreated after its table changes:',
+  kept: pc.magenta('↻') + ' not in your schema, kept through a table rebuild:',
+};
+
 async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void> {
   const { prepareProject } = await import('../codegen/prepare.ts');
   const { PLACEHOLDER_DB_URL, writeDrizzleConfig } = await import('../drizzle/config.ts');
@@ -511,9 +521,36 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
   try {
     if (dialect === 'sqlite') {
       const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
-      await generateValidatedSqliteMigrations(readProjectPaths(root).migrationsDir, () => {
-        runDrizzleKit(root, ['generate', '--config', configPath]);
-      });
+      const { readDeclaredSqliteTriggers } = await import('../drizzle/sqlite-trigger-probe.ts');
+      const changes = await generateValidatedSqliteMigrations(
+        readProjectPaths(root).migrationsDir,
+        () => runDrizzleKit(root, ['generate', '--config', configPath]),
+        {
+          declared: () => readDeclaredSqliteTriggers(root),
+          generateCustom: () =>
+            runDrizzleKit(root, [
+              'generate',
+              '--config',
+              configPath,
+              '--custom',
+              '--name',
+              'triggers',
+            ]),
+        },
+      );
+      if (changes.some((change) => change.kind === 'removed')) {
+        log.warn(
+          'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
+        );
+      }
+      if (changes.length > 0) {
+        log.step(
+          [
+            'Triggers',
+            ...changes.map((change) => `  ${TRIGGER_CHANGE_LABELS[change.kind]} ${change.name}`),
+          ].join('\n'),
+        );
+      }
     } else {
       runDrizzleKit(root, ['generate', '--config', configPath]);
     }

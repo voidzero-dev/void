@@ -10,6 +10,14 @@ import {
 import { dirname, join } from 'pathslash';
 import { collectMigrations } from '../migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
+import {
+  planSqliteTriggerChanges,
+  readSqliteTables,
+  readSqliteTriggers,
+  verifySqliteTriggers,
+  writeSqliteTriggerMigration,
+} from './sqlite-triggers.ts';
+import type { SqliteTriggerChange, SqliteTriggerDefinition } from './sqlite-triggers.ts';
 
 function snapshotFiles(root: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
@@ -70,14 +78,34 @@ export function snapshotDrizzleOutputs(migrationsDir: string): () => void {
   };
 }
 
-/** Keep SQL and Drizzle's snapshot/journal together when generation fails validation. */
+/** How generation writes the triggers the schema declares. */
+export type SqliteTriggerGeneration = {
+  /** The declared triggers, rendered to SQL. */
+  declared: () => Array<SqliteTriggerDefinition>;
+  /** Create an empty migration (`drizzle-kit generate --custom`) for trigger-only changes. */
+  generateCustom: () => void;
+};
+
+/**
+ * Keep SQL and Drizzle's snapshot/journal together when generation fails validation.
+ *
+ * Drizzle doesn't know triggers, so the migration history is their snapshot: replaying it gives
+ * the triggers every database has. The trigger changes are written around drizzle-kit's table
+ * SQL, drops first and creates last, and the full history must then replay to the declared
+ * triggers.
+ */
 export async function generateValidatedSqliteMigrations(
   migrationsDir: string,
   generate: () => void,
-): Promise<void> {
+  triggers: SqliteTriggerGeneration,
+): Promise<Array<SqliteTriggerChange>> {
   // An existing invalid migration needs repair; generating from its target snapshot cannot fix it.
+  const history = collectMigrations(migrationsDir);
+  let stored: Array<SqliteTriggerDefinition>;
   try {
-    (await openMigrationValidationDatabase(collectMigrations(migrationsDir))).close();
+    const db = await openMigrationValidationDatabase(history);
+    stored = readSqliteTriggers(db);
+    db.close();
   } catch (cause) {
     throw new Error(
       `${cause instanceof Error ? cause.message : String(cause)}\n` +
@@ -88,9 +116,46 @@ export async function generateValidatedSqliteMigrations(
 
   const existed = existsSync(migrationsDir);
   const previous = snapshotFiles(migrationsDir);
+  const known = new Set(history.map((migration) => migration.name));
+  const added = () =>
+    collectMigrations(migrationsDir).filter((migration) => !known.has(migration.name));
+  let changes: Array<SqliteTriggerChange> = [];
   try {
     generate();
-    (await openMigrationValidationDatabase(collectMigrations(migrationsDir))).close();
+    const declared = triggers.declared();
+    let target = added().at(-1);
+    const plan = planSqliteTriggerChanges({ stored, declared, tableSql: target?.sql ?? '' });
+    if (plan.drops.length > 0 || plan.creates.length > 0) {
+      if (!target) {
+        triggers.generateCustom();
+        target = added().at(-1);
+        if (!target) {
+          throw new Error('drizzle-kit did not create a migration for the trigger changes.');
+        }
+        target = { ...target, sql: '' };
+      }
+      writeFileSync(
+        join(migrationsDir, target.name),
+        writeSqliteTriggerMigration(target.sql, plan),
+      );
+      changes = plan.changes;
+    }
+    const db = await openMigrationValidationDatabase(collectMigrations(migrationsDir));
+    try {
+      const problems = verifySqliteTriggers({
+        before: stored,
+        declared,
+        after: readSqliteTriggers(db),
+        tables: readSqliteTables(db),
+      });
+      if (problems.length > 0) {
+        throw new Error(
+          `The migrations don't match the schema's triggers:\n  - ${problems.join('\n  - ')}`,
+        );
+      }
+    } finally {
+      db.close();
+    }
   } catch (cause) {
     if (!existed) {
       rmSync(migrationsDir, { recursive: true, force: true });
@@ -111,4 +176,5 @@ export async function generateValidatedSqliteMigrations(
       { cause },
     );
   }
+  return changes;
 }

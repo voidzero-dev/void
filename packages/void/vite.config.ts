@@ -155,6 +155,8 @@ export default defineConfig({
       'src/pages/islands-plugin.ts',
       'src/cli/cli.ts',
       'src/drizzle/d1-push-config.ts',
+      // Loads the schema's triggers in a child, as drizzle-kit loads its tables.
+      'src/drizzle/sqlite-trigger-probe.ts',
       // Runs `db execute --json` and `deploy --json` with stdout kept for the result.
       'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.
