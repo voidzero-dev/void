@@ -1129,17 +1129,31 @@ export async function reconcileManagedDurableObjects(
 }
 
 /**
+ * A class host is not on the release a locked restore expects. The restore
+ * moves it outside the lock and tries again (`finishAfterHostMoves`).
+ */
+export class DurableObjectHostsNotInPlaceError extends Error {}
+
+/** How many times a restore moves hosts before its locked finish gives up. */
+export const HOST_RESTORE_ATTEMPTS = 3;
+
+/**
  * Move every class host of a project to `target`'s release, idling a class
  * `target` does not declare, or every class for `null`. This is the one way a
- * deployment restore moves hosts: compensation, recovery and a superseded
- * deployment all call it.
+ * deployment restore moves hosts: compensation, recovery, admission and a
+ * superseded deployment all call it.
+ *
+ * Callers run it outside the project lock, under a claim that keeps other
+ * deployments out, and throw from `owns` once they have lost it. No host is
+ * written while the lock is held: a locked finish only verifies hosts (see
+ * `finishAfterHostMoves`). The one exception is a superseded deployment
+ * putting back the hosts it moved. It has lost its cutover and holds no claim,
+ * so only the lock keeps the takeover from going live meanwhile.
  *
  * Before each host the project must not be deleting, and `owns` must not
- * throw. A caller outside the project lock holds a claim that keeps other
- * deployments out, and throws from `owns` once it has lost it. Hosts already
- * on their release are only read. Nothing here is undone, so each host may
- * use all the time left before `deadline`. `onlyFrom` limits the move to
- * hosts that still run that release.
+ * throw. Hosts already on their release are only read. Nothing here is
+ * undone, so each host may use all the time left before `deadline`.
+ * `onlyFrom` limits the move to hosts that still run that release.
  */
 export async function moveDurableObjectHosts(
   env: Env,
@@ -1168,6 +1182,56 @@ export async function moveDurableObjectHosts(
   );
 }
 
+/**
+ * Run a restore's locked `finish` once `move` has put the hosts in place.
+ * The finish's replays only verify hosts and throw
+ * `DurableObjectHostsNotInPlaceError` for one that is not in place, which
+ * rolls the finish back and runs `move` again outside the lock, up to
+ * `HOST_RESTORE_ATTEMPTS` times. `finish` learns whether this is its last
+ * attempt, after which a host not in place fails it like any other error.
+ */
+export async function finishAfterHostMoves<T>(
+  move: () => Promise<void>,
+  finish: (lastAttempt: boolean) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    await move();
+    try {
+      return await finish(attempt === HOST_RESTORE_ATTEMPTS);
+    } catch (error) {
+      if (
+        !(error instanceof DurableObjectHostsNotInPlaceError) ||
+        attempt === HOST_RESTORE_ATTEMPTS
+      ) {
+        throw error;
+      }
+      console.warn('[durable-objects] class hosts not in place; moving them again', {
+        attempt,
+        err: error.message,
+      });
+    }
+  }
+}
+
+/**
+ * Check, without writing, that every class host runs `deploymentId`'s release,
+ * or the idle script for a class `manifest` does not declare. Throws
+ * `DurableObjectHostsNotInPlaceError` for the first that does not.
+ */
+export async function verifyManagedDurableObjects(
+  env: Env,
+  db: Db,
+  projectId: string,
+  deploymentId: string | null,
+  manifest: DeployManifest | null,
+  projectResources?: ReadonlyArray<Resource>,
+): Promise<void> {
+  await moveClassHosts(env, db, projectId, deploymentId, manifest, {
+    projectResources,
+    verifyOnly: true,
+  });
+}
+
 async function moveClassHosts(
   env: Env,
   db: Db,
@@ -1181,6 +1245,7 @@ async function moveClassHosts(
     beforeHost,
     onlyFrom,
     keepUndoTime = false,
+    verifyOnly = false,
   }: {
     recordUndo?: (undo: () => Promise<void>) => void;
     deadline?: number;
@@ -1189,6 +1254,8 @@ async function moveClassHosts(
     onlyFrom?: string;
     /** Leave time before `deadline` to move each host back, as compensation would. */
     keepUndoTime?: boolean;
+    /** Throw for a host that needs a move instead of moving it. */
+    verifyOnly?: boolean;
   },
 ): Promise<void> {
   const desired = new Set(
@@ -1226,6 +1293,11 @@ async function moveClassHosts(
     const next = desired.has(resource.binding_name) ? deploymentId : null;
     if (previous === next) {
       continue;
+    }
+    if (verifyOnly) {
+      throw new DurableObjectHostsNotInPlaceError(
+        `Custom Durable Object host ${resource.cf_id} runs ${previous ?? 'no release'}, not ${next ?? 'no release'}.`,
+      );
     }
     await beforeHost?.();
     recordUndo?.(() => restoreObject(env, projectId, resource, previous));

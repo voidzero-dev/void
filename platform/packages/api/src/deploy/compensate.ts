@@ -16,12 +16,13 @@ import {
   CANCELLATION_REQUESTED_DEPLOYMENT_STATUSES,
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '../db.ts';
+import type { Tx } from '../db.ts';
 import { sendDeployFailedEmail } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
-import { moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
+import { finishAfterHostMoves, moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
@@ -401,9 +402,9 @@ export async function recoverFailedDeployment(input: {
       // than a transaction holding the project lock keeps its connection. Move
       // the hosts first, under this deployment's compensation claim, which
       // keeps other deploys out until `hostMoveDeadline`. The replay under
-      // the lock then finds them on the committed release.
+      // the lock only verifies them, and sends any not in place back here.
       const db = context.get('db');
-      try {
+      const moveHosts = async () => {
         try {
           const unlockedProject = await getProject(db, projectId);
           await moveDurableObjectHosts(
@@ -429,7 +430,10 @@ export async function recoverFailedDeployment(input: {
             err: error instanceof Error ? error.message : String(error),
           });
         }
-        await db.transaction(async (tx) => {
+      };
+      try {
+        const finishRestore = async (tx: Tx): Promise<boolean> => {
+          let failed = false;
           await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
           // Fail the deployment in the transaction that finishes its restore.
           // What follows touches only this deployment's own Worker and Sandbox
@@ -445,11 +449,11 @@ export async function recoverFailedDeployment(input: {
               await tx.execute(drizzleSql`UPDATE deployment_operations SET status = 'cleaning'
                 WHERE id = ${deployment.id} AND owner_id = ${cutoverOwnerId} AND status = 'running'`);
             }
-            failedInRestore = true;
+            failed = true;
           }
           const lockedProject = await getProject(tx, projectId);
           if (!lockedProject || lockedProject.status === 'deleting') {
-            return;
+            return failed;
           }
           if (
             compensationErrors.length > 0 ||
@@ -466,10 +470,12 @@ export async function recoverFailedDeployment(input: {
                 lockedProject,
                 committedActive,
                 lockedProject.type,
-                { restoreCommitted: true, deadline: hostMoveDeadline },
+                { restoreCommitted: true, verifyHosts: true },
               );
             } else {
-              await clearProjectExternalState(context.env, tx, lockedProject, hostMoveDeadline);
+              await clearProjectExternalState(context.env, tx, lockedProject, {
+                verifyHosts: true,
+              });
             }
           } else {
             const committedActive = lockedProject.active_deployment_id
@@ -484,10 +490,11 @@ export async function recoverFailedDeployment(input: {
                 ? (JSON.parse(committedActive.manifest) as DeployManifest)
                 : null,
               undefined,
-              hostMoveDeadline,
+              undefined,
+              { verifyHosts: true },
             );
             if (!routingSwitched) {
-              return;
+              return failed;
             }
             // Exact undo succeeded, but a domain activation may have
             // committed after the earlier snapshot and copied this failed
@@ -506,7 +513,11 @@ export async function recoverFailedDeployment(input: {
                   );
             await reconcileProjectDomainRoutes(context.env, currentDomains, restoredRouting);
           }
-        });
+          return failed;
+        };
+        failedInRestore = await finishAfterHostMoves(moveHosts, () =>
+          db.transaction(finishRestore),
+        );
       } catch (error) {
         // No host write of this compensation is in flight any more. Let the
         // next deploy recover the deployment now rather than once it is stale.

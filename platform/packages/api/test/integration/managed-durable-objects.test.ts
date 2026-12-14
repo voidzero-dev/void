@@ -790,6 +790,49 @@ describe('managed native Durable Objects', () => {
     expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe('export const chunk0 = 0;');
   });
 
+  it('moves its cursor past a release whose source module is missing', async () => {
+    // Each release's module source in the store. A project keeps five
+    // bundles, so the releases span two projects.
+    const sources = new Map<string, string>();
+    for (let index = 0; index < R2_CONCURRENCY + 2; index++) {
+      if (index === 4) {
+        project = await createTestProject(env.db, user.id);
+      }
+      const { id } = await deploy(`release-${index}`);
+      sources.set(id!, storeKey(atob(deployBody(`release-${index}`).workerFiles['index.js'])));
+    }
+    // Materialize reads releases in id order. Break the first, so the
+    // releases after the first batch are only reached by moving past it.
+    const stored = (
+      await env.db
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(eq(deployments.bundle_stored, true))
+    )
+      .map((row) => row.id)
+      .sort();
+    expect(stored).toHaveLength(R2_CONCURRENCY + 2);
+    await env.STATIC_ASSETS_R2.delete(sources.get(stored[0])!);
+    const bindings = env as unknown as ApiEnv['Bindings'];
+
+    const visited = new Set<string>();
+    let cursor: string | undefined;
+    let calls = 0;
+    let result;
+    do {
+      result = await materializeDurableSnapshots(env.db, bindings, cursor ? { cursor } : {});
+      for (const release of result.releases) {
+        visited.add(release.deployment);
+      }
+      cursor = result.nextCursor ?? undefined;
+    } while (cursor && ++calls < 4);
+
+    expect(result).toMatchObject({ complete: true, nextCursor: null });
+    expect([...visited].sort()).toEqual(stored);
+    expect(result.releases.at(-1)?.deployment).toBe(stored.at(-1));
+    expect(result.releases.at(-1)).toMatchObject({ copied: 1 });
+  });
+
   it('reports a missing source per release and still copies a healthy release', async () => {
     const broken = await deploy('one');
     const healthy = await deploy('two');
@@ -3957,6 +4000,38 @@ describe('managed native Durable Objects', () => {
       });
       return state;
     }
+    /**
+     * Fail the next read of `deploymentId`'s release snapshot once `armed`,
+     * as one transient R2 error.
+     */
+    function failSnapshotReadOnce(deploymentId: string) {
+      const key = `worker-bundles/${project.id}/${deploymentId}/durable/snapshot.json`;
+      const state = { armed: true, failed: false };
+      const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+        (...args: Parameters<R2Bucket['get']>) => {
+          if (state.armed && !state.failed && args[0] === key) {
+            state.failed = true;
+            return Promise.reject(new Error('get: internal error (10001)'));
+          }
+          return get(...args);
+        },
+      );
+      return state;
+    }
+    /** How many project locks were held at each upload to `worker`. */
+    function recordHostUploadLocks(worker: string) {
+      const locks = trackProjectLocks();
+      const uploadLocks: Array<number> = [];
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === 'PUT' && urlOf(input).endsWith(`/scripts/${worker}`)) {
+          uploadLocks.push(locks.held);
+        }
+        return stubbed(input, init);
+      });
+      return uploadLocks;
+    }
     /** Admit a queued deployment and return how to run it as the queue would. */
     async function queueDeploy(...args: Parameters<typeof deployBody>) {
       const queuedEnv = {
@@ -4298,6 +4373,65 @@ describe('managed native Durable Objects', () => {
       expect(currentRelease(worker)).toBe(first.id);
     });
 
+    it('moves class hosts again outside the project lock when a recovery move fails once', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const upload = holdHostUpload(worker, 'after');
+      const abandoned = deploy('two');
+      await vi.waitFor(() => expect(upload.reached).toBe(true));
+      const abandonedId = String(currentRelease(worker));
+      const uploadLocks = recordHostUploadLocks(worker);
+      const read = failSnapshotReadOnce(first.id!);
+
+      const settlement = await settleDeploymentForSandboxDrain(
+        env as unknown as ApiEnv['Bindings'],
+        env.db,
+        abandonedId,
+        { expiredInvocation: true, reason: 'interrupted' },
+      );
+
+      expect(read.failed).toBe(true);
+      expect(settlement.state).toBe('terminal');
+      expect(uploadLocks).toEqual([0]);
+      expect(currentRelease(worker)).toBe(first.id);
+      upload.release();
+      await abandoned;
+    });
+
+    it('moves class hosts again outside the project lock when a compensation move fails once', async () => {
+      const worker = await durableObjectWorkerName(project.id, binding.className);
+      const first = await deploy();
+      const hostWritesBefore = releasesWritten().length;
+      // The next release lands on the host but its acknowledgement is lost, so
+      // the deployment compensates. Its first read of the committed snapshot
+      // then fails once.
+      failPublication = true;
+      const read = failSnapshotReadOnce(first.id!);
+      read.armed = false;
+      const uploadLocks = recordHostUploadLocks(worker);
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        try {
+          return await stubbed(input, init);
+        } finally {
+          read.armed ||= !failPublication;
+        }
+      });
+
+      const failed = await deploy('two');
+
+      expect(failed.id).toBeUndefined();
+      expect(read.failed).toBe(true);
+      const written = releasesWritten().slice(hostWritesBefore);
+      expect(written.at(-1)).toBe(first.id);
+      // Only the deployment's own release went up under the lock.
+      expect(uploadLocks.filter((_, index) => written[index] === first.id)).toEqual(
+        written.filter((release) => release === first.id).map(() => 0),
+      );
+      expect(currentRelease(worker)).toBe(first.id);
+      expect(await activeDeploymentId()).toBe(first.id);
+    });
+
     it('logs a failed recovery restore and releases its claim', async () => {
       const worker = await durableObjectWorkerName(project.id, binding.className);
       const first = await deploy();
@@ -4309,6 +4443,7 @@ describe('managed native Durable Objects', () => {
       await env.STATIC_ASSETS_R2.delete(
         `worker-bundles/${project.id}/${first.id}/durable/snapshot.json`,
       );
+      const warnings = vi.spyOn(console, 'warn');
       const errors = vi.spyOn(console, 'error');
 
       const settlement = await settleDeploymentForSandboxDrain(
@@ -4319,11 +4454,20 @@ describe('managed native Durable Objects', () => {
       );
 
       expect(settlement.state).toBe('recovery_incomplete');
+      expect(warnings).toHaveBeenCalledWith(
+        '[deploy-recovery] durable object host restore failed',
+        expect.objectContaining({
+          deploymentId: abandonedId,
+          err: 'Custom Durable Object release snapshot is missing.',
+        }),
+      );
+      // Each move failed, so the locked finish found the host still on the
+      // abandoned release.
       expect(errors).toHaveBeenCalledWith(
         '[deploy-recovery] cutover restore failed',
         expect.objectContaining({
           deploymentId: abandonedId,
-          err: 'Custom Durable Object release snapshot is missing.',
+          err: expect.stringContaining(`runs ${abandonedId}, not ${first.id}`),
         }),
       );
       const incomplete = await getDeployment(env.db, abandonedId);

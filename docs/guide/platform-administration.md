@@ -17,6 +17,7 @@ Two commands handle the wait for you. `void platform deployment logs --follow` r
 
 ## Administration Guides
 
+- [Let Every Employee Publish](/guide/platform/administration/employee-publishing)
 - [Sign-in and Access](/guide/platform/administration/access)
 - [Connected Apps](/guide/platform/administration/connected-apps)
 - [Users and Projects](/guide/platform/administration/projects)
