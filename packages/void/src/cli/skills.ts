@@ -62,6 +62,15 @@ function resolveLink(linkPath: string): string | null | undefined {
   }
 }
 
+/** Whether `target` is the `dirName` skill folder inside any Void install. */
+function isVoidSkillDir(target: string, dirName: string): boolean {
+  return (
+    basename(target) === dirName &&
+    basename(dirname(target)) === 'skills' &&
+    isVoidPackageDir(dirname(dirname(target)))
+  );
+}
+
 function linkSkills(
   root: string,
   skillsDir: string,
@@ -85,19 +94,16 @@ function linkSkills(
       if (target === sourcePath) {
         continue;
       }
+      const displayPath = join(agentSkillsDir, skill.dirName);
       // Void owns a link that points nowhere or at this skill in any Void
       // install, such as the folder of a version it was upgraded from.
-      const owned =
-        target === null ||
-        (target !== undefined &&
-          basename(target) === skill.dirName &&
-          basename(dirname(target)) === 'skills' &&
-          isVoidPackageDir(dirname(dirname(target))));
-      if (!owned) {
-        log.warn(
-          `${join(agentSkillsDir, skill.dirName)} exists but is not a link to the ${skill.name} skill, skipping`,
-        );
+      if (target === undefined || (target !== null && !isVoidSkillDir(target, skill.dirName))) {
+        log.warn(`${displayPath} exists but is not a link to the ${skill.name} skill, skipping`);
         continue;
+      }
+      if (target !== null) {
+        // Say so, since the old link may be a checkout someone linked on purpose.
+        log.info(`Relinked ${displayPath} from ${target} to the installed ${skill.name} skill`);
       }
       unlinkSync(linkPath);
     }

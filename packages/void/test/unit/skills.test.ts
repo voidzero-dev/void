@@ -10,11 +10,12 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '@voidzero-dev/vite-plus-prompts';
+import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { detectAgents, getPackageDir } from '../../src/cli/agents.ts';
 import { linkSkillsForSpecificAgents } from '../../src/cli/skills.ts';
 
-vi.mock('@voidzero-dev/vite-plus-prompts', () => ({ log: { warn: vi.fn() } }));
+vi.mock('@voidzero-dev/vite-plus-prompts', () => ({ log: { info: vi.fn(), warn: vi.fn() } }));
 
 let root: string;
 
@@ -23,6 +24,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.mocked(log.info).mockReset();
   vi.mocked(log.warn).mockReset();
   rmSync(root, { recursive: true, force: true });
 });
@@ -97,6 +99,12 @@ it('replaces a link to the skill in another Void install', () => {
     realpathSync(join(getPackageDir(), 'skills/void')),
   );
   expect(vi.mocked(log.warn)).not.toHaveBeenCalled();
+  // A link into a checkout may have been made on purpose, so say it changed.
+  expect(vi.mocked(log.info).mock.calls).toEqual([
+    [
+      `Relinked .claude/skills/void from ${toSlash(join(root, 'old-void/skills/void'))} to the installed void skill`,
+    ],
+  ]);
 });
 
 it('keeps a link to a folder outside Void', () => {
@@ -109,4 +117,18 @@ it('keeps a link to a folder outside Void', () => {
     ['.claude/skills/void exists but is not a link to the void skill, skipping'],
   ]);
   expect(realpathSync(join(root, '.claude/skills/void'))).toBe(join(root, 'mine/skills/void'));
+});
+
+it('keeps a link to a folder with a malformed package.json', () => {
+  mkdirSync(join(root, 'broken/skills/void'), { recursive: true });
+  writeFileSync(join(root, 'broken/package.json'), '{');
+  mkdirSync(join(root, '.claude'));
+  link('broken/skills/void', '.claude/skills/void');
+
+  linkedAgents();
+
+  expect(vi.mocked(log.warn).mock.calls).toEqual([
+    ['.claude/skills/void exists but is not a link to the void skill, skipping'],
+  ]);
+  expect(realpathSync(join(root, '.claude/skills/void'))).toBe(join(root, 'broken/skills/void'));
 });
