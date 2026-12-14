@@ -239,13 +239,14 @@ ${generateComponentManifest(scan, pagesDir)}
 
 ${preambleFunction(isDev)}
 
-	export async function renderPage(pageObj, assetTags, requestUrl) {
+	export async function renderPage(pageObj, assetTags, requestUrl, request) {
 	  return renderReactPage({
 	    pageObj,
 	    assetTags,
 	    components,
 	    layoutTree,
 	    requestUrl,
+	    request: request.raw,
 	    preambleScript: preamble(assetTags.nonce),${chunkSizeOption}
 	  });
 }

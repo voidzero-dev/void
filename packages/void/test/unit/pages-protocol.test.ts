@@ -790,7 +790,15 @@ describe('handlePageGet', () => {
         expect(body.deferredErrors).toEqual({ usage: message });
         expect(body.props).toEqual({ stats: { count: 1 }, ok: 1 });
         expect(body.deferredKeys).toEqual({ usage: 'usage', ok: 'ok' });
-        expect(consoleError).toHaveBeenCalledExactlyOnceWith(error);
+        expect(consoleError).toHaveBeenCalledOnce();
+        expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+          msg: 'deferred prop failed',
+          id: expect.stringMatching(/^[0-9a-f]{16}$/),
+          origin: 'server',
+          status: 500,
+          path: '/dashboard',
+          error: { message: error.message },
+        });
       } finally {
         consoleError.mockRestore();
       }
@@ -1932,7 +1940,12 @@ describe('handlePageGet with deferred props', () => {
         __deferred: 'usage',
         error: 'Internal Server Error',
       });
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('"msg":"deferred prop failed"'),
+      );
+      expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+        error: { message: error.message },
+      });
     } finally {
       consoleError.mockRestore();
     }
@@ -1957,7 +1970,12 @@ describe('handlePageGet with deferred props', () => {
       expect(text).not.toContain('10.0.0.5');
       expect(text).toContain('window.__rejectDeferred("usage",');
       expect(text).toContain('"Internal Server Error"');
-      expect(consoleError).toHaveBeenCalledWith(error);
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('"msg":"deferred prop failed"'),
+      );
+      expect(JSON.parse(consoleError.mock.calls[0][0] as string)).toMatchObject({
+        error: { message: error.message },
+      });
     } finally {
       consoleError.mockRestore();
     }

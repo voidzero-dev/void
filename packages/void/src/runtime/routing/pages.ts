@@ -11,11 +11,7 @@ import {
   handlesPageLoaderNotFound,
   ownsLoaderNotFoundBoundary,
 } from '../../pages/not-found-context.ts';
-import {
-  handlePageGet,
-  handlePageMutation,
-  recoverPageHttpException,
-} from '../../pages/protocol.ts';
+import { handlePageGet, handlePageMutation, recoverPageFailure } from '../../pages/protocol.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
@@ -138,7 +134,7 @@ export function createPageErrorHandler(
     try {
       // Params are scoped to Hono's current route, which is still the failed middleware.
       c.req.routeIndex = endpointIndex;
-      const response = await recoverPageHttpException(
+      const response = await recoverPageFailure(
         error,
         c,
         options.render,
@@ -214,7 +210,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
         { ...withBoundaryHeads(options), ...exposedPageQuery(mod) },
       );
     } catch (error) {
-      const response = await recoverPageHttpException(
+      const response = await recoverPageFailure(
         error,
         context,
         options.render,
