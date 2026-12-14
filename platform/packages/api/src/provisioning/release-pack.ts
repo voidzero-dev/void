@@ -20,7 +20,7 @@ export function releasePackKey(projectId: string, deploymentId: string): string 
 const noop = () => {};
 
 /**
- * A pack write is dropped when R2 takes no byte for this long while the writer
+ * A pack write is dropped when R2 takes no chunk for this long while the writer
  * waits on it: a chunk it has not taken, or its answer once the body ended.
  * It is well under `WORKER_UPLOAD_IDLE_MS`, so a stalled pack costs the upload
  * time but never the attempt.
@@ -76,7 +76,7 @@ export function writeReleasePack(
   const idle = () =>
     end(
       new DOMException(
-        `The release pack took no bytes for ${RELEASE_PACK_IDLE_MS / 1000} seconds.`,
+        `The release pack took no chunk for ${RELEASE_PACK_IDLE_MS / 1000} seconds.`,
         'TimeoutError',
       ),
     );
