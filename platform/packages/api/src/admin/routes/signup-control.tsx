@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { AuthenticationConfigurationError } from '../../auth/configuration.ts';
+import type { RefusedAccounts } from '../../auth/identities.ts';
 import type { ApiEnv } from '../../env.ts';
 import {
   allowOperatorSignup,
@@ -35,8 +37,49 @@ app.onError((error, context) =>
 
 app.get('/', (context) => renderFateListPage(context, 'signupControl'));
 
+function refusals<Preview extends object>(preview: Preview): RefusedAccounts | undefined {
+  return 'refusedAtNextSignIn' in preview
+    ? (preview.refusedAtNextSignIn as RefusedAccounts | undefined)
+    : undefined;
+}
+
+/**
+ * Asks before a change that existing accounts would no longer pass at sign-in, naming them. The
+ * form posts its own fields back with `confirm` to apply the change.
+ */
+function reviewRefusals(
+  context: Context<ApiEnv>,
+  form: Record<string, string | File | Array<string | File>>,
+  change: string,
+  refused: RefusedAccounts | undefined,
+): Promise<Response> | null {
+  if (form.confirm === 'true' || !refused?.total) {
+    return null;
+  }
+  return renderAdminPage(context, 'signupChangeReview', 'Review access change', {
+    change,
+    refused,
+    action: new URL(context.req.url).pathname,
+    fields: Object.entries(form).flatMap(([name, value]) =>
+      (Array.isArray(value) ? value : [value]).map((item) => [name, String(item)] as const),
+    ),
+    platformName: getPlatformDisplayName(context.env, context.req.url),
+    username: context.get('user')?.login,
+  });
+}
+
 app.post('/policy', async (context) => {
-  const body = admissionFormBody(await context.req.parseBody({ all: true }));
+  const form = await context.req.parseBody({ all: true });
+  const body = admissionFormBody(form);
+  const review = reviewRefusals(
+    context,
+    form,
+    'This signup policy',
+    refusals(await configureAuthenticationAdmission(context, { ...body, dryRun: true })),
+  );
+  if (review) {
+    return review;
+  }
   return executeAuditedMutation(
     context,
     operatorAuditIntent('config/auth/admission', body),
@@ -111,6 +154,15 @@ app.post('/delete', async (context) => {
     body.type === 'identity'
       ? { type: body.type, connectionId: body.connectionId, subject: body.subject }
       : { type: body.type, pattern: body.pattern };
+  const review = reviewRefusals(
+    context,
+    body,
+    'Removing this grant',
+    refusals(await removeOperatorSignup(context, entry, true)),
+  );
+  if (review) {
+    return review;
+  }
   return executeAuditedMutation(context, operatorAuditIntent('signup/remove', entry), async () => {
     await removeOperatorSignup(context, entry);
     return { response: context.redirect('/admin/signup-control'), succeeded: true };

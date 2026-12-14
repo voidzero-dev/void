@@ -200,6 +200,7 @@ export const SignupView = view<AdminSignup>()({
   entries: true,
   directEntries: true,
   admission: true,
+  refusedAtNextSignIn: true,
   connections: true,
   initialized: true,
   revision: true,

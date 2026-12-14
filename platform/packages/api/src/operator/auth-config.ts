@@ -16,6 +16,7 @@ import {
   readLoginSecret,
   stageLoginConfiguration,
 } from '../auth/configuration.ts';
+import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
 import { createLoginTestLaunch } from '../auth/login.ts';
 import {
   disableLoginConnection,
@@ -342,11 +343,23 @@ export async function configureAuthenticationAdmission(
     },
     dryRun(body),
   );
-  return dryRun(body)
-    ? preview('Change signup policy', 'platform', {
-        admission: parsePlatformAdmissionPolicy(body.admission),
-      })
-    : { ok: true };
+  if (!dryRun(body)) {
+    return { ok: true };
+  }
+  const admission = parsePlatformAdmissionPolicy(body.admission);
+  const current = await readAdmissionState(context.get('db'), context.env);
+  return preview('Change signup policy', 'platform', {
+    admission,
+    ...(current
+      ? {
+          refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
+            context.get('db'),
+            { ...current, admission },
+            current,
+          ),
+        }
+      : {}),
+  });
 }
 authenticationConfigRoutes.post('/config/auth/admission', async (context) =>
   context.json(await configureAuthenticationAdmission(context, await readBody(context))),

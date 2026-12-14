@@ -1,4 +1,4 @@
-import { matchLiteralPattern, matchSegmentPattern } from '@void/edge';
+import { hasAccessIdentityHeaders, matchLiteralPattern, matchSegmentPattern } from '@void/edge';
 
 /**
  * Bump when a cached response accepted by an older writer can no longer be
@@ -314,7 +314,9 @@ export function shouldBypassIsr(request: Request): boolean {
   return (
     request.headers.has('Cookie') ||
     request.headers.has('Authorization') ||
+    // Access in front of a native deploy sends its token; platform dispatch sends the identity.
     request.headers.has('Cf-Access-Jwt-Assertion') ||
+    hasAccessIdentityHeaders(request.headers) ||
     negotiatesLiveOnlyMediaType(request)
   );
 }

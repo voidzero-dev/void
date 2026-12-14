@@ -428,6 +428,16 @@ export const projects = pgTable(
   ],
 );
 
+// A deleted project's slug and email alias, held for its former owner until
+// `held_until` so the next person to claim the name does not inherit its traffic,
+// OAuth callbacks or mail. No foreign keys: the hold outlives the project, and
+// deleting the former owner's account does not release it early.
+export const heldProjectNames = pgTable('held_project_names', {
+  name: text('name').primaryKey(),
+  former_owner_id: text('former_owner_id').notNull(),
+  held_until: timestamp('held_until', { mode: 'string', withTimezone: true }).notNull(),
+});
+
 export const projectAiLogging = pgTable(
   'project_ai_logging',
   {
@@ -905,6 +915,24 @@ export const domains = pgTable(
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },
   (table) => [index('idx_domains_project_id').on(table.project_id, table.created_at)],
+);
+
+// A project's claim on a custom hostname in a zone listed in the
+// `domains.verifiedZones` setting. Void creates the hostname only after the
+// project publishes `token` at `_void-challenge.<hostname>`, or a platform
+// administrator approves the claim. The claim stays valid for that project.
+export const domainChallenges = pgTable(
+  'domain_challenges',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    hostname: text('hostname').notNull(),
+    token: text('token').notNull(),
+    approved_by: text('approved_by'),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.project_id, table.hostname] })],
 );
 
 // ---------------------------------------------------------------------------

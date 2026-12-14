@@ -75,6 +75,18 @@ The project keeps serving traffic with its existing Cloudflare resources. If ver
 
 Use `browser-rate` to override the owner’s plan for one project: `1` or `300` requests per 10 seconds, `0` for unlimited, or `inherit` to return to the plan rate. See [Browser Run rate](../../guide/platform/administration/projects.md#browser-run-rate).
 
+### Custom Domains in Verified Zones {#operator-custom-domains}
+
+Require a TXT record before projects add hostnames in your company's zones, and approve a hostname whose record can't be published:
+
+```sh
+void platform custom-domains verified-zones
+void platform custom-domains verified-zones-set <zones|none> [--plan | --yes]
+void platform custom-domains approve <project-id> <hostname> [--plan | --yes]
+```
+
+Separate zones with commas. `none` clears the list. See [Require a TXT record in company zones](../../guide/platform/installation/domains.md#verified-zones).
+
 ### AI Gateway Logging
 
 Choose what AI Gateway records for a project. For example, keep request metadata without storing prompts or responses:
@@ -181,7 +193,7 @@ void platform signup disallow identity <connection-id> <subject>
 
 Connection IDs are shown by `void platform config auth list`. Identity subjects match exactly and case-sensitively; wildcards, email inference, and account linking are not applied. The login method's domain or group restrictions must still pass, and a newly admitted account has the ordinary user role. Under invited/allowlisted signup, an empty allowlist blocks new accounts. Under company-approved signup, explicit grants admit people in addition to the company rules.
 
-Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub login, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project deploy tokens it created. Administrators are not checked. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
+Entries also decide who keeps access. At each sign-in Void checks the account again: GitHub entries match its GitHub login, email entries its saved email, and identity entries any login linked to it. `disallow` refuses an account at its next sign-in once no other entry or company rule admits it. Void then ends its sessions and revokes the project deploy tokens it created. Administrators are not checked. The `restrict` and `disallow` previews list the accounts the change would refuse in `refusedAtNextSignIn`, and `show` lists the accounts the saved rules already refuse, such as ones that joined while signup was open. [Removing someone's access](/guide/platform/administration/access#removing-someone-s-access)
 
 ## Invitations {#operator-invitations}
 
