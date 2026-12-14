@@ -47,6 +47,22 @@ export function isManagedSandbox(manifest: DeployManifest | null | undefined): b
   return manifest?.sandbox?.runtime?.protocol === 1 || manifest?.sandbox?.runtime?.protocol === 2;
 }
 
+/**
+ * Project status notice while the outbound network policy refuses a deployment's Sandboxes:
+ * its controller predates admission protocol 4 and does not report internet access.
+ */
+export function sandboxRedeployWarning(
+  env: Readonly<{ PLATFORM_OUTBOUND_POLICY?: 'on' }>,
+  deployment: Readonly<{ manifest: string | null; admission_protocol: number }> | undefined,
+): string | null {
+  if (env.PLATFORM_OUTBOUND_POLICY !== 'on' || !deployment || deployment.admission_protocol >= 4) {
+    return null;
+  }
+  return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
+    ? 'Sandboxes in the live deployment are refused while this platform turns off Sandbox internet access. Redeploy the project to start them again.'
+    : null;
+}
+
 export async function assertManagedSandboxEntitlement(
   accountId: string,
   apiToken: string,

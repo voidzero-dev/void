@@ -403,6 +403,11 @@ describe('platform installation planning', () => {
     expect(
       stripVTControlCharacters(formatPlatformInstallPlan(on, recordedOff.deployment)),
     ).toContain('Outbound policy: On, denying intranet.example.com (was off)');
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(on, recordedOff.deployment)),
+    ).toContain(
+      'Sandboxes in deployments made before this release are refused until their projects redeploy.',
+    );
     const recordedOn = manifestFor(on);
     // Omitted keeps the recorded policy, and `--outbound on` keeps its list.
     expect((await createPlatformInstallPlan(client(), input, recordedOn)).deployment).toEqual(
@@ -425,6 +430,7 @@ describe('platform installation planning', () => {
     expect(
       stripVTControlCharacters(formatPlatformInstallPlan(off, recordedOn.deployment)),
     ).toContain('Outbound policy: Off (was on)');
+    expect(formatPlatformInstallPlan(off, recordedOn.deployment)).not.toContain('Sandboxes');
     // Repair and install resumes refuse a change.
     await expect(
       createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOff),

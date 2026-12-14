@@ -1631,6 +1631,13 @@ export function formatPlatformInstallPlan(
               ? `On, denying ${plan.deployment.network.outbound.deny.join(', ') || 'only platform hostnames'}`
               : 'Off'
           }${previous && !previous.network !== !plan.deployment.network ? ` (was ${previous.network ? 'on' : 'off'})` : ''}`,
+          ...(plan.deployment.network && previous && !previous.network
+            ? [
+                pc.yellow(
+                  'Sandboxes lose internet access. Sandboxes in deployments made before this release are refused until their projects redeploy. Running Sandboxes that have internet access or belong to those deployments stop within about 30 seconds.',
+                ),
+              ]
+            : []),
         ]
       : []),
     ...(plan.deployment.storageLocationHint || previous?.storageLocationHint

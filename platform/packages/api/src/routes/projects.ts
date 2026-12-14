@@ -107,7 +107,11 @@ import {
   isAlreadyExistsError as isDestinationAlreadyExistsError,
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { isManagedSandbox, verifySandboxController } from '../provisioning/sandbox-controller.ts';
+import {
+  isManagedSandbox,
+  sandboxRedeployWarning,
+  verifySandboxController,
+} from '../provisioning/sandbox-controller.ts';
 import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
@@ -845,12 +849,19 @@ const app = new Hono<ApiEnv>()
             manifest: sanitizeDeploymentManifest(deployment.manifest),
           }))
         : deployments;
-    const warnings = await proxyTokenRotationWarnings(
-      context.get('db'),
-      project.id,
-      access.role,
-      !!context.get('deployScope'),
+    const sandboxWarning = sandboxRedeployWarning(
+      context.env,
+      deployments.find((deployment) => deployment.id === project.active_deployment_id),
     );
+    const warnings = [
+      ...(await proxyTokenRotationWarnings(
+        context.get('db'),
+        project.id,
+        access.role,
+        !!context.get('deployScope'),
+      )),
+      ...(sandboxWarning ? [sandboxWarning] : []),
+    ];
     return context.json({
       deployments: sanitized,
       activeDeploymentId: project.active_deployment_id,
