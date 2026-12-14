@@ -1570,10 +1570,10 @@ export async function uninstallPlatform(
     );
     const zone = next.resources.find((resource) => resource.key === 'zone');
     if (zone?.state === 'ready') {
-      for (const worker of next.resources.filter(
-        (resource) =>
-          resource.kind === 'worker' && resource.state === 'ready' && workers.has(resource.name),
-      )) {
+      for (const worker of next.resources) {
+        if (worker.kind !== 'worker' || worker.state !== 'ready' || !workers.has(worker.name)) {
+          continue;
+        }
         const missing = await verifyPlatformMutationOwnership(
           client,
           next,

@@ -545,10 +545,11 @@ export async function preparePlatformDatabaseConnection(
       if (position < applied) {
         continue;
       }
-      for (const statement of sql
-        .split('--> statement-breakpoint')
-        .map((value) => value.trim())
-        .filter(Boolean)) {
+      for (const piece of sql.split('--> statement-breakpoint')) {
+        const statement = piece.trim();
+        if (!statement) {
+          continue;
+        }
         await client.query(statement);
       }
       await client.query(
