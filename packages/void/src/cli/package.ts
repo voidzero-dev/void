@@ -7,6 +7,7 @@ import {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
 import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
@@ -464,6 +465,62 @@ function applyImagesBinding(manifest: DeployManifest, images: string | undefined
   }
 }
 
+/** `run_worker_first` as a rule list. */
+function workerFirstRules(value: unknown): Array<string> {
+  return value === true ? ['/**'] : Array.isArray(value) ? value.map(String) : [];
+}
+
+/**
+ * The `cloudflare` Worker settings a Void platform passes through: Smart Placement, the
+ * subrequest limit, the version metadata binding, the Workers AI and assets binding names,
+ * and `run_worker_first` rules, which add to the ones Void infers so its own routes keep
+ * reaching the Worker. Refused keys and fields never get here.
+ */
+function applyCloudflareWorkerSettings(
+  manifest: DeployManifest,
+  cloudflare: VoidConfig['cloudflare'],
+): void {
+  if (!cloudflare) {
+    return;
+  }
+  const { placement, version_metadata: versionMetadata, ai, assets, limits } = cloudflare;
+  if (isRecord(placement) && (placement.mode === 'smart' || placement.mode === 'off')) {
+    manifest.placement = {
+      mode: placement.mode,
+      ...(typeof placement.hint === 'string' ? { hint: placement.hint } : {}),
+    };
+    requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
+  }
+  if (isRecord(versionMetadata) && typeof versionMetadata.binding === 'string') {
+    manifest.bindings.versionMetadata = versionMetadata.binding;
+    requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
+  }
+  if (isRecord(ai) && typeof ai.binding === 'string') {
+    manifest.bindings.workersAi = ai.binding;
+    requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
+  }
+  if (isRecord(assets)) {
+    if (typeof assets.binding === 'string' && assets.binding !== 'ASSETS') {
+      manifest.bindings.assets = assets.binding;
+      requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
+    }
+    const authored = assets.run_worker_first;
+    const inferred = manifest.assetConfig?.run_worker_first;
+    if (authored !== undefined && manifest.assetConfig) {
+      manifest.assetConfig = {
+        ...manifest.assetConfig,
+        run_worker_first: [
+          ...new Set([...workerFirstRules(inferred), ...workerFirstRules(authored)]),
+        ],
+      };
+    }
+  }
+  if (isRecord(limits) && typeof limits.subrequests === 'number') {
+    manifest.limits = { ...manifest.limits, subRequests: limits.subrequests };
+    requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
+  }
+}
+
 /** Describe bundled migrations; SQLite migrations also carry their plan bundle. */
 function toMigrationsManifest(
   migrations: Array<MigrationFile>,
@@ -524,6 +581,8 @@ export function buildVoidManifest(opts: {
   browser?: string;
   /** Cloudflare Images binding name from `cloudflare.images`. */
   images?: string;
+  /** `void.config.ts` `cloudflare`, for the Worker settings a platform passes through. */
+  cloudflare?: VoidConfig['cloudflare'];
 }): DeployManifest {
   const {
     bindings,
@@ -692,6 +751,7 @@ export function buildVoidManifest(opts: {
   if (websocketManifest) {
     manifest.websocket = websocketManifest;
   }
+  applyCloudflareWorkerSettings(manifest, opts.cloudflare);
 
   return manifest;
 }
@@ -840,6 +900,8 @@ export function buildFrameworkManifest(opts: {
   browser?: string;
   /** Cloudflare Images binding name from `cloudflare.images`. */
   images?: string;
+  /** `void.config.ts` `cloudflare`, for the Worker settings a platform passes through. */
+  cloudflare?: VoidConfig['cloudflare'];
 }): DeployManifest {
   const po = opts.packageOptions;
   const dialect = opts.dialect ?? 'sqlite';
@@ -918,6 +980,7 @@ export function buildFrameworkManifest(opts: {
   if (opts.fallbackRules && opts.fallbackRules.length > 0) {
     manifest.fallbackRules = stripDevOnlyRuleFields(opts.fallbackRules);
   }
+  applyCloudflareWorkerSettings(manifest, opts.cloudflare);
 
   return manifest;
 }

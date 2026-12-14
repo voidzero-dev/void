@@ -28,6 +28,16 @@ export type ManagedCloudflareKeySupport = {
    */
   readonly note?: string;
   /**
+   * The fields the platform honours, when it honours only some. Any other field is refused
+   * as `cloudflare.<key>.<field>`, unless `otherFieldsSkipped` is set.
+   */
+  readonly fields?: ReadonlyArray<string>;
+  /**
+   * When set, fields outside `fields` are skipped rather than refused, and `void deploy` prints
+   * this note for them. Plain text.
+   */
+  readonly otherFieldsSkipped?: string;
+  /**
    * Void's build sets or drops the key on every target, so a direct deploy ignores it too, and
    * the refusal must not send the user to `--platform cloudflare`.
    */
@@ -49,8 +59,9 @@ const SUPPORT = {
   addresses: { status: 'refused' },
   agent_memory: { status: 'refused' },
   ai: {
-    status: 'refused',
-    note: 'Use [`void/ai`](../guide/ai.md). Its requests go through the platform proxy.',
+    status: 'proxied',
+    note: 'Bound to the platform’s Workers AI proxy, which shares the [`void/ai`](../guide/ai.md) allowance, when the platform enables AI. `run()`, `models()` and `toMarkdown()` work.',
+    fields: ['binding', 'remote'],
   },
   ai_search: { status: 'refused' },
   ai_search_namespaces: { status: 'refused' },
@@ -59,8 +70,11 @@ const SUPPORT = {
   analytics_engine_datasets: { status: 'refused' },
   artifacts: { status: 'refused' },
   assets: {
-    status: 'native-only',
-    note: 'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
+    status: 'supported',
+    note: 'Honors `binding`, and adds `run_worker_first` rules to the ones Void infers. The platform serves assets itself and skips other fields. Configure serving with [`routing`](./config.md#routing).',
+    fields: ['binding', 'directory', 'run_worker_first'],
+    otherFieldsSkipped:
+      'The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
   },
   base_dir: VOID_BUILD_OWNS,
   browser: {
@@ -118,13 +132,16 @@ const SUPPORT = {
     note: 'Only the KV binding Void infers: `KV`, or the name in [`inference.bindings`](./config.md#inference-bindings).',
   },
   limits: {
-    status: 'refused',
-    note: 'Use [`worker.limits`](./config.md#worker).',
+    status: 'supported',
+    note: '`cpu_ms` works like [`worker.limits`](./config.md#worker). The platform’s plan caps both `cpu_ms` and `subrequests`.',
   },
   logfwdr: { status: 'refused' },
   logpush: { status: 'refused' },
   main: { status: 'supported' },
-  media: { status: 'refused' },
+  media: {
+    status: 'refused',
+    note: 'Media Transformations need their own platform metering.',
+  },
   migrations: {
     status: 'per-project',
     note: 'The platform writes migrations for the Durable Objects it provides.',
@@ -142,7 +159,11 @@ const SUPPORT = {
   otlp: { status: 'refused' },
   pages_build_output_dir: { status: 'refused' },
   pipelines: { status: 'refused' },
-  placement: { status: 'refused' },
+  placement: {
+    status: 'supported',
+    note: 'Smart Placement only: `mode` and `hint`.',
+    fields: ['mode', 'hint'],
+  },
   preserve_file_names: VOID_BUILD_OWNS,
   preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   previews: { status: 'refused' },
@@ -167,7 +188,7 @@ const SUPPORT = {
   secrets_store_secrets: { status: 'refused' },
   send_email: {
     status: 'refused',
-    note: 'Use [`void/email`](../guide/email.md).',
+    note: 'Use [`void/email`](../guide/email.md). An `EmailMessage` cannot cross to the platform proxy.',
   },
   send_metrics: { status: 'refused' },
   services: { status: 'refused' },
@@ -185,11 +206,11 @@ const SUPPORT = {
   unsafe_hello_world: { status: 'refused' },
   upload_source_maps: { status: 'native-only', note: "Void platforms don't upload source maps." },
   vars: {
-    status: 'refused',
-    note: 'Use [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
+    status: 'supported',
+    note: 'String values, merged with [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.',
   },
   vectorize: { status: 'refused' },
-  version_metadata: { status: 'refused' },
+  version_metadata: { status: 'supported' },
   vpc_networks: { status: 'refused' },
   vpc_services: { status: 'refused' },
   wasm_modules: { status: 'refused' },

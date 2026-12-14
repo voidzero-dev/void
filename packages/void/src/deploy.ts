@@ -23,6 +23,7 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
+  managedVoidConfig,
 } from './cli/managed-cloudflare-config.ts';
 import {
   buildStaticManifest,
@@ -100,14 +101,15 @@ export async function prepareDeployArtifact(
   root: string = process.cwd(),
 ): Promise<PreparedDeployArtifact> {
   root = resolve(root);
-  const config = readConfig(root);
-  if (isNodeTarget(config.target) || config.output === 'static') {
+  const authoredConfig = readConfig(root);
+  if (isNodeTarget(authoredConfig.target) || authoredConfig.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
   }
-  const refusal = managedCloudflareRefusal(findRefusedManagedCloudflareKeys(config));
+  const refusal = managedCloudflareRefusal(findRefusedManagedCloudflareKeys(authoredConfig));
   if (refusal) {
     throw refusal;
   }
+  const config = managedVoidConfig(authoredConfig);
   function warningsFor(manifest: DeployManifest): Array<string> {
     const { unprovided, leftovers } = checkManagedCloudflareBindings(config, manifest);
     const error = managedCloudflareRefusal(unprovided);
@@ -198,6 +200,7 @@ export async function prepareDeployArtifact(
       bindings,
       browser: resolveBrowserBinding(config, bindings),
       images: resolveImagesBinding(config),
+      cloudflare: config.cloudflare,
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,

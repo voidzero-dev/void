@@ -1010,6 +1010,23 @@ export class PlatformClient {
     }
   }
 
+  /** Older platforms refuse manifest v10 only after the upload starts. */
+  async requireWorkerSettingsSupport(settings: ReadonlyArray<string>): Promise<void> {
+    if ((await this.capabilities())?.workerSettings !== true) {
+      throw new Error(
+        `deploy: This Void platform cannot apply ${settings.join(', ')} from void.config.ts. Ask its administrator to upgrade with \`void platform upgrade\`.`,
+      );
+    }
+  }
+
+  async requireWorkersAiSupport(): Promise<void> {
+    if ((await this.capabilities())?.workersAi !== true) {
+      throw new Error(
+        'deploy: This Void platform does not enable Workers AI, which `cloudflare.ai` in void.config.ts binds. Ask its administrator to enable AI, or deploy with `void deploy --platform cloudflare`.',
+      );
+    }
+  }
+
   async requireFlagsSupport(): Promise<void> {
     if ((await this.capabilities())?.flagship !== true) {
       throw new Error(

@@ -57,6 +57,7 @@ import { printDeploySuccess, printDeploySummary } from './deploy-summary.ts';
 import { MANAGED_DEPLOY_BUILD_ENV } from './deploy-transport.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import type { CliLogger } from './log-file.ts';
+import { findManagedWorkerSettings } from './managed-cloudflare-config.ts';
 import { createSpinner } from './output.ts';
 import {
   collectAndHashAssets,
@@ -105,6 +106,13 @@ export async function runFullDeploy(
   }
   if (resolveImagesBinding(voidConfig) !== undefined) {
     await client.requireImagesSupport();
+  }
+  const workerSettings = findManagedWorkerSettings(voidConfig);
+  if (workerSettings.length) {
+    await client.requireWorkerSettingsSupport(workerSettings);
+  }
+  if (workerSettings.includes('cloudflare.ai')) {
+    await client.requireWorkersAiSupport();
   }
   if (preBuildBindings.needsFlags) {
     await client.requireFlagsSupport();
@@ -457,6 +465,7 @@ export async function runFullDeploy(
       storage: voidConfig.storage,
       browser: browserBinding,
       images: resolveImagesBinding(voidConfig),
+      cloudflare: voidConfig.cloudflare,
       database: typeof voidConfig.database === 'object' ? voidConfig.database : undefined,
       hasEmailHandlers:
         !isFrameworkMode && routeScan.email !== undefined && hasEmailHandlers(routeScan.email),

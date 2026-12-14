@@ -45,6 +45,7 @@ import {
   managedCloudflareLeftoverNote,
   managedCloudflareRefusal,
   managedCloudflareSkipNotes,
+  managedVoidConfig,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
@@ -217,8 +218,8 @@ async function runManagedDeploy(
     for (const note of managedCloudflareSkipNotes(config)) {
       log.info(note);
     }
-    loadedConfig = config;
-    return config;
+    loadedConfig = managedVoidConfig(config);
+    return loadedConfig;
   }
   while (true) {
     try {

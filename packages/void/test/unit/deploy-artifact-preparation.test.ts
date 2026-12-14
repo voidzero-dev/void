@@ -340,3 +340,68 @@ it.each([true, false, undefined])(
     );
   },
 );
+
+function writeConfig(config: Record<string, unknown>): void {
+  writeFileSync(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
+}
+
+it('passes cloudflare Worker settings to a Void platform', async () => {
+  writeConfig({
+    worker: { vars: { REGION: 'eu' } },
+    cloudflare: {
+      // Dev binding sync writes __VOID_AI_BINDING for a named AI binding. It never reaches the Worker.
+      vars: {
+        PUBLIC_API_BASE: 'https://api.example.com',
+        REGION: 'eu',
+        __VOID_AI_BINDING: 'MODELS',
+      },
+      limits: { cpu_ms: 50, subrequests: 20 },
+      placement: { mode: 'smart' },
+      version_metadata: { binding: 'VERSION' },
+      ai: { binding: 'MODELS', remote: true },
+      assets: { binding: 'STATIC', directory: './dist/client', run_worker_first: ['/admin/*'] },
+    },
+  });
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  const { manifest } = artifact;
+  expect(warnings).toEqual([
+    'Skipping cloudflare.vars.__VOID_AI_BINDING, which Void writes for local development.',
+  ]);
+  expect(manifest.version).toBe(10);
+  expect(manifest.vars).toEqual({ PUBLIC_API_BASE: 'https://api.example.com', REGION: 'eu' });
+  expect(manifest.limits).toEqual({ cpuMs: 50, subRequests: 20 });
+  expect(manifest.placement).toEqual({ mode: 'smart' });
+  expect(manifest.bindings).toEqual({
+    versionMetadata: 'VERSION',
+    workersAi: 'MODELS',
+    assets: 'STATIC',
+  });
+  // Void's own worker-first rules stay, so its routes still reach the Worker.
+  expect(manifest.assetConfig?.run_worker_first).toEqual(
+    expect.arrayContaining(['/__void', '/__void/*', '/admin/*']),
+  );
+});
+
+it('keeps the manifest version for an app without Worker settings', async () => {
+  writeConfig({ cloudflare: { assets: { binding: 'ASSETS' } } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('placement');
+  expect(manifest.bindings).toEqual({});
+});
+
+it.each([
+  [
+    { worker: { vars: { REGION: 'eu' } }, cloudflare: { vars: { REGION: 'us' } } },
+    'cloudflare.vars.REGION and worker.vars.REGION differ',
+  ],
+  [{ cloudflare: { vars: { FLAGS: { beta: true } } } }, 'cloudflare.vars.FLAGS must be a string'],
+  [
+    { worker: { limits: { cpu_ms: 50 } }, cloudflare: { limits: { cpu_ms: 30 } } },
+    'cloudflare.limits.cpu_ms and worker.limits.cpu_ms differ',
+  ],
+  [{ cloudflare: { limits: { subrequests: 0 } } }, 'subrequests in void.config.ts must be'],
+])('refuses %j', async (config, message) => {
+  writeConfig(config);
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
+});
