@@ -294,3 +294,28 @@ describe('withRuntimeRequest', () => {
     ).rejects.toThrow('flush failed');
   });
 });
+
+describe('Node targets', () => {
+  it('open a request per app request and run callbacks after the body', async () => {
+    const { Hono } = await import('hono');
+    const { createRoutingRuntime } = await import('../../src/runtime/routing/index.ts');
+    const app = new Hono();
+    const routing = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(routing.contextMiddleware);
+    app.use(routing.requestMiddleware);
+    const path = requestLocal(() => '');
+    const events: Array<string> = [];
+    app.get('/report', (c) => {
+      path.set(c.req.path);
+      afterResponse(() => {
+        events.push(`after ${path.get()}`);
+      });
+      return c.body(streamOf(['a', 'b'], (index) => events.push(`pull ${index}`)));
+    });
+
+    const response = await app.fetch(new Request('http://localhost/report'));
+    expect(await response.text()).toBe('ab');
+    await vi.waitFor(() => expect(events.at(-1)).toBe('after /report'));
+    expect(events.indexOf('pull 2')).toBeLessThan(events.indexOf('after /report'));
+  });
+});
