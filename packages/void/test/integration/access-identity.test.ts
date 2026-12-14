@@ -1,7 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
@@ -134,3 +143,53 @@ for (const mode of ['dev', 'production'] as const) {
     }
   });
 }
+
+describe('the root void entry in browser code', () => {
+  let root: string;
+
+  afterAll(() => {
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('builds and loads without Node built-ins', async () => {
+    root = createApp();
+    // Browser code that imports runtime values from `void`, which Void resolves to its handler
+    // entry in every environment, `getAccessIdentity` included.
+    writeFileSync(
+      join(root, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="./main.ts"></script></body></html>',
+    );
+    writeFileSync(
+      join(root, 'main.ts'),
+      `import { ValidationError, getAccessIdentity } from 'void';
+globalThis.__accessIdentityResult = {
+  identity: getAccessIdentity(new Request('https://app.test/')),
+  validationError: typeof ValidationError,
+};
+`,
+    );
+    writeFileSync(
+      join(root, 'vite.config.mjs'),
+      "import { voidPlugin } from 'void'; export default { build: { modulePreload: { polyfill: false } }, plugins: [voidPlugin()] };",
+    );
+    const build = spawnSync(process.execPath, [vp, 'build'], {
+      cwd: root,
+      encoding: 'utf8',
+      timeout: 90_000,
+      env: { ...process.env, NODE_ENV: 'production' },
+    });
+    expect(build.status, build.stdout + build.stderr).toBe(0);
+    expect(build.stdout + build.stderr).not.toContain('externalized for browser compatibility');
+    const assets = join(root, 'dist/client/assets');
+    const [script] = readdirSync(assets).filter((name) => name.endsWith('.js'));
+    // A Node built-in becomes an empty stub in a browser bundle, so a module that uses one at load
+    // throws here.
+    await import(pathToFileURL(join(assets, script)).href);
+    expect((globalThis as { __accessIdentityResult?: unknown }).__accessIdentityResult).toEqual({
+      identity: null,
+      validationError: 'function',
+    });
+  }, 150_000);
+});

@@ -13,7 +13,7 @@ import {
   ACCESS_PROJECT_HEADER,
   ACCESS_SUB_HEADER,
 } from '@void/edge';
-import { getRawRuntimeEnv } from '../env/raw.ts';
+import { readRuntimeEnv } from '../env/current.ts';
 
 export function nonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') {
@@ -64,14 +64,9 @@ type DispatchAccess = { identity: AccessIdentity | null; audience: string | null
  * count. The project check keeps an identity verified for another project's hostname out.
  */
 export function readDispatchAccess(headers: Headers): DispatchAccess | undefined {
-  let env: Record<string, unknown>;
-  try {
-    env = getRawRuntimeEnv();
-  } catch {
-    return undefined;
-  }
+  const env = readRuntimeEnv();
   const project = headers.get(ACCESS_PROJECT_HEADER);
-  if (env[ACCESS_IDENTITY_BINDING] === undefined || project === null) {
+  if (env?.[ACCESS_IDENTITY_BINDING] === undefined || project === null) {
     return undefined;
   }
   const audience = nonEmptyString(headers.get(ACCESS_AUDIENCE_HEADER));
