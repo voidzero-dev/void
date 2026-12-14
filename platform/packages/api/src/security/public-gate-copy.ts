@@ -96,6 +96,14 @@ export function oldCliHeldLine(slug: string, state: SecurityPublicRequestState):
   return `${slug} stays protected until a security scan passes (public request). Reconcile does not speed this up; you get an email. To bypass, update the void CLI.`;
 }
 
+/** 403 refusals under `zeroTrust.publicApproval: admin`, for project members. */
+export const BYPASS_NEEDS_ADMINISTRATOR =
+  'Only a platform administrator can bypass the security scan on this platform. Ask one to approve the public request.';
+export const URGENT_RESOLVE_NEEDS_ADMINISTRATOR =
+  'Only a platform administrator can resolve an urgent finding as false-positive or accepted-risk on this platform. Resolve it as fixed and deploy the fix, or ask a platform administrator.';
+export const URGENT_DOWNGRADE_NEEDS_ADMINISTRATOR =
+  'Only a platform administrator can lower the severity of an urgent finding on this platform. Fix it, or ask a platform administrator.';
+
 /** 409 `zero trust not ready` of a bypass (edge #89): nothing was recorded. */
 export function bypassNotReadyRefusal(cause: string): string {
   return `Zero Trust protection for this project is not ready: ${cause} The scan was not bypassed and nothing was recorded. Try again after it ends. See: void project zero-trust status`;

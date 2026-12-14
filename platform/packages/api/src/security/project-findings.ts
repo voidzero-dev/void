@@ -23,6 +23,11 @@ import {
   securityUrgentSql,
 } from './project-view.ts';
 import type { SecurityDetailLevel, SecurityDuplicateHint } from './project-view.ts';
+import {
+  URGENT_DOWNGRADE_NEEDS_ADMINISTRATOR,
+  URGENT_RESOLVE_NEEDS_ADMINISTRATOR,
+} from './public-gate-copy.ts';
+import { assertPublicStepAllowed } from './public-gate.ts';
 import { SECURITY_SEVERITIES, securityFindingEvents, securityFindings } from './schema.ts';
 import type { SecurityResolution, SecuritySeverity } from './schema.ts';
 
@@ -524,6 +529,14 @@ export async function resolveSecurityFinding(
     if (row.revision !== revision || row.state !== 'open') {
       throw await changedError(tx, row, revision);
     }
+    // `fixed` still needs a clean scan before the gate opens; the other two clear it at once.
+    if (
+      input.resolution !== 'fixed' &&
+      row.verdict === 'confirmed' &&
+      isUrgentSeverity(row.severity)
+    ) {
+      await assertPublicStepAllowed(tx, !input.actor, URGENT_RESOLVE_NEEDS_ADMINISTRATOR);
+    }
     const [updated] = await tx
       .update(securityFindings)
       .set({
@@ -651,6 +664,9 @@ export async function editSecurityFindingSeverity(
     }
     const before = row.severity;
     const after = input.severity ?? row.scanSeverity;
+    if (isUrgentSeverity(before) && !isUrgentSeverity(after)) {
+      await assertPublicStepAllowed(tx, !input.actor, URGENT_DOWNGRADE_NEEDS_ADMINISTRATOR);
+    }
     const result = (changedRevision: number) => ({
       ok: true as const,
       id: label,
