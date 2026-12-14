@@ -18,13 +18,6 @@ import { loadLocalEnv } from './shared/env.ts';
 
 export const D1_PREVIEW_FILE = 'void-d1-preview.json';
 
-export function readLocalD1PreviewIds(output: string): Map<string, D1PreviewIds> | undefined {
-  const path = join(output, D1_PREVIEW_FILE);
-  if (existsSync(path)) {
-    return new Map(JSON.parse(readFileSync(path, 'utf8')) as Array<[string, D1PreviewIds]>);
-  }
-}
-
 /** Give preview local bindings without changing the deployable build or storing their values. */
 export function withLocalPreviewBindings(
   plugins: Array<Plugin>,
@@ -61,8 +54,11 @@ export function withLocalPreviewBindings(
       const output = dirname(getRootConfigPath(root));
       cpSync(output, dirname(getRootConfigPath(directory)), { recursive: true });
       await readBuildOutputCopy?.(directory);
-      const ids = readLocalD1PreviewIds(output);
-      if (ids) {
+      const d1Overrides = join(output, D1_PREVIEW_FILE);
+      if (existsSync(d1Overrides)) {
+        const ids = new Map(
+          JSON.parse(readFileSync(d1Overrides, 'utf8')) as Array<[string, D1PreviewIds]>,
+        );
         const { workers } = await readBuildOutput(directory);
         for (const { config, configPath } of Object.values(workers)) {
           const overrides = config.name && ids.get(config.name);

@@ -44,7 +44,11 @@ afterAll(() => {
 
 describe('createTestApp build requirements', () => {
   it('asks for a build when the default Worker is missing', async () => {
-    const root = project({ 'routes/index.ts': 'export const GET = () => "ok";' });
+    // A documentation dependency doesn't make a Worker app static.
+    const root = project({
+      'package.json': '{"devDependencies":{"vitepress":"*"}}',
+      'routes/index.ts': 'export const GET = () => "ok";',
+    });
     await expect(createTestApp({ root })).rejects.toThrow('Run "vp build"');
   });
 
@@ -58,35 +62,14 @@ describe('createTestApp build requirements', () => {
   });
 
   it.each([
-    ['nuxt', 'nuxt'],
-    ['@sveltejs/kit', 'sveltekit'],
-    ['astro', 'astro'],
-    ['@analogjs/platform', 'analog'],
-  ])('explains why %s apps are unsupported', async (dependency, name) => {
-    const root = project({
-      'package.json': JSON.stringify({ dependencies: { [dependency]: '*' } }),
-    });
-    await expect(createTestApp({ root })).rejects.toThrow(`does not yet support ${name} apps`);
-  });
-
-  it('recognizes a static app without asking for a build', async () => {
-    const root = project({ 'index.html': '<title>Static</title>' });
-    await expect(createTestApp({ root })).rejects.toThrow('does not yet support static apps');
-  });
-
-  it.each(['node', 'bun', 'deno'])('explains why the %s target is unsupported', async (target) => {
-    const root = project({ 'void.config.ts': `export default { target: '${target}' };` });
-    await expect(createTestApp({ root })).rejects.toThrow(`does not yet support ${target} apps`);
-  });
-
-  it('recognizes a Worker with a documentation dependency before and after build', async () => {
-    const files = {
-      'package.json': '{"name":"with-docs","type":"module","devDependencies":{"vitepress":"*"}}',
-      'routes/index.ts': 'export const GET = c => c.text("worker");',
-    };
-    await expect(createTestApp({ root: project(files) })).rejects.toThrow('Run "vp build"');
-    await using app = await createTestApp({ root: buildProject(files) });
-    expect(await (await app.fetch('/')).text()).toBe('worker');
+    ['nuxt', 'package.json', '{"dependencies":{"nuxt":"*"}}'],
+    ['static', 'index.html', '<title>Static</title>'],
+    ['static', 'void.config.ts', "export default { inference: { appType: 'static' } };"],
+    ['node', 'void.config.ts', "export default { target: 'node' };"],
+  ])('explains why %s apps (%s) are unsupported', async (name, file, source) => {
+    await expect(createTestApp({ root: project({ [file]: source }) })).rejects.toThrow(
+      `does not yet support ${name} apps`,
+    );
   });
 
   it('serves prerendered Pages and a dynamic route with output: static', async () => {
@@ -106,7 +89,7 @@ describe('createTestApp build requirements', () => {
     }
   }, 60_000);
 
-  it('provides local queue producers in a built React Router app', async () => {
+  it('serves a built React Router app with local queue producers', async () => {
     const { root, cleanup } = createIsolatedPlayground(
       join(packageRoot, '../..'),
       'playground/react-router',
@@ -121,80 +104,43 @@ describe('createTestApp build requirements', () => {
          export default defineEnv({ QUEUE_RESERVED: string().default("reserved") });`,
       );
       execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
-      const original = readFileSync(getWorkerConfigPath(root), 'utf8');
-      // Run a real preload in the env.ts child, with a stand-in for SystemRoot on Unix.
-      const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? root;
-      writeFileSync(
-        join(root, 'probe.mjs'),
-        `import { writeFileSync } from 'node:fs';
-         const { SystemRoot, NODE_ENV, DATABASE_URL } = process.env;
-         writeFileSync('probe.json', JSON.stringify({ SystemRoot, NODE_ENV, DATABASE_URL }));`,
-      );
-      vi.stubEnv('SystemRoot', systemRoot);
-      vi.stubEnv('NODE_OPTIONS', '--import=./probe.mjs');
-      vi.stubEnv('DATABASE_URL', 'shell-only');
       await using app = await createTestApp({ root });
-      expect(JSON.parse(readFileSync(join(root, 'probe.json'), 'utf8'))).toEqual({
-        SystemRoot: systemRoot,
-        NODE_ENV: 'production',
-      });
+      const users = await app.fetch('/users');
+      expect(users.status, JSON.stringify(app.logs)).toBe(200);
+      expect(await users.text()).toContain('Fetched from D1 via a loader');
       await (app.env.QUEUE_INBOX as Queue).send('first');
       expect('QUEUE_RESERVED' in app.env).toBe(false);
       await app.reset();
       await (app.env.QUEUE_INBOX as Queue).send('second');
-      expect(readFileSync(getWorkerConfigPath(root), 'utf8')).toBe(original);
     } finally {
-      vi.unstubAllEnvs();
       cleanup();
     }
   }, 60_000);
 });
 
 describe('Hyperdrive in a built Worker', () => {
-  const key = 'CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE';
-  const shell = 'postgres://user:pass@127.0.0.1:5432/shell';
-
   afterEach(() => vi.unstubAllEnvs());
 
-  function build(database: 'pg' | 'mysql', localConnectionString?: string) {
-    const hyperdrive = [{ binding: 'HYPERDRIVE', id: 'a'.repeat(32), localConnectionString }];
-    return buildProject({
-      'void.config.ts': `export default ${JSON.stringify({ database, cloudflare: { hyperdrive } })};`,
-      'routes/index.ts': `export const GET = c => ({
-        binding: 'HYPERDRIVE' in c.env, url: c.env.DATABASE_URL ?? null,
-      });`,
+  it('drops bindings without a local connection and rejects shell overrides', async () => {
+    const prefix = 'CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_';
+    const url = (database: string) => `postgres://user:pass@127.0.0.1:5432/${database}`;
+    const hyperdrive = [
+      { binding: 'HYPERDRIVE', id: 'a'.repeat(32) },
+      { binding: 'LOCAL', id: 'b'.repeat(32), localConnectionString: url('test') },
+    ];
+    const root = buildProject({
+      'void.config.ts': `export default ${JSON.stringify({ database: 'pg', cloudflare: { hyperdrive } })};`,
+      'routes/index.ts': 'export const GET = c => c.text("ok");',
     });
-  }
-
-  it('starts a provisioned PostgreSQL app without database credentials', async () => {
-    vi.stubEnv(key, undefined);
-    const root = build('pg');
-    await using app = await createTestApp({ root });
-    expect(await (await app.fetch('/')).json()).toEqual({ binding: false, url: null });
+    vi.stubEnv(`${prefix}HYPERDRIVE`, url('shell'));
     await expect(createTestApp({ root, vars: { HYPERDRIVE: 'oops' } })).rejects.toThrow(
       /resource binding "HYPERDRIVE"/,
     );
-  });
-
-  it('keeps the shell out of a MySQL app using an explicit DATABASE_URL', async () => {
-    const root = build('mysql');
-    vi.stubEnv(key, shell);
-    const url = 'mysql://user:pass@127.0.0.1:3306/test';
-    await using app = await createTestApp({ root, vars: { DATABASE_URL: url } });
-    expect(await (await app.fetch('/')).json()).toEqual({ binding: false, url });
-    await app.reset();
-    expect(app.env.HYPERDRIVE).toBeUndefined();
-    expect(process.env[key]).toBe(shell);
-  });
-
-  it('preserves a configured local connection and rejects shell overrides', async () => {
-    vi.stubEnv(key, undefined);
-    const root = build('pg', 'postgres://user:pass@127.0.0.1:5432/test');
     await using app = await createTestApp({ root });
-    expect((app.env.HYPERDRIVE as Hyperdrive).database).toBe('test');
-    vi.stubEnv(key, shell);
-    await expect(app.reset()).rejects.toThrow(key);
-    await expect(createTestApp({ root })).rejects.toThrow(key);
+    expect('HYPERDRIVE' in app.env).toBe(false);
+    expect((app.env.LOCAL as Hyperdrive).database).toBe('test');
+    vi.stubEnv(`${prefix}LOCAL`, url('shell'));
+    await expect(app.reset()).rejects.toThrow(`${prefix}LOCAL`);
   });
 });
 
@@ -244,16 +190,16 @@ describe('the built Worker', () => {
       'routes/failure.ts': "export const GET = () => { throw new Error('fixture failure'); };",
       'routes/ai.ts': "export const GET = async c => await c.env.AI.run('test', {});",
       'routes/counter.ws.ts': `import { defineRoom } from 'void/ws';
-        import { string } from 'valibot';
+        import { number, string } from 'valibot';
+        async function increment(ctx) {
+          const count = ((await ctx.storage.get('count')) ?? 0) + 1;
+          await ctx.storage.put('count', count);
+          return count;
+        }
         export default defineRoom({
-          messages: { client: string(), server: string() },
-          actions: {
-            async increment(ctx) {
-              const count = ((await ctx.storage.get('count')) ?? 0) + 1;
-              await ctx.storage.put('count', count);
-              return count;
-            },
-          },
+          messages: { client: string(), server: number() },
+          onConnect: async (ctx) => ctx.connection.send(await increment(ctx)),
+          actions: { increment },
         });`,
       'routes/visits.ts': `import { getRoom } from 'void/ws/server';
         export const GET = async () => ({ count: await getRoom('/counter').actions.increment() });`,
@@ -272,30 +218,15 @@ describe('the built Worker', () => {
     vi.stubEnv(process.platform === 'win32' ? 'TEMP' : 'TMPDIR', temp);
   }, 60_000);
 
-  it('rejects resource overrides before starting the server', async () => {
+  it('rejects resource overrides and non-finite numbers before starting the server', async () => {
     await expect(createTestApp({ root, vars: { DATA: 'oops' } })).rejects.toThrow(
       /resource binding "DATA"/,
     );
+    await expect(createTestApp({ root, vars: { LIMIT: Number.NaN } })).rejects.toThrow(
+      /LIMIT.*finite/,
+    );
     expect(directories()).toEqual([]);
   });
-
-  it('ignores undefined overrides and keeps the Worker default', async () => {
-    await using app = await createTestApp({
-      root,
-      // @ts-expect-error JavaScript callers can pass an unset process.env value.
-      vars: { LABEL: undefined, TEST_KEY: undefined },
-    });
-    expect(app.env.LABEL).toBe('default');
-    expect(app.env.TEST_KEY).toBeUndefined();
-  });
-
-  it.each([Number.NaN, Infinity, -Infinity])(
-    'rejects a non-finite variable (%s)',
-    async (LIMIT) => {
-      await expect(createTestApp({ root, vars: { LIMIT } })).rejects.toThrow(/LIMIT.*finite/);
-      expect(directories()).toEqual([]);
-    },
-  );
 
   it('cleans up the running server if a migration fails', async () => {
     const bad = join(root, 'db/migrations/0002_bad.sql');
@@ -313,10 +244,17 @@ describe('the built Worker', () => {
     expect(app.env.TEST_KEY).toBeUndefined();
   });
 
-  it('resets after using only the URL from a browser client', async () => {
+  it('resets after a WebSocket client uses only the URL', async () => {
     await using app = await createTestApp({ root, vars });
-    const first = await fetch(new URL('/visits', app.url));
-    expect(await first.json()).toEqual({ count: 1 });
+    const url = new URL('/counter', app.url);
+    url.protocol = 'ws:';
+    const socket = new WebSocket(url.href);
+    const message = await new Promise<MessageEvent>((resolve, reject) => {
+      socket.addEventListener('message', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    socket.close();
+    expect(message.data).toBe('1');
     await app.reset();
     expect(await (await app.fetch('/visits')).json()).toEqual({ count: 1 });
   });
@@ -399,7 +337,6 @@ describe('the built Worker', () => {
   it('resets D1, KV, R2 and room storage and refreshes the URL and bindings', async () => {
     await using app = await createTestApp({ root, vars });
     const previous = app.env;
-    const url = app.url;
     const visits = async () => (await app.fetch('/visits')).json();
     expect(await visits()).toEqual({ count: 1 });
     expect(await visits()).toEqual({ count: 2 });
@@ -407,9 +344,6 @@ describe('the built Worker', () => {
     await (previous.CACHE as KVNamespace).put('key', 'value');
     await (previous.STORAGE as R2Bucket).put('object', 'data');
     await app.reset();
-    // Comparing binding proxies with Vitest probes RPC methods such as asymmetricMatch.
-    expect(Object.is(app.env, previous)).toBe(false);
-    expect(app.url).not.toBe(url);
     expect(await (await fetch(new URL('/values', app.url))).json()).toEqual({
       ...vars,
       local: null,

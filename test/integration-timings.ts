@@ -107,7 +107,7 @@ const timings: Readonly<Record<string, readonly [linux: number, windows: number]
   'packages/void/test/integration/tanstack-solid-start.test.ts': [9200, 13_700],
   'packages/void/test/integration/tanstack-start.test.ts': [5100, 6800],
   'packages/void/test/integration/terminal-links.test.ts': [200, 300],
-  'packages/void/test/integration/testing-app.test.ts': [33_000, 60_000],
+  'packages/void/test/integration/testing-app.test.ts': [30_000, 54_500],
   'packages/void/test/integration/trailing-slash.test.ts': [6200, 15_800],
   'packages/void/test/integration/trigger-auth.test.ts': [200, 400],
   'packages/void/test/integration/tsx-server.test.ts': [3300, 5900],

@@ -260,8 +260,8 @@ only for outbound HTTP requests.
   sites without a Worker, SvelteKit, Nuxt, Analog, Astro and Node.js, Bun and Deno targets.
 - Copy the root config and default Worker to a temporary project. Build Output rejects
   symlinks. The copy keeps deploy artifacts unchanged, isolates the server from the
-  project's env files and lets tests restore local D1 preview IDs and framework queue
-  producers. Reserve server env keys as preview does. Apply explicit `vars` before
+  project's env files and lets tests add framework queue producers. Storage starts
+  empty, so local D1 preview IDs don't matter. Reserve server env keys as preview does. Apply explicit `vars` before
   dropping unset secrets so resource names stay protected. Supply a fixed test secret
   for Better Auth when omitted.
 - Remove Hyperdrive bindings without a local connection string so a provisioned Worker

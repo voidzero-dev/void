@@ -15,7 +15,7 @@ import {
 } from '@cloudflare/build-output-utils';
 import type { TestServerOptions } from '@cloudflare/test-server';
 import type { CloudflareConfig } from '@cloudflare/vite-plugin';
-import { dirname, join, resolve } from 'pathslash';
+import { join, resolve } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
@@ -26,12 +26,7 @@ import {
   isStaticAppType,
 } from '../cli/preset.ts';
 import { isNodeTarget, readConfig } from '../config.ts';
-import {
-  addLocalQueueProducers,
-  applyLocalD1PreviewIds,
-  restoreLocalD1Binding,
-} from '../plugin-cloudflare-config.ts';
-import { readLocalD1PreviewIds } from '../plugin-cloudflare-preview.ts';
+import { addLocalQueueProducers, restoreLocalD1Binding } from '../plugin-cloudflare-config.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { migrate } from './d1.ts';
@@ -155,12 +150,8 @@ async function prepareWorkers(
   const { root } = app;
   const worker = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as Pick<
     CloudflareConfig['worker'],
-    'name' | 'env'
+    'env'
   >;
-  const ids = readLocalD1PreviewIds(dirname(getRootConfigPath(root)))?.get(worker.name);
-  if (ids) {
-    applyLocalD1PreviewIds(worker, ids);
-  }
   restoreLocalD1Binding(worker, app.bindingNames?.d1 ?? 'DB');
   // The sources can need a database that the last build didn't include.
   if (d1 && worker.env?.[d1]?.type !== 'd1') {
@@ -248,9 +239,7 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   const app = analyzeTestApp(root);
   const vars = { ...options.vars };
   for (const [key, value] of Object.entries(vars)) {
-    if (value === undefined) {
-      delete vars[key];
-    } else if (typeof value === 'number' && !Number.isFinite(value)) {
+    if (typeof value === 'number' && !Number.isFinite(value)) {
       throw new Error(`testing: vars.${key} must be a finite number in createTestApp().`);
     }
   }
