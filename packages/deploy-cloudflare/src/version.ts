@@ -938,6 +938,32 @@ function desiredTriggerConfigFor(
   return configPath ? readCloudflareTriggerConfig(configPath) : triggerConfigFromWrangler({});
 }
 
+/**
+ * The `script-settings` body a trigger snapshot publishes after activation: its explicit
+ * observability, Logpush and tail consumers. Null when it publishes none. Every runner that
+ * applies a snapshot publishes through this, so they read the same fields.
+ */
+export function cloudflareWorkerSettingsFromSnapshot(
+  snapshot: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const { observability, logpush, tail_consumers: tailConsumers } = snapshot;
+  if (observability !== undefined && !isRecord(observability)) {
+    throw new Error('The Cloudflare Worker observability settings were not readable.');
+  }
+  if (logpush !== undefined && typeof logpush !== 'boolean') {
+    throw new Error('The Cloudflare Worker Logpush setting was not readable.');
+  }
+  if (tailConsumers !== undefined && readTailConsumers(tailConsumers) === undefined) {
+    throw new Error('The Cloudflare Worker tail consumers were not readable.');
+  }
+  const settings = {
+    ...(observability === undefined ? {} : { observability }),
+    ...(logpush === undefined ? {} : { logpush }),
+    ...(tailConsumers === undefined ? {} : { tail_consumers: tailConsumers }),
+  };
+  return Object.keys(settings).length ? settings : null;
+}
+
 /** Tail consumers, each naming its Worker in `service`, or undefined when absent or malformed. */
 function readTailConsumers(value: unknown): CloudflareTriggerConfig['tailConsumers'] {
   return Array.isArray(value) &&

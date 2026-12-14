@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { getWorkerConfigPath, readBuildOutput } from '@cloudflare/build-output-utils';
 import {
   cloudflareVersionMessageReference,
+  cloudflareWorkerSettingsFromSnapshot,
   parseCloudflareVersionMessage,
 } from '@void/deploy-cloudflare';
 import type {
@@ -906,12 +907,18 @@ export function createCfVersionRunner(options: {
           command.capture,
           directory,
         );
-        if (
-          isCleanCloudflareExit(deployed) &&
-          (raw.observability !== undefined ||
-            raw.logpush !== undefined ||
-            raw.tail_consumers !== undefined)
-        ) {
+        if (!isCleanCloudflareExit(deployed)) {
+          return deployed;
+        }
+        let settings: Record<string, unknown> | null;
+        try {
+          settings = cloudflareWorkerSettingsFromSnapshot(raw);
+        } catch (cause) {
+          return failed(
+            cause instanceof Error ? cause.message : 'Cloudflare settings update failed.',
+          );
+        }
+        if (settings) {
           const credentials = options.pinnedUpload;
           if (!credentials || !credentials.verifyUploader()) {
             return failed('The Cloudflare settings publisher is unavailable.');
@@ -935,9 +942,7 @@ export function createCfVersionRunner(options: {
               apiBaseUrl: credentials.apiBaseUrl,
               accountId: credentials.accountId,
               workerName,
-              observability: raw.observability,
-              logpush: raw.logpush,
-              tailConsumers: raw.tail_consumers,
+              settings,
               headers: { Authorization: `Bearer ${token}` },
             });
           } catch (cause) {
