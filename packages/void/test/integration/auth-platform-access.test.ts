@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -56,7 +57,58 @@ export const GET = defineHandler((c) => {
 });
 `,
   );
+  // A room that refuses a connection without a user. `?whoami` answers with the room's user instead.
+  const anything =
+    "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
+  write(
+    'routes/socket.ws.ts',
+    `import { defineWebSocket } from 'void/ws';
+export default defineWebSocket({
+  messages: { client: ${anything}, server: ${anything} },
+  onBeforeConnect(ctx) {
+    if (new URL(ctx.request.url).searchParams.has('whoami')) {
+      return Response.json({ email: ctx.user?.email ?? null });
+    }
+    if (!ctx.user) {
+      return new Response('Unauthorized', { status: 401 });
+    }
+  },
+});
+`,
+  );
   return root;
+}
+
+/** Sends a same-origin WebSocket upgrade and resolves with the status and any body. */
+function upgrade(
+  base: string,
+  path: string,
+  headers: Record<string, string>,
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(base + path, {
+      headers: {
+        connection: 'Upgrade',
+        upgrade: 'websocket',
+        origin: base,
+        'sec-websocket-version': '13',
+        'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        ...headers,
+      },
+    });
+    req.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve({ status: response.statusCode ?? 0, body: '' });
+    });
+    req.on('response', (response) => {
+      let body = '';
+      response.setEncoding('utf8');
+      response.on('data', (chunk: string) => (body += chunk));
+      response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 /** A browser's cookies for one origin: later cookies replace earlier ones, an empty value removes one. */
@@ -232,6 +284,53 @@ describe('Access sign-in on a Void platform, with no auth.ts (production)', () =
     );
   });
 
+  it('signs out on a protected request, and Access signs the visitor in again on the next', async () => {
+    const jar = new CookieJar();
+    await me(jar, dispatched('leaving@example.test'));
+    const signOut = await fetch(`${app.server.base}/api/auth/sign-out`, {
+      method: 'POST',
+      headers: { origin: app.server.base, ...dispatched('leaving@example.test'), ...jar.header() },
+    });
+    expect(signOut.status).toBe(200);
+    jar.apply(signOut);
+    expect(jar.hasSession()).toBe(false);
+    expect((await me(jar, dispatched('leaving@example.test')))?.email).toBe('leaving@example.test');
+  });
+
+  it('answers 404 to a session cookie used on another auth endpoint while protected', async () => {
+    // A cookie from when the project was public, presented on a protected request.
+    const signedUp = await signUp('cookie-owner@example.test');
+    const stolen = new CookieJar().apply(signedUp);
+    expect(stolen.hasSession()).toBe(true);
+    const updateUser = await fetch(`${app.server.base}/api/auth/update-user`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: app.server.base,
+        ...dispatched('someone@example.test'),
+        ...stolen.header(),
+      },
+      body: JSON.stringify({ name: 'Changed' }),
+    });
+    expect(updateUser.status).toBe(404);
+    // The request carried someone else, so the cookie's session ended too.
+    expect(await me(stolen)).toBeNull();
+    const signIn = await fetch(`${app.server.base}/api/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base },
+      body: JSON.stringify({ email: 'cookie-owner@example.test', password: 'password-123456' }),
+    });
+    expect(await signIn.json()).toMatchObject({ user: { name: 'Signed Up' } });
+  });
+
+  it('gives a WebSocket room the person dispatch verified, and nobody on a public request', async () => {
+    const base = app.server.base;
+    const whoami = await upgrade(base, '/socket?whoami', dispatched('Room@Example.test'));
+    expect(JSON.parse(whoami.body)).toEqual({ email: 'room@example.test' });
+    expect((await upgrade(base, '/socket', dispatched('room@example.test'))).status).toBe(101);
+    expect((await upgrade(base, '/socket', {})).status).toBe(401);
+  });
+
   it('keeps a session Access started after the project goes public', async () => {
     const jar = new CookieJar();
     await me(jar, dispatched('stays@example.test'));
@@ -255,5 +354,19 @@ describe('Access sign-in on void dev with VOID_DEV_ACCESS_EMAIL', () => {
       body: JSON.stringify({ email: 'a@example.test', password: 'password-123456', name: 'A' }),
     });
     expect(signUp.status).toBe(404);
+  });
+});
+
+describe('void dev without VOID_DEV_ACCESS_EMAIL', () => {
+  const app = startApp('dev', {});
+
+  it('signs nobody in and leaves the app’s own sign-in on, as on a public project', async () => {
+    expect((await fetch(`${app.server.base}/me`)).status).toBe(401);
+    const signUp = await fetch(`${app.server.base}/api/auth/sign-up/email`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: app.server.base },
+      body: JSON.stringify({ email: 'a@example.test', password: 'password-123456', name: 'A' }),
+    });
+    expect(signUp.status).toBe(200);
   });
 });
