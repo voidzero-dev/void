@@ -739,9 +739,13 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
+    const bound = { request, dev: runtime.dev === true };
     const resolved = bindVoidAuthRequest(
-      withPlatformAccess(resolveUserConfig(runtime.userConfig, defaults, request, env, dialect)),
-      { request, dev: runtime.dev === true },
+      withPlatformAccess(
+        resolveUserConfig(runtime.userConfig, defaults, request, env, dialect),
+        bound,
+      ),
+      bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
     return runtime.dev !== true && cloudflareClientIp(request)
