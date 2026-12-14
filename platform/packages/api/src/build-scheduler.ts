@@ -52,10 +52,7 @@ export class BuildScheduler extends DurableObject<ApiEnv['Bindings']> {
     const path = url.pathname;
 
     if (request.method === 'POST' && path === '/poke') {
-      // Arm a near-immediate alarm relative to the current clock (same
-      // clock+offset pattern CronScheduler uses for setAlarm). Idempotent:
-      // overwriting an already-armed alarm just keeps the earliest scan.
-      await this.ctx.storage.setAlarm(Date.now() + POKE_DELAY_MS);
+      await this.armBy(Date.now() + POKE_DELAY_MS);
       return Response.json({ ok: true });
     }
     if (request.method === 'GET' && path === '/status') {
@@ -96,7 +93,7 @@ export class BuildScheduler extends DurableObject<ApiEnv['Bindings']> {
       // retried as soon as its project frees. A genuinely empty queue lets the alarm
       // lapse; a subsequent `/poke` re-arms it.
       if (await hasQueuedContainerBuilds(db)) {
-        await this.ctx.storage.setAlarm(Date.now() + RESCAN_DELAY_MS);
+        await this.armBy(Date.now() + RESCAN_DELAY_MS);
       }
       return;
     }
@@ -340,14 +337,28 @@ export class BuildScheduler extends DurableObject<ApiEnv['Bindings']> {
       // delay instead of the normal 2s cadence — otherwise we'd re-run the GitHub
       // compare + token mint every 2s for builds that will keep hitting the full
       // fleet. The backoff is only the missed-poke backstop: BuildManager.onStop /
-      // timeout / cancelBuild all pokeScheduler() (a ~50ms alarm), and setAlarm
-      // overwrites the pending backoff to the earliest armed time, so a freed slot
-      // pulls the next scan in immediately.
+      // timeout / cancelBuild all pokeScheduler() (a ~50ms alarm). armBy keeps
+      // that earlier alarm, whether it arrives before or during this scan, so a
+      // freed slot pulls the next scan in immediately.
       const delay =
         saturatedNamespaces.size > 0
           ? CAPACITY_BACKOFF_BASE_MS + Math.floor(Math.random() * CAPACITY_BACKOFF_JITTER_MS)
           : RESCAN_DELAY_MS;
-      await this.ctx.storage.setAlarm(Date.now() + delay);
+      await this.armBy(Date.now() + delay);
+    }
+  }
+
+  /**
+   * Make sure a scan runs no later than `time`. `setAlarm` replaces the pending
+   * alarm, so it is only called when none is pending or this one is earlier;
+   * otherwise a poke that arrives mid-scan would be pushed back to the rescan
+   * delay. Inside `alarm()` the firing alarm is already cleared (`getAlarm()`
+   * returns null until something re-arms), so the end-of-scan re-arm still lands.
+   */
+  private async armBy(time: number): Promise<void> {
+    const pending = await this.ctx.storage.getAlarm();
+    if (pending === null || time < pending) {
+      await this.ctx.storage.setAlarm(time);
     }
   }
 }
