@@ -472,8 +472,8 @@ function workerFirstRules(value: unknown): Array<string> {
 
 /**
  * The `cloudflare` Worker settings a Void platform passes through: Smart Placement, the
- * subrequest limit, the version metadata binding, the Workers AI and assets binding names,
- * and `run_worker_first` rules, which add to the ones Void infers so its own routes keep
+ * subrequest limit, the version metadata binding, the Workers AI binding name, and
+ * `run_worker_first` rules, which add to the ones Void infers so its own routes keep
  * reaching the Worker. Refused keys and fields never get here.
  */
 function applyCloudflareWorkerSettings(
@@ -500,10 +500,6 @@ function applyCloudflareWorkerSettings(
     requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
   }
   if (isRecord(assets)) {
-    if (typeof assets.binding === 'string' && assets.binding !== 'ASSETS') {
-      manifest.bindings.assets = assets.binding;
-      requireManifestVersion(manifest, WORKER_SETTINGS_MANIFEST_VERSION);
-    }
     const authored = assets.run_worker_first;
     const inferred = manifest.assetConfig?.run_worker_first;
     if (authored !== undefined && manifest.assetConfig) {

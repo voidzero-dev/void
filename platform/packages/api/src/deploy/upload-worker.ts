@@ -571,6 +571,7 @@ export async function uploadDeploymentWorker(input: {
   const applicationBindings = [
     ...workerBindings.map((binding) => binding.name),
     ...(manifest.workflows ?? []).map((binding) => binding.bindingName),
+    ...(manifest.bindings.versionMetadata ? [manifest.bindings.versionMetadata] : []),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -651,7 +652,7 @@ export async function uploadDeploymentWorker(input: {
     ...customDurableBindings,
     ...sandboxBindings,
     ...liveBindings,
-    ...(completionJwt ? [{ name: manifest.bindings.assets ?? 'ASSETS', type: 'assets' }] : []),
+    ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
     ...(manifest.bindings.versionMetadata
       ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
       : []),

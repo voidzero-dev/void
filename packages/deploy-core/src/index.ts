@@ -307,8 +307,6 @@ export type DeployManifest = {
     workersAi?: string;
     /** Worker version metadata binding name. Requires manifest version 10 or later. */
     versionMetadata?: string;
-    /** Static assets binding name, when not `ASSETS`. Requires manifest version 10 or later. */
-    assets?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
   };
