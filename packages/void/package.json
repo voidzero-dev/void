@@ -117,11 +117,6 @@
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
     },
-    "./auth/access-identity": {
-      "types": "./dist/runtime/auth/access-identity.d.mts",
-      "import": "./dist/runtime/auth/access-identity.mjs",
-      "require": "./dist/runtime/auth/access-identity.mjs"
-    },
     "./auth/cloudflare-access": {
       "types": "./dist/runtime/auth/cloudflare-access.d.mts",
       "import": "./dist/runtime/auth/cloudflare-access.mjs",

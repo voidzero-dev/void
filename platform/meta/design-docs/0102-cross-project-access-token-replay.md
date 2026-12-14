@@ -9,7 +9,7 @@ created: 2026-12-12
 Background: [project Zero Trust](./0083-project-zero-trust.md). This record compares fixes and
 chooses (b), dispatch keeping the token from the tenant Worker. (a) stays a later installation
 option. Code: `platform/packages/dispatch/src/access.ts` (`forwardProjectAccess`),
-`packages/edge/src/access.ts` (header names), `packages/void/src/runtime/auth/access-identity.ts` (`getAccessIdentity`), `packages/void/src/runtime/auth/cloudflare-access-identity.ts`.
+`packages/edge/src/access.ts` (header names), `packages/void/src/runtime/auth/dispatch-access.ts` (`getAccessIdentity`), `packages/void/src/runtime/auth/cloudflare-access-identity.ts`.
 
 ## Problem
 
@@ -135,7 +135,7 @@ On every route it deletes client-sent `Void-Access-*` headers, so a public proje
 forged identity. `Cf-Access-Authenticated-User-Email` passes through: it is not a credential, and
 apps already treat it as unsigned.
 
-The `void` SDK adds `getAccessIdentity(request)` (`void/auth/access-identity`), which reads those headers and returns
+The `void` SDK adds `getAccessIdentity(request)` (from `void`), which reads those headers and returns
 `null` unless `Void-Access-Project` matches the Worker's `__PROJECT_ID`. `cloudflareAccess()`
 signs visitors in from them, but only on requests that carry `Void-Access-Project`, and only
 when the verified AUD is in its `audience` list. Dispatch sets that header on every request to a

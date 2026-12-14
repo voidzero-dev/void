@@ -39,8 +39,7 @@ function createApp(): string {
   // The example from docs/guide/platform/administration/zero-trust.md, as written.
   write(
     'routes/me.ts',
-    `import { defineHandler } from 'void';
-import { getAccessIdentity } from 'void/auth/access-identity';
+    `import { defineHandler, getAccessIdentity } from 'void';
 
 export const GET = defineHandler((c) => {
   const visitor = getAccessIdentity(c.req.raw);
