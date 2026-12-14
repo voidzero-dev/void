@@ -1,5 +1,5 @@
 import type { ApiEnv } from './env.ts';
-import { readRoutingEntry } from './routing-records.ts';
+import { previewRouteKey, readRoutingEntry } from './routing-records.ts';
 import type { RoutingEntry } from './routing-records.ts';
 
 /**
@@ -113,7 +113,7 @@ function projectSlug(workerName: string): string {
  * Read the project's routing entry the way dispatch does for fetch, so a cron
  * runs under the same plan limits as the project's requests, including a plan
  * change made after the fire was queued. Private previews live under
- * `preview:<slug>`.
+ * `previewRouteKey(slug)`.
  */
 async function readProjectRoute(
   env: ApiEnv['Bindings'],
@@ -121,7 +121,7 @@ async function readProjectRoute(
 ): Promise<RoutingEntry | null> {
   let raw = await env.ROUTING.get(slug, { cacheTtl: 60 });
   if (!raw && slug.startsWith('preview-')) {
-    raw = await env.ROUTING.get(`preview:${slug}`, { cacheTtl: 60 });
+    raw = await env.ROUTING.get(previewRouteKey(slug), { cacheTtl: 60 });
   }
   return raw ? readRoutingEntry(raw) : null;
 }
