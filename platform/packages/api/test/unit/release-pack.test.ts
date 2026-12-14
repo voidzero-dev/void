@@ -109,13 +109,18 @@ describe('release packs', () => {
     expect((failure as ReleasePackError).corrupt).toBe(true);
   });
 
-  it('refuses a slice read before the module ahead of it ends', async () => {
+  it('refuses a slice read before the module ahead of it ends, without falling back', async () => {
     const reads: Array<string> = [];
     const { bucket } = packBucket(encoder.encode(Object.values(sources).join('')));
     const modules = releasePackModules(bucket, KEY, release(reads));
     await modules[0].open();
     const second = await modules[2].open();
-    await expect(text(second)).rejects.toBeInstanceOf(ReleasePackError);
+    // Reading the store out of order would fail the body the same way, so this
+    // is not a pack failure that falls back to it.
+    const error = await text(second).catch((reason: unknown) => reason);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ReleasePackError);
+    expect(error).toMatchObject({ message: 'Release pack modules were read out of order.' });
   });
 
   it('copies only module bytes from an upload body', async () => {
