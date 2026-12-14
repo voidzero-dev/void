@@ -309,11 +309,7 @@ function appReducer(state: AppState, action: AppAction): AppState {
         navigation: idleNavigationState(),
       };
     case 'url':
-      return {
-        ...state,
-        routeUrl: action.location,
-        navigation: idleNavigationState(),
-      };
+      return { ...state, routeUrl: action.location };
   }
 }
 
@@ -662,10 +658,12 @@ function App({
       const resolveOnData =
         prepared.options.resolveOn === 'data' || prepared.options._resolveOnShell;
       if (prepared.immediate) {
-        // A hash or shallow visit moves the URL for the page on screen and renders nothing. It
-        // must not take the pending slot from a visit that is still loading, or that visit's
-        // page never commits and its promise never settles. The engine wrote the entry already.
-        dispatch({ type: 'url', location: currentUrl() });
+        // A hash or shallow visit renders nothing, so it must not take the pending slot from a
+        // visit that is still loading. The URL follows a write that succeeded, and the
+        // navigation state stays with whatever visit is actually loading.
+        if (prepared.clientOnlyUrl) {
+          dispatch({ type: 'url', location: prepared.clientOnlyUrl });
+        }
         return prepared.shell.then(
           (result) => result?.pageData,
           (error: unknown) => {

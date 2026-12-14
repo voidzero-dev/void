@@ -319,7 +319,7 @@ export default function ShallowTwoPage({ renderedAt }: Props) {
   writeFileSync(
     join(REACT_PAGES_ROOT, 'pages/shallow.tsx'),
     `
-import { useRouter } from '@void/react';
+import { useNavigation, useRouter } from '@void/react';
 import { useEffect, useState } from 'react';
 import type { Props } from './shallow.server.ts';
 
@@ -327,6 +327,7 @@ type ShallowWindow = Window & { __shallowRouter?: unknown };
 
 export default function ShallowPage({ renderedAt }: Props) {
   const router = useRouter();
+  const navigation = useNavigation();
   const [tick, setTick] = useState(0);
   useEffect(() => {
     (window as ShallowWindow).__shallowRouter = router;
@@ -336,6 +337,7 @@ export default function ShallowPage({ renderedAt }: Props) {
       <p id="shallow-url" style={{ whiteSpace: 'nowrap' }}>{router.url.pathname + router.url.search}</p>
       <p id="shallow-panel">{router.query.get('panel') ?? ''}</p>
       <p id="shallow-rendered-at">{renderedAt}</p>
+      <p id="shallow-nav">{navigation.state}</p>
       <button id="shallow-a" type="button" onClick={() => void router.visit('?panel=a', { shallow: true })}>a</button>
       <button id="shallow-files" type="button" onClick={() => void router.visit('?panel=files', { shallow: true, replace: true })}>files</button>
       <button id="shallow-b" type="button" onClick={() => void router.visit('?panel=b', { shallow: true })}>b</button>
@@ -534,6 +536,63 @@ function defineShallowVisitTests(getBase: () => string) {
       expect(outcome.shallow).toContain('only change the query and hash');
       expect(outcome.href).toBe('/shallow?delay=1');
       expect(outcome.rendered).toBe(true);
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('keeps the loading state of a slow visit while shallow visits come and go', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(getBase() + '/shallow');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const outcome = await page.evaluate(async () => {
+        const router = window.__shallowRouter;
+        if (!router) {
+          return { during: '', afterRejected: '', afterValid: '', url: '', shallow: '' };
+        }
+        const state = () => document.getElementById('shallow-nav')?.textContent ?? '';
+        const url = () => document.getElementById('shallow-url')?.textContent ?? '';
+        const slow = router.visit('/shallow?delay=1&panel=served').then(
+          () => 'resolved',
+          () => 'rejected',
+        );
+        await new Promise((resolve) => {
+          setTimeout(resolve, 60);
+        });
+        const during = state();
+
+        let shallow = 'ok';
+        try {
+          // A page that is not on screen cannot be made shallow.
+          await router.visit('/shallow2', { shallow: true });
+        } catch (error) {
+          shallow = String(error);
+        }
+        const afterRejected = state();
+
+        await router.visit('?panel=b', { shallow: true });
+        // React commits the URL update a frame later than the history write.
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
+        const afterValid = state();
+        const shallowUrl = url();
+
+        await Promise.race([
+          slow,
+          new Promise((resolve) => {
+            setTimeout(() => resolve('timeout'), 8000);
+          }),
+        ]);
+        return { during, afterRejected, afterValid, url: shallowUrl, shallow };
+      });
+
+      expect(outcome.during).toBe('loading');
+      expect(outcome.afterRejected).toBe('loading');
+      expect(outcome.afterValid).toBe('loading');
+      expect(outcome.url).toBe('/shallow?panel=b');
+      expect(outcome.shallow).toContain('only change the query and hash');
     } finally {
       await page.context().close();
     }

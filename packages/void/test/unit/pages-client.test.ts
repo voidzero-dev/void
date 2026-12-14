@@ -3434,6 +3434,46 @@ describe('createVoidRouter', () => {
       expect(router.query.get('panel')).toBe('settings');
     });
 
+    it('rejects a shallow visit while a back or forward visit is loading', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/b';
+      let resolveA!: (response: Response) => void;
+      const fetchMock = vi.fn((url: string) => {
+        if (url !== '/a') {
+          throw new Error(`Unexpected fetch: ${url}`);
+        }
+        return new Promise<Response>((resolve) => {
+          resolveA = resolve;
+        });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router } = await createTestRouter({
+        adapter: { applyUpdate },
+        components: { a: loadComponent, home: loadComponent },
+        matchRoute: (url) => (url === '/a' ? 'a' : 'home'),
+      });
+
+      // Back moved the bar to /a while /b is still on screen.
+      window.location.pathname = '/a';
+      const pending = router.visit('/a', {
+        _popstate: true,
+        preserveState: true,
+        _scrollPosition: null,
+      });
+
+      // /b?panel=x is the page on screen, and its write would outlive the popstate commit.
+      await expect(router.visit('/b?panel=x', { shallow: true })).rejects.toThrow(
+        'cannot run while a back or forward visit is loading',
+      );
+      expect(history.pushState).not.toHaveBeenCalled();
+
+      resolveA(pageJson({ component: 'a', props: {}, url: '/a' }));
+      await pending;
+      expect(applyUpdate).toHaveBeenCalledTimes(1);
+      expect(window.location.pathname + window.location.search).toBe('/a');
+    });
+
     it('renders a plain hash link after a shallow visit without fetching', async () => {
       stubClientGlobals();
       window.location.pathname = '/page';

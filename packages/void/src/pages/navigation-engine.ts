@@ -479,6 +479,7 @@ function shallowVisitError(
   committedFetchUrl: string,
   method: string,
   options: VisitOptions,
+  traversalPending: boolean,
 ): Error | null {
   if (method !== 'GET') {
     return new Error('Void Router: shallow visits only support GET.');
@@ -495,6 +496,13 @@ function shallowVisitError(
   ) {
     return new Error(
       'Void Router: shallow visits only change the query and hash of the current page.',
+    );
+  }
+  // A back/forward entry never writes history, so a shallow write during one would leave the
+  // bar on this URL while the arriving page renders.
+  if (traversalPending) {
+    return new Error(
+      'Void Router: a shallow visit cannot run while a back or forward visit is loading.',
     );
   }
   return null;
@@ -2118,6 +2126,7 @@ export async function createPageNavigationEngine<Component>(
           _currentFetchUrl,
           method,
           options,
+          _pendingResource?.options._popstate === true,
         );
         let shell: Promise<undefined> = Promise.resolve(undefined);
         let wroteUrl: string | undefined;
