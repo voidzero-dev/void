@@ -106,7 +106,8 @@ Google Workspace method, or an enabled Cloudflare Access gate. In scripts,
 
 `session --lifetime <duration>` sets how long new login sessions last, from `5m` to
 `30d`, written in minutes (`m`), hours (`h`) or days (`d`). New installations start at
-7 days. Installations created before this setting existed keep 30 days until you change it.
+7 days, including GitHub-only installations once `initialize` creates their settings.
+Installations that already had settings keep their stored lifetime until you change it.
 Sessions that already exist keep their expiry. `list` shows the current lifetime as
 `sessionSeconds`.
 

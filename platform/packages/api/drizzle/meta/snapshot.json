@@ -1,6 +1,6 @@
 {
-  "id": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
-  "prevId": "8d115b79-812b-490c-88bf-6df5cf01d2e4",
+  "id": "e3738acf-9427-4107-99c1-09d7f812c1f6",
+  "prevId": "4b15d072-f167-40ae-8fd5-6158aeeb446a",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2935,7 +2935,7 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true,
-          "default": 2592000
+          "default": 604800
         },
         "sessions_required": {
           "name": "sessions_required",

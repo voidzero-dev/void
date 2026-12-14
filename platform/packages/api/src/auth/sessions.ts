@@ -25,8 +25,6 @@ export type PlatformHumanSession = typeof platformHumanSessions.$inferSelect;
 /** The range `platform_auth_settings.session_seconds` accepts. */
 export const SESSION_SECONDS_MIN = 300;
 export const SESSION_SECONDS_MAX = 30 * 24 * 60 * 60;
-/** New installations start here; existing ones keep the 30 days they stored. */
-export const NEW_INSTALLATION_SESSION_SECONDS = 7 * 24 * 60 * 60;
 
 /** Called only after authenticating and linking the external identity. */
 export async function createHumanSession(

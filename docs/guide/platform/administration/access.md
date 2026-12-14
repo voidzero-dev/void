@@ -234,8 +234,11 @@ checked again. Change an administrator's role in **People** first.
 
 ### Session length
 
-Login sessions on new installations last 7 days. Installations created before
-this setting existed keep 30 days. Change it with:
+Login sessions on new installations last 7 days. A GitHub-only installation
+gets the same 7 days once you initialize its authentication settings with
+`void platform config auth initialize`. An installation that already had
+authentication settings keeps its stored length, which is 30 days unless you
+changed it. Change it with:
 
 ```sh
 void platform config auth session --lifetime 12h

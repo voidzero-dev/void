@@ -456,6 +456,13 @@
       "when": 1796930093795,
       "tag": "0071_deployment_progress",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797277549479,
+      "tag": "0072_session_seven_day_default",
+      "breakpoints": true
     }
   ]
 }

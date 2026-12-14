@@ -1286,9 +1286,13 @@ describe('session lifetime and sign out everywhere', () => {
     ).filter((row) => row.revoked_at === null);
   }
 
-  it('keeps the stored 30 days on an existing installation and applies a new lifetime to new sessions only', async () => {
+  it('keeps a stored lifetime until an administrator changes it, then applies the new one to new sessions only', async () => {
+    // An installation whose settings predate the 7-day default stored 30 days.
+    await env.db.update(platformAuthSettings).set({ session_seconds: 2_592_000 });
     const [settings] = await env.db.select().from(platformAuthSettings);
-    expect(settings.session_seconds).toBe(2_592_000);
+    expect((await (await operator('')).json<{ sessionSeconds: number }>()).sessionSeconds).toBe(
+      2_592_000,
+    );
     const user = await ordinaryUser();
     const before = await session(user.id);
 

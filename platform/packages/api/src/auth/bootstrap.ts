@@ -27,7 +27,7 @@ import { bindCompanyIdentity } from './identities.ts';
 import { storedAdmission, validateAdmission } from './management.ts';
 import type { PlatformOidcIdentity } from './oidc.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
-import { createHumanSession, NEW_INSTALLATION_SESSION_SECONDS } from './sessions.ts';
+import { createHumanSession } from './sessions.ts';
 import type { CompanyIdentity } from './sessions.ts';
 
 export const AUTH_SETUP_PROOF_PREFIX = PLATFORM_AUTH_SETUP_PROOF_PREFIX;
@@ -195,7 +195,6 @@ export async function initializeAuthentication(
     await transaction.insert(platformAuthSettings).values({
       admission: setup.admission,
       protection: setup.protection,
-      session_seconds: NEW_INSTALLATION_SESSION_SECONDS,
       sessions_required: true,
     });
     for (const entry of setup.connections) {
