@@ -185,9 +185,8 @@ it('relays a chat message to everyone in the room', async () => {
   );
 });
 
-// onClose broadcasts to every socket, including the one closing, and workerd throws on send()
-// to it. Expected to fail until broadcast() skips closed sockets.
-it.fails('tells the room when a member leaves', async () => {
+// onClose broadcasts while workerd still lists the closing socket, and send() throws on it.
+it('tells the room when a member leaves', async () => {
   const room = t.room('/ws/chat/[room]', { params: { room: 'lobby' } });
   const ada = await room.connect();
   const grace = await room.connect();
@@ -212,7 +211,7 @@ it.fails('tells the room when a member leaves', async () => {
 
     expect(code, output).toBe(0);
     // CI forces color, which splits the summary with escape codes.
-    expect(stripVTControlCharacters(output)).toMatch(/1 passed \| 1 expected fail/);
+    expect(stripVTControlCharacters(output)).toMatch(/2 passed/);
   }, 120_000);
 });
 

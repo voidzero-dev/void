@@ -80,7 +80,7 @@ export default defineRoom({
 
 `defineRoom()` adds room helpers to the hook context:
 
-- `ctx.room.broadcast(event, excludeIds?)`
+- `ctx.room.broadcast(event, excludeIds?)`: sends to every open connection. It skips connections that are closing, such as the one in `onClose`.
 - `ctx.room.getConnections()`
 - `ctx.room.getConnection(id)`
 - `ctx.connection.send(event)`
@@ -263,7 +263,7 @@ you do not need to close the socket again in this hook.
 Every hook receives a context with:
 
 - `ctx.id`: deterministic route instance id
-- `ctx.params`: matched route params
+- `ctx.params`: matched route params, percent-decoded. Void rejects a request whose params have a malformed escape, such as `/chat/100%`, with `400` before any hook runs.
 - `ctx.user`: resolved auth user or `null`
 - `ctx.request`: the HTTP request in `onBeforeConnect`, `onConnect`, and `onRequest`. In `onMessage` and `onClose`, it is a placeholder without headers, cookies, or query. To keep request data, save it in `onConnect` with `ctx.connection.setState()` in rooms or `ctx.socket.setState()` in `defineWebSocket()`. Read it later from `ctx.connection.state` or `ctx.socket.state`.
 - `ctx.env`
