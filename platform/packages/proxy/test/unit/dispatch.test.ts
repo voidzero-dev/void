@@ -446,6 +446,29 @@ describe('WfP dispatch path', () => {
       }>();
       expect(data.objects).toHaveLength(1);
     });
+
+    // Only the REST fallback addresses an object by URL path. Through the
+    // binding a dot-segment key is an ordinary R2 key.
+    it('passes a dot-segment key to the user worker unchanged', async () => {
+      let sent: unknown;
+      const env = createEnv({ proj_000000000001: 'user-my-app' }, async (_url, init) => {
+        sent = JSON.parse(init.body as string);
+        return Response.json({ success: true });
+      });
+
+      const res = await worker.fetch(
+        post('/r2/delete', {
+          binding: 'STORAGE',
+          keys: ['..', '.'],
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(sent).toMatchObject({ binding: 'STORAGE', keys: ['..', '.'] });
+    });
   });
 
   describe('fallback to REST API', () => {
@@ -593,6 +616,47 @@ describe('WfP dispatch path', () => {
       expect(env.API.fetch).toHaveBeenCalledTimes(2);
       expect(env.DISPATCH.get).toHaveBeenNthCalledWith(1, 'user-my-app-dpl_new');
       expect(env.DISPATCH.get).toHaveBeenNthCalledWith(2, 'user-my-app-dpl_rollback');
+    });
+
+    it('applies the plan limits the API reports for the active Worker', async () => {
+      const env = createEnv({}, async () =>
+        Response.json({ results: [], success: true, meta: {} }),
+      );
+      env.API.fetch = vi.fn(async () =>
+        Response.json({
+          workerName: 'user-my-app-dpl_active',
+          deploymentId: 'dpl_active',
+          limits: { cpuMs: 10, subRequests: 50 },
+        }),
+      );
+
+      const res = await worker.fetch(
+        post('/d1/query', {
+          binding: 'DB',
+          sql: 'SELECT 1',
+          method: 'all',
+          projectId: 'proj_000000000001',
+          aiToken: token,
+        }),
+        env,
+      );
+
+      expect(res.status).toBe(200);
+      expect(env.DISPATCH.get).toHaveBeenCalledExactlyOnceWith(
+        'user-my-app-dpl_active',
+        {},
+        { limits: { cpuMs: 10, subRequests: 50 } },
+      );
+    });
+
+    it('dispatches without limits when the plan sets none', async () => {
+      const env = createEnv({ proj_000000000001: 'user-my-app' }, async () =>
+        Response.json({ results: [], success: true, meta: {} }),
+      );
+
+      await dispatchToWorker(env as unknown as Env, 'proj_000000000001', '/d1/query', {});
+
+      expect(env.DISPATCH.get).toHaveBeenCalledExactlyOnceWith('user-my-app');
     });
   });
 
