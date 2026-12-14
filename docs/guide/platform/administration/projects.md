@@ -24,6 +24,12 @@ void platform project show <project-id>
 
 Project details include resources, domains, and recent builds and deployments. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
+### Names of Deleted Projects {#deleted-project-names}
+
+A project's slug names its hostname, the OAuth callbacks registered for it, and its mailbox on the shared mail domain. When a project is deleted, Void holds its slug and email alias for 30 days so the next person to claim the name does not receive its traffic or mail. During that time only the former owner or a platform administrator can create a project or set an email alias with that name. Anyone else is told the date the hold ends.
+
+To keep a name from being claimed after the hold ends, sign in as a platform administrator and create a placeholder project with that slug.
+
 ### Platform Administrators
 
 Have the person sign in to the platform first. Then open **Users** in the admin
