@@ -170,6 +170,8 @@ Builds run on **GitHub Actions** keep their logs on GitHub — the command print
 the Actions run URL instead of streaming. Only the last 10,000 log lines of a
 container build are retained.
 
+Lines printed to the terminal keep their colors, but other terminal escape sequences, such as hyperlinks, title changes and screen clears, are removed so build output cannot control your terminal. `--output` writes the lines unchanged.
+
 Following waits for the platform to confirm the final log tail. If the platform cannot confirm it, upgrade the platform runtime or read the retained logs without `--follow`. An unfinished final tail reports an error after two minutes; retry to recover it.
 
 Examples:
