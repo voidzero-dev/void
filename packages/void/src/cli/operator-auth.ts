@@ -78,8 +78,11 @@ export function removeOperatorToken(origin: string): void {
   try {
     deleteKeyringPassword(OPERATOR_KEYRING_SERVICE, platformCredentialAccount(origin));
   } catch (error) {
-    // A session from VOID_OPERATOR_TOKEN was never saved, so there is nothing local to remove.
+    // The revoked session came from VOID_OPERATOR_TOKEN, but a separately saved one may remain.
     if (process.env.VOID_OPERATOR_TOKEN) {
+      process.stderr.write(
+        `Could not check the system keychain for a saved operator session for ${origin}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
       return;
     }
     throw Object.assign(

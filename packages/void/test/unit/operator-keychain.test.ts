@@ -127,12 +127,16 @@ describe('void platform auth logout', () => {
   it('succeeds for a VOID_OPERATOR_TOKEN session when the keychain is unavailable', async () => {
     vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator-token');
     keychain.failure = 'unavailable';
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     expect(JSON.parse(await logout())).toEqual({
       message: 'Operator session revoked. Unset VOID_OPERATOR_TOKEN in your shell.',
       ok: true,
       origin,
     });
+    expect(stderr.mock.calls.map(([chunk]) => String(chunk)).join('')).toMatch(
+      /^Could not check the system keychain for a saved operator session for https:\/\/platform\.example\.test: keychain: The system keychain is locked or unavailable/,
+    );
   });
 
   it('reports a revoked saved session that the keychain could not remove', async () => {
