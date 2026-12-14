@@ -192,8 +192,9 @@ onMounted(() => { throw new Error("mounted failure"); });
   writeFileSync(
     join(pages, 'setup-plain/click.vue'),
     `<script setup>
+import { Link } from "@void/vue";
 function boom() { throw new Error("click probe"); }
-</script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button></template>`,
+</script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button><Link id="to-render" href="/setup-plain/render">Render probe</Link></template>`,
   );
   writeFileSync(
     join(pages, 'setup-plain/render.vue'),
@@ -345,6 +346,25 @@ it('gives a render error to the setup error handler, then shows the fallback scr
   const page = await browser.newPage();
   try {
     await page.goto(`${server.base}/setup-plain/render`);
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: client render probe']);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a render error on navigation to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/click`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.click('#to-render');
     const screen = page.locator('main[data-void-page-error]');
     await screen.waitFor();
     expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
