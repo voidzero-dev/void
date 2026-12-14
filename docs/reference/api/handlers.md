@@ -311,6 +311,8 @@ interface RequestLocal<T> {
 
 Runs `callback` once this request's response is done: after the last byte of the body is sent, the client disconnects, or the handler throws. For cron, queue, email, WebSocket messages and Durable Object calls, it runs once the handler settles. Callbacks run in the same request, start in registration order, run concurrently, and log their errors without affecting each other. Throws outside a request. See [Work after the response](../../guide/request-state.md#work-after-the-response).
 
+Register callbacks before the handler returns. One registered later from inside a body stream, such as Hono's `stream()`, starts while the stream is still sending unless another callback was already waiting. See [Known limits](../../guide/request-state.md#known-limits).
+
 ```ts
 import { afterResponse, defineHandler } from 'void';
 

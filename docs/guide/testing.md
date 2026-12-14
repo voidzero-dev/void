@@ -136,8 +136,8 @@ it('counts visits', async () => {
 Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. `t.run()` resolves once your function and its `afterResponse()` callbacks finish, so you can assert what a callback did. It rejects with the first callback error.
 
 ```ts
-import { expect, it, vi } from 'vite-plus/test';
 // src/held-publishes.test.ts
+import { expect, it, vi } from 'vite-plus/test';
 import { createTestEnv } from 'void/testing';
 import { publishAfterWrites } from './held-publishes';
 import { live } from './live';
