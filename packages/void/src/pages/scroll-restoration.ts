@@ -12,6 +12,8 @@ type ScrollRestoration = {
   readonly currentKey: string | null;
   /** The entry the browser moved to on the last pop, until the page for it commits. */
   readonly incomingKey: string | null;
+  /** Whether that entry came from a plain fragment link, which copies the previous state. */
+  readonly incomingFragment: boolean;
   start(): RestoredScroll;
   save(): void;
   writeHistory(url: string, replace: boolean): void;
@@ -67,6 +69,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
   const positions = new Map<string, ScrollPosition>();
   let renderedKey: string | null = null;
   let incomingKey: string | null = null;
+  let incomingFragment = false;
   let renderedUrl = currentUrl();
   let ready = false;
 
@@ -117,6 +120,10 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       return incomingKey;
     },
 
+    get incomingFragment() {
+      return incomingFragment;
+    },
+
     start(): RestoredScroll {
       renderedKey = readKey(history.state);
       const returning = renderedKey !== null;
@@ -153,6 +160,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
 
     commit(): void {
       incomingKey = null;
+      incomingFragment = false;
       renderedKey = readKey(history.state) ?? renderedKey;
       renderedUrl = currentUrl();
       ready = true;
@@ -172,6 +180,7 @@ export function createScrollRestoration(restore = true): ScrollRestoration {
       }
       // Positions stay with the rendered entry until the page for this one commits.
       incomingKey = key;
+      incomingFragment = newFragment;
       if (newFragment) {
         return null;
       }

@@ -2636,7 +2636,8 @@ describe('createVoidRouter', () => {
 
     await router.visit('#section');
 
-    expect(events).toEqual(['loading', 'idle']);
+    // A visit that renders nothing leaves the navigation state to the visit that is loading.
+    expect(events).toEqual([]);
     expect(history.pushState).toHaveBeenCalledWith(
       expect.objectContaining({ __voidScrollKey: expect.any(String) }),
       '',
@@ -3434,6 +3435,48 @@ describe('createVoidRouter', () => {
       expect(router.query.get('panel')).toBe('settings');
     });
 
+    it('leaves a loading visit and its transition to a shallow visit', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      let resolveSlow!: (response: Response) => void;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveSlow = resolve;
+          }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const transitions: Array<string> = [];
+      (document as unknown as { startViewTransition?: unknown }).startViewTransition = (
+        callback: () => void,
+      ) => {
+        transitions.push('start');
+        callback();
+        return { updateCallbackDone: Promise.resolve(), finished: Promise.resolve() };
+      };
+      const events: Array<string> = [];
+      const { router } = await createTestRouter({
+        adapter: { applyUpdate },
+        onNavigationChange(navigation) {
+          events.push(navigation.state);
+        },
+      });
+
+      const slow = router.visit('/page?p=b', { viewTransition: true });
+      const shallow = router.visit('?p=c', { shallow: true });
+      await shallow;
+
+      expect(events).toEqual(['loading']);
+      expect(transitions).toEqual([]);
+
+      resolveSlow(pageJson({ component: 'home', props: {}, url: '/page?p=b' }));
+      await slow;
+      expect(transitions).toEqual(['start']);
+      expect(applyUpdate).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['loading', 'idle']);
+    });
+
     it('rejects a shallow visit while a back or forward visit is loading', async () => {
       stubClientGlobals();
       window.location.pathname = '/b';
@@ -3474,6 +3517,45 @@ describe('createVoidRouter', () => {
       expect(window.location.pathname + window.location.search).toBe('/a');
     });
 
+    it('fetches when Back returns to an entry whose URL a shallow visit reused', async () => {
+      stubClientGlobals();
+      window.location.pathname = '/page';
+      window.location.search = '?p=a';
+      const fetchMock = vi.fn((url: string) =>
+        Promise.resolve(pageJson({ component: 'home', props: { url }, url })),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const applyUpdate = vi.fn();
+      const { router, start, commitInitialRender } = await createTestRouter({
+        adapter: { applyUpdate },
+      });
+      start();
+      commitInitialRender();
+      const firstEntry = vi.mocked(history.replaceState).mock.calls[0][0];
+      const popstate = vi
+        .mocked(window.addEventListener)
+        .mock.calls.find(([type]) => String(type) === 'popstate')?.[1] as unknown as (event: {
+        state: unknown;
+      }) => void;
+
+      // A full visit renders ?p=b, then a shallow replace reuses its entry with the old URL.
+      await router.visit('/page?p=b');
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await router.visit('/page?p=a', { shallow: true, replace: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      applyUpdate.mockClear();
+
+      // Back returns to the entry the document loaded with: the URL matches, the entry does not.
+      window.location.search = '?p=a';
+      popstate({ state: firstEntry });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(applyUpdate).toHaveBeenCalledTimes(1);
+    });
+
     it('renders a plain hash link after a shallow visit without fetching', async () => {
       stubClientGlobals();
       window.location.pathname = '/page';
@@ -3494,9 +3576,13 @@ describe('createVoidRouter', () => {
       expect(fetchMock).not.toHaveBeenCalled();
 
       // A plain fragment link copies the entry's state and moves the bar without the router.
+      const entryState = vi.mocked(history.pushState).mock.calls.at(-1)?.[0] as Record<
+        string,
+        unknown
+      >;
       window.location.search = '?panel=b';
       window.location.hash = '#help';
-      popstate({ state: { __voidScrollKey: 'fragment' } });
+      popstate({ state: entryState });
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });
@@ -4490,7 +4576,8 @@ describe('superseded navigation commits (#507)', () => {
 
       const visit = r.visit('#x');
       await expect(visit).rejects.toBe(error);
-      expect(states(onNavigationChange)).toEqual(['loading', 'idle']);
+      // A visit that renders nothing leaves the navigation state to the visit that is loading.
+      expect(states(onNavigationChange)).toEqual([]);
       expect(window.location.hash).toBe('');
 
       await r.visit('/#y');

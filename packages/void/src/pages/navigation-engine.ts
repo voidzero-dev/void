@@ -2110,10 +2110,12 @@ export async function createPageNavigationEngine<Component>(
       const poppedKey = options._popstate
         ? (scrollRestoration.incomingKey ?? scrollRestoration.currentKey)
         : null;
-      // A plain hash anchor gets a fresh entry key from the browser, while the entry its page
-      // data came from keeps matching by URL.
+      // Only a fragment of the visible page, or an entry with no key, may match by URL: two
+      // entries can share one address and still belong to different renders.
       const samePageEntry =
-        (poppedKey !== null && _renderedKeys.has(poppedKey)) || effectiveFetchUrl === _currentUrl;
+        (poppedKey !== null && _renderedKeys.has(poppedKey)) ||
+        (effectiveFetchUrl === _currentUrl &&
+          (poppedKey === null || hash !== '' || scrollRestoration.incomingFragment));
       const samePageBaseUrl = options._popstate ? samePageEntry : effectiveFetchUrl === currentPath;
 
       if (options.shallow) {

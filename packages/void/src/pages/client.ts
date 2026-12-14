@@ -552,6 +552,16 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   };
 
   async function applyNavigationResource(resource: ReturnType<typeof engine.prepareVisit>) {
+    // A hash or shallow visit renders nothing, so it leaves a loading visit alone: the pending
+    // indicator, its view transition and its commit all belong to that visit.
+    if (resource.immediate) {
+      await resource.shell;
+      if (resource.clientOnlyUrl) {
+        setRouteState(resource.clientOnlyUrl);
+      }
+      return undefined;
+    }
+
     activeNavigationId = resource.id;
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     try {
@@ -623,9 +633,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
     } finally {
       // A same-page hash visit can settle before this one, so no visit may be active.
       const ownsNavigation = activeNavigationId === resource.id;
-      // A hash or shallow visit writes its URL without page data, so the route state follows
-      // what it wrote instead of reading it back from the browser.
-      const routeUrl = resource.clientOnlyUrl ?? currentUrl();
+      const routeUrl = currentUrl();
       if (ownsNavigation || activeNavigationId === null) {
         let restored = false;
         if (failedRender && renderedPage !== committedPage) {
