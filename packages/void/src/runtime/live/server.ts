@@ -165,9 +165,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           subscription.active = false;
         }
         previous.abort.abort();
-        await Promise.all(
-          active.map((sub) => this.unregisterTopic(message.streamId, message.connectionId, sub)),
-        );
+        await this.unregisterTopics(message.streamId, message.connectionId, active);
       }
 
       const generation = ((await this.state.storage.get<number>(GENERATION_KEY)) ?? 0) + 1;
@@ -206,11 +204,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
             if (this.connection?.generation === generation) {
               this.connection = null;
             }
-            await Promise.all(
-              active.map((sub) =>
-                this.unregisterTopic(message.streamId, message.connectionId, sub),
-              ),
-            );
+            await this.unregisterTopics(message.streamId, message.connectionId, active);
           }
         },
         { signal: abort.signal, keepAlive: { intervalMs: 15_000, comment: 'keep-alive' } },
@@ -232,7 +226,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           const existing = connection.subscriptions.get(operation.id);
           if (existing) {
             existing.active = false;
-            await this.unregisterTopic(message.streamId, message.connectionId, existing);
+            await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
             connection.subscriptions.delete(operation.id);
           }
           results.push({ ok: true, kind: 'unsubscribe', id: operation.id });
@@ -287,9 +281,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
         if (existing) {
           existing.active = false;
-          await this.unregisterTopic(message.streamId, message.connectionId, existing).catch(
-            () => {},
-          );
+          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
         }
         connection.subscriptions.set(operation.id, {
           id: operation.id,
@@ -566,23 +558,32 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       return binding.get(binding.idFromName(connectionInstanceName(streamId, connectionId)));
     }
 
-    private unregisterTopic(
+    /**
+     * Remove the topic rows of subscriptions that are already inactive. This is cleanup only:
+     * a row a topic keeps is stale, so its next publish or prune drops it instead of
+     * delivering. One topic failing must not stop the others, or the caller.
+     */
+    private async unregisterTopics(
       streamId: string,
       connectionId: string,
-      subscription: ActiveSubscription,
-    ) {
-      return this.topicStub(streamId, subscription.topicKey).fetch(internalUrl('/unregister'), {
-        method: 'POST',
-        body: JSON.stringify({
-          streamId,
-          topic: subscription.topic,
-          topicKey: subscription.topicKey,
-          connectionId,
-          subscriptionId: subscription.id,
-          revision: subscription.revision,
-          generation: subscription.generation,
-        }),
-      });
+      subscriptions: Array<ActiveSubscription>,
+    ): Promise<void> {
+      await Promise.allSettled(
+        subscriptions.map((subscription) =>
+          this.topicStub(streamId, subscription.topicKey).fetch(internalUrl('/unregister'), {
+            method: 'POST',
+            body: JSON.stringify({
+              streamId,
+              topic: subscription.topic,
+              topicKey: subscription.topicKey,
+              connectionId,
+              subscriptionId: subscription.id,
+              revision: subscription.revision,
+              generation: subscription.generation,
+            }),
+          }),
+        ),
+      );
     }
   }
 
