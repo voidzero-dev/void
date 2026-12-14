@@ -7,7 +7,7 @@ import type { ScanResult } from '../../src/router/scan.ts';
 import { createCspMiddleware } from '../../src/runtime/csp/middleware.ts';
 import type { CspMiddlewareOptions } from '../../src/runtime/csp/middleware.ts';
 import type { CloudEnv } from '../../src/runtime/handler/index.ts';
-import { openRequest } from '../../src/runtime/request-local.ts';
+import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
 
@@ -25,8 +25,9 @@ function createApp(options: Partial<CspMiddlewareOptions> = {}) {
 
 function request(app: Hono<CloudEnv>, path: string, init?: RequestInit): Promise<Response> {
   // Entry points open the request scope; withRuntimeEnv does it in a real app.
-  return openRequest({}, () =>
-    Promise.resolve(app.fetch(new Request(`https://app.test${path}`, init))),
+  return openRequest(
+    () => Promise.resolve(app.fetch(new Request(`https://app.test${path}`, init))),
+    true,
   );
 }
 
