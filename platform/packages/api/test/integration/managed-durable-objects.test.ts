@@ -4175,6 +4175,54 @@ describe('managed native Durable Objects', () => {
         expect(currentRelease(worker)).toBe(winner.id);
       });
 
+      it('compensates an abandoned cutover whose hosts never reach it after the last attempt', async () => {
+        const first = await deploy('one', [binding, counter]);
+        const workers = await Promise.all(
+          [binding, counter].map((value) => durableObjectWorkerName(project.id, value.className)),
+        );
+        const upload = holdHostUpload(workers[0], 'after');
+        const abandoned = deploy('two', [binding, counter]);
+        await vi.waitFor(() => expect(upload.reached).toBe(true));
+        const abandonedId = String(await cutoverDeploymentId());
+        expect(workers.map(currentRelease)).toEqual([abandonedId, first.id]);
+        await makeStale(abandonedId);
+        // The cutover's snapshot can no longer be read, so no move puts the
+        // second host on it.
+        const abandonedSnapshot = `worker-bundles/${project.id}/${abandonedId}/durable/snapshot.json`;
+        const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+        vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+          (...args: Parameters<R2Bucket['get']>) =>
+            args[0] === abandonedSnapshot
+              ? Promise.reject(new Error('get: internal error (10001)'))
+              : get(...args),
+        );
+        const warnings = vi.spyOn(console, 'warn');
+        const uploads = recordHostUploads(workers);
+
+        const winner = await deploy('three', [binding, counter]);
+
+        expect(winner.id).toBeDefined();
+        const warned: Array<Array<unknown>> = warnings.mock.calls;
+        expect(
+          warned.flatMap((call) =>
+            call[0] === '[durable-objects] class hosts not in place; moving them again'
+              ? [call[1]]
+              : [],
+          ),
+        ).toEqual([
+          expect.objectContaining({ deploymentId: abandonedId, attempt: 1 }),
+          expect.objectContaining({ deploymentId: abandonedId, attempt: 2 }),
+        ]);
+        // After the promote's last attempt the takeover moved the first host
+        // back and compensated, all outside the lock.
+        expect(uploads[0]).toEqual({ release: first.id, locks: 0 });
+        expect(uploads.map((entry) => entry.locks)).toEqual([0, 0, 0]);
+        expect((await getDeployment(env.db, abandonedId))?.status).toBe('failed');
+        expect(workers.map(currentRelease)).toEqual([winner.id, winner.id]);
+        upload.release();
+        await abandoned;
+      });
+
       it('moves class hosts outside the lock when it promotes an abandoned cutover', async () => {
         const first = await deploy('one', [binding, counter]);
         const workers = await Promise.all(
