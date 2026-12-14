@@ -89,13 +89,13 @@ async function authorize(extra: Record<string, string> = {}) {
     ...extra,
   });
   const response = await request('/oauth/authorize?' + params, {
-    headers: { Cookie: 'void_oauth_user=' + user.jwt },
+    headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   const html = await response.text();
   return {
     response,
     html,
-    cookie: cookies(response) + '; void_oauth_user=' + user.jwt,
+    cookie: cookies(response) + '; __Host-void_oauth_user=' + user.jwt,
     id: html.match(/name="request" value="([^"]+)"/)?.[1],
   };
 }
@@ -180,10 +180,10 @@ async function publishApproval(profile: string, slug: string, prepared = artifac
   expect(pending.status).toBe(201);
   const { request_id: id } = await pending.json<{ request_id: string }>();
   const opened = await request('/oauth/authorize?request=' + id, {
-    headers: { Cookie: 'void_oauth_user=' + user.jwt },
+    headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   expect(opened.status).toBe(200);
-  return { id, cookie: cookies(opened) + '; void_oauth_user=' + user.jwt };
+  return { id, cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt };
 }
 beforeAll(async () => {
   env = await setupEnv();
@@ -1045,15 +1045,23 @@ describe('registered OAuth applications', () => {
     for (const attribute of ['Path=/;', 'HttpOnly', 'Secure']) {
       expect(session).toContain(attribute);
     }
+    // Signing in removes the cookie an earlier release saved under the old name and path.
+    expect(signedIn.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^void_oauth_user=;.*Max-Age=0.*Path=\/oauth/),
+      ]),
+    );
     const consent = await request('/oauth/authorize?request=' + requestId, {
       headers: { Cookie: proof + '; ' + cookies(signedIn) },
     });
     expect(await consent.text()).toContain('Connect application');
-    // A cookie saved under the old name before the upgrade is still read.
-    const legacy = await request('/oauth/authorize?request=' + requestId, {
+    // An app on the parent domain can set the unprefixed name, so a valid session there is ignored.
+    const planted = await request('/oauth/authorize?request=' + requestId, {
       headers: { Cookie: `${proof}; ${session!.split(';')[0].replace('__Host-', '')}` },
     });
-    expect(await legacy.text()).toContain('Connect application');
+    const signIn = await planted.text();
+    expect(signIn).not.toContain('Connect application');
+    expect(signIn).toContain('/oauth/login?request=' + requestId);
   });
   it('returns only identity and rejects the grant on account and administrator APIs', async () => {
     const { token } = await connect();
@@ -1105,7 +1113,7 @@ describe('registered OAuth applications', () => {
   });
   it('requires the browser proof and Void origin for consent and honors cancellation', async () => {
     const flow = await authorize();
-    expect((await approve(flow.id!, 'void_oauth_user=' + user.jwt)).status).toBe(403);
+    expect((await approve(flow.id!, '__Host-void_oauth_user=' + user.jwt)).status).toBe(403);
     const csrf = await request('/oauth/approve', {
       method: 'POST',
       headers: {
@@ -1284,7 +1292,9 @@ describe('registered OAuth applications', () => {
     await env.db.update(oauthGrants).set({ expires_at: longAgo });
     const connections = async () =>
       (
-        await request('/oauth/connections', { headers: { Cookie: 'void_oauth_user=' + user.jwt } })
+        await request('/oauth/connections', {
+          headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
+        })
       ).text();
     const [grant] = await env.db.select().from(oauthGrants);
     expect(await connections()).toContain(grant.id);

@@ -231,6 +231,8 @@ Some upgrades pause application traffic until the new version passes health chec
 
 An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
+The upgrade that moves sign-in cookies to the `__Host-` prefix signs people out of the user dashboard, so they sign in once more. Someone partway through connecting an app also signs in again. Administrator dashboard sessions carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
+
 ::: details Migration safety, credential rotation, and rollback
 
 To update the runtime Cloudflare token, GitHub OAuth credentials when GitHub login is enabled, or R2 credentials,

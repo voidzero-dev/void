@@ -10,10 +10,10 @@ const app = new Hono()
   });
 
 describe('dashboard session cookie', () => {
-  it('prefers the __Host- cookie and still reads one saved before the upgrade', async () => {
+  it('reads only the __Host- cookie, which an app on the parent domain cannot set', async () => {
     const read = (cookie: string) =>
       app.request('https://dash.example.com/read', { headers: { Cookie: cookie } });
-    expect(await (await read('void_token=legacy')).text()).toBe('legacy');
+    expect(await (await read('void_token=planted')).text()).toBe('');
     expect(await (await read('void_token=planted; __Host-void_token=real')).text()).toBe('real');
   });
 

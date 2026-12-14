@@ -2,13 +2,14 @@ import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 
 // The `__Host-` prefix makes the browser refuse a copy set by any other host, so an app sharing
-// the dashboard's parent domain cannot plant a session. Browsers treat localhost as secure, so
-// local development works too. Remove the unprefixed reads and deletes once installations have
-// run this release for one maximum session lifetime (30 days).
+// the dashboard's parent domain cannot plant a session. Any user can mint a token, so a planted
+// unprefixed `void_token` would sign the visitor in to the app owner's account; it is never read.
+// Writes and clears still delete it so upgraded browsers drop it. Browsers treat localhost as
+// secure, so local development works too.
 const NAME = 'void_token';
 
 export function readSessionToken(context: Context): string | undefined {
-  return getCookie(context, NAME, 'host') ?? getCookie(context, NAME);
+  return getCookie(context, NAME, 'host');
 }
 
 export function writeSessionToken(context: Context, token: string): void {
