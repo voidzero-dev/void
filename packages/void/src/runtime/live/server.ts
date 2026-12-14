@@ -84,6 +84,11 @@ type ActiveConnection = {
   subscriptions: Map<string, ActiveSubscription>;
   writeChain: Promise<void>;
   queued: number;
+  /**
+   * The last subscription revision this connection issued. It never restarts, so a topic row
+   * left by an earlier subscription with the same id can't match a newer one.
+   */
+  revision: number;
   limits: LiveLimits;
 };
 
@@ -189,6 +194,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
             subscriptions,
             writeChain: Promise.resolve(),
             queued: 0,
+            revision: 0,
             limits: message.limits,
           };
           try {
@@ -248,7 +254,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
         const topicKey = await topicDigest(message.streamId, operation.topic);
         const existing = connection.subscriptions.get(operation.id);
-        const revision = (existing?.revision ?? 0) + 1;
+        const revision = ++connection.revision;
         const row: SubscriberRow = {
           streamId: message.streamId,
           topic: operation.topic,
