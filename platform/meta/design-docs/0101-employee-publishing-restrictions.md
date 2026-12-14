@@ -34,8 +34,8 @@ Today:
   (`administration/zero-trust.md:42`).
 - Any project admin or owner can set `protected:false`; the route checks only the `settings`
   capability (`api/src/routes/project-zero-trust.ts:148-150`, `api/src/project-access.ts:14-19`).
-- "Scan before a project goes public" is optional. With it on, a project admin can still bypass
-  the scan (`api/src/routes/project-zero-trust.ts:213-215`; skippable states in
+- "Scan before a project goes public" is optional. With it on, a project admin or owner can still
+  bypass the scan (`api/src/routes/project-zero-trust.ts:213-215`; skippable states in
   `api/src/security/public-gate-judge.ts:165-191`) and resolve their own urgent findings to clear
   the gate (`api/src/routes/project-security.ts:237-239`).
 
@@ -266,7 +266,7 @@ upgrade of an existing installation. No phase changes native Cloudflare deploys.
 | 1   | Employee installation guide: protection, bounded plan, company sign-in | Docs                  |
 | 2   | Limits on the queue relay and deploy-time calls (see item 3)           | Code fix              |
 | 3a  | `zeroTrust.publicApproval` with its CLI flag and admin control         | New operator setting  |
-| 3b  | Gate bypass and urgent findings for platform administrators only       | Code fix              |
+| 3b  | `publicApproval: admin` also covers gate bypass and urgent findings    | New operator setting  |
 | 4   | Protect new projects by default                                        | Code fix              |
 | 5   | `standard` initial plan with the catalog migration                     | Code fix              |
 | 6   | `maxProjects`                                                          | New operator setting  |
