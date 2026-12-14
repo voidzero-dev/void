@@ -22,6 +22,7 @@ import { formatDateTime } from './format.ts';
 import { FormCheckbox, FormTextInput } from './FormControls.tsx';
 import { Layout } from './Layout.tsx';
 import { PageStack } from './PageStack.tsx';
+import { Pagination } from './Pagination.tsx';
 import { SectionStack } from './SectionStack.tsx';
 
 const HOME = '/admin/zero-trust';
@@ -170,13 +171,13 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
           </AdminCard>
         </section>
 
-        {waitingApproval.length > 0 && (
+        {waitingApproval.total > 0 && (
           <section aria-labelledby="zero-trust-approvals-heading">
             <AdminCard
               title="Public requests"
               titleId="zero-trust-approvals-heading"
               description="These projects stay protected until you approve or reject their request."
-              headerAccessory={<Badge label={String(waitingApproval.length)} variant="warning" />}
+              headerAccessory={<Badge label={String(waitingApproval.total)} variant="warning" />}
             >
               <Table>
                 <TableHeader>
@@ -187,7 +188,7 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {waitingApproval.map((request) => {
+                  {waitingApproval.requests.map((request) => {
                     const action = `/admin/projects/${encodeURIComponent(request.projectId)}/zero-trust`;
                     return (
                       <TableRow key={request.projectId}>
@@ -225,6 +226,11 @@ export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) 
                   })}
                 </TableBody>
               </Table>
+              <Pagination
+                page={waitingApproval.page}
+                totalPages={waitingApproval.totalPages}
+                baseUrl={path}
+              />
             </AdminCard>
           </section>
         )}

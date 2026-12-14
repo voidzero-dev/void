@@ -5,6 +5,7 @@ import type { ApiEnv } from '../env.ts';
 import { SecurityApiError } from '../security/errors.ts';
 import {
   assertPublicGateOff,
+  listPublicRequestsWaitingApproval,
   openPublicRequestView,
   publicGateIsOn,
   publicRequestView,
@@ -28,7 +29,7 @@ import {
 import { reconcileProjectZeroTrust, setProjectZeroTrustProtection } from '../zero-trust/project.ts';
 import { getProjectZeroTrustState, operatorProjectZeroTrustState } from '../zero-trust/state.ts';
 import { zeroTrustStatus } from '../zero-trust/status.ts';
-import { dryRun, OperatorError, preview, readBody } from './common.ts';
+import { dryRun, OperatorError, pagination, preview, readBody } from './common.ts';
 
 export const zeroTrustOperatorRoutes = new Hono<ApiEnv>();
 
@@ -170,6 +171,21 @@ zeroTrustOperatorRoutes.post('/zero-trust/disable', async (context) => {
   } catch (error) {
     operationError(error);
   }
+});
+
+zeroTrustOperatorRoutes.get('/zero-trust/public-requests', async (context) => {
+  const { page, limit, offset } = pagination(context);
+  const { requests, total } = await listPublicRequestsWaitingApproval(context.get('db'), {
+    limit,
+    offset,
+  });
+  return context.json({
+    requests,
+    page,
+    limit,
+    total,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  });
 });
 
 zeroTrustOperatorRoutes.get('/zero-trust/projects/:id', async (context) => {

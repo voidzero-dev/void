@@ -18,6 +18,7 @@ import { configurePlatformZeroTrust } from '../../src/zero-trust/installation.ts
 import {
   clearTables,
   createOperatorToken,
+  createTestProject,
   createTestUser,
   setupEnv,
   teardownEnv,
@@ -132,15 +133,21 @@ describe('zeroTrust.publicApproval', () => {
     });
     expect((await ztRow(s)).desired_protected).toBe(true);
 
-    const listed = await operator(s, '/zero-trust');
-    expect(await listed.json()).toMatchObject({
-      waitingApproval: [
+    const status = await operator(s, '/zero-trust');
+    expect(await status.json()).toMatchObject({ waitingApproval: 1 });
+    const listed = await operator(s, '/zero-trust/public-requests');
+    expect(await listed.json()).toEqual({
+      requests: [
         {
           projectId: s.project.id,
           slug: s.project.slug,
           requestedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
         },
       ],
+      page: 1,
+      limit: 20,
+      total: 1,
+      totalPages: 1,
     });
 
     const approved = await operator(s, `/zero-trust/projects/${s.project.id}`, {
@@ -152,6 +159,69 @@ describe('zeroTrust.publicApproval', () => {
       expect.objectContaining({ state: 'passed', approved_at: expect.any(String) }),
     ]);
   });
+
+  it('counts and pages every waiting request past the first page', async () => {
+    const s = await setupApproval();
+    expect((await ownerAsksPublic(s)).status).toBe(202);
+    const [first] = await requests(s);
+    // 50 more requests, each a minute newer than the last, so the order is fixed.
+    const projects = await Promise.all(
+      Array.from({ length: 50 }, (_, index) =>
+        createTestProject(env.db, s.user.id, `waiting-approval-${index + 1}`),
+      ),
+    );
+    await env.db.insert(securityPublicRequests).values(
+      projects.map((project, index) => ({
+        ...first,
+        id: crypto.randomUUID(),
+        project_id: project.id,
+        created_at: new Date(Date.parse(first.created_at) + (index + 1) * 60_000).toISOString(),
+      })),
+    );
+    const later = projects.map((project) => project.slug);
+
+    const status = await operator(s, '/zero-trust');
+    expect(await status.json()).toMatchObject({ waitingApproval: 51 });
+
+    const firstPage = await (
+      await operator(s, '/zero-trust/public-requests?limit=50')
+    ).json<{ requests: Array<{ slug: string }> }>();
+    expect(firstPage).toMatchObject({ page: 1, limit: 50, total: 51, totalPages: 2 });
+    expect(firstPage.requests.map((request) => request.slug)).toEqual([
+      s.project.slug,
+      ...later.slice(0, 49),
+    ]);
+    const lastPage = await operator(s, '/zero-trust/public-requests?limit=50&page=2');
+    expect(await lastPage.json()).toMatchObject({
+      requests: [{ slug: later[49] }],
+      page: 2,
+      total: 51,
+    });
+
+    // The dashboard shows the total and pages through the rest (20 a page).
+    const admin = await createTestUser(
+      env.db,
+      'approval-pages',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const page = await app.fetch(
+      new Request('http://localhost/admin/zero-trust?page=3', {
+        headers: { Cookie: `admin_token=${admin.adminJwt}` },
+      }),
+      s.platform,
+    );
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain('title="51"');
+    expect(html.replaceAll('<!-- -->', '')).toContain('<span>3 / 3</span>');
+    expect(html).toContain('href="/admin/zero-trust?page=2"');
+    expect(html).toContain(`>${later[49]}<`);
+    expect(html).not.toContain(`>${later[38]}<`);
+    // 51 requests and a server-rendered page.
+  }, 20_000);
 
   it('cancels the request when a platform administrator rejects it', async () => {
     const s = await setupApproval();

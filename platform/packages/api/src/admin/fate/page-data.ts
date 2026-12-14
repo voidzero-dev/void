@@ -38,6 +38,7 @@ import {
 import { getPlatformApiUrl, platformConnectCommand } from '../../platform-identity.ts';
 import { projectUrl, projectWithUrl } from '../../project-url.ts';
 import { invitations, platformLoginTests } from '../../schema.ts';
+import { listPublicRequestsWaitingApproval } from '../../security/public-gate.ts';
 import type { DeployManifest } from '../../types.ts';
 import { loadProjectGate, loadProjectSecurity, loadPublicGateOn } from '../security-data.ts';
 
@@ -476,6 +477,11 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     check: url.searchParams.get('check') === '1',
   });
   const saved = 'accountId' in status ? status : null;
+  const page = pageNumber(url);
+  const waiting = await listPublicRequestsWaitingApproval(context.get('db'), {
+    limit: PAGE_SIZE,
+    offset: (page - 1) * PAGE_SIZE,
+  });
   return {
     id: path,
     publicGate: await loadPublicGateOn(context),
@@ -488,7 +494,12 @@ export async function loadZeroTrustPage(context: AdminContext, path: string) {
     policyIds: [...(saved?.policyIds ?? [])],
     protectNewProjects: saved?.protectNewProjects ?? null,
     publicApproval: saved?.publicApproval ?? null,
-    waitingApproval: status.waitingApproval,
+    waitingApproval: {
+      requests: waiting.requests,
+      total: waiting.total,
+      page,
+      totalPages: Math.max(1, Math.ceil(waiting.total / PAGE_SIZE)),
+    },
     operation: saved?.operation
       ? {
           kind: saved.operation.kind,

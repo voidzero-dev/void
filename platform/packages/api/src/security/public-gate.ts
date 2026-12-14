@@ -11,7 +11,7 @@
  * A pass writes nothing: the checkpoint writes the row, then calls `complete`.
  */
 import type { SecurityMode } from '@void/platform/security-policy';
-import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -939,20 +939,41 @@ export async function listOpenRequestSlugs(db: DbOrTx): Promise<Array<string>> {
   return rows.map((row) => row.slug);
 }
 
-/** Requests only a platform administrator can move on (`zeroTrust.publicApproval: admin`), oldest first. */
-export async function listPublicRequestsWaitingApproval(db: DbOrTx) {
-  const rows = await db
-    .select({
-      projectId: securityPublicRequests.project_id,
-      slug: projects.slug,
-      requestedAt: securityPublicRequests.created_at,
-    })
+const waitingApprovalState = eq(securityPublicRequests.state, 'waiting_approval');
+
+/** How many requests only a platform administrator can move on (`zeroTrust.publicApproval: admin`). */
+export async function countPublicRequestsWaitingApproval(db: DbOrTx): Promise<number> {
+  const [row] = await db
+    .select({ total: count() })
     .from(securityPublicRequests)
-    .innerJoin(projects, eq(projects.id, securityPublicRequests.project_id))
-    .where(eq(securityPublicRequests.state, 'waiting_approval'))
-    .orderBy(securityPublicRequests.created_at)
-    .limit(50);
-  return rows.map((row) => ({ ...row, requestedAt: isoStamp(row.requestedAt) }));
+    .where(waitingApprovalState);
+  return row?.total ?? 0;
+}
+
+/** One page of the requests waiting for a platform administrator, oldest first, with the total. */
+export async function listPublicRequestsWaitingApproval(
+  db: DbOrTx,
+  page: Readonly<{ limit: number; offset: number }>,
+) {
+  const [rows, total] = await Promise.all([
+    db
+      .select({
+        projectId: securityPublicRequests.project_id,
+        slug: projects.slug,
+        requestedAt: securityPublicRequests.created_at,
+      })
+      .from(securityPublicRequests)
+      .innerJoin(projects, eq(projects.id, securityPublicRequests.project_id))
+      .where(waitingApprovalState)
+      .orderBy(securityPublicRequests.created_at, securityPublicRequests.id)
+      .limit(page.limit)
+      .offset(page.offset),
+    countPublicRequestsWaitingApproval(db),
+  ]);
+  return {
+    requests: rows.map((row) => ({ ...row, requestedAt: isoStamp(row.requestedAt) })),
+    total,
+  };
 }
 
 /** A cutover or rollback moved the live deployment: the open request follows it. */

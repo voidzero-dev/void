@@ -394,6 +394,14 @@ describe('operator argument and help coverage', () => {
       query: { check: 'true' },
       body: {},
     });
+    // Public requests waiting for approval are paged like other operator lists.
+    expect(
+      parseOperatorArgs(['zero-trust', 'requests', '--page', '2', '--limit', '50']),
+    ).toMatchObject({
+      method: 'GET',
+      path: '/zero-trust/public-requests',
+      query: { page: '2', limit: '50' },
+    });
     expect(() =>
       parseOperatorArgs([
         'zero-trust',

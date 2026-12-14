@@ -177,6 +177,14 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'zero-trust',
+    action: 'requests',
+    description:
+      'List the requests to make a project public that wait for a platform administrator',
+    path: '/zero-trust/public-requests',
+    paged: true,
+  },
+  {
+    group: 'zero-trust',
     action: 'configure',
     description: 'Configure and reconcile project Zero Trust protection',
     path: '/zero-trust/configure',

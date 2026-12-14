@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectZeroTrust } from '../schema.ts';
-import { listPublicRequestsWaitingApproval } from '../security/public-gate.ts';
+import { countPublicRequestsWaitingApproval } from '../security/public-gate.ts';
 import { resolveZeroTrustApplicationEnvironment } from './application.ts';
 import {
   ZeroTrustConfigurationError,
@@ -44,7 +44,7 @@ export async function zeroTrustStatus(
     state: projectZeroTrustState({ status, desired_protected: desiredProtected }),
     count,
   }));
-  const waitingApproval = await listPublicRequestsWaitingApproval(db);
+  const waitingApproval = await countPublicRequestsWaitingApproval(db);
   let configuration: ZeroTrustConfiguration | null;
   try {
     configuration = await readZeroTrustConfigurationStrict(db);
