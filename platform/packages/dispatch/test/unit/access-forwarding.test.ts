@@ -83,6 +83,7 @@ function identityHeaders(request: Request): Record<string, string> {
 }
 
 const ALICE = {
+  'void-access-audience': 'wildcard-audience',
   'void-access-email': 'alice@company.com',
   'void-access-sub': 'alice-id',
   'void-access-name': encodeURIComponent('Alice Émile'),

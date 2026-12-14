@@ -2,6 +2,7 @@ export { isClientManifest } from './client-manifest.ts';
 export type { ClientManifest } from './client-manifest.ts';
 export {
   ACCESS_ASSERTION_PLACEHOLDER,
+  ACCESS_AUDIENCE_HEADER,
   ACCESS_EMAIL_HEADER,
   ACCESS_IDENTITY_BINDING,
   ACCESS_IDENTITY_HEADER_PREFIX,
