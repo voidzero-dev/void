@@ -20,6 +20,13 @@ vi.mock('node:os', async (importOriginal) => ({
 
 // The keyring contract: null when no entry exists, false when there was nothing to delete, and
 // a throw when the credential store itself cannot be used (locked or unavailable).
+// Opening the browser goes through execFile; the clipboard copy uses the real execFileSync.
+const browser = vi.hoisted(() => ({ execFile: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFile: browser.execFile,
+}));
+
 vi.mock('@napi-rs/keyring', () => ({
   Entry: class {
     readonly account: string;
@@ -187,6 +194,23 @@ describe('void account logout', () => {
     );
     expect(state.passwords.get(account)).toBe('saved-token');
     expect(output()).not.toContain('Not logged in.');
+  });
+});
+
+describe('void auth login', () => {
+  it('fails without a keychain before contacting the platform or opening a browser', async () => {
+    await setup();
+    state.failure = 'read';
+    const fetcher = vi.spyOn(globalThis, 'fetch');
+    const { runAuthRouter } = await import('../../src/cli/auth-router.ts');
+
+    await expect(
+      runAuthRouter(state.home, { subcommand: 'login', platform: 'void' }, false),
+    ).rejects.toThrow(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read. Unlock or set up a system keychain, or set VOID_TOKEN and VOID_API_URL from a secret manager in headless environments.",
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(browser.execFile).not.toHaveBeenCalled();
   });
 });
 
