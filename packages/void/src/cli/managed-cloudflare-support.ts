@@ -5,13 +5,20 @@
  * - `proxied`: the platform binds the name to its own proxy, which meters and isolates each project.
  * - `per-project`: the platform provides one resource of this kind per project, under the name
  *   Void infers. Other entries are refused.
+ * - `native-only`: the key only says where a direct deploy goes, so a platform deploy skips it.
+ *   The note names the platform's equivalent and `void deploy` prints it.
  * - `refused`: `void deploy` to a platform stops before building. The key works on
  *   `void deploy --platform cloudflare`.
  *
  * A key missing from this table is refused, so a new Wrangler key never ships silently.
  * `docs/reference/cloudflare-platform-support.md` renders this table; a test keeps them equal.
  */
-export type ManagedCloudflareKeyStatus = 'supported' | 'proxied' | 'per-project' | 'refused';
+export type ManagedCloudflareKeyStatus =
+  | 'supported'
+  | 'proxied'
+  | 'per-project'
+  | 'native-only'
+  | 'refused';
 
 export type ManagedCloudflareKeySupport = {
   readonly status: ManagedCloudflareKeyStatus;
@@ -22,12 +29,9 @@ export type ManagedCloudflareKeySupport = {
 const SUPPORT = {
   $schema: { status: 'supported', note: 'Editor tooling only.' },
   access: { status: 'refused' },
-  // Void tells users to pin it, and migrated Wrangler configs carry it. It addresses only the
-  // native destination, so refusing it would block dual-target apps for no runtime gain.
-  account_id: {
-    status: 'supported',
-    note: 'Used by direct deploys. A Void platform deploys to its own account.',
-  },
+  // Destination keys never change what the app's code receives, so refusing them would only force
+  // apps that deploy to both targets to branch in void.config.ts. account_id needs no note.
+  account_id: { status: 'native-only' },
   addresses: { status: 'refused' },
   agent_memory: { status: 'refused' },
   ai: {
@@ -122,7 +126,7 @@ const SUPPORT = {
   pipelines: { status: 'refused' },
   placement: { status: 'refused' },
   preserve_file_names: { status: 'refused' },
-  preview_urls: { status: 'refused' },
+  preview_urls: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   previews: { status: 'refused' },
   python_modules: { status: 'refused' },
   queues: {
@@ -135,11 +139,8 @@ const SUPPORT = {
   },
   ratelimits: { status: 'refused' },
   realtimekit: { status: 'refused' },
-  route: { status: 'refused' },
-  routes: {
-    status: 'refused',
-    note: 'Use [`void domains`](./cli/domains.md).',
-  },
+  route: { status: 'native-only', note: 'Add domains with `void domain add`.' },
+  routes: { status: 'native-only', note: 'Add domains with `void domain add`.' },
   rules: { status: 'refused' },
   secrets: {
     status: 'refused',
@@ -176,7 +177,7 @@ const SUPPORT = {
   wasm_modules: { status: 'refused' },
   websearch: { status: 'refused' },
   worker_loaders: { status: 'refused' },
-  workers_dev: { status: 'refused' },
+  workers_dev: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   workflows: {
     status: 'supported',
     note: 'Only workflows defined in [`workflows/`](../guide/workflows.md).',

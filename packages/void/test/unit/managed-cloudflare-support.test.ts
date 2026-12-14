@@ -13,6 +13,7 @@ const STATUS_LABELS: Record<ManagedCloudflareKeyStatus, string> = {
   supported: 'Supported',
   proxied: 'Proxied',
   'per-project': 'Per project',
+  'native-only': 'Native only',
   refused: 'Refused',
 };
 

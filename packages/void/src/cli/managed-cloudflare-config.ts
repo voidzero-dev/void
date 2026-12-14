@@ -19,6 +19,21 @@ export function findRefusedManagedCloudflareKeys(config: VoidConfig): Array<stri
     .map(([key]) => `cloudflare.${key}`);
 }
 
+/**
+ * One line per authored key that only says where a direct deploy goes. A platform deploy skips
+ * these keys, and each line names the platform's equivalent. Keys with nothing to say get none.
+ */
+export function managedCloudflareNativeOnlyNotes(config: VoidConfig): Array<string> {
+  return Object.entries(config.cloudflare ?? {}).flatMap(([key, value]) => {
+    const { status, note } = managedCloudflareKeySupport(key);
+    return value !== undefined && status === 'native-only' && note
+      ? [
+          `Skipping cloudflare.${key}, which applies only to \`void deploy --platform cloudflare\`. ${note}`,
+        ]
+      : [];
+  });
+}
+
 /** The authored entries of a binding array that name a binding in `field`. */
 function bindingsOf(entries: unknown, field: string): Array<Record<string, unknown>> {
   return Array.isArray(entries)

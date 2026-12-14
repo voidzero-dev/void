@@ -41,6 +41,7 @@ import { promptForLoginToken } from './login.ts';
 import {
   findRefusedManagedCloudflareKeys,
   findUnprovidedManagedCloudflareBindings,
+  managedCloudflareNativeOnlyNotes,
   managedCloudflareRefusal,
 } from './managed-cloudflare-config.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
@@ -324,6 +325,9 @@ async function runManagedDeploy(
       if (refusal) {
         cliLog.info('managed_cloudflare_settings_refused', { settings: refused.join(', ') });
         throw refusal;
+      }
+      for (const note of managedCloudflareNativeOnlyNotes(voidConfig)) {
+        log.info(note);
       }
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {

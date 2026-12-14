@@ -4,7 +4,7 @@ description: 'Which cloudflare keys in void.config.ts work on a Void platform, a
 
 # Cloudflare Keys on a Void Platform
 
-`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
+`void deploy --platform cloudflare` passes every [`cloudflare`](./config.md#cloudflare) key in `void.config.ts` to your Worker. A Void platform runs your app as one project among many in its own Cloudflare account, so it honors only the keys below. It skips keys that only say where a direct deploy goes, such as `routes`. When your config sets a key the platform can't honor, `void deploy` stops before building and names the key.
 
 ## When a Deploy Stops
 
@@ -41,6 +41,7 @@ Earlier releases deployed with a warning and dropped these keys, so code reading
 - **Supported**: the deploy accepts the setting. The notes say when it has no effect on a platform.
 - **Proxied**: the platform binds the name to its own proxy, which meters usage and keeps projects apart.
 - **Per project**: the platform provides one resource of this kind for your project, under the name Void infers. Other entries stop the deploy once the app is packaged.
+- **Native only**: ignored on platforms. These keys only say where a direct deploy goes, so the app can keep them for `--platform cloudflare`. `void deploy` prints the platform's equivalent, such as `void domain add` for `routes`.
 - **Refused**: `void deploy` stops before building.
 
 A key not listed here is refused.
@@ -53,7 +54,7 @@ A key not listed here is refused.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | `$schema`                      | Supported          | Editor tooling only.                                                                                               |
 | `access`                       | Refused            |                                                                                                                    |
-| `account_id`                   | Supported          | Used by direct deploys. A Void platform deploys to its own account.                                                |
+| `account_id`                   | Native only        |                                                                                                                    |
 | `addresses`                    | Refused            |                                                                                                                    |
 | `agent_memory`                 | Refused            |                                                                                                                    |
 | `ai`                           | Refused            | Use [`void/ai`](../guide/ai.md). Its requests go through the platform proxy.                                       |
@@ -112,15 +113,15 @@ A key not listed here is refused.
 | `pipelines`                    | Refused            |                                                                                                                    |
 | `placement`                    | Refused            |                                                                                                                    |
 | `preserve_file_names`          | Refused            |                                                                                                                    |
-| `preview_urls`                 | Refused            |                                                                                                                    |
+| `preview_urls`                 | Native only        | The platform gives every project its own URL.                                                                      |
 | `previews`                     | Refused            |                                                                                                                    |
 | `python_modules`               | Refused            |                                                                                                                    |
 | `queues`                       | Refused            | Define consumers in [`queues/`](../guide/queues.md).                                                               |
 | `r2_buckets`                   | Per project        | Only the R2 binding Void infers: `STORAGE`, or the name in [`inference.bindings`](./config.md#inference-bindings). |
 | `ratelimits`                   | Refused            |                                                                                                                    |
 | `realtimekit`                  | Refused            |                                                                                                                    |
-| `route`                        | Refused            |                                                                                                                    |
-| `routes`                       | Refused            | Use [`void domains`](./cli/domains.md).                                                                            |
+| `route`                        | Native only        | Add domains with `void domain add`.                                                                                |
+| `routes`                       | Native only        | Add domains with `void domain add`.                                                                                |
 | `rules`                        | Refused            |                                                                                                                    |
 | `secrets`                      | Refused            | Use [`void secrets`](./cli/secrets.md).                                                                            |
 | `secrets_store_secrets`        | Refused            |                                                                                                                    |
@@ -145,7 +146,7 @@ A key not listed here is refused.
 | `wasm_modules`                 | Refused            |                                                                                                                    |
 | `websearch`                    | Refused            |                                                                                                                    |
 | `worker_loaders`               | Refused            |                                                                                                                    |
-| `workers_dev`                  | Refused            |                                                                                                                    |
+| `workers_dev`                  | Native only        | The platform gives every project its own URL.                                                                      |
 | `workflows`                    | Supported          | Only workflows defined in [`workflows/`](../guide/workflows.md).                                                   |
 
 <!-- managed-cloudflare-support:end -->

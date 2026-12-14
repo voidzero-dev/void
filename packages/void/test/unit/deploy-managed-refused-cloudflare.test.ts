@@ -11,7 +11,8 @@ isolateVoidHome();
 // A managed deploy cannot honor most of `void.config.ts` `cloudflare`. It must refuse and name
 // each key, rather than leave e.g. an Analytics Engine binding undefined in production.
 
-const { mockWarn, mockPreflight, mockCloudflareDeploy, mockBuild } = vi.hoisted(() => ({
+const { mockInfo, mockWarn, mockPreflight, mockCloudflareDeploy, mockBuild } = vi.hoisted(() => ({
+  mockInfo: vi.fn<(message: string) => void>(),
   mockWarn: vi.fn<(message: string) => void>(),
   mockBuild: vi.fn(async () => {}),
   mockCloudflareDeploy: vi.fn(async () => {}),
@@ -29,7 +30,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   isCancel: () => false,
   log: {
     error: vi.fn(),
-    info: vi.fn(),
+    info: (message: string) => mockInfo(message),
     step: vi.fn(),
     warn: (message: string) => mockWarn(message),
     success: vi.fn(),
@@ -129,6 +130,7 @@ async function deployToManagedPlatform(
 }
 
 beforeEach(() => {
+  mockInfo.mockReset();
   mockWarn.mockReset();
   mockPreflight.mockReset();
   mockCloudflareDeploy.mockClear();
@@ -165,6 +167,25 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     expect(refusal).not.toContain('cloudflare.routes');
     expect(mockBuild).not.toHaveBeenCalled();
     expect(mockPreflight).not.toHaveBeenCalled();
+  });
+
+  // These keys only say where a direct deploy goes. Refusing them would make every app that also
+  // deploys natively branch in void.config.ts, for no runtime safety.
+  it('skips keys that only address a direct deploy and names the platform equivalent', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        account_id: 'acc123',
+        routes: [{ pattern: 'shop.example.com', custom_domain: true }],
+        workers_dev: true,
+        preview_urls: false,
+      },
+    });
+    expect(refusal).toBe('');
+    expect(mockInfo.mock.calls.flat()).toEqual([
+      'Skipping cloudflare.routes, which applies only to `void deploy --platform cloudflare`. Add domains with `void domain add`.',
+      'Skipping cloudflare.workers_dev, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
+      'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
+    ]);
   });
 
   it('refuses a Wrangler key Void does not know', async () => {
