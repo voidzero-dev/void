@@ -45,7 +45,10 @@ export type PagesCspFramework = {
   pagesPlugin: (pagesDir: string) => unknown;
   vitePlugins: () => Array<PluginOption>;
   resolve?: UserConfig['resolve'];
-  /** `pages/index.<extension>`. It renders the `title` prop and may read the deferred `later`. */
+  /**
+   * `pages/index.<extension>`. It renders the `title` prop, may read the deferred `later`, and
+   * renders a `<style>` with `useNonce()` whose rule names `.csp-use-nonce`.
+   */
   page: string;
   /** Text of an inline script the framework emits itself, to show it was covered. */
   frameworkScript?: string;
@@ -105,11 +108,15 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       // The policy already allows the nonce for styles, so it stays as the app wrote it.
       expect(csp.match(/'nonce-/g)).toHaveLength(2);
       expect(html).toContain('window.__head = 1');
+      // The page's own style carries the nonce useNonce() returned on the server.
+      const pageStyle = /<style\b[^>]*>[^<]*csp-use-nonce/.exec(html)?.[0];
+      expect(pageStyle).toContain(`nonce="${nonce}"`);
+      // Vite's preload helper and useNonce() read it in the browser, in dev and production.
+      expect(html).toContain(`<meta property="csp-nonce" nonce="${nonce}">`);
       if (framework.frameworkScript) {
         expect(html).toContain(framework.frameworkScript);
       }
       if (mode === 'dev') {
-        expect(html).toContain('<meta property="csp-nonce"');
         expect(html).toContain('h1{color:red}');
       }
     });

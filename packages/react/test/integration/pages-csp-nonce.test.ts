@@ -10,13 +10,15 @@ definePagesCspContract({
   vitePlugins: () => [react()],
   // The deferred prop suspends, so React streams the boundary's client render script.
   page: `import { Suspense, use } from 'react';
+import { useNonce } from '@void/react';
 function Later({ later }: { later: Promise<string> }) {
   return <p>{use(later)}</p>;
 }
 export default function Home({ title, later }: { title: string; later: Promise<string> }) {
   return (
     <main>
-      <h1>{title}</h1>
+      <style href="use-nonce" precedence="page" nonce={useNonce()}>{'.csp-use-nonce { color: green; }'}</style>
+      <h1 className="csp-use-nonce">{title}</h1>
       <Suspense fallback={<p>Loading</p>}>
         <Later later={later} />
       </Suspense>

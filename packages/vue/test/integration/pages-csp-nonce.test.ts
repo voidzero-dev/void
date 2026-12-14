@@ -10,8 +10,13 @@ definePagesCspContract({
     pagesPlugin(pagesDir).find((plugin) => plugin.name === 'void-vue:pages'),
   vitePlugins: () => [vue()],
   page: `<script setup lang="ts">
+import { useNonce } from '@void/vue';
 defineProps<{ title: string }>();
+const nonce = useNonce();
 </script>
-<template><h1>{{ title }}</h1></template>
+<template>
+  <component is="style" :nonce="nonce">.csp-use-nonce { color: green; }</component>
+  <h1 class="csp-use-nonce">{{ title }}</h1>
+</template>
 `,
 });

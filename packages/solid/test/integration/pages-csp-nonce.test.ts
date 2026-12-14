@@ -9,8 +9,15 @@ definePagesCspContract({
   pagesPlugin,
   vitePlugins: () => [solid({ ssr: true })],
   resolve: { alias: { '@void/solid': join(import.meta.dirname, '../../src/runtime/index.ts') } },
-  page: `export default function Home(props: { title: string }) {
-  return <h1>{props.title}</h1>;
+  page: `import { useNonce } from '@void/solid';
+export default function Home(props: { title: string }) {
+  const nonce = useNonce();
+  return (
+    <>
+      <style nonce={nonce}>{'.csp-use-nonce { color: green; }'}</style>
+      <h1 class="csp-use-nonce">{props.title}</h1>
+    </>
+  );
 }
 `,
   // Solid's hydration bootstrap.

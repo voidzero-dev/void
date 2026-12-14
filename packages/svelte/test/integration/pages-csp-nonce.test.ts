@@ -9,8 +9,11 @@ definePagesCspContract({
   pagesPlugin,
   vitePlugins: () => [svelte()],
   page: `<script>
+  import { useNonce } from '@void/svelte';
   let { title } = $props();
+  const nonce = useNonce();
 </script>
-<h1>{title}</h1>
+<svelte:element this="style" {nonce}>{'.csp-use-nonce { color: green; }'}</svelte:element>
+<h1 class="csp-use-nonce">{title}</h1>
 `,
 });
