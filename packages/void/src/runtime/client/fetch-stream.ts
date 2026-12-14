@@ -146,9 +146,11 @@ export async function* fetchStream<
     }
   } finally {
     // Ending before the body is exhausted (`[DONE]`, an error event or a consumer `break`)
-    // must close the request, or the server keeps generating. Cancelling a closed body is a
-    // no-op, and a failed body rejects with the read error that is already propagating.
-    await reader.cancel();
+    // must close the request, or the server keeps generating. Start the cancel without
+    // waiting for it: a body shared with an unread `Response.clone()` only settles once
+    // that branch is cancelled too. A cancel failure is cleanup, never the caller's error.
+    reader.cancel().catch(() => {});
+    reader.releaseLock();
   }
 }
 

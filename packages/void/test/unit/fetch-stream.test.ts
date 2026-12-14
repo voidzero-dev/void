@@ -282,6 +282,28 @@ describe('stopping early', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it('finishes on [DONE] while a cloned response is still unread', { timeout: 1000 }, async () => {
+    const { stream } = openSSEStream(['data: hello\n\ndata: [DONE]\n\n']);
+    const response = new Response(stream);
+    response.clone();
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: response.body } as never);
+    const chunks: Array<string> = [];
+    for await (const chunk of fetchStream('/api/stream')) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual(['hello']);
+  });
+
+  it('rejects with the generation error when cancelling the body fails', async () => {
+    const { stream, cancel } = openSSEStream([
+      'event: void:error\ndata: {"message":"Model crashed."}\n\n',
+    ]);
+    cancel.mockRejectedValue(new Error('cleanup failed'));
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: stream } as never);
+    await expect(fetchStream('/api/stream').next()).rejects.toThrow('Model crashed.');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('rejects with the read error when the body fails', async () => {
     const error = new Error('connection reset');
     const stream = new ReadableStream<Uint8Array>({
