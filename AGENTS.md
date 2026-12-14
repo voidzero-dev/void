@@ -26,9 +26,9 @@ or [platform](./platform/README.md) guidance when working there.
   choices before implementing them. Once implemented, state the choices made and why, and list
   known gaps in the user docs and PR description.
 - Slash-normalize paths that become module IDs, import specifiers or cache keys: Vite's
-  `normalizePath` for module IDs, `posix` from `node:path` for relative specifiers, and
-  `toSlash` from `pathslash` for paths from Node APIs or test code. Add the `test: windows`
-  label to run Windows CI on a PR.
+  `normalizePath` for module IDs, `node:path/posix` for relative specifiers (bare `node:path`
+  only in tests), and `toSlash` from `pathslash` for paths from Node APIs or test code. Add the
+  `test: windows` label to run Windows CI on a PR.
 - Review the current PR head. Trace callers and try the case most likely to break. Keep the
   verdict short and say which behavior you verified, where a finding occurs, and what still
   needs verification. For CI failures, inspect the failing job and step. Verify the current
