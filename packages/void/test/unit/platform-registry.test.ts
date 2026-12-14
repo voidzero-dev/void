@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   createPlatformDeploymentManifest,
   createPlatformInstallationManifest,
@@ -241,27 +242,6 @@ describe('platform registry', () => {
       expect(readdirSync(join(directory, 'locks'))).toEqual([]);
     });
 
-    it('takes over a lifecycle lock after a crash during an earlier takeover', () => {
-      const directory = temporaryRegistry();
-      const lockPath = lifecycleLockPath(directory);
-      writeFileSync(lockPath, owner(deadPid));
-      writeFileSync(`${lockPath}.takeover`, '');
-      const minuteAgo = new Date(Date.now() - 60 * 1000);
-      utimesSync(`${lockPath}.takeover`, minuteAgo, minuteAgo);
-      const kill = process.kill.bind(process);
-      vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-        if (pid === deadPid) {
-          throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
-        }
-        return kill(pid, signal);
-      });
-
-      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
-      expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
-      release();
-      expect(readdirSync(join(directory, 'locks'))).toEqual([]);
-    });
-
     describe('with a takeover guard', () => {
       const busy =
         'platform: Another lifecycle operation is active for example in account account_123.';
@@ -275,6 +255,28 @@ describe('platform registry', () => {
               step();
             }
           : null;
+      }
+
+      // A taker guards its removal of a stale file with a file named for that exact file.
+      function guardPathFor(path: string): string {
+        const id = createHash('sha256')
+          .update(`${statSync(path, { bigint: true }).ino}\n${readFileSync(path, 'utf8')}`)
+          .digest('hex')
+          .slice(0, 16);
+        return `${path}.takeover-${id}`;
+      }
+
+      function crashedGuard(path: string): string {
+        const guardPath = guardPathFor(path);
+        writeFileSync(guardPath, `${deadPid} crashed\n`);
+        const minuteAgo = new Date(Date.now() - 60 * 1000);
+        utimesSync(guardPath, minuteAgo, minuteAgo);
+        return guardPath;
+      }
+
+      function replaceFile(path: string, contents: string): void {
+        rmSync(path);
+        writeFileSync(path, contents);
       }
 
       // Sets up a stale lifecycle lock, and runs `steps` once this process has judged it stale.
@@ -295,26 +297,30 @@ describe('platform registry', () => {
           }
           throw Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
         });
-        return { crashed, directory, guardPath: `${lockPath}.takeover`, lockPath };
+        return { crashed, directory, lockPath };
       }
 
-      function crashedGuard(guardPath: string): void {
-        writeFileSync(guardPath, '');
-        const minuteAgo = new Date(Date.now() - 60 * 1000);
-        utimesSync(guardPath, minuteAgo, minuteAgo);
-      }
+      it('takes over a lifecycle lock after a crash during an earlier takeover', () => {
+        const { directory, lockPath } = staleLifecycleLock();
+        crashedGuard(lockPath);
+        // The crashed takeover's own guard was left by a second crash.
+        crashedGuard(crashedGuard(lockPath));
 
-      function replaceGuard(guardPath: string, contents: string): void {
-        rmSync(guardPath);
-        writeFileSync(guardPath, contents);
-      }
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
+        release();
+        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+      });
 
       it('keeps the guard of a takeover that replaced a crashed guard', () => {
+        let guardPath = '';
         // While this process reads the crashed guard, another removes it and starts a takeover.
-        const { crashed, directory, guardPath, lockPath } = staleLifecycleLock(() =>
-          replaceGuard(guardPath, 'other takeover\n'),
+        const { crashed, directory, lockPath } = staleLifecycleLock(() =>
+          replaceFile(guardPath, 'other takeover\n'),
         );
-        crashedGuard(guardPath);
+        guardPath = crashedGuard(lockPath);
 
         expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
           busy,
@@ -323,31 +329,43 @@ describe('platform registry', () => {
         expect(readFileSync(lockPath, 'utf8')).toBe(crashed);
         expect(readdirSync(join(directory, 'locks')).sort()).toEqual([
           'account_123-example.lock',
-          'account_123-example.lock.takeover',
+          basename(guardPath),
         ]);
       });
 
-      it('keeps a guard created while it put back a newer guard', () => {
-        // While this process reads the crashed guard, another removes it and starts a takeover.
-        // While this process checks the guard it moved aside, a third one creates a guard.
-        const { directory, guardPath } = staleLifecycleLock(
-          () => replaceGuard(guardPath, 'second takeover\n'),
-          () => writeFileSync(guardPath, 'third takeover\n'),
+      it('lets only one of two processes remove the same crashed guard', () => {
+        let other: (() => void) | Error | undefined;
+        const { directory, lockPath } = staleLifecycleLock(
+          // This process reads the crashed guard, then creates and reads its own guard.
+          () => {},
+          () => {},
+          // Between checking the crashed guard and removing it, a second process tries.
+          () => {
+            try {
+              other = acquirePlatformLifecycleLock('account_123', 'example', directory);
+            } catch (error) {
+              other = error as Error;
+            }
+          },
         );
-        crashedGuard(guardPath);
+        crashedGuard(lockPath);
 
-        expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
-          busy,
-        );
-        expect(readFileSync(guardPath, 'utf8')).toBe('third takeover\n');
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+
+        expect(other).toEqual(new Error(busy));
+        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        release();
+        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
       });
 
       it('releases only its own guard', () => {
+        let guardPath = '';
         // After this process creates its guard, another process replaces it.
-        const { directory, guardPath, lockPath } = staleLifecycleLock(
+        const { directory, lockPath } = staleLifecycleLock(
           () => {},
-          () => replaceGuard(guardPath, 'other takeover\n'),
+          () => replaceFile(guardPath, 'other takeover\n'),
         );
+        guardPath = guardPathFor(lockPath);
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 

@@ -2,7 +2,6 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import {
   closeSync,
   fstatSync,
-  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -224,12 +223,13 @@ function readLockFile(path: string): LockFile | null {
 }
 
 /**
- * Remove the stale lock `lock`. Takers hold `<path>.takeover` while they check and remove it, so
- * of several processes that judged the same lock stale, only one removes it, and none removes the
- * lock that replaced it. Whoever then creates the lock exclusively wins.
+ * Remove the stale file `stale` at `path`. Takers hold a guard named for that exact file while
+ * they check and remove it, so of several processes that judged it stale, only one removes it,
+ * and none removes the file that replaced it. Whoever then creates the lock exclusively wins.
+ * A guard left by a crashed taker is itself a stale file, removed the same way.
  */
-function takeOverLockFile(path: string, lock: LockFile, busy: () => Error): void {
-  const guardPath = `${path}.takeover`;
+function takeOverLockFile(path: string, stale: LockFile, busy: () => Error): void {
+  const guardPath = `${path}.takeover-${lockFileId(stale)}`;
   let descriptor: number;
   try {
     descriptor = openSync(guardPath, 'wx', 0o600);
@@ -238,12 +238,12 @@ function takeOverLockFile(path: string, lock: LockFile, busy: () => Error): void
       throw error;
     }
     const guard = readLockFile(guardPath);
-    // A takeover holds the guard for a few system calls. An older guard was left by a crash.
+    // A taker holds its guard for a few system calls. An older guard was left by a crash.
     if (guard && Date.now() - Number(guard.stats.mtimeMs) < 10_000) {
       throw busy();
     }
     if (guard) {
-      removeCrashedGuard(guardPath, guard);
+      takeOverLockFile(guardPath, guard, busy);
     }
     return;
   }
@@ -251,41 +251,15 @@ function takeOverLockFile(path: string, lock: LockFile, busy: () => Error): void
   writeFileSync(descriptor, contents);
   const guard: LockFile = { contents, stats: fstatSync(descriptor, { bigint: true }) };
   try {
-    removeLockFile(path, lock);
+    removeLockFile(path, stale);
   } finally {
     closeSync(descriptor);
     removeLockFile(guardPath, guard);
   }
 }
 
-/**
- * Remove the guard a crashed takeover left. Several processes may find it at once, and one may
- * already have replaced it with its own guard. Moving the file aside lets exactly one process
- * have it, and a process that moved a newer guard than `guard` puts that guard back.
- */
-function removeCrashedGuard(guardPath: string, guard: LockFile): void {
-  const removed = asideLockPath(guardPath);
-  try {
-    renameSync(guardPath, removed);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return;
-    }
-    throw error;
-  }
-  const moved = readLockFile(removed);
-  if (moved?.stats.ino !== guard.stats.ino || moved.contents !== guard.contents) {
-    try {
-      linkSync(removed, guardPath);
-    } catch (error) {
-      // Another process created a guard in the moment this one was aside. Its holder won't
-      // remove that guard, since the holder's release checks that the guard is still its own.
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw error;
-      }
-    }
-  }
-  rmSync(removed, { force: true });
+function lockFileId({ contents, stats }: LockFile): string {
+  return createHash('sha256').update(`${stats.ino}\n${contents}`).digest('hex').slice(0, 16);
 }
 
 /**
@@ -294,7 +268,7 @@ function removeCrashedGuard(guardPath: string, guard: LockFile): void {
  */
 function removeLockFile(path: string, lock: LockFile): void {
   // Renaming first frees the name on Windows, even while another process has the file open.
-  const removed = asideLockPath(path);
+  const removed = `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
   try {
     const current = readLockFile(path);
     if (current?.stats.ino !== lock.stats.ino || current.contents !== lock.contents) {
@@ -308,10 +282,6 @@ function removeLockFile(path: string, lock: LockFile): void {
     throw error;
   }
   rmSync(removed, { force: true });
-}
-
-function asideLockPath(path: string): string {
-  return `${path}.${process.pid}-${randomBytes(4).toString('hex')}`;
 }
 
 function withRegistryLock<T>(directory: string, operation: () => T): T {
