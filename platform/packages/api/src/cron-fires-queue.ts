@@ -73,7 +73,7 @@ async function invokeWorker(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // Not retried: see the at-most-once note in processCronFiresBatch.
+    // Not retried: see the note on processCronFiresBatch.
     return {
       responseReceived: false,
       unreachable: isWorkerNotFoundError(err),
@@ -127,11 +127,16 @@ async function readProjectRoute(
 }
 
 /**
- * Deliver each cron fire at most once. A message is acked before its handler
- * is invoked: CF Queues redelivers unacked messages when a consumer dies, and
- * retrying a handler that partially ran would duplicate its side effects
- * (emails, payments, DB writes). A lost fire is recovered by the next matching
- * minute; a duplicate cannot be undone.
+ * Never retry a cron fire after dispatch. A message is acked before its
+ * handler is invoked: CF Queues redelivers unacked messages when a consumer
+ * dies, and retrying a handler that partially ran would duplicate its side
+ * effects (emails, payments, DB writes). A lost fire is recovered by the next
+ * matching minute.
+ *
+ * This is not at-most-once delivery. The scheduler can enqueue the same minute
+ * twice (an alarm retried after its enqueue succeeded) and Queues delivers at
+ * least once, so the same fire can still arrive more than once. Handlers must
+ * be idempotent.
  */
 export async function processCronFiresBatch(
   batch: MessageBatch<CronFireMessage>,
@@ -211,10 +216,10 @@ export async function processCronFiresBatch(
       // Some other thrown error: a transport failure (dispatch never reached
       // the worker) or an exception from inside the worker after it partially
       // executed (CPU limit, OOM, top-level uncaught). We can't tell these
-      // apart, so the fire is not retried. The next matching minute will fire
-      // again.
+      // apart, and a retry could run the handler twice, so the fire is not
+      // retried. The next matching minute will fire again.
       console.error(
-        `[cron-fires] dispatch error not classified as missing-worker; not retried to preserve at-most-once for cron handlers: ${workerName} (cron ${cron}): ${outcome.bodySnippet ?? ''}`,
+        `[cron-fires] dispatch error not classified as missing-worker; not retried after dispatch: ${workerName} (cron ${cron}): ${outcome.bodySnippet ?? ''}`,
       );
     }),
   );

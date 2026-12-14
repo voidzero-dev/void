@@ -173,15 +173,13 @@ describe('processCronFiresBatch', () => {
     expect(msg.retry).not.toHaveBeenCalled();
   });
 
-  it('acks unknown dispatch errors (at-most-once for crons)', async () => {
+  it('acks unknown dispatch errors without retrying them', async () => {
     // A throw that isn't "Worker not found" can come from the dispatch layer
     // (transport failure) OR from inside the user worker after it partially
     // executed (CPU limit, OOM, top-level uncaught). We can't distinguish
-    // these from the error message alone, so we ack to preserve at-most-once
-    // for cron handlers — retrying a partially-executed handler would
-    // duplicate side effects. This deliberately restores the prior
-    // at-most-once contract; we accept transient delivery-failure data loss
-    // to prevent duplicate executions.
+    // these from the error message alone, and retrying a partially-executed
+    // handler would duplicate side effects, so we ack. We accept transient
+    // delivery-failure data loss rather than add duplicate executions.
     const fetchSpy = vi.fn(async () => {
       throw new Error('connection reset');
     });
@@ -435,7 +433,7 @@ describe('processCronFiresBatch plan limits', () => {
   });
 });
 
-describe('processCronFiresBatch at-most-once delivery', () => {
+describe('processCronFiresBatch no retry after dispatch', () => {
   it('acks before the cron handler runs', async () => {
     const worker = hangingFetch();
     const msg = fire();
