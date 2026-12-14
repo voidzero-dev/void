@@ -415,11 +415,14 @@ function describeApp(mode: 'dev' | 'production') {
         body: string;
       };
 
-      /** Sends a WebSocket upgrade with an Access token and the jar's cookies, from `origin`. */
+      /** Sends a WebSocket upgrade with an Access token and the jar's cookies, from `origin` (none when null). */
       function upgrade(
         path: string,
         token: string,
-        { jar = new CookieJar(), origin = server.base }: { jar?: CookieJar; origin?: string } = {},
+        {
+          jar = new CookieJar(),
+          origin = server.base,
+        }: { jar?: CookieJar; origin?: string | null } = {},
       ): Promise<Upgraded> {
         const cookie = jar.header();
         return new Promise((resolve, reject) => {
@@ -427,7 +430,7 @@ function describeApp(mode: 'dev' | 'production') {
             headers: {
               connection: 'Upgrade',
               upgrade: 'websocket',
-              origin,
+              ...(origin ? { origin } : {}),
               'sec-websocket-version': '13',
               'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
               'cf-access-jwt-assertion': token,
@@ -464,7 +467,7 @@ function describeApp(mode: 'dev' | 'production') {
       /** The user the Worker and the room each give an upgrade, without connecting. */
       async function whoami(
         token: string,
-        options?: { jar?: CookieJar; origin?: string },
+        options?: { jar?: CookieJar; origin?: string | null },
       ): Promise<{ worker: string | null; room: string | null; cookies: Array<string> }> {
         const answer = await upgrade('/socket?whoami', token, options);
         expect(answer.status, answer.body).toBe(200);
@@ -500,6 +503,19 @@ function describeApp(mode: 'dev' | 'production') {
         expect(await whoami(token)).toEqual({
           worker: 'socket@example.test',
           room: 'socket@example.test',
+          cookies: [],
+        });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      // A Node client, like the one in the WebSockets guide, may send no Origin.
+      it('gives an upgrade without an Origin the token’s user and saves no session', async () => {
+        const before = await sessionCount();
+        const token = await sign({ email: 'node-client@example.test' });
+        expect((await upgrade('/socket', token, { origin: null })).status).toBe(101);
+        expect(await whoami(token, { origin: null })).toEqual({
+          worker: 'node-client@example.test',
+          room: 'node-client@example.test',
           cookies: [],
         });
         expect(await sessionCount()).toBe(before);
