@@ -51,7 +51,7 @@ This is optional if you already completed auth during `void connect` or the inte
 
 #### When the keychain is locked or missing {#locked-keychain}
 
-Commands that need your saved login, such as `void deploy`, `void account whoami`, and `void account login`, stop with a keychain error when the system keychain is locked or unavailable. They don't treat you as signed out. Unlock the keychain and run the command again. In a headless environment, set `VOID_TOKEN` and `VOID_API_URL` instead; Void then doesn't read the keychain.
+Commands that need your saved login, such as `void deploy`, `void account whoami`, and `void account login`, stop with a keychain error when the system keychain is locked or unavailable. They don't treat you as signed out. A token that an older CLI version saved in its config file still works. Unlock the keychain and run the command again. In a headless environment, set `VOID_TOKEN` and `VOID_API_URL` instead; Void then doesn't read the keychain.
 
 `vite dev` and `vite build` print the same error as a warning and continue as if you were signed out.
 
@@ -64,7 +64,7 @@ method interactively. The optional dashboard exposes the same flow in **Account*
 
 ### `void account logout` {#void-account-logout}
 
-Removes saved credentials, or says you're not logged in when there are none. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain entry remains. Unlock the keychain and run it again.
+Removes saved credentials, or says you're not logged in when there are none. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain couldn't be checked. Unlock the keychain and run it again.
 
 ### `void account whoami` {#void-account-whoami}
 
