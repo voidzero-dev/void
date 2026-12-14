@@ -270,7 +270,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createNamedActionMarker as __createNamedActionMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -402,14 +402,13 @@ export function compileRouteTable(
   }
 
   // After routing rules, which ignore the action key as platform dispatch does,
-  // and before auth and user middleware, so their c.redirect() drops it too.
+  // and before auth and user middleware, so their c.redirect() drops it too and
+  // they can ask `c.isPageRequest()`.
   if (pages) {
     lines.push(
       `import { matchedRoutes as __matchedRoutes } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      `app.use(__createPageRouteMarker(__matchedRoutes, { notFoundPage: ${Boolean(createBoundaryManifest(scan.pages).root)} }));`,
     );
-    if (scan.pages.pages.some((page) => page.methods.includes('actions'))) {
-      lines.push('app.use(__createNamedActionMarker(__matchedRoutes));');
-    }
   }
 
   const headerRules = emitEdgeRules ? options.headerRules : undefined;

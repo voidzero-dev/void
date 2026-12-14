@@ -64,6 +64,7 @@ export type RoutingContext = Context & {
   rewrite: (path: string | RouteDestination) => Promise<Response>;
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
+  isPageRequest: () => boolean;
   isClientNavigation: () => boolean;
   isPrefetch: () => boolean;
 };
@@ -821,7 +822,7 @@ export {
   createPageMutationHandler,
   createPagesFallback,
   renderDirectoryNotFound,
-  createNamedActionMarker,
+  createPageRouteMarker,
   markRouteHandler,
 } from './pages.ts';
 

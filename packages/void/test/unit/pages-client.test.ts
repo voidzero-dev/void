@@ -35,7 +35,7 @@ import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import {
   createPageGetHandler,
   createPageMutationHandler,
-  createNamedActionMarker,
+  createPageRouteMarker,
   createRoutingRuntime,
 } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
@@ -971,7 +971,7 @@ describe('createVoidRouter', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.post(
         '/editor',
         createPageMutationHandler({

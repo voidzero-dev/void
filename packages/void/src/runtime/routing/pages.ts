@@ -16,6 +16,7 @@ import {
   handlePageMutation,
   recoverPageHttpException,
 } from '../../pages/protocol.ts';
+import { installPageRequestKind, isPageDataRequest } from '../../pages/request-kind.ts';
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
@@ -96,6 +97,8 @@ type RouteHandler = ReturnType<MatchedRoutes>[number]['handler'];
 
 const routeHandlers = new WeakMap<RouteHandler, true | ((c: Context) => boolean)>();
 const namedActionHandlers = new WeakSet<RouteHandler>();
+/** Handlers that render a page: page loaders and page actions. */
+const pageHandlers = new WeakSet<RouteHandler>();
 const pageGetOptions = new WeakMap<RouteHandler, PageRouteOptions>();
 /** Records a handler that answers a route, so the marker can tell it from middleware. */
 export function markRouteHandler<T extends RouteHandler>(
@@ -162,20 +165,47 @@ export function createPageErrorHandler(
   };
 }
 /**
- * Runs before auth and user middleware, so a c.redirect() there leaves the
- * action key out too. It marks the request only when a page with named actions
- * is the route that will answer it, not when a broad page pattern also matches.
+ * Looks ahead to the route that will answer a request, before auth and user
+ * middleware run, and answers from it:
+ *
+ * - `c.isPageRequest()`, and with it `c.isClientNavigation()` and
+ *   `c.isPrefetch()`: whether a page's loader or action answers, or, when no
+ *   route matches, the root not-found page (`notFoundPage`).
+ * - The action key, which it marks only when a page with named actions is the
+ *   route that answers, not when a broad page pattern also matches, so a
+ *   c.redirect() in later middleware leaves the key out too.
  *
  * `matchedRoutes` comes from 'hono/route' of the same Hono copy as the app: it
  * reads the request through a Symbol that each copy defines for itself.
  */
-export function createNamedActionMarker(matchedRoutes: MatchedRoutes): MiddlewareHandler {
+export function createPageRouteMarker(
+  matchedRoutes: MatchedRoutes,
+  options: { notFoundPage: boolean },
+): MiddlewareHandler {
   return async (c, next) => {
-    const answer = matchedRoutes(c)
-      .slice(c.req.routeIndex + 1)
-      .find((route) => isRouteHandler(route.handler, c));
-    if (answer && namedActionHandlers.has(answer.handler) && actionNameOf(c.req.raw)) {
-      markActionKey(c.req.raw);
+    // Routes after this one. Later middleware sits further along the matched routes.
+    const from = c.req.routeIndex + 1;
+    let answer: RouteHandler | null | undefined;
+    const answering = (): RouteHandler | null =>
+      (answer ??=
+        matchedRoutes(c)
+          .slice(from)
+          .find((route) => isRouteHandler(route.handler, c))?.handler ?? null);
+    let page: boolean | undefined;
+    installPageRequestKind(c, () => {
+      if (page === undefined) {
+        const handler = answering();
+        page = handler
+          ? pageHandlers.has(handler)
+          : options.notFoundPage && answersWithNotFoundPage(c);
+      }
+      return page;
+    });
+    if (actionNameOf(c.req.raw)) {
+      const handler = answering();
+      if (handler && namedActionHandlers.has(handler)) {
+        markActionKey(c.req.raw);
+      }
     }
     await next();
   };
@@ -229,6 +259,7 @@ export function createPageGetHandler(options: PageRouteOptions): (c: Context) =>
     }
   });
   pageGetOptions.set(handler, options);
+  pageHandlers.add(handler);
   return handler;
 }
 
@@ -291,14 +322,33 @@ export function createPageMutationHandler(
   if (options.namedActions) {
     namedActionHandlers.add(mutationHandler);
   }
+  pageHandlers.add(mutationHandler);
   return markRouteHandler(mutationHandler);
+}
+
+const isApiPath = (path: string) => path === '/api' || path.startsWith('/api/');
+const isFilePath = (path: string) =>
+  path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
+
+/**
+ * Whether the fallback answers a request no route matched with the root
+ * not-found page, unless a static file or a fallback rule answers it first.
+ */
+function answersWithNotFoundPage(c: Context): boolean {
+  const { method, path } = c.req;
+  return (
+    (method === 'GET' || method === 'HEAD') &&
+    !isApiPath(path) &&
+    !isFilePath(path) &&
+    isPageDocumentRequest(c)
+  );
 }
 
 function isPageDocumentRequest(c: Context): boolean {
   const destination = c.req.header('Sec-Fetch-Dest');
   const accept = c.req.header('Accept');
   return (
-    c.req.header('X-VoidPages') === 'true' ||
+    isPageDataRequest(c) ||
     ((!destination || destination === 'document' || destination === 'empty') &&
       (!accept || accept.includes('text/html') || accept.includes('*/*')))
   );
@@ -355,11 +405,7 @@ export function createPagesFallback(options: {
       return c.newResponse(null, 404);
     }
     const path = c.req.path;
-    if (
-      path === '/api' ||
-      path.startsWith('/api/') ||
-      (c.req.method !== 'GET' && c.req.method !== 'HEAD')
-    ) {
+    if (isApiPath(path) || (c.req.method !== 'GET' && c.req.method !== 'HEAD')) {
       return c.text('Not Found', 404);
     }
     const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
@@ -371,7 +417,7 @@ export function createPagesFallback(options: {
       : assets && typeof assets.fetch === 'function'
         ? await assets.fetch(c.req.raw)
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
-    const filePath = path.includes('/.') || path.slice(path.lastIndexOf('/') + 1).includes('.');
+    const filePath = isFilePath(path);
     // Directory indexes may be served without a redirect by the asset binding.
     // Dynamic page patterns also match real files, which must keep their URLs.
     const pageNeedsSlash =

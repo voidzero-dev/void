@@ -32,7 +32,7 @@ import {
   createPageGetHandler,
   createPageMutationHandler,
   createPagesFallback,
-  createNamedActionMarker,
+  createPageRouteMarker,
   createSsrFallback,
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
@@ -1204,7 +1204,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.post(
         '/api/x',
@@ -1327,7 +1327,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/maintenance'));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
       const response = await app.fetch(
@@ -1340,7 +1340,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.use('/named', async (c) => c.redirect('/login?tab=profile', 307));
       app.post('/named', createPageMutationHandler({ ...pageOptions, namedActions: true }));
 
@@ -1366,7 +1366,7 @@ describe('typed Pages and SSR execution', () => {
         const app = new Hono();
         const runtime = createRoutingRuntime(app, { nodeTarget: true });
         app.use(runtime.contextMiddleware);
-        app.use(createNamedActionMarker(matchedRoutes));
+        app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
         if (kind === 'middleware') {
           app.use('/source', (c) => (c as RoutingContext).rewrite(destination));
         } else {
@@ -1413,7 +1413,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       app.use(async (c, next) => (c.req.header('x-anon') ? c.redirect('/login') : next()));
       app.all(
         '/api/auth/*',
@@ -1455,7 +1455,7 @@ describe('typed Pages and SSR execution', () => {
       const app = new Hono();
       const runtime = createRoutingRuntime(app, { nodeTarget: true });
       app.use(runtime.contextMiddleware);
-      app.use(createNamedActionMarker(matchedRoutes));
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage: false }));
       if (kind === 'middleware') {
         app.use('/app/*', (c) => (c as RoutingContext).rewrite(destination));
       } else {
@@ -1492,46 +1492,181 @@ describe('typed Pages and SSR execution', () => {
       expect(page).not.toHaveProperty('query');
     },
   );
-  it('answers request-kind checks in the page loader only, not around it', async () => {
-    const app = new Hono();
-    const runtime = createRoutingRuntime(app, { nodeTarget: true });
-    app.use(runtime.contextMiddleware);
-    const probes: Array<{ at: string; nav: boolean; pre: boolean }> = [];
-    const probe = (c: Context, at: string) => {
-      probes.push({ at, nav: c.isClientNavigation(), pre: c.isPrefetch() });
+  describe('c.isPageRequest() and the request kind in global middleware', () => {
+    type KindProbe = { at: string; page: boolean; nav: boolean; pre: boolean };
+    const pageData = {
+      'x-voidpages': 'true',
+      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
     };
-    app.use(async (c, next) => {
-      probe(c, 'before');
-      await next();
-      probe(c, 'after');
-    });
-    app.get(
-      '/page',
-      createPageGetHandler({
-        ...pageOptions,
-        load: async () => ({
-          loader: defineHandler((c) => {
-            probe(c, 'loader');
-            return {};
+    // Mirrors a compiled Pages app: routing context, the page route marker,
+    // then app middleware ahead of the page, server and not-found routes.
+    function createKindApp({
+      notFoundPage = true,
+      loaderReadsKind = true,
+      middleware = (c: Context, at: string, probes: Array<KindProbe>) => {
+        probes.push({
+          at,
+          page: c.isPageRequest(),
+          nav: c.isClientNavigation(),
+          pre: c.isPrefetch(),
+        });
+      },
+    } = {}) {
+      const app = new Hono();
+      const routing = createRoutingRuntime(app, { nodeTarget: true });
+      const probes: Array<KindProbe> = [];
+      app.use(routing.contextMiddleware);
+      app.use(createPageRouteMarker(matchedRoutes, { notFoundPage }));
+      app.use(async (c, next) => {
+        middleware(c, 'before', probes);
+        await next();
+        middleware(c, 'after', probes);
+      });
+      app.get(
+        '/page',
+        createPageGetHandler({
+          ...pageOptions,
+          render: async (page: { documentProps?: true }) =>
+            `<html>${page.documentProps ? 'document props' : 'shared props'}</html>`,
+          load: async () => ({
+            loader: defineHandler((c) => {
+              if (!loaderReadsKind) {
+                return {};
+              }
+              probes.push({
+                at: 'loader',
+                page: c.isPageRequest(),
+                nav: c.isClientNavigation(),
+                pre: c.isPrefetch(),
+              });
+              return {};
+            }),
           }),
         }),
-      }),
-    );
-    const response = await app.fetch(
-      new Request('https://app.test/page', {
-        headers: {
-          'x-voidpages': 'true',
-          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-          Purpose: 'prefetch',
+      );
+      app.post(
+        '/page',
+        createPageMutationHandler({
+          ...pageOptions,
+          load: async () => ({
+            action: defineHandler((c) => {
+              probes.push({
+                at: 'action',
+                page: c.isPageRequest(),
+                nav: c.isClientNavigation(),
+                pre: c.isPrefetch(),
+              });
+              return c.redirect('/page', 303);
+            }),
+          }),
+        }),
+      );
+      app.get(
+        '/api/items',
+        createHttpRouteHandler(async () => ({ GET: (c: CloudContext) => c.json([]) }), 'GET'),
+      );
+      app.notFound(
+        createPagesFallback({
+          routing,
+          errors: createErrorRenderer({ projectRoot: '/project', homeDir: '/home' }),
+          pageNotFound: async (c) => c.html('<p>Not found</p>', 404),
+        }),
+      );
+      return { app, probes };
+    }
+    const at = (probes: Array<KindProbe>, where: string) =>
+      probes.find((probe) => probe.at === where);
+
+    it.each([
+      ['a full page load', { Accept: 'text/html' }, { page: true, nav: false, pre: false }],
+      ['a client navigation', pageData, { page: true, nav: true, pre: false }],
+      ['a prefetch', { ...pageData, Purpose: 'prefetch' }, { page: true, nav: true, pre: true }],
+    ])('answers for %s, the same before and after next()', async (_, headers, kind) => {
+      const { app, probes } = createKindApp();
+      const response = await app.fetch(new Request('https://app.test/page', { headers }));
+      expect(response.status).toBe(200);
+      expect(probes).toEqual([
+        { at: 'before', ...kind },
+        { at: 'loader', ...kind },
+        { at: 'after', ...kind },
+      ]);
+    });
+
+    it('answers in a page action and in the middleware around it', async () => {
+      const { app, probes } = createKindApp();
+      await app.fetch(new Request('https://app.test/page', { method: 'POST', headers: pageData }));
+      const kind = { page: true, nav: true, pre: false };
+      expect(probes).toEqual([
+        { at: 'before', ...kind },
+        { at: 'action', ...kind },
+        { at: 'after', ...kind },
+      ]);
+    });
+
+    it('answers false for a server route, and changes nothing about its response', async () => {
+      const { app, probes } = createKindApp();
+      const response = await app.fetch(
+        new Request('https://app.test/api/items', {
+          headers: { ...pageData, Purpose: 'prefetch' },
+        }),
+      );
+      expect(await response.json()).toEqual([]);
+      expect(at(probes, 'before')).toEqual({ at: 'before', page: false, nav: false, pre: false });
+      expect(response.headers.has('Vary')).toBe(false);
+    });
+
+    it.each([
+      ['an unmatched URL with a not-found page', '/missing', true, true],
+      ['an unmatched URL without a not-found page', '/missing', false, false],
+      ['an unmatched file path', '/missing.png', true, false],
+      ['an unmatched API path', '/api/missing', true, false],
+    ])('answers for %s', async (_, path, notFoundPage, page) => {
+      const { app, probes } = createKindApp({ notFoundPage });
+      await app.fetch(new Request('https://app.test' + path, { headers: { Accept: 'text/html' } }));
+      expect(at(probes, 'before')).toEqual({ at: 'before', page, nav: false, pre: false });
+    });
+
+    it('keeps a full page load out of navigations once middleware asks how it was requested', async () => {
+      const asked = createKindApp({
+        loaderReadsKind: false,
+        middleware: (c, where) => {
+          if (where === 'before' && c.isPageRequest()) {
+            c.isClientNavigation();
+          }
         },
-      }),
-    );
-    expect(probes).toEqual([
-      { at: 'before', nav: false, pre: false },
-      { at: 'loader', nav: true, pre: true },
-      { at: 'after', nav: false, pre: false },
-    ]);
-    expect(response.headers.get('Vary')).toMatch(/purpose/i);
+      });
+      const response = await asked.app.fetch(
+        new Request('https://app.test/page', { headers: { Accept: 'text/html' } }),
+      );
+      expect(await response.text()).toBe('<html>document props</html>');
+
+      // Asking only whether the request renders a page leaves the props shared.
+      const pageOnly = createKindApp({
+        loaderReadsKind: false,
+        middleware: (c) => {
+          c.isPageRequest();
+        },
+      });
+      const shared = await pageOnly.app.fetch(
+        new Request('https://app.test/page', { headers: { Accept: 'text/html' } }),
+      );
+      expect(await shared.text()).toBe('<html>shared props</html>');
+    });
+
+    it('makes a page response vary on Purpose when middleware asks c.isPrefetch()', async () => {
+      const { app } = createKindApp({
+        loaderReadsKind: false,
+        middleware: (c, where) => {
+          if (where === 'before') {
+            c.isPrefetch();
+          }
+        },
+      });
+      const response = await app.fetch(
+        new Request('https://app.test/page', { headers: { ...pageData, Purpose: 'prefetch' } }),
+      );
+      expect(response.headers.get('Vary')).toMatch(/purpose/i);
+    });
   });
   it('executes the real page loader and protocol', async () => {
     const app = new Hono();
