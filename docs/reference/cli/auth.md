@@ -37,7 +37,7 @@ for authentication does not change the project's deploy target.
 
 ### `void account login` {#void-account-login}
 
-Browser login through one of the platform's currently enabled methods. The token is saved in the operating-system keychain, scoped to the platform origin. Login fails closed when no keychain is available instead of writing the token to a plaintext file; headless environments use `VOID_TOKEN` from their secret manager.
+Browser login through one of the platform's currently enabled methods. The token is saved in the operating-system keychain, scoped to the platform origin. Login checks the keychain before it opens the browser, and fails when no keychain is available instead of writing the token to a plaintext file. Headless environments use `VOID_TOKEN` from their secret manager.
 
 Connect to a platform with `void connect <url>` before logging in. If an older project link has no platform URL, connect and run `void project link` to select its project again.
 
@@ -49,6 +49,12 @@ saved login instead, unset `VOID_TOKEN`.
 
 This is optional if you already completed auth during `void connect` or the interactive `void init` flow.
 
+#### When the keychain is locked or missing {#locked-keychain}
+
+Commands that need your saved login, such as `void deploy`, `void account whoami`, and `void account login`, stop with a keychain error when the system keychain is locked or unavailable. They don't treat you as signed out. A token that an older CLI version saved in its config file still works. Unlock the keychain and run the command again. In a headless environment, set `VOID_TOKEN` and `VOID_API_URL` instead to skip the saved Void login. If the platform is behind Cloudflare Access, its Access login is still read from the keychain.
+
+`vite dev` and `vite build` print the same error as a warning and continue as if you were signed out. `void init` warns and finishes without linking the project; run `void project link` once the keychain is available. Database commands in a project that isn't linked don't read the keychain, and `void db status` in a linked project warns and shows local status only.
+
 ### `void account link [connection-id]` {#void-account-link-connection-id}
 
 Link another enabled login method to your current account. Sign in again if your
@@ -58,7 +64,7 @@ method interactively. The optional dashboard exposes the same flow in **Account*
 
 ### `void account logout` {#void-account-logout}
 
-Removes saved credentials.
+Removes saved credentials, or says you're not logged in when there are none. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain couldn't be checked. Unlock the keychain and run it again.
 
 ### `void account whoami` {#void-account-whoami}
 
@@ -66,7 +72,9 @@ Prints your current login.
 
 ### `void account token` {#void-account-token}
 
-Copies your human auth token to the system clipboard. It is intended for
+Copies your human auth token to the system clipboard with `pbcopy` on macOS,
+`clip` on Windows, or `xclip` or `wl-copy` on Linux. Without one of these, it
+warns that the token wasn't copied. It is intended for
 interactive troubleshooting and remains subject to login-method revocation. Do
 not combine it with a Cloudflare Access service token for CI; machine Access
 proof cannot turn a human Void token into an automation identity. Create a

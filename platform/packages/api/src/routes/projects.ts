@@ -30,6 +30,7 @@ import {
   getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getAccessibleProjectsByUserId,
   getAccessibleProjectBySlug,
   getLatestDeploymentsByProjectIds,
@@ -80,7 +81,7 @@ import {
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
+import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { projectWithUrl } from '../project-url.ts';
@@ -112,7 +113,12 @@ import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
 } from '../proxy-token-rotation.ts';
-import { projectRouteKey, initializeNewProjectUsagePolicy } from '../routing.ts';
+import {
+  domainRouteKey,
+  isDomainRouteKey,
+  projectRouteKey,
+  initializeNewProjectUsagePolicy,
+} from '../routing.ts';
 import {
   buildRoutingJson,
   buildStaticRoutingJson,
@@ -1431,7 +1437,7 @@ const app = new Hono<ApiEnv>()
               } else {
                 await context.env.ROUTING.put(
                   key,
-                  key === lockedProject.slug || key.startsWith('domain:')
+                  key === projectRouteKey(lockedProject) || isDomainRouteKey(key)
                     ? withProjectZeroTrustRouting(undo.value, currentZeroTrust, lockedProject.id)
                     : undo.value,
                 );
@@ -1509,7 +1515,7 @@ const app = new Hono<ApiEnv>()
             const projectDomains = await getDomainsByProjectId(tx, projectId);
             for (const domain of projectDomains) {
               if (domain.status === 'active') {
-                await putRouting(`domain:${domain.hostname}`, routingJson);
+                await putRouting(domainRouteKey(domain.hostname), routingJson);
               }
             }
 
@@ -1837,11 +1843,11 @@ const app = new Hono<ApiEnv>()
                 try {
                   if (domain.status === 'active' && restoredProjectRouting !== null) {
                     await context.env.ROUTING.put(
-                      `domain:${domain.hostname}`,
+                      domainRouteKey(domain.hostname),
                       restoredProjectRouting,
                     );
                   } else {
-                    await context.env.ROUTING.delete(`domain:${domain.hostname}`);
+                    await context.env.ROUTING.delete(domainRouteKey(domain.hostname));
                   }
                 } catch (compensationError) {
                   compensationErrors.push(compensationError);
@@ -3597,7 +3603,7 @@ export async function createUserProject(
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
   // in a 64-octet SMTP local-part, and not reserved. The CLI treats this 400 as
   // re-promptable.
-  const nameError = projectNameError(body.slug, 'slug');
+  const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
     return context.json({ error: nameError }, 400);
   }
@@ -3619,6 +3625,10 @@ export async function createUserProject(
     (await getProjectByEmailAlias(context.get('db'), body.slug));
   if (existing) {
     return context.json({ error: 'slug already taken' }, 409);
+  }
+  const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
+  if (heldUntil) {
+    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
   }
 
   const userId = context.get('user').id;

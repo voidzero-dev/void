@@ -28,7 +28,6 @@ import {
   storeDurableObjectSnapshot,
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
-import { untilAborted } from '../provisioning/durable-snapshot.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
@@ -56,6 +55,7 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -97,8 +97,6 @@ function uploadTimeoutMessage(
       switch (watchdog.stalledOn()) {
         case 'storage':
           return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
-        case 'copy':
-          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
         default:
           return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
       }
@@ -179,7 +177,7 @@ async function liveReleasePack(
     limitMs,
   );
   try {
-    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -422,14 +420,18 @@ export async function uploadDeploymentWorker(input: {
     let base: ReturnType<typeof readAssetPack> | undefined;
     const fromPack = new Set<string>();
     const readTimer = assetReadTimer();
-    const readStoredAsset = async (hash: string): Promise<Uint8Array> => {
-      const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-      if (!object) {
+    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
+      const bytes = await readR2Bytes(
+        context.env.STATIC_ASSETS_R2,
+        `assets/${projectId}/${hash}`,
+        signal,
+      );
+      if (!bytes) {
         throw new StaticAssetDisappearedError([hash]);
       }
-      return new Uint8Array(await object.arrayBuffer());
+      return bytes;
     };
-    const loadAsset = async (hash: string) => {
+    const loadAsset = async (hash: string, signal: AbortSignal) => {
       const local = assetsByHash.get(hash);
       if (local) {
         return local;
@@ -443,7 +445,7 @@ export async function uploadDeploymentWorker(input: {
       if (slice) {
         fromPack.add(hash);
       }
-      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash)));
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
       // The base pack and the copies the new pack holds share one budget.
       pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
       return { bytes, ...typeOf(hash) };
@@ -740,12 +742,11 @@ export async function uploadDeploymentWorker(input: {
   const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
-  // until one stores it, unless an attempt stalled on it: the pack is only a
-  // cache, so a retry goes without it.
+  // until one stores it. The pack is only a cache: a write that fails or
+  // stalls drops it without failing the attempt.
   const writesPack = !!manifest.durableObjects?.bindings.length;
   const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
   let packStored = false;
-  let packStalled = false;
   // A redeploy reads the modules it shares with the live release from that
   // release's pack, in one read. The pack is a cache: when it differs or
   // stalls, the attempt runs again without it.
@@ -765,7 +766,7 @@ export async function uploadDeploymentWorker(input: {
     const attemptStart = Date.now();
     // A streamed body is sent once, so each attempt reopens the modules.
     const pack: ReleasePackWriter | undefined =
-      writesPack && !packStored && !packStalled
+      writesPack && !packStored
         ? writeReleasePack(
             context.env.STATIC_ASSETS_R2,
             releasePackKey(projectId, deployment.id),
@@ -901,11 +902,10 @@ export async function uploadDeploymentWorker(input: {
         });
       }
       // A body that ended stored the pack, whatever Cloudflare answered.
-      // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
-      // the body ended, or the deadline.
+      // The body has closed or aborted the copy by now, so the pack takes at
+      // most RELEASE_PACK_IDLE_MS more.
       if (pack) {
-        packStored = await pack.stored(watchdog.signal);
-        packStalled ||= watchdog.stalledOn() === 'copy';
+        packStored = await pack.stored();
       }
       watchdog.dispose();
     }

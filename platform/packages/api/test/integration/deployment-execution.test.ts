@@ -2144,6 +2144,36 @@ describe('durable execution of modules in the content-addressed store', () => {
     expect(await (await r2.get(key))!.text()).toBe('export default { old: 1 };');
   });
 
+  it('stops the other store reads once one fails', async () => {
+    const modules = await wrongStoredModules(2);
+    const [failing, hanging] = modules.map((module) => storeKey(module.sha256));
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    let reading = false;
+    let canceled = false;
+    vi.spyOn(r2, 'get').mockImplementation(async (name, options) => {
+      if (name === failing) {
+        await vi.waitFor(() => expect(reading).toBe(true));
+        throw new Error('R2 read failed');
+      }
+      const object = await get(name, options);
+      if (name !== hanging || !object) {
+        return object;
+      }
+      reading = true;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          canceled = true;
+        },
+      });
+      return Object.assign(object, { body });
+    });
+    const response = requestStoreUrls(modules);
+    // Well before STORED_MODULE_CHECK_MS: the failure stops the hung read.
+    await vi.waitFor(() => expect(canceled).toBe(true));
+    expect((await response).status).toBe(500);
+  });
+
   /** `count` modules whose stored objects hold other bytes of another size. */
   async function wrongStoredModules(count: number) {
     const files = Object.fromEntries(
@@ -2181,7 +2211,10 @@ describe('durable execution of modules in the content-addressed store', () => {
     // The objects not read get no URL this time; the next request reads them.
     expect(Object.keys(uploads)).toHaveLength(32);
     vi.mocked(env.STATIC_ASSETS_R2.get).mockRestore();
-    for (const module of modules.filter((value) => uploads[value.sha256])) {
+    for (const module of modules) {
+      if (!uploads[module.sha256]) {
+        continue;
+      }
       await env.STATIC_ASSETS_R2.put(
         storeKey(module.sha256),
         `export default ${module.name.slice(1, -3)};`,

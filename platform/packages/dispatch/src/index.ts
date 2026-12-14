@@ -1,4 +1,5 @@
 import {
+  hasAccessIdentityHeaders,
   isClientManifest,
   isStaleBuildReload,
   matchLiteralPattern,
@@ -19,6 +20,8 @@ import {
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
 import {
+  domainRouteKey,
+  previewRouteKey,
   readQueueRoute,
   readRecentAssetDeployments,
   readRoutingEntry,
@@ -27,7 +30,7 @@ import {
 } from '@voidcloud/api/routing-records';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { projectAccessVerifier } from './access.ts';
+import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
@@ -840,14 +843,17 @@ const dispatcher = {
     if (selected.workersDev && !selected.projectId) {
       return createErrorResponse(request, 404, 'Not Found');
     }
-    const routingKey = slug ?? `domain:${url.hostname}`;
+    const routingKey = slug ?? domainRouteKey(url.hostname);
 
-    let routingRaw = await env.ROUTING.get(privatePreview ? 'preview:' + routingKey : routingKey, {
-      cacheTtl: 60,
-    });
+    let routingRaw = await env.ROUTING.get(
+      privatePreview ? previewRouteKey(routingKey) : routingKey,
+      {
+        cacheTtl: 60,
+      },
+    );
     let previewRoute = privatePreview;
     if (!routingRaw && !privatePreview && slug?.startsWith('preview-')) {
-      routingRaw = await env.ROUTING.get('preview:' + routingKey, { cacheTtl: 60 });
+      routingRaw = await env.ROUTING.get(previewRouteKey(routingKey), { cacheTtl: 60 });
       previewRoute = true;
     }
     if (!routingRaw) {
@@ -903,14 +909,14 @@ const dispatcher = {
     // Access normally rejects unauthenticated traffic before dispatch. This
     // independent assertion check makes an accidentally deleted or drifted
     // Access application fail closed instead of publishing the project.
-    if (
-      routing.zeroTrust &&
-      !(await projectAccessVerifier.verify(
-        url.hostname,
-        request.headers.get('Cf-Access-Jwt-Assertion'),
-        routing.zeroTrust,
-      ))
-    ) {
+    const accessIdentity = routing.zeroTrust
+      ? await projectAccessVerifier.verify(
+          url.hostname,
+          request.headers.get('Cf-Access-Jwt-Assertion'),
+          routing.zeroTrust,
+        )
+      : null;
+    if (routing.zeroTrust && !accessIdentity) {
       return createErrorResponse(request, 403, 'Cloudflare Access authentication required', {
         'Cache-Control': 'no-store',
       });
@@ -956,11 +962,17 @@ const dispatcher = {
     // header: the only legitimate source is a dispatch-side rewrite below, which
     // sets it on `workerRequest` with the true original URL. Allowing a client
     // value to flow through would let callers spoof the "original URL" seen by
-    // user workers that trust the header.
-    if (request.headers.has('X-Void-Original-URL')) {
-      request = rebuildRequest(request, request.url, (headers) =>
-        headers.delete('X-Void-Original-URL'),
-      );
+    // user workers that trust the header. Dispatch owns the Access identity
+    // headers the same way.
+    if (
+      accessIdentity ||
+      request.headers.has('X-Void-Original-URL') ||
+      hasAccessIdentityHeaders(request.headers)
+    ) {
+      request = rebuildRequest(request, request.url, (headers) => {
+        headers.delete('X-Void-Original-URL');
+        forwardProjectAccess(headers, accessIdentity, routing.projectId);
+      });
     }
     let pathname = url.pathname;
     // A page view is counted under the URL the visitor opened, before any

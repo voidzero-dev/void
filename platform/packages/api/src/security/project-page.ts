@@ -605,7 +605,7 @@ function bypassLine(data: SecurityPageData): string | null {
 function modelLine(data: SecurityPageData): string | null {
   const { model } = data.status;
   if (model.pickProblem) {
-    // Spec §8.2: `Model @cf/… (your pick openai/gpt-6.1-sol is blocked by the platform admin)`.
+    // Spec §8.2: `Model @cf/… (your pick openai/gpt-6.2-sol is blocked by the platform admin)`.
     return `${model.id ?? 'none'} (${securityPickProblemNote(model.requested, model.pickProblem)})`;
   }
   if (model.thirdParty && model.id) {

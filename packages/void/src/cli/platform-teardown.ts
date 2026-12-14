@@ -322,7 +322,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
   );
   // An application can admit the service token, so delete applications first.
   for (const kind of ['application', 'service-token'] as const) {
-    for (const entry of access.filter((candidate) => candidate.kind === kind)) {
+    for (const entry of access) {
+      if (entry.kind !== kind) {
+        continue;
+      }
       targets.push({ phase: 'access', access: entry });
     }
   }
@@ -344,8 +347,11 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
     targets.push({ phase: 'ingress', workersDev });
   }
   for (const resource of workers
-    .filter((worker) => !isPlatformTailWorker(manifest, worker))
+    .slice()
     .sort((left, right) => rank(left) - rank(right) || left.key.localeCompare(right.key))) {
+    if (isPlatformTailWorker(manifest, resource)) {
+      continue;
+    }
     targets.push({ phase: 'workers', resource });
   }
   for (const resource of queues) {
@@ -356,7 +362,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
       targets.push({ phase: 'dispatch', resource });
     }
   }
-  for (const resource of workers.filter((worker) => isPlatformTailWorker(manifest, worker))) {
+  for (const resource of workers) {
+    if (!isPlatformTailWorker(manifest, resource)) {
+      continue;
+    }
     targets.push({ phase: 'tail', resource });
   }
   for (const kind of ['hyperdrive', 'kv-namespace'] as const) {

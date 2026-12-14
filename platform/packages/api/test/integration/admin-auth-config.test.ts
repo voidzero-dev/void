@@ -191,6 +191,7 @@ describe('browser authentication configuration', () => {
         label: 'Company',
         clientId: 'client',
         issuer: 'https://identity.example.com',
+        requiredGroups: ['employees'],
       },
       'secret',
       null,

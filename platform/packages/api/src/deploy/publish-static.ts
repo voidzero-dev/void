@@ -17,7 +17,7 @@ import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildStaticRoutingJson } from '../routing.ts';
 import { deployments } from '../schema.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
@@ -224,7 +224,7 @@ export async function publishStaticDeployment(input: {
 
     for (const domain of cutoverDomains) {
       if (domain.status === 'active') {
-        const domainKey = `domain:${domain.hostname}`;
+        const domainKey = domainRouteKey(domain.hostname);
         await putTrackedRouting(domainKey, routingJson);
       }
     }

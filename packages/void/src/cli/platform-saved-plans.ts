@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
+import { getErrorMessage, log } from './output.ts';
 import { parsePlatformArgs } from './platform-args.ts';
 import type { PlatformArgs } from './platform-args.ts';
 import { parsePlatformHyperdriveSelection } from './platform-auth-database.ts';
@@ -94,21 +95,15 @@ export function savePlatformInstallChoices(
 }
 
 function readSavedPlatformInstallPlan(path: string, id: string): SavedPlatformInstallPlan {
-  try {
-    const plan = parseSavedPlan(JSON.parse(readFileSync(path, 'utf8')));
-    if (id !== plan.id) {
-      throw new Error('Plan identity does not match its file.');
-    }
-    return plan;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw error;
-    }
-    throw new Error(
-      `platform: Invalid saved installation plan ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
+  const plan = parseSavedPlan(JSON.parse(readFileSync(path, 'utf8')));
+  if (id !== plan.id) {
+    throw new Error('Plan identity does not match its file.');
   }
+  return plan;
+}
+
+function describeSavedPlanError(path: string, error: unknown): string {
+  return `saved installation plan ${path}: ${getErrorMessage(error)}`;
 }
 
 export function findSavedPlatformInstallPlan(
@@ -117,16 +112,18 @@ export function findSavedPlatformInstallPlan(
   directory: string = platformRegistryDirectory(),
 ): SavedPlatformInstallPlan | undefined {
   const id = planId({ account, name });
+  const path = join(directory, `plan-${id}.json`);
   try {
-    return readSavedPlatformInstallPlan(join(directory, `plan-${id}.json`), id);
+    return readSavedPlatformInstallPlan(path, id);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       return undefined;
     }
-    throw error;
+    throw new Error(`platform: Invalid ${describeSavedPlanError(path, error)}`, { cause: error });
   }
 }
 
+/** Plans to offer interactively. A plan that cannot be read is skipped with a warning. */
 export function listSavedPlatformInstallPlans(
   directory: string = platformRegistryDirectory(),
 ): ReadonlyArray<SavedPlatformInstallPlan> {
@@ -139,14 +136,21 @@ export function listSavedPlatformInstallPlans(
     }
     throw error;
   }
-  return entries
-    .filter((entry) => entry.isFile() && /^plan-[a-f0-9]{64}\.json$/.test(entry.name))
-    .map((entry) =>
-      readSavedPlatformInstallPlan(join(directory, entry.name), entry.name.slice(5, -5)),
-    )
-    .sort(
-      (left, right) => right.savedAt.localeCompare(left.savedAt) || left.id.localeCompare(right.id),
-    );
+  const plans: Array<SavedPlatformInstallPlan> = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^plan-[a-f0-9]{64}\.json$/.test(entry.name)) {
+      continue;
+    }
+    const path = join(directory, entry.name);
+    try {
+      plans.push(readSavedPlatformInstallPlan(path, entry.name.slice(5, -5)));
+    } catch (error) {
+      log.warn(`Skipped invalid ${describeSavedPlanError(path, error)}`);
+    }
+  }
+  return plans.sort(
+    (left, right) => right.savedAt.localeCompare(left.savedAt) || left.id.localeCompare(right.id),
+  );
 }
 
 export function removeSavedPlatformInstallPlan(

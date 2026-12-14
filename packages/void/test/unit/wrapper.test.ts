@@ -938,9 +938,10 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
 
   /** workerd loads only relative, `node:` and `cloudflare:` imports, and the shims serve built-ins. */
   function expectSelfContainedHandler(workerDir: string, optionalRequires: Array<string> = []) {
-    for (const file of readdirSync(workerDir).filter((name) =>
-      name.startsWith('__void_migration_handler'),
-    )) {
+    for (const file of readdirSync(workerDir)) {
+      if (!file.startsWith('__void_migration_handler')) {
+        continue;
+      }
       const code = readFileSync(join(workerDir, file), 'utf8');
       const { module } = parseSync(file, code);
       const imports = [

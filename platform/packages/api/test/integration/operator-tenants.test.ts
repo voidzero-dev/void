@@ -46,6 +46,7 @@ import {
   clearTables,
   createOperatorToken,
   createTestDeployment,
+  createTestPreviewProject,
   createTestProject,
   createTestUser,
   mockCfApi,
@@ -824,6 +825,22 @@ describe('operator tenant mutations', () => {
         },
       });
     }
+  });
+
+  test('previews the preview route key for a preview project ownership transfer', async () => {
+    const owner = await createTestUser(env.db, 'preview-transfer-owner');
+    const target = await createTestUser(env.db, 'preview-transfer-target');
+    const project = await createTestPreviewProject(env.db, owner.id, 'preview-transfer');
+
+    const response = await req(`/projects/${project.id}/owner`, {
+      userId: target.id,
+      dryRun: true,
+    });
+
+    expect(response.status).toBe(200);
+    expect((await response.json<{ routingUpdates: Array<string> }>()).routingUpdates).toEqual([
+      `preview:${project.slug}`,
+    ]);
   });
 
   test('previews a live managed Sandbox controller as an ownership transfer blocker', async () => {

@@ -24,6 +24,7 @@ import {
   readLoginRevision,
 } from './configuration.ts';
 import { bindCompanyIdentity } from './identities.ts';
+import { storedAdmission, validateAdmission } from './management.ts';
 import type { PlatformOidcIdentity } from './oidc.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
 import { createHumanSession } from './sessions.ts';
@@ -160,6 +161,29 @@ export async function initializeAuthentication(
         'already_initialized',
       );
     }
+    // Replacing a pending setup, such as renewing its code, is compared with the setup it replaces.
+    validateAdmission(
+      setup.admission,
+      setup.connections.map((entry) => entry.configuration),
+      setup.protection,
+      settings
+        ? storedAdmission(
+            settings,
+            (
+              await transaction
+                .select({ configuration: platformLoginRevisions.configuration })
+                .from(platformLoginConnections)
+                .innerJoin(
+                  platformLoginRevisions,
+                  and(
+                    eq(platformLoginRevisions.connection_id, platformLoginConnections.id),
+                    eq(platformLoginRevisions.revision, platformLoginConnections.revision),
+                  ),
+                )
+            ).map((row) => row.configuration),
+          )
+        : null,
+    );
     if (settings) {
       // Explicit owner-authorized reset is only possible before the first user exists.
       await transaction.delete(platformAuthAttempts);

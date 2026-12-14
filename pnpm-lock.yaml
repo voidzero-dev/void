@@ -1395,6 +1395,10 @@ importers:
         version: 1.10.0(@astrojs/compiler-rs@0.5.3)(@types/node@26.6.12)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(sass-embedded@1.108.2)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(esbuild@0.28.2)(happy-dom@21.0.4)(jiti@2.7.0)(playwright@1.65.2)(sass-embedded@1.108.2)(sass@1.108.2)(svelte@5.60.2)(terser@5.51.4)(tsx@4.23.15)(typescript@7.0.2)(vitest@5.1.2)(yaml@2.9.1)
 
   platform/packages/tail:
+    dependencies:
+      '@void/platform':
+        specifier: workspace:*
+        version: link:../../../packages/platform
     devDependencies:
       '@cloudflare/workers-types':
         specifier: catalog:platform

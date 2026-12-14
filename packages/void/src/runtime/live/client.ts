@@ -373,12 +373,7 @@ export function connectLiveStream(
       if (closed) {
         throw new Error('live: stream is closed.');
       }
-      let unsubscribed = false;
-      return async () => {
-        if (unsubscribed) {
-          return;
-        }
-        unsubscribed = true;
+      const unsubscribe = async (): Promise<void> => {
         if (
           subscriptionVersions.get(subscription.id) !== version ||
           subscriptions.get(subscription.id) !== subscription
@@ -391,6 +386,16 @@ export function connectLiveStream(
           subscriptionVersions.delete(subscription.id);
         }
         closeIfIdle();
+      };
+      // Calls share one request. The subscription stays until the server acknowledges
+      // removing it, so a failed request leaves both sides subscribed and can be retried.
+      let unsubscribing: Promise<void> | null = null;
+      return () => {
+        unsubscribing ??= unsubscribe().catch((error: unknown) => {
+          unsubscribing = null;
+          throw error;
+        });
+        return unsubscribing;
       };
     },
     close() {

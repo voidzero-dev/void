@@ -27,6 +27,7 @@ export {
   getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getOwnedProjectsByUserId,
   getAccessibleProjectsByUserId,
   getAccessibleProjectBySlug,

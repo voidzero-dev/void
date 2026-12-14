@@ -4,6 +4,7 @@
  * stored row with the lenient `readSecurityPolicy`.
  */
 import {
+  currentSecurityModelId,
   DEFAULT_SECURITY_MODEL,
   isSecurityModelId,
   isSecurityModelPriced,
@@ -38,13 +39,17 @@ export type SecurityLimitRange = Readonly<{ min: number; max: number; default: n
 export const SECURITY_LIMIT_RANGES = {
   /** Running scans per installation. */
   concurrency: { min: 1, max: 10, default: 2 },
-  /** Wall clock per scan, the only timeout setting. 340 calls at about 9 s each fit in 60. */
+  /**
+   * Wall clock per scan, the only timeout setting. A hunt has no turn budget; Engine B
+   * counts this clock in its budget share and wraps up before it (`x-void-scan-wrap-up: time`).
+   */
   timeoutMinutes: { min: 5, max: 60, default: 60 },
   maxInputTokens: { min: 50_000, max: 20_000_000, default: 10_000_000 },
   maxOutputTokens: { min: 5000, max: 200_000, default: 120_000 },
   /**
-   * Model calls per scan. Above the runner's planned worst case (40 + 10 verify x 30 = 340;
-   * 360 for a `standard` sweep). A retried call uses a call but not a turn.
+   * Model calls per scan. A hunt has no turn budget: Engine B asks it for its report once
+   * 40% of this or another cap is left, for verify, and asks any session two calls before
+   * the cap. A retried call uses a call but not a turn.
    */
   modelCallsPerScan: { min: 10, max: 500, default: 500 },
 } as const;
@@ -443,8 +448,12 @@ function blockedModelsFrom(value: unknown, strict: boolean): ReadonlyArray<Secur
         throw new Error(`Blocked model listed twice: ${id}.`);
       }
       blocked.push(id);
-    } else if (isSecurityModelId(entry) && !blocked.includes(entry)) {
-      blocked.push(entry);
+    } else {
+      // A renamed model stays blocked under its new ID.
+      const id = currentSecurityModelId(entry);
+      if (id !== null && !blocked.includes(id)) {
+        blocked.push(id);
+      }
     }
   }
   return blocked;
@@ -472,8 +481,9 @@ function readDefaultModel(
   blocked: ReadonlyArray<SecurityModelId>,
   notice: SecurityThirdPartyNotice | null,
 ): SecurityModelId {
-  if (isSecurityModelId(value) && canBeDefaultModel(value, blocked, notice)) {
-    return value;
+  const stored = currentSecurityModelId(value);
+  if (stored !== null && canBeDefaultModel(stored, blocked, notice)) {
+    return stored;
   }
   const fallback = SECURITY_MODEL_IDS.find((id) => canBeDefaultModel(id, blocked, notice));
   if (!fallback) {

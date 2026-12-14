@@ -1,5 +1,6 @@
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
+import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
 import { getProjectQueueName } from '../naming.ts';
@@ -190,6 +191,9 @@ export async function provisionBindings(
     { type: 'service', name: '__VOID_PROXY', service: aiProxyService },
     { type: 'plain_text', name: '__PROJECT_ID', text: projectId },
     { type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: platform.proxyToken },
+    // Tells the SDK that dispatch verifies the Access token, keeps it from the Worker and sets
+    // the identity headers. A Worker without it ignores those headers.
+    { type: 'plain_text', name: ACCESS_IDENTITY_BINDING, text: '1' },
     // Project slug — the SINGLE producer of `__VOID_PROJECT_SLUG`. `void/email`
     // needs it on every worker to default an outbound `from` to
     // `<slug>+noreply@<domain>`, and the sandbox runtime reads the same name.

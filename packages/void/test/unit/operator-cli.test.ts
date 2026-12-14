@@ -288,6 +288,22 @@ describe('operator argument and help coverage', () => {
       });
     }
   });
+  it('parses custom domain verified zones and approvals', () => {
+    expect(
+      parseOperatorArgs(['custom-domains', 'verified-zones-set', 'corp.example,example.net']),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/custom-domains/verified-zones',
+      body: { zones: 'corp.example,example.net' },
+    });
+    expect(
+      parseOperatorArgs(['custom-domains', 'approve', 'proj_1', 'wiki.corp.example', '--yes']),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/projects/proj_1/custom-domains/approve',
+      body: { hostname: 'wiki.corp.example' },
+    });
+  });
   it('parses Zero Trust configuration and project overrides without accepting a token in argv', () => {
     expect(
       parseOperatorArgs([
@@ -1777,10 +1793,69 @@ describe('operator transport and execution', () => {
     const lines = write.mock.calls.map(([line]) => String(line));
     expect(lines).toEqual([
       '1234 GET /x 2J 503',
-      '  [error] ["hi  2J"," 52;c;ZXZpbA== "]',
-      '  Error : bad 31m',
+      '  [error] hi 2J 52;c;ZXZpbA==',
+      '  Error : bad31m',
     ]);
     expect(lines.some((line) => /[\u0080-\u009f]/.test(line))).toBe(false);
+  });
+
+  it('prints build and runtime log text the same way as void build logs and void logs', async () => {
+    vi.stubEnv('VOID_API_URL', 'https://one.example');
+    vi.stubEnv('VOID_OPERATOR_TOKEN', 'operator');
+    const write = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({
+            lines: [
+              { seq: 1, line: '\u001b[32mok\u001b[0m\tdone' },
+              { seq: 2, line: 'a\u001b]52;c;ZXZpbA==\u0007b\u001b[2J' },
+            ],
+            lastSeq: 2,
+            terminal: false,
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            data: [
+              {
+                timestamp: 1234,
+                method: 'GET',
+                url: '/x',
+                status: '500',
+                logs: [
+                  {
+                    level: 'error',
+                    // A console call's arguments, as the tail worker stores them.
+                    message: [
+                      '\u001b[31mfailed\u001b[0m',
+                      { code: 1 },
+                      null,
+                      'done\u001b]0;title\u0007',
+                    ],
+                  },
+                ],
+                exceptions: [{ name: 'Error', message: 'bad\u001b[2K\rworse' }],
+              },
+            ],
+            nextCursor: null,
+            watermark: '1235',
+          }),
+        ),
+    );
+
+    await runOperatorCommand(parseOperatorArgs(['build', 'logs', 'id']));
+    await runOperatorCommand(parseOperatorArgs(['deployment', 'logs', 'deployment-1']));
+
+    expect(write.mock.calls.map(([line]) => String(line))).toEqual([
+      '\u001b[32mok\u001b[0m\tdone\u001b[0m',
+      'ab',
+      '1234 GET /x 500',
+      '  [error] \u001b[31mfailed\u001b[0m\u001b[0m {"code":1} null done',
+      '  Error: badworse',
+    ]);
   });
 
   it('renders every worker and audit event field without table-column truncation', async () => {

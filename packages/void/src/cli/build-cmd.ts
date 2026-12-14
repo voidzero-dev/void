@@ -7,6 +7,7 @@ import type { BuildLogsResponse } from './client.ts';
 import { dim, pc, printSuccess, log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 import { getRequestedProjectSlug, resolveProjectBySlug } from './resolve-project.ts';
+import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 const POLL_MS = 1000;
 const BUILD_LOG_DRAIN_TIMEOUT_MS = 2 * 60_000;
@@ -164,11 +165,13 @@ async function runBuildLogsCommand(
     buildId = builds[0].id;
   }
 
-  // Writer: append to a file, or print to stdout.
+  // Writer: append to a file, or print to stdout. Build output comes from user
+  // code, so terminal commands in it are stripped before they reach a terminal;
+  // a file keeps the raw lines as the build wrote them.
   const { output } = args;
   const write = output
     ? (line: string): void => appendFileSync(output, `${line}\n`)
-    : (line: string): void => console.log(line);
+    : (line: string): void => console.log(sanitizeTerminalLogText(line));
 
   // First page (since=0). A transient failure on the FIRST poll must not kill
   // `--follow` either: on a fatal error we exit with a friendly message, on a

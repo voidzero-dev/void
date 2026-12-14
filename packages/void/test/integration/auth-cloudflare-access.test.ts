@@ -56,8 +56,13 @@ function sign(claims: JWTPayload = {}): Promise<string> {
     .sign(teamKey.privateKey);
 }
 
-/** A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. */
-function createApp(): string {
+/**
+ * A Void app whose `auth.ts` signs people in with `cloudflareAccess()`. `platform` adds the
+ * binding that Void platform dispatch deploys with Workers it sets Access identity headers for.
+ */
+const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
+
+function createApp({ platform = false }: { platform?: boolean } = {}): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cloudflare-access-')));
   const write = (path: string, source: string) => {
     const file = join(root, path);
@@ -82,6 +87,7 @@ function createApp(): string {
           ACCESS_OUTAGE_TEAM_DOMAIN: outage.team,
           ACCESS_AUD: AUDIENCE,
           BETTER_AUTH_SECRET: 'local-test-secret-with-at-least-32-characters',
+          ...(platform ? { __VOID_ACCESS_IDENTITY: '1', __PROJECT_ID: 'project-a' } : {}),
         },
       },
     })};`,
@@ -119,6 +125,13 @@ export const POST = GET;
 `;
   write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
   write('routes/me.ts', route);
+  write(
+    'routes/identity.ts',
+    `import { defineHandler } from 'void';
+import { getAccessIdentity } from 'void/auth/access-identity';
+export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
+`,
+  );
   // Calls Better Auth directly with the request's own headers, as an app handler may.
   write(
     'routes/handler-session.ts',
@@ -142,11 +155,31 @@ import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({
   messages: { client: ${anything}, server: ${anything} },
   onBeforeConnect(ctx) {
+    // \`?whoami\` reports the room's user and session instead of connecting.
+    if (new URL(ctx.request.url).searchParams.has('whoami')) {
+      return Response.json({ email: ctx.user?.email ?? null, session: getSession()?.session ?? null });
+    }
     if (!ctx.user) {
       return new Response('Unauthorized', { status: 401 });
     }
   },
   onRequest: () => Response.json({ token: getSession()?.session.token ?? null }),
+});
+`,
+  );
+  // Adds the Worker's user to a `?whoami` answer from a room.
+  write(
+    'middleware/02.whoami.ts',
+    `import { defineMiddleware } from 'void';
+import { getUser } from 'void/auth';
+export default defineMiddleware(async (c, next) => {
+  if (c.req.query('whoami') === undefined) {
+    return next();
+  }
+  const worker = getUser()?.email ?? '';
+  await next();
+  c.res = new Response(c.res.body, c.res);
+  c.res.headers.set('x-worker-user', worker);
 });
 `,
   );
@@ -235,7 +268,8 @@ function describeApp(mode: 'dev' | 'production') {
       if (mode === 'production') {
         // The preview reads the local D1 database, which needs the auth tables first.
         run(root, cli, ['db', 'push']);
-        run(root, vp, ['build'], { NODE_ENV: 'production' });
+        // Set for the build too: a production build must ignore it.
+        run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
       }
       server = await startServer(
         (port) =>
@@ -250,7 +284,10 @@ function describeApp(mode: 'dev' | 'production') {
               String(port),
               '--strictPort',
             ],
-            { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+            {
+              cwd: root,
+              env: { ...process.env, VOID_INSPECTOR_PORT: 'false', VOID_DEV_ACCESS_EMAIL },
+            },
           ),
         60_000,
         { expectStatus: 200 },
@@ -387,63 +424,206 @@ function describeApp(mode: 'dev' | 'production') {
       expect(await sessionCount()).toBe(before + 2);
     });
 
-    /** Sends a WebSocket upgrade with an Access token and no session cookie. */
-    function upgrade(
-      path: string,
-      token: string,
-    ): Promise<{ status: number; cookies: Array<string> }> {
-      return new Promise((resolve, reject) => {
-        const req = httpRequest(server.base + path, {
-          headers: {
-            connection: 'Upgrade',
-            upgrade: 'websocket',
-            'sec-websocket-version': '13',
-            'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
-            'cf-access-jwt-assertion': token,
-          },
-        });
-        req.on('upgrade', (response, socket) => {
-          socket.destroy();
-          resolve({
-            status: response.statusCode ?? 0,
-            cookies: response.headers['set-cookie'] ?? [],
+    describe('WebSocket upgrades', () => {
+      type Upgraded = {
+        status: number;
+        cookies: Array<string>;
+        headers: Record<string, unknown>;
+        body: string;
+      };
+
+      /** Sends a WebSocket upgrade with an Access token and the jar's cookies, from `origin` (none when null). */
+      function upgrade(
+        path: string,
+        token: string,
+        {
+          jar = new CookieJar(),
+          origin = server.base,
+        }: { jar?: CookieJar; origin?: string | null } = {},
+      ): Promise<Upgraded> {
+        const cookie = jar.header();
+        return new Promise((resolve, reject) => {
+          const req = httpRequest(server.base + path, {
+            headers: {
+              connection: 'Upgrade',
+              upgrade: 'websocket',
+              ...(origin ? { origin } : {}),
+              'sec-websocket-version': '13',
+              'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+              'cf-access-jwt-assertion': token,
+              ...(cookie ? { cookie } : {}),
+            },
           });
+          req.on('upgrade', (response, socket) => {
+            socket.destroy();
+            resolve({
+              status: response.statusCode ?? 0,
+              cookies: response.headers['set-cookie'] ?? [],
+              headers: response.headers,
+              body: '',
+            });
+          });
+          req.on('response', (response) => {
+            let body = '';
+            response.setEncoding('utf8');
+            response.on('data', (chunk: string) => (body += chunk));
+            response.on('end', () =>
+              resolve({
+                status: response.statusCode ?? 0,
+                cookies: response.headers['set-cookie'] ?? [],
+                headers: response.headers,
+                body,
+              }),
+            );
+          });
+          req.on('error', reject);
+          req.end();
         });
-        req.on('response', (response) => {
-          response.resume();
-          resolve({ status: response.statusCode ?? 0, cookies: [] });
+      }
+
+      /** The user the Worker and the room each give an upgrade, without connecting. */
+      async function whoami(
+        token: string,
+        options?: { jar?: CookieJar; origin?: string | null },
+      ): Promise<{ worker: string | null; room: string | null; cookies: Array<string> }> {
+        const answer = await upgrade('/socket?whoami', token, options);
+        expect(answer.status, answer.body).toBe(200);
+        return {
+          worker: (answer.headers['x-worker-user'] as string | undefined) || null,
+          room: (JSON.parse(answer.body) as { email: string | null }).email,
+          cookies: answer.cookies,
+        };
+      }
+
+      async function signInTo(path: string, token: string): Promise<CookieJar> {
+        const response = await fetch(server.base + path, {
+          headers: { origin: server.base, 'cf-access-jwt-assertion': token },
         });
-        req.on('error', reject);
-        req.end();
-      });
-    }
+        await response.body?.cancel();
+        const jar = new CookieJar().apply(response);
+        expect(jar.sessionToken()).toBeDefined();
+        return jar;
+      }
 
-    it('creates one session row for a WebSocket connection without a session cookie', async () => {
-      const before = await sessionCount();
-      const token = await sign({ email: 'socket@example.test' });
-      // The Worker resolves the upgrade, then forwards it to the Durable Object, which resolves
-      // it again for the connection.
-      const upgraded = await upgrade('/socket', token);
-      expect(upgraded.status).toBe(101);
-      expect(upgraded.cookies.some((cookie) => cookie.includes('better-auth.session_token='))).toBe(
-        true,
-      );
-      expect(await sessionCount()).toBe(before + 1);
-    });
+      const cleared = (cookies: Array<string>) =>
+        cookies.some((cookie) => cookie.includes('better-auth.session_token=;'));
 
-    // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
-    it.skipIf(mode === 'dev')(
-      'creates one session row for a WebSocket upgrade through c.rewrite()',
-      async () => {
+      // The route refuses a connection without a user, so 101 means the connection has one.
+      it('gives an upgrade without a session the token’s user and saves no session', async () => {
         const before = await sessionCount();
-        const upgraded = await upgrade(
-          '/rewritten-socket',
-          await sign({ email: 'rewrite@example.test' }),
+        const token = await sign({ email: 'socket@example.test' });
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const upgraded = await upgrade('/socket', token);
+          expect(upgraded.status).toBe(101);
+          expect(upgraded.cookies).toEqual([]);
+        }
+        expect(await whoami(token)).toEqual({
+          worker: 'socket@example.test',
+          room: 'socket@example.test',
+          cookies: [],
+        });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      // A Node client, like the one in the WebSockets guide, may send no Origin.
+      it('gives an upgrade without an Origin the token’s user and saves no session', async () => {
+        const before = await sessionCount();
+        const token = await sign({ email: 'node-client@example.test' });
+        expect((await upgrade('/socket', token, { origin: null })).status).toBe(101);
+        expect(await whoami(token, { origin: null })).toEqual({
+          worker: 'node-client@example.test',
+          room: 'node-client@example.test',
+          cookies: [],
+        });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('gives a connection’s session the lifetime of a saved session', async () => {
+        type Lifetime = { session: { createdAt: string; expiresAt: string } };
+        const lifetime = ({ session }: Lifetime) =>
+          Date.parse(session.expiresAt) - Date.parse(session.createdAt);
+        const token = await sign({ email: 'lifetime@example.test' });
+        const connection = await upgrade('/socket?whoami', token);
+        const saved = await fetch(`${server.base}/api/auth/get-session`, {
+          headers: { 'cf-access-jwt-assertion': token },
+        });
+        const expected = lifetime(await saved.json<Lifetime>());
+        expect(expected).toBeGreaterThan(5 * 60 * 1000);
+        expect(Math.abs(lifetime(JSON.parse(connection.body) as Lifetime) - expected)).toBeLessThan(
+          2000,
         );
-        expect(upgraded.status).toBe(101);
+      });
+
+      it('gives an upgrade from an untrusted origin no user', async () => {
+        const before = await sessionCount();
+        const token = await sign({ email: 'socket@example.test' });
+        const origin = 'https://attacker.example';
+        expect((await upgrade('/socket', token, { origin })).status).toBe(401);
+        expect(await whoami(token, { origin })).toEqual({ worker: null, room: null, cookies: [] });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('neither replaces a session nor connects the token’s user from an untrusted origin', async () => {
+        const jar = await signInTo('/me', await sign({ email: 'socket@example.test' }));
+        const before = await sessionCount();
+        // Void ignores the session cookie from an untrusted origin, so the session is untouched.
+        expect(
+          await whoami(await sign({ email: 'other-socket@example.test' }), {
+            jar,
+            origin: 'https://attacker.example',
+          }),
+        ).toEqual({ worker: null, room: null, cookies: [] });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('starts a session for the same request without Upgrade', async () => {
+        const before = await sessionCount();
+        await signInTo('/socket', await sign({ email: 'socket@example.test' }));
         expect(await sessionCount()).toBe(before + 1);
-      },
-    );
+      });
+
+      it('keeps the session an upgrade carries', async () => {
+        const token = await sign({ email: 'socket@example.test' });
+        const jar = await signInTo('/me', token);
+        const before = await sessionCount();
+        const upgraded = await upgrade('/socket', token, { jar });
+        expect(upgraded.status).toBe(101);
+        expect(upgraded.cookies).toEqual([]);
+        expect(await whoami(token, { jar })).toEqual({
+          worker: 'socket@example.test',
+          room: 'socket@example.test',
+          cookies: [],
+        });
+        expect(await sessionCount()).toBe(before);
+      });
+
+      it('ends the session an upgrade carries and connects the token’s user instead', async () => {
+        const jar = await signInTo('/me', await sign({ email: 'socket@example.test' }));
+        const before = await sessionCount();
+        const answer = await whoami(await sign({ email: 'other-socket@example.test' }), { jar });
+        expect(answer).toMatchObject({
+          worker: 'other-socket@example.test',
+          room: 'other-socket@example.test',
+        });
+        expect(cleared(answer.cookies)).toBe(true);
+        expect(await sessionCount()).toBe(before - 1);
+      });
+
+      // In dev, routing rebuilds a rewritten response to add its trace header, which fails for a 101.
+      it.skipIf(mode === 'dev')('gives an upgrade through c.rewrite() its user', async () => {
+        const token = await sign({ email: 'rewrite@example.test' });
+        const before = await sessionCount();
+        const cookieless = await upgrade('/rewritten-socket', token);
+        expect(cookieless.status).toBe(101);
+        expect(cookieless.cookies).toEqual([]);
+        expect(await sessionCount()).toBe(before);
+
+        const jar = await signInTo('/me', token);
+        const withSession = await upgrade('/rewritten-socket', token, { jar });
+        expect(withSession.status).toBe(101);
+        expect(await sessionCount()).toBe(before + 1);
+      });
+    });
 
     it('creates one session row for a request rewritten to the session endpoint', async () => {
       const before = await sessionCount();
@@ -538,6 +718,32 @@ function describeApp(mode: 'dev' | 'production') {
 
     it(
       mode === 'dev'
+        ? 'getAccessIdentity() returns VOID_DEV_ACCESS_EMAIL on the dev server'
+        : 'getAccessIdentity() ignores VOID_DEV_ACCESS_EMAIL in a production build',
+      async () => {
+        const identity = await fetch(`${server.base}/identity`);
+        expect(await identity.json()).toEqual(
+          mode === 'dev' ? { email: VOID_DEV_ACCESS_EMAIL, name: null, sub: null } : null,
+        );
+      },
+    );
+
+    it('ignores Void platform identity headers that no platform dispatch set', async () => {
+      const headers = {
+        'void-access-email': 'person@example.test',
+        'void-access-sub': 'id',
+        'void-access-project': 'project-a',
+      };
+      const identity = await fetch(`${server.base}/identity`, { headers });
+      expect(await identity.json()).toEqual(
+        mode === 'dev' ? { email: VOID_DEV_ACCESS_EMAIL, name: null, sub: null } : null,
+      );
+      const { body } = await me(new CookieJar(), { headers });
+      expect(body.email).toBe(mode === 'dev' ? DEV_EMAIL : null);
+    });
+
+    it(
+      mode === 'dev'
         ? 'signs in the dev user on the dev server when there is no token'
         : 'ignores the dev user in a production build',
       async () => {
@@ -552,6 +758,93 @@ function describeApp(mode: 'dev' | 'production') {
 
 describeApp('dev');
 describeApp('production');
+
+describe('a production build behind Void platform dispatch', () => {
+  let root: string;
+  let server: StartedServer;
+  // What dispatch sends project-a's Worker once it has verified the Access token.
+  let dispatched: Record<string, string>;
+
+  beforeAll(async () => {
+    dispatched = {
+      'cf-access-jwt-assertion': await sign(),
+      'void-access-email': 'Person@Example.test',
+      'void-access-sub': 'person-id',
+      'void-access-name': encodeURIComponent('Person Example'),
+      'void-access-project': 'project-a',
+      'void-access-audience': AUDIENCE,
+    };
+    root = createApp({ platform: true });
+    run(root, cli, ['db', 'push']);
+    run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+    server = await startServer(
+      (port) =>
+        spawnTestServer(
+          process.execPath,
+          [vp, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+          { cwd: root, env: { ...process.env, VOID_INSPECTOR_PORT: 'false' } },
+        ),
+      60_000,
+      { expectStatus: 200 },
+    );
+  }, 150_000);
+
+  afterAll(async () => {
+    if (server) {
+      await killChild(server.child);
+    }
+    if (root) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('getAccessIdentity() returns the identity dispatch verified', async () => {
+    const response = await fetch(`${server.base}/identity`, { headers: dispatched });
+    expect(await response.json()).toEqual({
+      email: 'Person@Example.test',
+      name: 'Person Example',
+      sub: 'person-id',
+    });
+    // A public project: dispatch deleted any identity headers and set none.
+    const unprotected = await fetch(`${server.base}/identity`);
+    expect(await unprotected.json()).toBeNull();
+  });
+
+  it("getAccessIdentity() returns null for another project's identity", async () => {
+    const response = await fetch(`${server.base}/identity`, {
+      headers: { ...dispatched, 'void-access-project': 'project-b' },
+    });
+    expect(await response.json()).toBeNull();
+  });
+
+  it('cloudflareAccess() signs the visitor in from that identity', async () => {
+    const jar = new CookieJar();
+    const signedIn = await fetch(`${server.base}/me`, { headers: dispatched });
+    jar.apply(signedIn);
+    expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
+    expect(jar.sessionToken()).toBeDefined();
+  });
+
+  it("cloudflareAccess() refuses an identity verified for an audience the app doesn't accept", async () => {
+    const response = await fetch(`${server.base}/me`, {
+      headers: { ...dispatched, 'void-access-audience': 'shared-aud' },
+    });
+    expect(await response.json()).toEqual({ email: null, name: null });
+  });
+
+  it('cloudflareAccess() keeps verifying the token on a domain whose Access the owner manages', async () => {
+    // A redeployed project with its own Access application on a custom domain. Dispatch doesn't
+    // manage Access for that host, so it forwards the token and sets no identity headers.
+    const headers = { 'cf-access-jwt-assertion': await sign() };
+    const jar = new CookieJar();
+    const signedIn = await fetch(`${server.base}/me`, { headers });
+    jar.apply(signedIn);
+    expect(await signedIn.json()).toEqual({ email: 'person@example.test', name: 'Person Example' });
+    expect(jar.sessionToken()).toBeDefined();
+    const identity = await fetch(`${server.base}/identity`, { headers });
+    expect(await identity.json()).toBeNull();
+  });
+});
 
 afterAll(async () => {
   for (const { server } of [certs, outage]) {

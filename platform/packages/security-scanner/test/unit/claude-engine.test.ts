@@ -40,7 +40,7 @@ describe('Engine A (spec §15.3)', () => {
       model: 'anthropic/claude-sonnet-5.5',
       root: '/scan',
       system: 'system text',
-      maxTurns: 40,
+      maxTurns: 200,
       session: 3,
       baseUrl: 'http://model.void.internal',
       configDir: '/home/scanner/claude-x',

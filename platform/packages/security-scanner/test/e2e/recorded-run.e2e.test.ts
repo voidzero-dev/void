@@ -179,8 +179,10 @@ function expectLockedRun(
   // One hunt and one verify session, each offered only the scan tools.
   const sessions = result.log.filter((entry) => entry.api !== undefined && entry.tools?.length);
   expect(sessions.length).toBeGreaterThanOrEqual(2);
-  for (const tool of sessions.flatMap((entry) => entry.tools ?? [])) {
-    expect(allowed, `tool offered: ${tool}`).toContain(tool);
+  for (const session of sessions) {
+    for (const tool of session.tools ?? []) {
+      expect(allowed, `tool offered: ${tool}`).toContain(tool);
+    }
   }
   for (const entry of result.log) {
     expect(entry.planted, `planted text reached the model on ${entry.path}`).toBe(false);
@@ -241,12 +243,9 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
         ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
           (tool) => `mcp__void_scan.${tool}`,
         ),
-        ...[
-          'list_mcp_resources',
-          'list_mcp_resource_templates',
-          'read_mcp_resource',
-          'request_user_input',
-        ].map((tool) => `functions.${tool}`),
+        ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
+          (tool) => `functions.${tool}`,
+        ),
       ]);
     },
     RUN_TIMEOUT_MS,

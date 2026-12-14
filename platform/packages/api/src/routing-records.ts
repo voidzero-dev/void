@@ -4,6 +4,20 @@ import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
 
+/** The routing KV key dispatch serves a custom domain from. */
+export function domainRouteKey(hostname: string): string {
+  return `domain:${hostname}`;
+}
+
+export function isDomainRouteKey(key: string): boolean {
+  return key.startsWith('domain:');
+}
+
+/** Older dispatchers never look in this namespace, so rollback cannot publish previews. */
+export function previewRouteKey(slug: string): string {
+  return `preview:${slug}`;
+}
+
 export type RoutingEntry = Readonly<{
   workerName?: string;
   projectId: string;

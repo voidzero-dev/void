@@ -1361,9 +1361,14 @@ async function sendViaCustomDomain(
     }
   }
 
-  for (const delivery of deliveries.filter((d) =>
-    admission.recipients.some((r) => r.recipient === d.recipient && r.state === 'reserved'),
-  )) {
+  for (const delivery of deliveries) {
+    if (
+      !admission.recipients.some(
+        (r) => r.recipient === delivery.recipient && r.state === 'reserved',
+      )
+    ) {
+      continue;
+    }
     try {
       await finishEmailAttempt(
         context.env,
@@ -1552,7 +1557,10 @@ async function admitDirectSend(
             },
     }));
   if (admission.replay) {
-    for (const row of admission.recipients.filter((r) => r.state === 'reserved')) {
+    for (const row of admission.recipients) {
+      if (row.state !== 'reserved') {
+        continue;
+      }
       deliveries.push({
         recipient: row.recipient,
         ok: false,

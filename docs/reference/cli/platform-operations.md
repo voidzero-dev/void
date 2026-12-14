@@ -26,7 +26,7 @@ Read its runtime logs with:
 void platform deployment logs <id> [--since <time>] [--cursor <cursor>] [--limit <n>] [--follow]
 ```
 
-The default is the last hour, oldest first, with up to 100 records. `--since` accepts a duration such as `10m`, `2h`, or `1d`, an ISO date, or epoch milliseconds. Set `--limit` from 1 to 500 and pass the response's `nextCursor` as `--cursor` to read another page.
+The default is the last hour, oldest first, with up to 100 records. `--since` accepts a duration such as `10m`, `2h`, or `1d`, an ISO date, or epoch milliseconds. Set `--limit` from 1 to 500 and pass the response's `nextCursor` as `--cursor` to read another page. Without `--json`, log and exception messages keep their colors, tabs and line breaks; other terminal escape sequences are removed, as in `void logs`.
 
 `--follow` reads the remaining pages and checks for new logs every two seconds until you press Ctrl+C. It checks a five-minute overlap for delayed records and suppresses replayed rows. Records that arrive later may need a subsequent historical query. Following stops with an error if a window exceeds 10,000 records; use a narrower historical query in that case.
 
@@ -39,7 +39,7 @@ void platform build show <id>
 void platform build logs <id> [--since <sequence>] [--limit <n>] [--follow]
 ```
 
-Build logs start at sequence `0` and return up to 500 lines. Use the returned `lastSeq` as `--since` to continue; `--limit` accepts 1 to 500. Container log retrieval requires managed builds to be enabled. GitHub Actions builds return an external log URL.
+Build logs start at sequence `0` and return up to 500 lines. Use the returned `lastSeq` as `--since` to continue; `--limit` accepts 1 to 500. Container log retrieval requires managed builds to be enabled. GitHub Actions builds return an external log URL. Without `--json`, log lines keep their colors; other terminal escape sequences are removed, as in `void build logs`.
 
 Following waits for the final logs after the build becomes terminal. If completion cannot be confirmed within two minutes, the command exits with an error.
 

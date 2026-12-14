@@ -33,6 +33,11 @@ import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { platformAccessHealthTargets } from '../../src/cli/platform-access-health.ts';
+import {
+  PLATFORM_PUBLIC_ACCESS_POLICY,
+  platformAccessFingerprint,
+  platformAccessPublicApplication,
+} from '../../src/cli/platform-access-provision.ts';
 import type { AiLoggingProjectionKv } from '../../src/cli/platform-ai-logging-projection.ts';
 import { PlatformCloudflareApiError } from '../../src/cli/platform-cloudflare.ts';
 import {
@@ -109,6 +114,7 @@ import {
   savePlatformSetupDraft,
 } from '../../src/cli/platform-setup-draft.ts';
 import { resolvePinnedApiBaseUrl } from '../../src/cli/provision.ts';
+import { platformAccessFixture } from '../fixtures/platform-access.ts';
 
 const directories: Array<string> = [];
 type InstallArguments = Parameters<typeof installPlatformImplementation>;
@@ -1390,6 +1396,41 @@ describe('platform installer', () => {
         }),
       }),
     ).toThrow('canonical base64');
+  });
+
+  it('upgrades a completed installation whose original setup trusted an OIDC login without a group', () => {
+    const {
+      jwtSecret: _jwtSecret,
+      projectSecretKey: _projectSecretKey,
+      ...fresh
+    } = FRESH_SECRETS_INPUT;
+    // Earlier releases accepted company signup through any OIDC login. The installed checkpoint
+    // keeps that setup, and upgrading must not judge it by today's rule for new settings.
+    const authenticationSetupJson = JSON.stringify({
+      connections: [
+        {
+          configuration: {
+            id: 'company',
+            kind: 'oidc',
+            label: 'Company SSO',
+            issuer: 'https://identity.example.com',
+            clientId: 'client',
+          },
+          clientSecret: 'oidc-secret',
+        },
+      ],
+      administratorConnectionId: 'company',
+      bootstrapCredentialHash: 'a'.repeat(64),
+      admission: { mode: 'company', connections: ['company'], access: false },
+      protection: null,
+    });
+    expect(
+      createPlatformInstallationSecrets({
+        ...fresh,
+        existingInstallation: true,
+        checkpoint: { authenticationSetupJson },
+      }).authenticationSetupJson,
+    ).toBe(authenticationSetupJson);
   });
 
   it('requires both halves of a replaced R2 key pair', () => {
@@ -5424,6 +5465,162 @@ describe('platform installer', () => {
       source: 'custom',
     });
     expect(upgraded.manifest.resources).toHaveLength(16);
+  });
+
+  it('deploys the tail Worker first and binds it as the outbound Worker when the policy turns on', async () => {
+    const platform = await installedPlatform();
+    const configs: Array<Record<string, unknown>> = [];
+    const plan = {
+      ...platform.upgradedPlan,
+      deployment: createPlatformDeploymentManifest({
+        ...platform.upgradedPlan.deployment,
+        network: { outbound: { deny: ['intranet.example.com'] } },
+      }),
+    };
+    await installPlatform(plan, platform.secrets, platform.sourceManifest, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: platform.upgradeClient,
+      deployWorker: async (config) => {
+        configs.push(config);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+    const names = platform.deployment.resources;
+    expect(configs.slice(0, 5).map((config) => config.name)).toEqual([
+      names.tailWorker,
+      names.apiWorker,
+      names.proxyWorker,
+      names.emailGatewayWorker,
+      names.dispatchWorker,
+    ]);
+    for (const config of configs.filter((config) => config.name !== names.tailWorker)) {
+      expect(config.dispatch_namespaces).toEqual([
+        expect.objectContaining({ binding: 'DISPATCH', outbound: { service: names.tailWorker } }),
+      ]);
+    }
+    const tail = configs.find((config) => config.name === names.tailWorker)!;
+    expect((tail.vars as Record<string, string>).PLATFORM_OUTBOUND_DENY.split(',')).toContain(
+      'intranet.example.com',
+    );
+  });
+
+  describe('public Access applications of retired platform hostnames', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    });
+
+    async function retiredHostname(options: { endpoint?: boolean } = {}) {
+      const platform = await installedPlatform();
+      const { sourceManifest, upgradedPlan, upgradeClient } = platform;
+      const env = platformAccessFixture();
+      const hostname = 'old-api.example.com';
+      const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+      const key = `public-api-${sha(hostname).slice(0, 12)}`;
+      const nonce = sha(`void-access-health:${sourceManifest.ownershipNonce}`).slice(0, 32);
+      const name = `void-${sourceManifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
+      const expected = platformAccessPublicApplication(hostname, PLATFORM_PUBLIC_ACCESS_POLICY);
+      env.apps.set('old-api', { ...expected, id: 'old-api', name });
+      const secrets = {
+        ...platform.secrets,
+        accessHealthProvisioningJson: JSON.stringify({
+          version: 1,
+          accountId: 'account',
+          installationId: sourceManifest.id,
+          nonce,
+          resources: {
+            [key]: {
+              id: 'old-api',
+              name,
+              fingerprint: platformAccessFingerprint(expected),
+              pending: false,
+            },
+          },
+        }),
+      };
+      // The app-access token's client reaches Cloudflare Access.
+      const request = PlatformCloudflareClient.prototype.request;
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(function (
+        this: PlatformCloudflareClient,
+        path,
+        init,
+      ) {
+        return path.includes('/access/')
+          ? env.transport.request(path, init)
+          : request.call(this, path, init);
+      });
+      // Until the upgrade that moves the API has switched over, the old
+      // hostname is still the recorded endpoint.
+      const manifest = options.endpoint
+        ? {
+            ...sourceManifest,
+            endpoints: { ...sourceManifest.endpoints, apiUrl: `https://${hostname}` },
+          }
+        : sourceManifest;
+      const deployed: Array<string> = [];
+      const progress: Array<string> = [];
+      const upgrade = () =>
+        installPlatform(upgradedPlan, secrets, manifest, {
+          acquireDatabaseLifecycleLock,
+          claimDatabase,
+          client: upgradeClient,
+          deployWorker: async (config) => {
+            deployed.push(String(config.name));
+          },
+          onProgress: (message) => progress.push(message),
+          prepareDatabase,
+          revalidateBeforeWorkerDeploy: async () => {},
+          runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+          verifyHealth: async () => {},
+        });
+      return { env, name, deployed, progress, upgrade };
+    }
+
+    it('keeps the application while the hostname is still a recorded endpoint', async () => {
+      const { env, deployed, upgrade } = await retiredHostname({ endpoint: true });
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(deployed).not.toEqual([]);
+    });
+
+    it('removes the application in the next upgrade', async () => {
+      const { env, upgrade } = await retiredHostname();
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      const result = await upgrade();
+      expect(env.apps.has('old-api')).toBe(false);
+      expect(
+        readInstallationRecoverySecrets(result.manifest)?.accessHealthProvisioningJson,
+      ).not.toContain('old-api');
+    });
+
+    it('names the application without a token and removes it on the rerun with one', async () => {
+      const { env, name, progress, upgrade } = await retiredHostname();
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', '');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(progress).toContain(
+        `Void could not remove its public Access applications for hostnames the platform no longer uses: ${name} (old-api). Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
+      );
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await upgrade();
+      expect(env.apps.has('old-api')).toBe(false);
+    });
+
+    it('stops the upgrade before any change when the application was edited', async () => {
+      const { env, deployed, upgrade } = await retiredHostname();
+      env.apps.get('old-api')!.policies = [{ decision: 'allow', include: [{ everyone: {} }] }];
+      vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+      await expect(upgrade()).rejects.toThrow(
+        'does not match the single Bypass policy for Everyone',
+      );
+      expect(env.apps.has('old-api')).toBe(true);
+      expect(deployed).toEqual([]);
+    });
   });
 
   describe('Workers changed outside Void', () => {

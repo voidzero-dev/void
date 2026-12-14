@@ -33,7 +33,7 @@ import {
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
 import { recentAssetDeploymentsKey, RECENT_ASSET_DEPLOYMENT_LIMIT } from '../routing-records.ts';
-import { projectRouteKey } from '../routing.ts';
+import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, buildStaticRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { deployments, projects } from '../schema.ts';
 import { enqueueSecurityScanInTx } from '../security/enqueue.ts';
@@ -268,7 +268,7 @@ export async function reconcileProjectDomainRoutes(
   routingJson: string | null,
 ): Promise<void> {
   for (const domain of domains) {
-    const key = `domain:${domain.hostname}`;
+    const key = domainRouteKey(domain.hostname);
     if (domain.status === 'active' && routingJson !== null) {
       await env.ROUTING.put(key, routingJson);
     } else {

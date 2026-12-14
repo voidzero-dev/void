@@ -1,4 +1,6 @@
 import type { ApiEnv } from './env.ts';
+import { previewRouteKey, readRoutingEntry } from './routing-records.ts';
+import type { RoutingEntry } from './routing-records.ts';
 
 /**
  * One enqueued cron firing. The CronScheduler DO writes one of these per
@@ -40,6 +42,7 @@ function isWorkerNotFoundError(err: unknown): boolean {
 async function invokeWorker(
   env: ApiEnv['Bindings'],
   message: CronFireMessage,
+  limits: RoutingEntry['limits'],
 ): Promise<InvokeOutcome> {
   const headers: Record<'Content-Type', string> & Partial<Record<'x-void-internal', string>> = {
     'Content-Type': 'application/json',
@@ -51,7 +54,9 @@ async function invokeWorker(
 
   let res: Response;
   try {
-    const worker = env.DISPATCH.get(message.workerName);
+    const worker = limits
+      ? env.DISPATCH.get(message.workerName, {}, { limits })
+      : env.DISPATCH.get(message.workerName);
     res = await worker.fetch(
       new Request('https://internal/__void/scheduled', { method: 'POST', headers, body }),
     );
@@ -68,7 +73,7 @@ async function invokeWorker(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    // Not retried: see the at-most-once note in processCronFiresBatch.
+    // Not retried: see the note on processCronFiresBatch.
     return {
       responseReceived: false,
       unreachable: isWorkerNotFoundError(err),
@@ -89,75 +94,133 @@ async function invokeWorker(
   // `outcome: "canceled"` even though the handler ran to completion.
   // arrayBuffer() (not cancel()) is required: cancel() aborts the stream rather
   // than reading it, so workerd still sees an unfinished subrequest.
-  // Swallow rejection from the body read locally: a stream errored mid-drain
-  // would otherwise throw out of invokeWorker, get swallowed by
-  // Promise.allSettled in processCronFiresBatch, and skip msg.ack() — which CF
-  // Queues treats as "retry the message", duplicating cron execution. The
-  // whole point of this file is at-most-once for cron handlers; cosmetic
-  // tail-log polish must not weaken that contract.
+  // Swallow rejection from the body read: the handler already ran, and a
+  // stream errored mid-drain must not be reported as a dispatch failure.
   await res.arrayBuffer().catch(() => {});
   return { responseReceived: true, status: res.status };
 }
 
+/**
+ * The project slug in a deployment Worker name, `user-<slug>-<deploymentId>`
+ * (`getProjectDeploymentWorkerName`). Deployment ids contain no hyphen, and a
+ * slug never changes, so this names the project's routing entry.
+ */
+function projectSlug(workerName: string): string {
+  return workerName.slice('user-'.length, workerName.lastIndexOf('-'));
+}
+
+/**
+ * Read the project's routing entry the way dispatch does for fetch, so a cron
+ * runs under the same plan limits as the project's requests, including a plan
+ * change made after the fire was queued. Private previews live under
+ * `previewRouteKey(slug)`.
+ */
+async function readProjectRoute(
+  env: ApiEnv['Bindings'],
+  slug: string,
+): Promise<RoutingEntry | null> {
+  let raw = await env.ROUTING.get(slug, { cacheTtl: 60 });
+  if (!raw && slug.startsWith('preview-')) {
+    raw = await env.ROUTING.get(previewRouteKey(slug), { cacheTtl: 60 });
+  }
+  return raw ? readRoutingEntry(raw) : null;
+}
+
+/**
+ * Never retry a cron fire after dispatch. A message is acked before its
+ * handler is invoked: CF Queues redelivers unacked messages when a consumer
+ * dies, and retrying a handler that partially ran would duplicate its side
+ * effects (emails, payments, DB writes). A lost fire is recovered by the next
+ * matching minute.
+ *
+ * This is not at-most-once delivery. The scheduler can enqueue the same minute
+ * twice (an alarm retried after its enqueue succeeded) and Queues delivers at
+ * least once, so the same fire can still arrive more than once. Handlers must
+ * be idempotent.
+ */
 export async function processCronFiresBatch(
   batch: MessageBatch<CronFireMessage>,
   env: ApiEnv['Bindings'],
 ): Promise<void> {
+  const routes = new Map<string, Promise<RoutingEntry | null>>();
   await Promise.allSettled(
     batch.messages.map(async (msg) => {
-      const outcome = await invokeWorker(env, msg.body);
+      const { workerName, cron } = msg.body;
+      const slug = projectSlug(workerName);
+      let route = routes.get(slug);
+      if (!route) {
+        route = readProjectRoute(env, slug);
+        routes.set(slug, route);
+      }
+      let routing: RoutingEntry | null;
+      try {
+        routing = await route;
+      } catch (err) {
+        // Nothing has run yet, so a retry cannot duplicate the fire.
+        console.error(`[cron-fires] routing read failed for ${workerName}; retrying`, err);
+        msg.retry();
+        return;
+      }
 
-      // A Response came back — the user worker's handler ran (or the runtime
-      // made a routing decision, e.g. 404 on missing handler). Either way the
-      // request was delivered exactly once. Retrying would risk duplicate
-      // side effects (emails, payments, DB writes) for handlers that fail
-      // mid-execution. Application-level failure is the user's problem.
+      msg.ack();
+
+      // Dispatch serves no request for a project without a valid routing
+      // entry, so its crons do not run either. This is a deleted project
+      // whose last fire was still queued, or a corrupt entry fetch also
+      // refuses.
+      if (!routing) {
+        console.warn(
+          `[cron-fires] skipping ${workerName} (cron ${cron}): no routing entry for project ${slug}`,
+        );
+        return;
+      }
+
+      const outcome = await invokeWorker(env, msg.body, routing.limits);
+
+      // A Response came back: the user worker's handler ran (or the runtime
+      // made a routing decision, e.g. 404 on missing handler). Application-
+      // level failure is the user's problem.
       if (outcome.responseReceived) {
         const status = outcome.status;
         if (status === 401 || status === 403) {
           // Auth drift between CronScheduler's stored proxyToken and the
           // user worker's baked __VOID_PROXY_TOKEN. Retrying would yield
-          // the same 401 (same token in, same status out), so we ack; the
-          // next deploy's /sync resyncs the token. Logged with a stable
-          // greppable marker so ops can alert on this. Right after a token
-          // rotation patches the Worker, its old version can still answer
-          // for a moment; that fire is dropped too, never replayed with
-          // another token, because the Worker's own middleware already ran.
+          // the same 401 (same token in, same status out); the next deploy's
+          // /sync resyncs the token. Logged with a stable greppable marker so
+          // ops can alert on this. Right after a token rotation patches the
+          // Worker, its old version can still answer for a moment; that fire
+          // is dropped too, never replayed with another token, because the
+          // Worker's own middleware already ran.
           console.error(
-            `[cron-fires] AUTH_DRIFT non-delivery for ${msg.body.workerName} (cron ${msg.body.cron}): status=${status} body=${outcome.bodySnippet ?? ''}; acking — next deploy will resync token`,
+            `[cron-fires] AUTH_DRIFT non-delivery for ${workerName} (cron ${cron}): status=${status} body=${outcome.bodySnippet ?? ''}; acking — next deploy will resync token`,
           );
         } else if (status !== null && status !== undefined && status >= 400) {
           console.warn(
-            `[cron-fires] non-ok response from ${msg.body.workerName} (cron ${msg.body.cron}): status=${status} body=${outcome.bodySnippet ?? ''}`,
+            `[cron-fires] non-ok response from ${workerName} (cron ${cron}): status=${status} body=${outcome.bodySnippet ?? ''}`,
           );
         }
-        msg.ack();
         return;
       }
 
-      // Worker is gone (deleted or evicted) — drop the message rather than
-      // retrying forever. The CronScheduler DO is cleared by the deploy /
-      // rollback / project-deletion paths that delete the worker script (see
-      // the invariant comment at the top of cron-scheduler.ts).
+      // Worker is gone (deleted or evicted). The CronScheduler DO is cleared
+      // by the deploy / rollback / project-deletion paths that delete the
+      // worker script (see the invariant comment at the top of
+      // cron-scheduler.ts).
       if (outcome.unreachable) {
         console.warn(
-          `[cron-fires] dropping message: worker not found for ${msg.body.workerName} (cron ${msg.body.cron})`,
+          `[cron-fires] dropping message: worker not found for ${workerName} (cron ${cron})`,
         );
-        msg.ack();
         return;
       }
 
-      // Some other thrown error — could be a true transport failure (dispatch
-      // never reached the worker) OR an exception that surfaced from inside
-      // the dispatched worker after it partially executed (CPU limit, OOM,
-      // top-level uncaught). We can't tell these apart from the error string,
-      // so we ack to preserve at-most-once semantics for cron handlers. The
-      // next matching minute will fire again. We deliberately accept transient
-      // delivery-failure data loss to prevent duplicate executions.
+      // Some other thrown error: a transport failure (dispatch never reached
+      // the worker) or an exception from inside the worker after it partially
+      // executed (CPU limit, OOM, top-level uncaught). We can't tell these
+      // apart, and a retry could run the handler twice, so the fire is not
+      // retried. The next matching minute will fire again.
       console.error(
-        `[cron-fires] dispatch error not classified as missing-worker; acked to preserve at-most-once for cron handlers: ${msg.body.workerName} (cron ${msg.body.cron}): ${outcome.bodySnippet ?? ''}`,
+        `[cron-fires] dispatch error not classified as missing-worker; not retried after dispatch: ${workerName} (cron ${cron}): ${outcome.bodySnippet ?? ''}`,
       );
-      msg.ack();
     }),
   );
 }

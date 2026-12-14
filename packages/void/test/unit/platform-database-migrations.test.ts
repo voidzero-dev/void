@@ -1,3 +1,6 @@
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
 import {
   getPlatformRuntimeDirectory,
@@ -199,4 +202,49 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
     expect(migrated.previousSchemaDigest).toBe(prefixDigest);
     expect(migrated.schemaDigest).toBe(runtime.database.schemaDigest);
   }, 30_000);
+
+  it('runs the migration SQL it verified even if the file changes afterwards', async () => {
+    database = await createTestPostgres();
+    const directory = mkdtempSync(join(tmpdir(), 'void-runtime-'));
+    try {
+      cpSync(join(getPlatformRuntimeDirectory(), 'drizzle'), join(directory, 'drizzle'), {
+        recursive: true,
+      });
+      const { database: target } = readPlatformRuntimeManifest();
+      const migrations = target.migrations.slice(0, 1);
+      const first = {
+        ...target,
+        migrations,
+        schemaDigest: platformDatabaseSchemaDigest(target.lineage, migrations),
+      };
+      const db = database;
+      let replaced = false;
+      // The first query comes after the integrity check; replace the file then.
+      const connection = {
+        query: async (sql: string, values?: Array<unknown>) => {
+          if (!replaced) {
+            replaced = true;
+            writeFileSync(
+              join(directory, 'drizzle', `${migrations[0].tag}.sql`),
+              'CREATE TABLE "replaced" ("id" integer)',
+            );
+          }
+          return db.query(sql, values);
+        },
+      } as unknown as Parameters<typeof preparePlatformDatabaseConnection>[0];
+
+      await preparePlatformDatabaseConnection(connection, directory, first, null, false);
+
+      const tables = await db.query<{ replaced: string | null }>(
+        `SELECT to_regclass('public.replaced')::text AS "replaced"`,
+      );
+      expect(replaced).toBe(true);
+      expect(tables.rows).toEqual([{ replaced: null }]);
+      expect((await inspectPlatformDatabaseStateConnection(connection, first)).schemaDigest).toBe(
+        first.schemaDigest,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

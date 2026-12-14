@@ -10,16 +10,21 @@
  * A stop the runner must act on carries `x-void-scan-stop` (402 for credits); other
  * refusals are retried once. `GET /v1/void/last-failure` returns the attempt's latest stop,
  * or its latest failure when it had no stop, and reports a spend refusal as `tokens`.
+ * A chat answer carries `x-void-scan-budget-left`, the lowest share any per-scan cap has
+ * left, so Engine B keeps room to verify, and `x-void-scan-wrap-up` when the next call or
+ * two could meet a cap, so it asks for the report while it still fits.
  */
 import {
+  currentSecurityModelId,
   getSecurityModel,
-  isSecurityModelId,
+  isRenamedSecurityModelId,
   isSecurityModelPriced,
   SECURITY_PROVIDER_NOTICE_VERSION,
   securityEstimateInputTokens,
   securityModelCostNanoUsd,
 } from '@void/platform/security-models';
 import type {
+  RenamedSecurityModelId,
   SecurityModelHost,
   SecurityModelId,
   SecurityThirdPartyHost,
@@ -64,14 +69,19 @@ import {
   securityProviderModelName,
 } from './provider-keys.ts';
 import type { SecurityProviderKey } from './provider-keys.ts';
+import { securityScanWallDeadline } from './queue.ts';
 import { projectSecuritySettings, securityScans } from './schema.ts';
 
 export const SECURITY_STOP_HEADER = 'x-void-scan-stop';
 const SECURITY_SESSION_HEADER = 'x-void-scan-session';
+export const SECURITY_WRAP_UP_HEADER = 'x-void-scan-wrap-up';
+export const SECURITY_BUDGET_LEFT_HEADER = 'x-void-scan-budget-left';
 const SECURITY_MODEL_FAILURE_PATH = '/v1/void/last-failure';
 
 /** Proxy stops the runner maps to a scan status (`status.ts` in the runner). */
 type SecurityProxyStop = 'session_calls' | 'scan_calls' | 'tokens' | 'budget' | 'credits';
+/** The cap the next call or two could meet (`x-void-scan-wrap-up`). */
+type SecurityWrapUp = 'spend' | 'calls' | 'tokens' | 'time';
 
 type ModelApi = 'chat' | 'messages' | 'responses';
 
@@ -128,6 +138,7 @@ export type SecurityModelScan = Readonly<{
   status: string;
   attempt: number;
   leaseUntil: string | null;
+  startedAt: string | null;
   projectStatus: string;
   modelUsed: string | null;
   modelCalls: number;
@@ -236,6 +247,7 @@ export async function loadSecurityModelScan(
       status: securityScans.status,
       attempt: securityScans.attempt,
       leaseUntil: securityScans.lease_until,
+      startedAt: securityScans.started_at,
       projectStatus: projects.status,
       modelUsed: securityScans.model_used,
       modelCalls: securityScans.model_calls,
@@ -283,7 +295,11 @@ const STOP_MESSAGES: Readonly<Record<SecurityProxyStop, string>> = {
 // --- Rules ---
 
 type SecurityModelVerdict =
-  | Readonly<{ ok: true; model: SecurityModelId }>
+  /**
+   * `model` is checked, priced and metered; `sendAs` goes upstream. A scan claimed before
+   * a rename keeps its old model there, at the same list price as its replacement.
+   */
+  | Readonly<{ ok: true; model: SecurityModelId; sendAs: SecurityModelId | RenamedSecurityModelId }>
   | Readonly<{ ok: false; status: number; error: string; message: string }>;
 
 function notAllowed(message: string): SecurityModelVerdict {
@@ -309,11 +325,14 @@ function judgeSecurityModelCall(
       message: 'Security audits are off.',
     };
   }
-  const model = scan.modelUsed;
-  if (!isSecurityModelId(model)) {
+  // A scan claimed before a model was renamed is judged as the model that replaced it.
+  const stored = scan.modelUsed;
+  const model = currentSecurityModelId(stored);
+  if (model === null || stored === null) {
     return notAllowed('This scan has no model on the list.');
   }
-  if (input.bodyModel !== model && input.bodyModel !== gatewayModelName(model)) {
+  const names = new Set([model, gatewayModelName(model), stored, gatewayModelName(stored)]);
+  if (typeof input.bodyModel !== 'string' || !names.has(input.bodyModel)) {
     return notAllowed(`This scan runs ${model}; the call asked for another model.`);
   }
   const host = getSecurityModel(model).host;
@@ -336,7 +355,7 @@ function judgeSecurityModelCall(
       return { ok: false, status, error, message };
     }
   }
-  return { ok: true, model };
+  return { ok: true, model, sendAs: isRenamedSecurityModelId(stored) ? stored : model };
 }
 
 function toolRefusal(route: ModelApi, tool: unknown, nested: boolean): string | null {
@@ -469,6 +488,61 @@ function clampCallOutput(
   }
   body[key] = limit;
   return limit;
+}
+
+/**
+ * The cap the scan's next call or two could meet, read after this call settled: `remaining`
+ * is what the refusals above compare, and twice this call stands for the next ones (a session's
+ * calls grow with its history). `null` when there is room.
+ */
+function scanWrapUp(
+  limits: SecurityPolicy['limits'],
+  scan: Pick<
+    SecurityModelScan,
+    'modelCalls' | 'meteredNano' | 'reservedNano' | 'tokensIn' | 'tokensOut'
+  >,
+  call: Readonly<{ nano: number; input: number; output: number; ms: number }>,
+  msLeft: number | null,
+): SecurityWrapUp | null {
+  if (limits.modelCallsPerScan - scan.modelCalls <= 2) {
+    return 'calls';
+  }
+  if (scan.reservedNano - scan.meteredNano < 2 * call.nano) {
+    return 'spend';
+  }
+  if (
+    limits.maxInputTokens - scan.tokensIn < 2 * call.input ||
+    limits.maxOutputTokens - scan.tokensOut < 2 * call.output
+  ) {
+    return 'tokens';
+  }
+  return msLeft !== null && msLeft < 2 * call.ms ? 'time' : null;
+}
+
+/**
+ * The lowest share any per-scan cap has left after this call, in [0, 1]: spend, calls, input
+ * and output tokens, and the wall clock when the row has it (`x-void-scan-budget-left`).
+ */
+function scanBudgetLeft(
+  limits: SecurityPolicy['limits'],
+  scan: Pick<
+    SecurityModelScan,
+    'modelCalls' | 'meteredNano' | 'reservedNano' | 'tokensIn' | 'tokensOut'
+  >,
+  clock: Readonly<{ now: number; start: number; deadline: number }> | null,
+): number {
+  return Math.min(
+    share(scan.reservedNano - scan.meteredNano, scan.reservedNano),
+    share(limits.modelCallsPerScan - scan.modelCalls, limits.modelCallsPerScan),
+    share(limits.maxInputTokens - scan.tokensIn, limits.maxInputTokens),
+    share(limits.maxOutputTokens - scan.tokensOut, limits.maxOutputTokens),
+    clock === null ? 1 : share(clock.deadline - clock.now, clock.deadline - clock.start),
+  );
+}
+
+/** `left` of `total` as a share in [0, 1]. */
+function share(left: number, total: number): number {
+  return total > 0 ? Math.min(1, Math.max(0, left / total)) : 0;
 }
 
 // --- Usage ---
@@ -981,6 +1055,7 @@ export async function handleSecurityModelRequest(
   attempt: number,
   request: Request,
 ): Promise<Response> {
+  const receivedAt = deps.now();
   const url = new URL(request.url);
   if (request.method === 'GET' && url.pathname === SECURITY_MODEL_FAILURE_PATH) {
     const failure = await deps.lastFailure(scanId, attempt);
@@ -1062,7 +1137,8 @@ export async function handleSecurityModelRequest(
     body.access_programs = { cyber: 'standard' };
   }
   if (route !== 'chat') {
-    body.model = ownKey ? securityProviderModelName(model) : gatewayModelName(model);
+    const sendAs = verdict.sendAs;
+    body.model = ownKey ? securityProviderModelName(sendAs) : gatewayModelName(sendAs);
   }
   const callOutput = clampCallOutput(route, body, limits.maxOutputTokens - scan.tokensOut);
   if (callOutput === null) {
@@ -1147,7 +1223,7 @@ export async function handleSecurityModelRequest(
   }
 
   // A possibly billed call with missing usage keeps both holds and adds fallback tokens.
-  // A known upstream rejection costs nothing.
+  // A known upstream rejection costs nothing. Returns what the scan has left after the call.
   const settle = async (usage: ModelUsage | null, paid: boolean) => {
     const tokens =
       usage ?? (paid ? { input: worstInput, output: callOutput } : { input: 0, output: 0 });
@@ -1175,9 +1251,32 @@ export async function handleSecurityModelRequest(
       await deps
         .notifyCaps?.({ projectId: scan.projectId, month: hold.month, caps, settlement })
         .catch(capAlertFailed);
+      if (!settlement.scan) {
+        return null;
+      }
+      const after = { ...settlement.scan, modelCalls: hold.modelCalls };
+      const now = deps.now();
+      const deadline = securityScanWallDeadline(scan.startedAt, scan.leaseUntil);
+      const clock =
+        deadline === null || scan.startedAt === null
+          ? null
+          : { now, start: Date.parse(scan.startedAt), deadline };
+      const wrapUp = scanWrapUp(
+        limits,
+        after,
+        {
+          nano: Math.max(estimateNano, actualNano ?? 0),
+          input: tokens.input,
+          output: tokens.output,
+          ms: now - receivedAt,
+        },
+        deadline === null ? null : deadline - now,
+      );
+      return { wrapUp, budgetLeft: scanBudgetLeft(limits, after, clock) };
     } catch (error) {
       // Each meter retains its own hold when settlement fails.
       console.error('[security-model-proxy] settle failed', { scanId, attempt, error });
+      return null;
     }
   };
 
@@ -1242,10 +1341,22 @@ export async function handleSecurityModelRequest(
   }
   if (upstream.kind === 'stream') {
     return new Response(
-      meteredStream(upstream.body, (usage) => settle(usage, true)),
+      // A stream settles after its headers left: no wrap-up header (Engine B does not stream).
+      meteredStream(upstream.body, async (usage) => {
+        await settle(usage, true);
+      }),
       { headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' } },
     );
   }
-  await settle(readModelUsage(upstream.value), true);
-  return Response.json(upstream.value);
+  const left = await settle(readModelUsage(upstream.value), true);
+  // Only Engine B (the chat route) reads them; Engines A and C never get them.
+  const headers = new Headers();
+  if (route === 'chat' && left) {
+    // Rounded down to three places, so it never shows more room than there is.
+    headers.set(SECURITY_BUDGET_LEFT_HEADER, String(Math.floor(left.budgetLeft * 1000) / 1000));
+    if (left.wrapUp) {
+      headers.set(SECURITY_WRAP_UP_HEADER, left.wrapUp);
+    }
+  }
+  return Response.json(upstream.value, { headers });
 }

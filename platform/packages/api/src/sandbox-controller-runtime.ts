@@ -93,9 +93,16 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   }
 
   async #loadActivity(): Promise<void> {
-    this.#activityReady ??= (async () => {
-      this.#activity = await this.ctx.storage.get<Activity>(ACTIVITY_KEY);
-    })();
+    // Concurrent callers share one read; a failed read is retried by the next.
+    this.#activityReady ??= this.ctx.storage.get<Activity>(ACTIVITY_KEY).then(
+      (activity) => {
+        this.#activity = activity;
+      },
+      (error: unknown) => {
+        this.#activityReady = undefined;
+        throw error;
+      },
+    );
     await this.#activityReady;
   }
   async #touch(): Promise<void> {

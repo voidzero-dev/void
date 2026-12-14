@@ -310,6 +310,24 @@ describe('trusted Sandbox lifecycle', () => {
     await resumed.alarm();
     expect(f.container.running).toBe(false);
   });
+  it('retries a failed activity read instead of caching the rejection', async () => {
+    const f = fixture();
+    f.data.set('__voidSandboxActivity', { lastActivity: 1000, idleDeadline: 601_000 });
+    const get = f.ctx.storage.get;
+    let failed = false;
+    f.ctx.storage.get = async (key: string) => {
+      if (key === '__voidSandboxActivity' && !failed) {
+        failed = true;
+        throw new Error('storage unavailable');
+      }
+      return get(key);
+    };
+    await expect(f.controller.configure({ inactivityTimeoutMs: 2000 })).rejects.toThrow(
+      'storage unavailable',
+    );
+    await f.controller.configure({ inactivityTimeoutMs: 2000 });
+    expect(f.data.get('__voidSandboxActivity')).toEqual({ lastActivity: 1000, idleDeadline: 3000 });
+  });
   it('keeps an active startup request alive and starts a fresh idle deadline after boot', async () => {
     vi.useFakeTimers();
     const f = fixture();

@@ -62,7 +62,7 @@ it('computes the automatic and explicit scan reserves', () => {
   expect(securityScanReserveNano('@cf/zai-org/glm-5.3', { ...limits, maxScanUsd: 2.58 })).toBe(
     2_580_000_000,
   );
-  expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBeNull();
+  expect(securityScanReserveNano('anthropic/claude-sonnet-5.5', limits)).toBe(4_200_000_000);
 });
 
 it('stops the 41st call of a session and rate-limits @cf calls per model', async () => {
