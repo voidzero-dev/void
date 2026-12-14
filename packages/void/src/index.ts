@@ -1121,6 +1121,7 @@ export function voidPlugin(options?: {
         isAuthEnabled: () => false,
         devTriggerToken,
         headConfig: config.head,
+        csp: config.csp,
         prerenderPaths: config.routing?.prerender,
         target: config.target as 'node' | 'bun' | 'deno',
         precompress: precompressesAssets(config),
@@ -1236,6 +1237,7 @@ export function voidPlugin(options?: {
     getVersionMetadataBinding: () => versionMetadataBinding,
     devTriggerToken,
     headConfig: config.head,
+    csp: config.csp,
     prerenderPaths: config.routing?.prerender,
     remoteMode,
     // Merged with `public/_redirects` and `_headers`; managed builds omit them (dispatch owns them).
