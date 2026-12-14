@@ -24,6 +24,12 @@ void platform project show <project-id>
 
 Project details include resources, domains, and recent builds and deployments. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
+### Names of Deleted Projects {#deleted-project-names}
+
+A project's slug names its hostname, the OAuth callbacks registered for it, and its mailbox on the shared mail domain. When a project is deleted, Void holds its slug and email alias for 30 days so the next person to claim the name does not receive its traffic or mail. During that time only the former owner or a platform administrator can create a project or set an email alias with that name. Anyone else is told the date the hold ends.
+
+To keep a name from being claimed after the hold ends, sign in as a platform administrator and create a placeholder project with that slug.
+
 ### Platform Administrators
 
 Have the person sign in to the platform first. Then open **Users** in the admin
@@ -42,6 +48,15 @@ In the admin dashboard, open a project to view its team. Search for a platform u
 Pending invitations remain visible until accepted or revoked. If an invitation cannot be sent by email, share its ID so the user can accept it with `void project team accept <invitation-id>`.
 
 Removing a collaborator or admin, changing one to reader, or suspending or deleting their account [replaces the project's platform credentials](../../project-collaboration.md#change-or-remove-access), the same as the CLI.
+
+### Reserved Project Names {#reserved-project-names}
+
+A project's slug is also its hostname under the application domain and its mailbox on the shared mail domain, so Void refuses names that people would mistake for the platform or the company. Besides common names such as `api`, `www` and `postmaster`, new projects and email aliases cannot use:
+
+- role names: `ceo`, `finance`, `helpdesk`, `hr`, `it`, `legal`, `payroll` and `people`;
+- the label under the application domain of this installation's API, dashboard, proxy and email gateway hostnames. With the application domain `apps.example.com` and the API at `void.apps.example.com`, no project can be named `void`.
+
+Existing projects keep their names and their mail. To hold any other name, sign in as a platform administrator and create a placeholder project with that slug.
 
 ### AI Logging
 

@@ -30,6 +30,7 @@ import {
   getProject,
   getProjectBySlug,
   getProjectByEmailAlias,
+  projectNameHeldUntil,
   getAccessibleProjectsByUserId,
   getAccessibleProjectBySlug,
   getLatestDeploymentsByProjectIds,
@@ -80,7 +81,7 @@ import {
   workflowScheduleLimitError,
 } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
-import { MAX_SLUG_LENGTH, projectNameError } from '../project-names.ts';
+import { MAX_SLUG_LENGTH, heldProjectNameMessage, projectNameError } from '../project-names.ts';
 import { encryptProjectSecret, decryptProjectSecret } from '../project-secrets.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { projectWithUrl } from '../project-url.ts';
@@ -3602,7 +3603,7 @@ export async function createUserProject(
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
   // in a 64-octet SMTP local-part, and not reserved. The CLI treats this 400 as
   // re-promptable.
-  const nameError = projectNameError(body.slug, 'slug');
+  const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
     return context.json({ error: nameError }, 400);
   }
@@ -3624,6 +3625,10 @@ export async function createUserProject(
     (await getProjectByEmailAlias(context.get('db'), body.slug));
   if (existing) {
     return context.json({ error: 'slug already taken' }, 409);
+  }
+  const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
+  if (heldUntil) {
+    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
   }
 
   const userId = context.get('user').id;
