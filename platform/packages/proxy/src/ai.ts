@@ -11,10 +11,10 @@ const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);
 const VOID_FILE_MARKER = '__voidFile';
-// A provider name, built-in or `custom-*`, is one lowercase segment of the
-// gateway URL. Anything else could point the app's provider key at another
-// gateway or endpoint in the installation's account.
-const GATEWAY_PROVIDER = /^[a-z0-9][a-z0-9_-]*$/;
+// A provider name, built-in or `custom-*`, is one alphanumeric-and-hyphen
+// segment of the gateway URL. Anything else could point the app's provider
+// key at another gateway or endpoint in the installation's account.
+const GATEWAY_PROVIDER = /^[a-z0-9][a-z0-9-]*$/i;
 const PROVIDER_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 type SerializedFileInput = Readonly<{
@@ -69,28 +69,32 @@ function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 function gatewayEndpointUrl(baseUrl: string, endpoint: string): string {
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl;
-  const normalizedEndpoint = endpoint.startsWith('/') ? endpoint.slice(1) : endpoint;
-  return `${normalizedBase}/${normalizedEndpoint}`;
+  return `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}${endpoint}`;
 }
 
-function isUnsafeProviderPath(path: string): boolean {
+const PROVIDER_ROOT = 'https://gateway.invalid/provider/';
+
+/**
+ * `path` resolved relative to the provider, or null when it isn't a relative
+ * path that stays under it. Only the parsed URL can say where a request goes:
+ * parsing drops tab, LF and CR and resolves `..`, `%2e` and `\` segments.
+ * Resolution doesn't depend on the base, so a fixed root stands in for the
+ * gateway, and the normalized result can't climb out of the real base URL.
+ */
+function providerEndpoint(path: string): string | null {
+  // An absolute or protocol-relative URL, a backslash or a malformed escape
+  // is not a relative path, wherever it would resolve.
   if (/^(?:[a-z][a-z0-9+.-]*:)?\/\//i.test(path) || path.includes('\\')) {
-    return true;
+    return null;
   }
-
-  const pathname = path.split(/[?#]/, 1)[0] ?? '';
-  for (const segment of pathname.split('/')) {
-    try {
-      if (decodeURIComponent(segment) === '..') {
-        return true;
-      }
-    } catch {
-      return true;
-    }
+  try {
+    decodeURIComponent(path.split(/[?#]/, 1)[0] ?? '');
+  } catch {
+    return null;
   }
-
-  return false;
+  // Appending keeps the root's origin; the path can only add to it.
+  const url = new URL(`${PROVIDER_ROOT}${path.startsWith('/') ? path.slice(1) : path}`);
+  return url.href.startsWith(PROVIDER_ROOT) ? url.href.slice(PROVIDER_ROOT.length) : null;
 }
 
 function providerBody(value: unknown): SerializedProviderBody {
@@ -508,7 +512,8 @@ ai.post('/provider', async (context) => {
   if (!providerKey) {
     return context.json({ error: 'providerKey required' }, 400);
   }
-  if (isUnsafeProviderPath(path)) {
+  const endpoint = providerEndpoint(path);
+  if (endpoint === null) {
     return context.json({ error: 'path must be relative' }, 400);
   }
 
@@ -531,7 +536,7 @@ ai.post('/provider', async (context) => {
       contentType: requestBody.contentType,
     });
     applyAiLoggingHeaders(headers, logging.mode);
-    const response = await fetch(gatewayEndpointUrl(baseUrl, path), {
+    const response = await fetch(gatewayEndpointUrl(baseUrl, endpoint), {
       method,
       headers,
       body: requestBody.body,
