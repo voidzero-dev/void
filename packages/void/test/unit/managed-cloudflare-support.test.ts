@@ -49,9 +49,7 @@ function tableCells(table: string): Array<Array<string>> {
 
 /** Top-level keys of the Wrangler config schema this workspace installs. */
 function wranglerConfigKeys(): Array<string> {
-  const wranglerPackage = createRequire(
-    new URL('../../../../platform/packages/dashboard/package.json', import.meta.url),
-  ).resolve('wrangler/package.json');
+  const wranglerPackage = createRequire(import.meta.url).resolve('wrangler/package.json');
   const schema = JSON.parse(
     readFileSync(join(dirname(wranglerPackage), 'config-schema.json'), 'utf8'),
   ) as { definitions: { RawConfig: { properties: Record<string, unknown> } } };
