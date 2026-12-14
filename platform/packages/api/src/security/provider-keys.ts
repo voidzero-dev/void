@@ -80,7 +80,7 @@ export type SecurityProviderKeyIds = Readonly<Record<SecurityThirdPartyHost, str
 /** The model name on the provider-native route (spike S2/S3 recorded the catalog names). */
 const PROVIDER_MODEL_NAMES: Readonly<Record<Exclude<SecurityModelId, `@cf/${string}`>, string>> = {
   'openai/gpt-6.1-terra': 'gpt-6.1-terra',
-  'openai/gpt-6.1-sol': 'gpt-6.1-sol',
+  'openai/gpt-6.2-sol': 'gpt-6.2-sol',
   'anthropic/claude-sonnet-5.5': 'claude-sonnet-5-5',
   'anthropic/claude-opus-5.5': 'claude-opus-5-5',
 };

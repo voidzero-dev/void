@@ -4,6 +4,7 @@
  * stored row with the lenient `readSecurityPolicy`.
  */
 import {
+  currentSecurityModelId,
   DEFAULT_SECURITY_MODEL,
   isSecurityModelId,
   isSecurityModelPriced,
@@ -443,8 +444,12 @@ function blockedModelsFrom(value: unknown, strict: boolean): ReadonlyArray<Secur
         throw new Error(`Blocked model listed twice: ${id}.`);
       }
       blocked.push(id);
-    } else if (isSecurityModelId(entry) && !blocked.includes(entry)) {
-      blocked.push(entry);
+    } else {
+      // A renamed model stays blocked under its new ID.
+      const id = currentSecurityModelId(entry);
+      if (id !== null && !blocked.includes(id)) {
+        blocked.push(id);
+      }
     }
   }
   return blocked;
@@ -472,8 +477,9 @@ function readDefaultModel(
   blocked: ReadonlyArray<SecurityModelId>,
   notice: SecurityThirdPartyNotice | null,
 ): SecurityModelId {
-  if (isSecurityModelId(value) && canBeDefaultModel(value, blocked, notice)) {
-    return value;
+  const stored = currentSecurityModelId(value);
+  if (stored !== null && canBeDefaultModel(stored, blocked, notice)) {
+    return stored;
   }
   const fallback = SECURITY_MODEL_IDS.find((id) => canBeDefaultModel(id, blocked, notice));
   if (!fallback) {
