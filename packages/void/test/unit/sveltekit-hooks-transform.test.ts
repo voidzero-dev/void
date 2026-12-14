@@ -87,8 +87,9 @@ export async function get_hooks ( ) {
     it.each([
       ['Kit 2 in workerd', { platform: true, workerd: true, scoped: true }],
       ['Kit 3 in workerd', { platform: false, workerd: true, scoped: true }],
-      // Kit prerenders in Node, which cannot load cloudflare:workers.
-      ['Kit 3 prerendering in Node', { platform: false, workerd: false, scoped: false }],
+      // Kit prerenders in Node, which cannot load cloudflare:workers. There is no env,
+      // but each prerendered request is still a request of its own.
+      ['Kit 3 prerendering in Node', { platform: false, workerd: false, scoped: true }],
     ])('runs requests of %s in the request scope it can reach', async (_name, kit) => {
       if (kit.workerd) {
         vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });

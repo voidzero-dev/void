@@ -3,6 +3,7 @@ import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
 import type { LiveLimits } from '../../src/runtime/live/index.ts';
 import { createLiveDurableObject } from '../../src/runtime/live/server.ts';
+import { afterResponse, requestLocal } from '../../src/runtime/request-local.ts';
 
 const LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
@@ -987,3 +988,36 @@ async function topicDigest(streamId: string, topic: string): Promise<string> {
   const binary = String.fromCharCode(...new Uint8Array(digest));
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
+
+describe('live Durable Object request scope', () => {
+  it('runs each fetch and alarm as its own request', async () => {
+    const LiveDurableObject = createLiveDurableObject();
+    const pending: Array<Promise<unknown>> = [];
+    const state = Object.assign(createState(), {
+      waitUntil: (promise: Promise<unknown>) => pending.push(promise),
+    });
+    const instance = new LiveDurableObject(state, {});
+    const visits = requestLocal(() => ({ count: 0 }));
+    const flushed: Array<number> = [];
+    const observe = async () => {
+      visits.get().count++;
+      const count = visits.get().count;
+      afterResponse(() => {
+        flushed.push(count);
+      });
+    };
+    Object.assign(instance, {
+      check: async () => {
+        await observe();
+        return new Response(null, { status: 204 });
+      },
+      handleAlarm: observe,
+    });
+
+    expect((await instance.fetch(jsonRequest('/check', {}))).status).toBe(204);
+    await instance.alarm?.();
+    await Promise.all(pending);
+    // Separate requests: each starts from a fresh local and runs its own callback.
+    expect(flushed).toEqual([1, 1]);
+  });
+});

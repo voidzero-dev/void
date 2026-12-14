@@ -67,6 +67,28 @@ const shared = globalThis as {
 shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
 const requestScopeStorage: AsyncLocalStorage<RuntimeRequestScope> = shared[REQUEST_SCOPE_SYMBOL];
 
+/**
+ * Entry points Void generates pass their own `waitUntil`. Framework wrappers
+ * (SvelteKit, Nuxt, Astro) have none in reach, so workerd's request-bound one is used.
+ */
+let platformWaitUntil: ((promise: Promise<unknown>) => void) | undefined;
+if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
+  // oxlint-disable-next-line unicorn/prefer-top-level-await -- Keep this runtime module synchronous for other targets.
+  (import('cloudflare:workers') as Promise<{ waitUntil?: (promise: Promise<unknown>) => void }>)
+    .then((mod) => {
+      platformWaitUntil = mod.waitUntil;
+    })
+    .catch(() => {});
+}
+
+function keepAlive(scope: RuntimeRequestScope, work: Promise<unknown>): void {
+  if (scope.invocation.waitUntil) {
+    scope.invocation.waitUntil(work);
+  } else {
+    platformWaitUntil?.(work);
+  }
+}
+
 /** Production stops `waitUntil` work this long after the response. */
 const WAIT_UNTIL_CUTOFF_MS = 30_000;
 
@@ -139,7 +161,7 @@ export function afterResponse(callback: AfterResponseCallback): void {
       return;
     case 'done': {
       startCallback(scope, bound);
-      scope.invocation.waitUntil?.(Promise.allSettled(scope.running));
+      keepAlive(scope, Promise.allSettled(scope.running));
     }
   }
 }
@@ -297,7 +319,7 @@ function scheduleDrain(scope: RuntimeRequestScope, after: Promise<void>): void {
     return;
   }
   scope.drain = after.then(() => drain(scope));
-  scope.invocation.waitUntil?.(scope.drain);
+  keepAlive(scope, scope.drain);
 }
 
 async function drain(scope: RuntimeRequestScope): Promise<void> {

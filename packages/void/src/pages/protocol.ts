@@ -15,6 +15,7 @@ import { executeComposedHandler, getHandlerComposition } from '../runtime/handle
 import type { HandlerLeaf, LoaderValidationOptions } from '../runtime/handler/composition.ts';
 import type { CloudBindings, CloudContext } from '../runtime/handler/index.ts';
 import { isConvertedResponse } from '../runtime/handler/response.ts';
+import { holdRequest } from '../runtime/request-local.ts';
 import { isPrerender } from '../runtime/routing/prerender-context.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './action-key.ts';
@@ -974,7 +975,7 @@ function streamDeferredResponse(
       .catch((err: unknown) => formatRejected(group, deferredErrorMessage(err, dev))),
   );
 
-  (async () => {
+  const streaming = (async () => {
     await writeRenderResult(writer, encoder, initialChunk);
     await Promise.all(
       pendingChunks.map(async (chunk) => writer.write(encoder.encode(await chunk))),
@@ -983,6 +984,8 @@ function streamDeferredResponse(
   })().catch((error: unknown) => {
     writer.abort(error).catch(() => {});
   });
+  // A deferred resolver can call afterResponse() after the response is returned.
+  holdRequest(streaming);
 
   return renderedResponse(c, readable, contentType, assetTags);
 }

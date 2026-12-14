@@ -1032,7 +1032,9 @@ describe('compileWorkerEntry', () => {
     expect(code).toContain('__processQueue');
     expect(code).toContain('batch.queue');
     expect(code).toContain('m.timestamp.toISOString()');
-    expect(code).toContain('withRuntimeEnv(env, () => __processQueue(payload, userEnv))');
+    expect(code).toContain(
+      'withRuntimeEnv(env, () => __processQueue(payload, userEnv), { waitUntil: (p) => ctx.waitUntil(p), label: "queue " + batch.queue })',
+    );
   });
 
   it('omits queue() export when hasQueues=false', () => {

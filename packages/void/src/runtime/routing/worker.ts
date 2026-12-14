@@ -2,6 +2,7 @@ import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import type { AssetBinding } from '../env/bindings.ts';
+import type { RequestInvocation } from '../request-local.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
@@ -187,7 +188,11 @@ export type WorkerFetchOptions = {
   };
   assets: ReturnType<typeof createAssetFallback>;
   withRawEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
-  withRuntimeEnv: (env: RuntimeEnvironment, fn: () => Promise<Response>) => Promise<Response>;
+  withRuntimeEnv: (
+    env: RuntimeEnvironment,
+    fn: () => Promise<Response>,
+    invocation: RequestInvocation,
+  ) => Promise<Response>;
   filterBindings: (env: RuntimeEnvironment) => RuntimeEnvironment;
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
@@ -261,60 +266,71 @@ export function createWorkerFetch(
       env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId(env);
       env.__VOID_ISR_HOST = url.hostname;
     }
+    const invocation: RequestInvocation = {
+      waitUntil: (promise) => ctx.waitUntil(promise),
+      label: `${request.method} ${url.pathname}`,
+    };
     return options.withRawEnv(env, () =>
-      options.withRuntimeEnv(env, async () => {
-        if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
-          return options.emailReceipt(request, env, ctx);
-        }
-        if (request.method === 'GET' && url.pathname === '/__void/ready') {
-          const metadata = options.versionMetadataBinding
-            ? (env[options.versionMetadataBinding] as { id?: unknown } | undefined)
-            : undefined;
-          return Response.json(
-            { ready: true, ...(options.versionMetadataBinding ? { versionId: metadata?.id } : {}) },
-            options.versionMetadataBinding
-              ? { headers: { 'cache-control': 'no-store' } }
-              : undefined,
-          );
-        }
-        if (staticNotFound) {
-          return options.staticNotFound
-            ? options.staticNotFound(request, env)
-            : new Response(null, { status: 204 });
-        }
-        if (discovery) {
-          return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
-        }
-        if (isVoidInternalPath(getPath(request))) {
-          const internal = await options.internalRoute(request, url.pathname);
-          if (internal) {
-            return internal;
+      options.withRuntimeEnv(
+        env,
+        async () => {
+          if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
+            return options.emailReceipt(request, env, ctx);
           }
-        }
-        // After the Void endpoints that tools and the platform call above, and
-        // before ISR, so a cached page is never served over HTTP. The
-        // build-time prerender runner fetches localhost, which is never redirected.
-        if (options.alwaysUseHttps) {
-          const redirect = redirectToHttps(request);
-          if (redirect) {
-            return redirect;
+          if (request.method === 'GET' && url.pathname === '/__void/ready') {
+            const metadata = options.versionMetadataBinding
+              ? (env[options.versionMetadataBinding] as { id?: unknown } | undefined)
+              : undefined;
+            return Response.json(
+              {
+                ready: true,
+                ...(options.versionMetadataBinding ? { versionId: metadata?.id } : {}),
+              },
+              options.versionMetadataBinding
+                ? { headers: { 'cache-control': 'no-store' } }
+                : undefined,
+            );
           }
-        }
-        const userEnv = options.filterBindings(env);
-        const render = async (req: Request): Promise<Response> =>
-          options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
-        if (
-          options.isr &&
-          env.ISR_CACHE &&
-          request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
-        ) {
-          const cached = await options.isr.handle(request, env, ctx, render);
-          if (cached) {
-            return cached;
+          if (staticNotFound) {
+            return options.staticNotFound
+              ? options.staticNotFound(request, env)
+              : new Response(null, { status: 204 });
           }
-        }
-        return render(request);
-      }),
+          if (discovery) {
+            return prerenderPathsResponse(() => options.collectPrerenderPaths(request, env, ctx));
+          }
+          if (isVoidInternalPath(getPath(request))) {
+            const internal = await options.internalRoute(request, url.pathname);
+            if (internal) {
+              return internal;
+            }
+          }
+          // After the Void endpoints that tools and the platform call above, and
+          // before ISR, so a cached page is never served over HTTP. The
+          // build-time prerender runner fetches localhost, which is never redirected.
+          if (options.alwaysUseHttps) {
+            const redirect = redirectToHttps(request);
+            if (redirect) {
+              return redirect;
+            }
+          }
+          const userEnv = options.filterBindings(env);
+          const render = async (req: Request): Promise<Response> =>
+            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+          if (
+            options.isr &&
+            env.ISR_CACHE &&
+            request.headers.get('upgrade')?.toLowerCase() !== 'websocket'
+          ) {
+            const cached = await options.isr.handle(request, env, ctx, render);
+            if (cached) {
+              return cached;
+            }
+          }
+          return render(request);
+        },
+        invocation,
+      ),
     );
   };
   // Deployed Workers never carry the runner's binding. Render code reads the

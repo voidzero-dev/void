@@ -211,7 +211,7 @@ export function defineDurableState<
       this.#objectState = objectState;
       this.#runtimeEnv = env;
       this.#ready = objectState.blockConcurrencyWhile(() =>
-        withRuntimeEnv(this.#runtimeEnv, () => this.#load()),
+        withRuntimeEnv(this.#runtimeEnv, () => this.#load(), objectState),
       );
     }
 
@@ -275,25 +275,29 @@ export function defineDurableState<
     }
 
     #run<TResult>(operation: () => Promise<TResult>): Promise<TResult> {
-      return withRuntimeEnv(this.#runtimeEnv, () => {
-        const result = this.#queue.then(async () => {
-          await this.#ready;
-          const previousValue = structuredClone(this.#value);
-          try {
-            const operationResult = await operation();
-            await this.#persist();
-            return operationResult;
-          } catch (error) {
-            this.#value = previousValue;
-            throw error;
-          }
-        });
-        this.#queue = result.then(
-          () => undefined,
-          () => undefined,
-        );
-        return result;
-      });
+      return withRuntimeEnv(
+        this.#runtimeEnv,
+        () => {
+          const result = this.#queue.then(async () => {
+            await this.#ready;
+            const previousValue = structuredClone(this.#value);
+            try {
+              const operationResult = await operation();
+              await this.#persist();
+              return operationResult;
+            } catch (error) {
+              this.#value = previousValue;
+              throw error;
+            }
+          });
+          this.#queue = result.then(
+            () => undefined,
+            () => undefined,
+          );
+          return result;
+        },
+        this.#objectState,
+      );
     }
 
     fetch(request: Request): Promise<Response> {

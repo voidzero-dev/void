@@ -32,6 +32,7 @@ import {
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
+import { getRequestScope, markDevRequests, openRequest } from '../request-local.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
 import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
@@ -114,6 +115,10 @@ export function createRoutingRuntime(
     segmentParams?: SegmentParams;
   } = {},
 ): RoutingRuntime {
+  // Node targets have no 30s cutoff to warn about.
+  if (options.dev && !options.nodeTarget) {
+    markDevRequests();
+  }
   const originalUrls = new WeakMap<Request, URL>();
   const fallbackHandled = new WeakSet<Request>();
   // Outer requests a fallback answered. The fallback already applied the
@@ -607,12 +612,25 @@ export function createRoutingRuntime(
       if (middlewareDiagnostic) {
         return c.text(middlewareDiagnostic, 500, { 'Cache-Control': 'no-store' });
       }
-      await requestContext.run(
-        options.nodeTarget
-          ? { request: c.req.raw }
-          : { request: c.req.raw, executionCtx: c.executionCtx },
-        next,
-      );
+      const run = () =>
+        requestContext.run(
+          options.nodeTarget
+            ? { request: c.req.raw }
+            : { request: c.req.raw, executionCtx: c.executionCtx },
+          next,
+        );
+      if (!options.nodeTarget || getRequestScope()) {
+        await run();
+        return;
+      }
+      // Node targets have no Worker entry around the app, so the app opens each request.
+      const response = await openRequest({ label: `${c.req.method} ${c.req.path}` }, async () => {
+        await run();
+        return c.res;
+      });
+      if (response !== c.res) {
+        c.res = response;
+      }
     },
     routingMiddleware: (rules) => async (c, next) => {
       if (originalUrls.has(c.req.raw)) {

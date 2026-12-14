@@ -916,7 +916,7 @@ function generateHandlersSource(
     if (scoped) {
       lines.push(
         'export function handleScheduled(controller, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runScheduled(controller, env, ctx));',
+        '  return withRuntimeEnv(env, () => __runScheduled(controller, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "cron " + controller.cron });',
         '}',
       );
     }
@@ -973,7 +973,7 @@ function generateHandlersSource(
     if (scoped) {
       lines.push(
         'export function handleQueue(batch, env, ctx) {',
-        '  return withRuntimeEnv(env, () => __runQueue(batch, env, ctx));',
+        '  return withRuntimeEnv(env, () => __runQueue(batch, env, ctx), { waitUntil: (p) => ctx.waitUntil(p), label: "queue " + batch.queue });',
         '}',
       );
     }
