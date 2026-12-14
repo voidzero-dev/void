@@ -46,7 +46,7 @@ import {
 import { localhostRedirectResponse } from '../html-redirect.ts';
 import { authMiddleware } from '../middleware/auth.ts';
 import { githubConnections, githubInstallations, oauthAccounts, projects } from '../schema.ts';
-import type { GitHubConnection, GitHubInstallation } from '../types.ts';
+import type { GitHubConnection } from '../types.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
 const GITHUB_API_BASE = 'https://api.github.com';
@@ -439,13 +439,9 @@ async function getCallerGitHubAccountId(db: Db, userId: string): Promise<string 
  */
 function deriveAccountFromRepositories(
   owner: { login?: string; id?: number; type?: string } | undefined,
-): { login: string; id: string; type: GitHubInstallation['account_type'] } | null {
+): { login: string; id: string; type: string | undefined } | null {
   if (owner && typeof owner.login === 'string' && typeof owner.id === 'number') {
-    return {
-      login: owner.login,
-      id: String(owner.id),
-      type: owner.type === 'Organization' ? 'Organization' : 'User',
-    };
+    return { login: owner.login, id: String(owner.id), type: owner.type };
   }
   return null;
 }
@@ -1147,18 +1143,23 @@ export const githubRoutes = new Hono<ApiEnv>()
         ? await authorizeInstallViaUserToken(context.env, code, installationId)
         : { authorized: false, callerAccountId: null };
 
-    // Token path: the person who completed the OAuth code must BE the user who
-    // initiated the install (whose GitHub account id is in the signed state).
-    if (authResult.authorized && authResult.callerAccountId !== stateGitHubAccountId) {
+    // One rule per account type. An organization installation needs the token
+    // path's proof that the initiator (the state's account) can see it, and only
+    // ever yields a membership, never ownership. A personal installation belongs
+    // to its own account alone: GitHub also lists it in `GET /user/installations`
+    // for collaborators on its repositories, so visibility is not ownership.
+    // When a code was used, its holder must still be the initiator. Any other
+    // account type (an enterprise, or one GitHub adds later) is refused rather
+    // than treated as personal.
+    const codeHolderIsInitiator = authResult.callerAccountId === stateGitHubAccountId;
+    const accountType = account.type;
+    if (accountType !== 'Organization' && accountType !== 'User') {
       return context.json({ error: 'installation does not belong to the caller' }, 403);
     }
-    // An organization installation needs the token path's visibility proof; it
-    // only ever yields a membership, never ownership. A personal installation
-    // belongs to its own account alone, whichever path ran: GitHub also lists it
-    // in `GET /user/installations` for collaborators on its repositories, so
-    // visibility is not ownership.
     const ownsInstallation =
-      account.type === 'Organization' ? authResult.authorized : account.id === stateGitHubAccountId;
+      accountType === 'Organization'
+        ? authResult.authorized && codeHolderIsInitiator
+        : account.id === stateGitHubAccountId && (!authResult.authorized || codeHolderIsInitiator);
     if (!ownsInstallation) {
       return context.json({ error: 'installation does not belong to the caller' }, 403);
     }
@@ -1187,14 +1188,11 @@ export const githubRoutes = new Hono<ApiEnv>()
       // the person who completed a fresh installation, as a TTL membership. The
       // project connect gate consequently requires a fresh per-repo OAuth grant
       // for every organization path.
-      if (account.type === 'Organization') {
-        if (!authResult.authorized || authResult.callerAccountId === null) {
-          return { kind: 'conflict' as const };
-        }
+      if (accountType === 'Organization') {
         const revokedAtMs = await getInstallationRevocationAt(
           tx,
           installationId,
-          authResult.callerAccountId,
+          stateGitHubAccountId,
         );
         if (revokedAtMs !== null && revokedAtMs >= proofIatMs) {
           return { kind: 'revoked' as const };
@@ -1204,7 +1202,7 @@ export const githubRoutes = new Hono<ApiEnv>()
           userId: null,
           accountLogin: account.login,
           accountId: account.id,
-          accountType: account.type,
+          accountType,
           repositories,
           repositorySelection,
           refreshMembership: true,
@@ -1212,7 +1210,7 @@ export const githubRoutes = new Hono<ApiEnv>()
         await upsertGitHubInstallationMember(tx, {
           installationId,
           userId,
-          githubAccountId: authResult.callerAccountId,
+          githubAccountId: stateGitHubAccountId,
           ttlSeconds: MEMBERSHIP_TTL_SECONDS,
         });
         return { kind: 'member' as const };
@@ -1241,7 +1239,7 @@ export const githubRoutes = new Hono<ApiEnv>()
         userId,
         accountLogin: account.login,
         accountId: account.id,
-        accountType: account.type,
+        accountType,
         repositories,
         // Record GitHub's `repository_selection` so an `all`-repos install is
         // recognized without waiting for a webhook to flip it. The webhook

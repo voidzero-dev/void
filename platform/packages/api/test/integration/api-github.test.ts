@@ -85,7 +85,7 @@ vi.mock('../../src/github/installation-token.ts', () => ({
     return {
       accountId: String(account.id),
       login: account.login,
-      type: account.type === 'Organization' ? 'Organization' : 'User',
+      type: account.type,
     };
   },
 }));
@@ -3823,6 +3823,34 @@ describe('GET /github/callback', () => {
     const persisted = await getGitHubInstallation(env.db, '6060');
     expect(persisted?.user_id).toBeNull();
     expect(await getTestGitHubInstallationMembers(env.db, '6060')).toHaveLength(0);
+  });
+
+  // Only User installations are personal. An installation on any other account
+  // type (an enterprise, or one GitHub adds later) whose account id happens to
+  // equal the caller's must not be adopted as theirs.
+  it.each([
+    ['a repository owner', 'repos'],
+    ['the App installation lookup', 'lookup'],
+  ])('refuses an Enterprise installation account resolved from %s', async (_label, source) => {
+    const user = await createTestUser(env.db, 'enterprise', 'github', '7272');
+    const account = { login: 'acme-enterprise', id: 7272, type: 'Enterprise' };
+    if (source === 'repos') {
+      mockInstallationRepos(account);
+    } else {
+      mockEmptyInstallAccount({ account });
+    }
+    const state = await mintInstallState(user.id, '7272');
+
+    const res = await app.fetch(
+      new Request(
+        `http://localhost/github/callback?installation_id=7070&state=${encodeURIComponent(state)}`,
+      ),
+      { ...env, ...GITHUB_APP_ENV },
+    );
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(await getGitHubInstallation(env.db, '7070')).toBeNull();
   });
 
   // (b): a code is present but GET /user/installations does NOT include the
