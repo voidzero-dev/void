@@ -75,9 +75,9 @@ stops before making changes when Default-Deny would block that hostname. Set
 application. Or create a self-hosted Access application for the hostname with an
 **Action → Bypass**, **Include → Everyone** policy, then rerun.
 
-When an upgrade moves a platform hostname, the old hostname keeps its public
-application until the platform has switched to the new one. The next upgrade
-removes it, after checking that it still covers only that hostname with its
+The upgrade that moves a platform hostname keeps the old hostname's public
+application, because clients use the old hostname until the switch. The next
+upgrade removes it, after checking that it still covers only that hostname with its
 single Bypass policy. If someone changed the application, every upgrade stops
 until you delete it or restore it. Without `VOID_PLATFORM_APP_ACCESS_TOKEN`, the
 upgrade continues and names the applications to remove; set the variable and
