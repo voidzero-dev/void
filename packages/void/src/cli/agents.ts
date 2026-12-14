@@ -1,14 +1,22 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, toSlash } from 'pathslash';
 
+/** Whether `dir` is the root of an installed Void package. */
+export function isVoidPackageDir(dir: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
+    return pkg.name === 'void';
+  } catch {
+    // Missing, unreadable or malformed: not a Void package.
+    return false;
+  }
+}
+
 export function getPackageDir(): string {
   let dir = toSlash(import.meta.dirname);
   for (let i = 0; i < 5; i++) {
-    if (existsSync(join(dir, 'package.json'))) {
-      const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { name?: unknown };
-      if (pkg.name === 'void') {
-        return dir;
-      }
+    if (isVoidPackageDir(dir)) {
+      return dir;
     }
     dir = join(dir, '..');
   }
