@@ -71,6 +71,42 @@ During an upgrade or rollback, the admin UI shows progress at `/admin/status`. S
 
 For backups and restores, see [Prepare for disaster recovery](/guide/platform/installation/maintenance#prepare-for-disaster-recovery).
 
+## Outbound network policy {#outbound-network-policy}
+
+By default, project code can send `fetch()` requests to any host. If anyone in your company can publish, you can stop projects from reaching internal hostnames or address ranges. Turn on the outbound network policy with a deny list:
+
+```sh
+void platform upgrade --outbound-deny intranet.example.com,10.0.0.0/8 --plan
+void platform upgrade --outbound-deny intranet.example.com,10.0.0.0/8 --yes
+```
+
+The plan shows `Outbound policy: On, denying intranet.example.com, 10.0.0.0/8`. After the upgrade, a project's `fetch('https://wiki.intranet.example.com/')` gets a `403` response, and the request never leaves the platform. Requests to other hosts are sent unchanged.
+
+Each entry is one of:
+
+- a hostname, which also covers its subdomains, such as `intranet.example.com`
+- an IP address, such as `192.0.2.10`
+- a CIDR range, such as `10.0.0.0/8` or `fd00::/8`
+
+Addresses and ranges match only URLs that name an IP address, such as `http://10.1.2.3/`. A hostname that resolves to a denied address is not refused, so list internal hostnames as well.
+
+The policy always refuses the platform's own API, proxy and dashboard hostnames, including their workers.dev hostnames, even with an empty list. Use `--outbound on` to turn on only that.
+
+`--outbound-deny` replaces the whole list. Other upgrades keep the current setting. To clear your entries, pass an empty list. To turn the policy off, use `--outbound off`:
+
+```sh
+void platform upgrade --outbound-deny "" --yes
+void platform upgrade --outbound off --yes
+```
+
+While the policy is on:
+
+- Each `fetch()` subrequest from a project runs one more Worker request on the platform account, so subrequest-heavy projects cost more.
+- Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) bindings keep working.
+- Bindings such as KV, R2, D1, Queues and AI are not subrequests, and the policy does not apply to them.
+- `fetch()` calls made inside a project's own Durable Object classes are not checked, and Sandbox containers keep the internet access their app requests.
+- `void platform rollback` refuses a runtime that does not support the policy. Run `void platform upgrade --outbound off` first.
+
 ## Using Scripts
 
 Add `--json` to read a command's result from another program:

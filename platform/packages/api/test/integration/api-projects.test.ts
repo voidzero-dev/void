@@ -2076,6 +2076,63 @@ describe('POST /projects', () => {
     }
   });
 
+  // A project at `<slug>.<application domain>` would claim the installation's
+  // own hostname, or its parent, whatever the operator named it.
+  it("rejects the labels of the installation's hostnames under the application domain", async () => {
+    const user = await createTestUser(env.db);
+    const installation: TestEnv = {
+      ...env,
+      SITE_DOMAIN: 'apps.example.com',
+      AUTH_REDIRECT_URI: 'https://void.apps.example.com/auth/callback',
+      DASHBOARD_URL: 'https://console.apps.example.com',
+      PROXY_URL: 'https://edge-proxy.internal.apps.example.com',
+      EMAIL_GATEWAY_ORIGIN: 'https://inbound-mail.example.net',
+    };
+    const create = (slug: string) =>
+      app.fetch(
+        new Request('http://localhost/projects', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ slug }),
+        }),
+        installation,
+      );
+
+    for (const slug of ['void', 'console', 'internal']) {
+      const res = await create(slug);
+      expect(res.status, slug).toBe(400);
+      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+    }
+    // Neither names a hostname directly under the application domain.
+    for (const slug of ['edge-proxy', 'inbound-mail']) {
+      expect((await create(slug)).status, slug).toBe(201);
+    }
+  });
+
+  // Colleagues would trust mail or a page from these names as the company's.
+  it('rejects role names for new projects', async () => {
+    const user = await createTestUser(env.db);
+
+    for (const slug of ['ceo', 'finance', 'helpdesk', 'legal', 'payroll', 'people']) {
+      const res = await app.fetch(
+        new Request('http://localhost/projects', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ slug }),
+        }),
+        env,
+      );
+      expect(res.status, slug).toBe(400);
+      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+    }
+  });
+
   // The slug is the prefix of the project's email local-part
   // (`<slug>+noreply@<domain>`), which RFC 5321 caps at 64 octets. The runtime
   // refuses to build a default sender from a slug over 56, so a longer slug
