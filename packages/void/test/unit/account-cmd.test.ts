@@ -151,6 +151,35 @@ describe.skipIf(process.platform === 'win32')('void account token', () => {
     expect(output()).toContain('✓ Token copied to clipboard.');
   }, 10_000);
 
+  it('falls back to wl-copy when xclip is unavailable', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.VOID_TOKEN = 'secret-token';
+    const bin = temporaryDirectory('void-fake-wl-copy-');
+    writeFileSync(join(bin, 'wl-copy'), '#!/bin/sh\ncat > "$(dirname "$0")/input"\n');
+    chmodSync(join(bin, 'wl-copy'), 0o755);
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    const { run } = await setup();
+
+    await run('token');
+
+    expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('secret-token');
+    expect(output()).toContain('✓ Token copied to clipboard.');
+  });
+
+  it('gives up on a clipboard tool that never exits', async () => {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    process.env.VOID_TOKEN = 'secret-token';
+    const bin = temporaryDirectory('void-stuck-xclip-');
+    writeFileSync(join(bin, 'xclip'), '#!/bin/sh\nexec sleep 60\n');
+    chmodSync(join(bin, 'xclip'), 0o755);
+    process.env.PATH = `${bin}:/usr/bin:/bin`;
+    const { run } = await setup();
+
+    await run('token');
+
+    expect(output()).toContain('Could not copy to clipboard.');
+  }, 15_000);
+
   it('warns when no clipboard tool is installed', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     process.env.VOID_TOKEN = 'secret-token';
