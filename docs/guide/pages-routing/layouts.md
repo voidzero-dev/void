@@ -261,13 +261,19 @@ If an action changes the user's profile, update shared data there too, as above.
 
 Global middleware runs on every request, including server routes and the images, files and API calls a page makes. To spend a lookup only where a page shows it, check [`c.isPageRequest()`](../../reference/api/types.md#c-ispagerequest) first. It returns `true` when Void answers with a page: a full page load, a client navigation, a prefetch, a page action, or the not-found page.
 
-A layout can read some data once when it mounts, such as a sidebar. Client navigations keep the layout they have, so they can skip it. `c.isClientNavigation()` also works in global middleware:
+A layout can read some data once when it mounts, such as a sidebar. Client navigations keep the layout they have, so they can skip it. `c.isClientNavigation()` also works in global middleware. This version of the middleware above adds `banner` and `sidebar` to the shared data and its type:
 
 ```ts
-// middleware/01.shared.ts
+// middleware/01.auth.ts
 import { defineMiddleware } from 'void';
-import { getUser } from 'void/auth';
-import { getBanner, getSidebar } from '../src/server/shell';
+import { getUser, type AuthUser } from 'void/auth';
+import { getBanner, getSidebar, type Banner, type Sidebar } from '../src/server/shell';
+
+declare module 'void' {
+  interface CloudContextVariables {
+    shared: { auth: { user: AuthUser | null }; banner: Banner | null; sidebar: Sidebar | null };
+  }
+}
 
 export default defineMiddleware(async (c, next) => {
   const user = getUser();

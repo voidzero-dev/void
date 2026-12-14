@@ -19,7 +19,7 @@ After [validator middleware](../../integrations/hono.md#third-party-middleware),
 
 Tell whether and how a request renders a page. `c.isPageRequest()` returns `true` when Void answers with a page: a page's loader or action, or the [not-found page](../../guide/pages-routing/errors.md#missing-pages). `c.isClientNavigation()` returns `true` for a client-side navigation or a prefetch, and `false` for a full page load. `c.isPrefetch()` returns `true` only for a prefetch.
 
-All three answer in global middleware, in a page's loader and action, and in the middleware passed to its `defineHandler()`. On a request to a [server route](../../guide/server-routing.md) they return `false`.
+All three answer in global middleware, in a page's loader and action, and in the middleware passed to its `defineHandler()`. On a request to a [server route](../../guide/server-routing.md) they return `false`. They apply to [Void Pages](../../guide/pages-routing/overview.md): in an app without Pages, such as an SSR app or a framework like Astro or TanStack Start, they always return `false`.
 
 `c.isPageRequest()` decides from the route that matches the URL, before middleware runs. A `c.rewrite()` answers again for its destination. For a URL that matches no route, it returns `true` when the not-found page would answer, even if a static file at that URL is served instead.
 
