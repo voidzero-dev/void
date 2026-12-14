@@ -84,7 +84,7 @@ export function useForm<U extends ActionUrl & string>(
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U> &
     Pick<FormOptions, 'onError' | 'preserveScroll'> &
-    Readonly<{ onSuccess?: (result: ResolveActionResult<U>) => void | Promise<void> }>,
+    Readonly<{ onSuccess?: (result: ResolveActionResult<U> | undefined) => void | Promise<void> }>,
 ): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(

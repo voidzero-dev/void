@@ -11,6 +11,11 @@ export function checkGenericFieldHelpers<T>(
   return form.errors[field];
 }
 
+/** A helper written against the shared contract, before a form had a result. */
+function acceptSharedForm<T>(form: FormState<T, 'setters'>): void {
+  void form;
+}
+
 declare module 'void/routes' {
   interface PageActionMap {
     '/__form-options/notes': { actions: { create: { body: { title: string } } } };
@@ -31,7 +36,7 @@ export function checkActionResults(): void {
     { reason: '' },
     {
       onSuccess: (result) => {
-        const remaining: number = result.remaining;
+        const remaining: number | undefined = result?.remaining;
         void remaining;
       },
     },
@@ -39,12 +44,27 @@ export function checkActionResults(): void {
   const remaining: number | undefined = report.result?.remaining;
   void remaining;
 
+  // A form with a result is still a form: helpers that ignore the result keep working.
+  acceptSharedForm(report);
+
+  useForm(
+    '/__form-results/report',
+    { reason: '' },
+    {
+      onSuccess: (result) => {
+        // @ts-expect-error A redirect or an older server leaves the callback without a result.
+        const wrong: number = result.remaining;
+        void wrong;
+      },
+    },
+  );
+
   useForm(
     '/__form-results/named?send',
     { reason: '' },
     {
       onSuccess: (result) => {
-        const sent: number = result;
+        const sent: number | undefined = result;
         void sent;
       },
     },
