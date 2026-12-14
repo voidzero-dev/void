@@ -145,7 +145,10 @@ export async function* fetchStream<
       }
     }
   } finally {
-    reader.releaseLock();
+    // Ending before the body is exhausted (`[DONE]`, an error event or a consumer `break`)
+    // must close the request, or the server keeps generating. Cancelling a closed body is a
+    // no-op, and a failed body rejects with the read error that is already propagating.
+    await reader.cancel();
   }
 }
 
