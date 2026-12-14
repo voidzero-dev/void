@@ -25,6 +25,7 @@ import {
   securityUsdToCents,
 } from './budget.ts';
 import { SecurityApiError } from './errors.ts';
+import { securityProjectPick } from './models.ts';
 import { readSecurityPlanCapCell, securityProjectPlanCapSql } from './plan-caps.ts';
 import { readSecurityPolicyLenient } from './policy.ts';
 import {
@@ -175,7 +176,7 @@ export async function readSecurityProjectModelChoices(
       .where(eq(projectSecuritySettings.project_id, projectId)),
     readSecurityHighRefusalModels(db),
   ]);
-  return securityProjectModelChoices(current, row?.model ?? null, highRefusal);
+  return securityProjectModelChoices(current, securityProjectPick(row?.model ?? null), highRefusal);
 }
 
 /** `PUT /projects/:id/security/model`. */

@@ -93,6 +93,7 @@ describe('Engine C (spec §15.4)', () => {
       approval_policy: 'never',
       sandbox_mode: 'read-only',
       web_search: 'disabled',
+      tools: { experimental_request_user_input: { enabled: false } },
       project_doc_max_bytes: 0,
       project_root_markers: [],
       skills: { include_instructions: false, bundled: { enabled: false } },
