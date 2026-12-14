@@ -1,0 +1,134 @@
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+
+const apiUrl = 'https://platform.example.test';
+const state = vi.hoisted(() => ({ home: '', reads: 0 }));
+
+vi.mock('node:os', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:os')>()),
+  homedir: () => state.home,
+}));
+
+// A locked keychain: every read fails.
+vi.mock('@napi-rs/keyring', () => ({
+  Entry: class {
+    getPassword() {
+      state.reads++;
+      throw new Error('User interaction is not allowed.');
+    }
+  },
+}));
+
+const directories: Array<string> = [];
+
+function temporaryDirectory(prefix: string): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  directories.push(directory);
+  return directory;
+}
+
+function project(database: 'pg' | 'sqlite'): string {
+  const root = temporaryDirectory('void-db-keychain-');
+  // SQLite is the default database.
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    database === 'pg' ? "export default { database: 'pg' };\n" : 'export default {};\n',
+  );
+  mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
+  writeFileSync(join(root, 'db', 'migrations', '0001_init.sql'), 'CREATE TABLE notes (id TEXT);\n');
+  return root;
+}
+
+async function runDb(root: string, args: import('../../src/cli/db-args.ts').DbArgs) {
+  const { runDbCommand } = await import('../../src/cli/db.ts');
+  return runDbCommand(root, args);
+}
+
+beforeEach(async () => {
+  state.home = temporaryDirectory('void-db-keychain-home-');
+  state.reads = 0;
+  process.env.VOID_PLATFORM_REGISTRY_DIR = join(state.home, 'registry');
+  process.env.VOID_API_URL = apiUrl;
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  vi.spyOn(process, 'exit').mockImplementation((code) => {
+    throw new Error(`process.exit:${code}`);
+  });
+  vi.resetModules();
+  // A saved platform connection, so a saved-login read reaches the keychain.
+  const { savePlatformConnection } = await import('../../src/cli/platform-registry.ts');
+  savePlatformConnection({
+    accountId: null,
+    apiUrl,
+    applicationDomain: 'apps.example.test',
+    displayName: 'Example',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: null,
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  delete process.env.VOID_API_URL;
+  delete process.env.VOID_PLATFORM_REGISTRY_DIR;
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { force: true, recursive: true });
+  }
+});
+
+describe('local database commands with a locked keychain', () => {
+  it('show status for an unlinked project', async () => {
+    const root = project('sqlite');
+
+    await runDb(root, { action: 'status' });
+
+    expect(state.reads).toBe(0);
+  });
+
+  it('rename migrations in an unlinked project', async () => {
+    const root = project('sqlite');
+
+    await runDb(root, { action: 'rename-migrations' });
+
+    expect(state.reads).toBe(0);
+    expect(readdirSync(join(root, 'db', 'migrations'))).toEqual([
+      expect.stringMatching(/^\d{14}_init\.sql$/),
+    ]);
+  });
+
+  it('connect an unlinked project to a database', async () => {
+    const root = project('pg');
+
+    await runDb(root, { action: 'connect', url: 'postgresql://user:pass@localhost:5432/notes' });
+
+    expect(state.reads).toBe(0);
+    expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
+      'DATABASE_URL="postgresql://user:pass@localhost:5432/notes"',
+    );
+  });
+
+  it('fail to connect a linked project before writing .env', async () => {
+    const root = project('pg');
+    const { writeProjectConfig } = await import('../../src/cli/project.ts');
+    writeProjectConfig(root, { platformUrl: apiUrl, projectId: 'prj_1', slug: 'notes' });
+
+    await expect(
+      runDb(root, { action: 'connect', url: 'postgresql://user:pass@localhost:5432/notes' }),
+    ).rejects.toThrow(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
+    );
+
+    expect(existsSync(join(root, '.env'))).toBe(false);
+  });
+});

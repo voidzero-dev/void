@@ -442,19 +442,19 @@ async function runConnect(
     );
   }
 
+  // Only a linked project needs the saved login. Update it first, so a failure changes nothing.
+  const projectConfig = args.localOnly ? null : readProjectConfig(root);
+  const token = projectConfig ? getToken(root) : null;
+  if (token && projectConfig) {
+    const client = new PlatformClient(token, { root });
+    await client.setDatabaseUrl(projectConfig.projectId, connectionString);
+    log.step('Updated the linked Void project database URL.');
+  }
+
   writeLocalDatabaseUrl(root, connectionString);
   log.step('Saved DATABASE_URL to .env.');
-
-  if (!args.localOnly) {
-    const token = getToken(root);
-    const projectConfig = readProjectConfig(root);
-    if (token && projectConfig) {
-      const client = new PlatformClient(token, { root });
-      await client.setDatabaseUrl(projectConfig.projectId, connectionString);
-      log.step('Updated the linked Void project database URL.');
-    } else {
-      log.info('No authenticated Void project is linked, so only local configuration was updated.');
-    }
+  if (!args.localOnly && !(token && projectConfig)) {
+    log.info('No authenticated Void project is linked, so only local configuration was updated.');
   }
 
   printSuccess('Database connected.');
@@ -583,8 +583,9 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
       // Graceful degradation — local migration status remains useful offline.
     }
   } else {
-    const token = getToken(root);
+    // Local status works offline; only a linked project reads the saved login.
     const config = readProjectConfig(root);
+    const token = config ? getToken(root) : null;
     if (token && config) {
       try {
         const client = new PlatformClient(token, { root });
@@ -2013,7 +2014,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   }
 
   // Update remote tracking first. If this fails, nothing local has changed yet.
-  const token = getToken(root);
+  const token = config ? getToken(root) : null;
   let remoteRenamed = false;
   if (config && !token) {
     log.error(
