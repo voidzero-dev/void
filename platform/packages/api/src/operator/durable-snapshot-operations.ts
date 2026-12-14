@@ -12,6 +12,7 @@ import {
   planDurableSnapshotMaterialize,
 } from '../provisioning/durable-objects.ts';
 import { deployments } from '../schema.ts';
+import { WorkerModuleIntegrityError } from '../worker-upload.ts';
 import { preview } from './common.ts';
 
 /**
@@ -112,10 +113,11 @@ export async function materializeDurableSnapshots(
           project: release.projectId,
           error: error instanceof Error ? error.message : String(error),
         });
-        // A release that cannot be planned lacks its snapshot or a source, and
-        // stays that way. A copy that failed after its retries may work on the
-        // next call, which starts here.
-        if (!('error' in entry)) {
+        // A release that cannot be planned lacks its snapshot, and a copy that
+        // fails an integrity check lacks a source or meets other bytes: both
+        // stay that way, so the cursor moves past them. Any other copy failure
+        // is R2 failing after its retries, and the next call starts here.
+        if (!('error' in entry) && !(error instanceof WorkerModuleIntegrityError)) {
           resumeAt ??= release.id;
         }
         continue;
