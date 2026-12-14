@@ -857,7 +857,7 @@ const HELP_TREE = {
           ['scans', 'Show scan history (--limit, up to 100)'],
           [
             'scan',
-            'Run a full scan of the live deployment (asks first; it costs money; --client-assets)',
+            'Scan the live deployment, or its next part while it is reviewed in parts (asks first; it costs money; --client-assets)',
           ],
           [
             'check [<check-id>]',

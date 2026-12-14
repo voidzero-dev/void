@@ -173,7 +173,8 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   },
   {
     action: 'rescan',
-    description: 'Run a full scan of the live deployment (asks first; it can cost real money)',
+    description:
+      'Scan the live deployment, or its next part while it is reviewed in parts (asks first; it can cost real money)',
     path: '/projects/:id/security/scans',
     positional: ['id'],
     booleans: {

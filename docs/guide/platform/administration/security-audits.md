@@ -174,12 +174,12 @@ These scans review more than a deploy scan. Each costs money and counts toward t
 
 | To                                                      | Run                                                                           | Who                                                 |
 | ------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------- |
-| Scan one project's live deployment in full now          | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
+| Scan one project's live deployment now                  | `void project security scan`, or `void platform security rescan <project-id>` | Project owner or admin, or a platform administrator |
 | Scan live apps deployed before security audits were on  | `void platform security backfill`                                             | Platform administrators                             |
 | Review every live app in full on a schedule             | `void platform security sweeps on --every-days 30`                            | Platform administrators                             |
 | Scan again on Cloudflare when a third-party model fails | `void platform security fallback on`                                          | Platform administrators                             |
 
-Before confirming a full scan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
+Before confirming a rescan, check its model and [spend limit](#scan-spend-limit). Use `--client-assets` to include client code from deployed source maps. While a large app is still reviewed in parts (no successful scan yet, or files left in the backlog of the scan of its live deployment), a rescan without `--client-assets` reviews its next part, up to 25 files, instead of the whole app. Backfill covers up to 50 projects at a time; run it again for the rest. If the platform no longer has a deployment’s code, deploy the project again to scan it.
 
 Scheduled sweeps and fallback scans are off by default. Fallback retries a failed third-party scan once with the default Cloudflare model. See [Findings and scans](/reference/cli/platform-security#findings-scans).
 
