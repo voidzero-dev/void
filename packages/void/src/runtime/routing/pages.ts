@@ -199,7 +199,7 @@ export function createPageRouteMarker(
         const handler = answering();
         page = handler
           ? pageHandlers.has(handler)
-          : notFoundPage !== false && answersWithNotFoundPage(c, notFoundPage);
+          : notFoundPage !== false && answerUnmatched(c, notFoundPage, true) === 'page';
       }
       return page;
     });
@@ -341,26 +341,54 @@ export type PagesFallbackRouting = {
   pagePatterns?: Array<RegExp>;
 };
 
-/** Whether the fallback redirects `path` to add or drop its trailing slash. */
-function redirectsForTrailingSlash(path: string, trailingSlash: boolean | undefined): boolean {
-  return path !== '/' && (trailingSlash ? !path.endsWith('/') : path.endsWith('/'));
-}
+/**
+ * How the Pages fallback answers a request no route matched, in its order:
+ *
+ * - `not-found`: a plain 404 for an API path or a method other than GET or HEAD.
+ * - `page-slash`: a redirect that adds the slash to a page URL, unless a static file there answers.
+ * - `rule`: a fallback rule's rewrite or redirect.
+ * - `file`: the custom 404 for a file path.
+ * - `slash`: a redirect that adds or drops the trailing slash.
+ * - `page`: the root not-found page.
+ * - `custom`: the custom 404.
+ *
+ * A static file at the URL answers before every answer but `not-found`; only
+ * the fallback can fetch it.
+ */
+type UnmatchedAnswer = 'not-found' | 'page-slash' | 'rule' | 'file' | 'slash' | 'page' | 'custom';
 
 /**
- * Whether the Pages fallback answers a request no route matched with the root
- * not-found page. It decides as the fallback does, except that it can't see a
- * static file at the URL, which the fallback serves first.
+ * The one list of the Pages fallback's answers. The fallback acts on it after
+ * its static file check, and the page route marker reads it to tell whether
+ * the not-found page answers, so the two can't disagree.
  */
-function answersWithNotFoundPage(c: Context, fallback: PagesFallbackRouting): boolean {
+function answerUnmatched(
+  c: Context,
+  fallback: PagesFallbackRouting,
+  notFoundPage: boolean,
+): UnmatchedAnswer {
   const { method, path } = c.req;
-  return (
-    (method === 'GET' || method === 'HEAD') &&
-    !isApiPath(path) &&
-    !isFilePath(path) &&
-    !redirectsForTrailingSlash(path, fallback.trailingSlash) &&
-    !(fallback.fallbackRules && fallback.routing.answersWithFallback(c, fallback.fallbackRules)) &&
-    isPageDocumentRequest(c)
-  );
+  if (isApiPath(path) || (method !== 'GET' && method !== 'HEAD')) {
+    return 'not-found';
+  }
+  // Dynamic page patterns also match real files, which must keep their URLs.
+  if (
+    fallback.trailingSlash &&
+    !path.endsWith('/') &&
+    fallback.pagePatterns?.some((pattern) => pattern.test(decodePagePath(`${path}/`)))
+  ) {
+    return 'page-slash';
+  }
+  if (fallback.fallbackRules && fallback.routing.answersWithFallback(c, fallback.fallbackRules)) {
+    return 'rule';
+  }
+  if (isFilePath(path)) {
+    return 'file';
+  }
+  if (path !== '/' && (fallback.trailingSlash ? !path.endsWith('/') : path.endsWith('/'))) {
+    return 'slash';
+  }
+  return notFoundPage && isPageDocumentRequest(c) ? 'page' : 'custom';
 }
 
 function isPageDocumentRequest(c: Context): boolean {
@@ -421,8 +449,8 @@ export function createPagesFallback(
     if (ownsLoaderNotFoundBoundary(c)) {
       return c.newResponse(null, 404);
     }
-    const path = c.req.path;
-    if (isApiPath(path) || (c.req.method !== 'GET' && c.req.method !== 'HEAD')) {
+    const answer = answerUnmatched(c, options, options.pageNotFound !== undefined);
+    if (answer === 'not-found') {
       return c.text('Not Found', 404);
     }
     const assets = (c.env as RuntimeEnvironment | undefined)?.ASSETS;
@@ -434,61 +462,57 @@ export function createPagesFallback(
       : assets && typeof assets.fetch === 'function'
         ? await assets.fetch(c.req.raw)
         : options.routing.markNoMatch(c.req.raw, new Response('Not Found', { status: 404 }));
-    const filePath = isFilePath(path);
-    // Directory indexes may be served without a redirect by the asset binding.
-    // Dynamic page patterns also match real files, which must keep their URLs.
-    const pageNeedsSlash =
-      options.trailingSlash &&
-      !path.endsWith('/') &&
-      options.pagePatterns?.some((pattern) => pattern.test(decodePagePath(`${path}/`)));
-    let directoryIndex = false;
-    if (
-      pageNeedsSlash &&
-      assetResponse.status === 200 &&
-      assetResponse.headers.get('Content-Type')?.split(';')[0] === 'text/html' &&
-      assets
-    ) {
-      const url = new URL(c.req.url);
-      url.pathname += '/';
-      // Node adapters can expose Request wrappers whose native getters cannot
-      // be read as RequestInit. Copy only what this GET/HEAD probe needs.
-      const index = await assets.fetch(
-        new Request(url, {
-          method: c.req.method,
-          headers: c.req.raw.headers,
-          redirect: c.req.raw.redirect,
-          signal: c.req.raw.signal,
-        }),
-      );
-      directoryIndex = index.status === 200;
-      await index.body?.cancel();
-    }
-    if (pageNeedsSlash && (assetResponse.status === 404 || directoryIndex)) {
-      await assetResponse.body?.cancel();
-      const url = new URL(c.req.url);
-      url.pathname += '/';
-      return Response.redirect(url.href, 301);
+    if (answer === 'page-slash') {
+      // Directory indexes may be served without a redirect by the asset binding.
+      let directoryIndex = false;
+      if (
+        assetResponse.status === 200 &&
+        assetResponse.headers.get('Content-Type')?.split(';')[0] === 'text/html' &&
+        assets
+      ) {
+        const url = new URL(c.req.url);
+        url.pathname += '/';
+        // Node adapters can expose Request wrappers whose native getters cannot
+        // be read as RequestInit. Copy only what this GET/HEAD probe needs.
+        const index = await assets.fetch(
+          new Request(url, {
+            method: c.req.method,
+            headers: c.req.raw.headers,
+            redirect: c.req.raw.redirect,
+            signal: c.req.raw.signal,
+          }),
+        );
+        directoryIndex = index.status === 200;
+        await index.body?.cancel();
+      }
+      if (assetResponse.status === 404 || directoryIndex) {
+        await assetResponse.body?.cancel();
+        const url = new URL(c.req.url);
+        url.pathname += '/';
+        return Response.redirect(url.href, 301);
+      }
     }
     if (assetResponse.status !== 404) {
       return cacheStaticAsset(c, assetResponse, cachePolicy);
     }
-    const fallback = options.fallbackRules
-      ? await options.routing.applyFallback(c, options.fallbackRules)
-      : undefined;
-    if (fallback) {
-      return fallback;
+    if (answer === 'rule' && options.fallbackRules) {
+      const fallback = await options.routing.applyFallback(c, options.fallbackRules);
+      if (fallback) {
+        return fallback;
+      }
     }
-    if (filePath) {
+    if (answer === 'file') {
       return options.errors.serveCustomPage(c, 404, 'Not Found');
     }
-    if (redirectsForTrailingSlash(path, options.trailingSlash)) {
+    if (answer === 'slash') {
+      const path = c.req.path;
       const url = new URL(c.req.url);
       url.pathname = options.trailingSlash ? `${path}/` : path.slice(0, -1);
       return Response.redirect(url.href, 301);
     }
     return options.routing.markNoMatch(
       c.req.raw,
-      await (options.pageNotFound && isPageDocumentRequest(c)
+      await (answer === 'page' && options.pageNotFound
         ? options.pageNotFound(c)
         : options.errors.serveCustomPage(c, 404, 'Not Found')),
     );
