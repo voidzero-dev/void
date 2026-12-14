@@ -71,7 +71,10 @@ function readOriginScopedToken(apiUrl: string, config: Config): string | null {
     if (fileToken) {
       return fileToken;
     }
-    throw error;
+    throw new Error(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read. Unlock or set up a system keychain, or set VOID_TOKEN and VOID_API_URL from a secret manager in headless environments.",
+      { cause: error },
+    );
   }
   if (keyringToken) {
     return keyringToken;

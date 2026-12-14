@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 const apiUrl = 'https://platform.example.test';
 
 const state = vi.hoisted(() => ({
+  entries: 0,
   home: '',
   failure: null as 'read' | 'delete' | null,
   passwords: new Map<string, string>(),
@@ -24,6 +25,7 @@ vi.mock('@napi-rs/keyring', () => ({
     readonly account: string;
 
     constructor(service: string, account: string) {
+      state.entries++;
       this.account = `${service}:${account}`;
     }
 
@@ -84,6 +86,7 @@ function output(): string {
 
 beforeEach(() => {
   state.home = temporaryDirectory('void-account-home-');
+  state.entries = 0;
   state.failure = null;
   state.passwords.clear();
   stdout = [];
@@ -193,8 +196,19 @@ describe('saved token reads', () => {
     state.failure = 'read';
 
     await expect(run('whoami')).rejects.toThrow(
-      'keychain: The system keychain is locked or unavailable (The user name or passphrase you entered is not correct). Unlock it, or set one up, and try again.',
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read. Unlock or set up a system keychain, or set VOID_TOKEN and VOID_API_URL from a secret manager in headless environments.",
     );
+  });
+
+  it('never touch the keychain when VOID_TOKEN is set', async () => {
+    await setup();
+    process.env.VOID_TOKEN = 'ci-token';
+    state.failure = 'read';
+    const { getAccountCredential, getToken } = await import('../../src/cli/auth.ts');
+
+    expect(getToken(state.home)).toBe('ci-token');
+    expect(getAccountCredential()).toEqual({ apiUrl, token: 'ci-token' });
+    expect(state.entries).toBe(0);
   });
 
   it('fall back to a legacy config token when the keychain cannot be read', async () => {
