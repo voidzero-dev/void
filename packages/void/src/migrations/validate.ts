@@ -1,90 +1,14 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { hasStandalonePragma } from '@void/deploy-core';
+import { hasStandalonePragma, isDestructiveSql } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { readJournal, stripSqlExt } from './collect.ts';
-import { DESTRUCTIVE_PRAGMA, getExecutableSql } from './plan.ts';
+import { DESTRUCTIVE_PRAGMA } from './plan.ts';
 
 export type MigrationFile = {
   name: string;
   sql: string;
   destructive: boolean;
 };
-
-/**
- * Destructive SQL patterns that are rejected unless the migration
- * contains the `-- void:allow-destructive` pragma comment.
- */
-const DESTRUCTIVE_PATTERNS = [
-  /\bDROP\s+TABLE\b/i,
-  /\bDROP\s+VIEW\b/i,
-  /\bDROP\s+INDEX\b/i,
-  /\bDROP\s+TRIGGER\b/i,
-  /\bALTER\s+TABLE\b[\s\S]*\bDROP\s+COLUMN\b/i,
-  /\bALTER\s+TABLE\b[\s\S]*\bRENAME\b[\s\S]*\bTO\b/i,
-  /\bTRUNCATE\b/i,
-  /\bINSERT\s+OR\s+REPLACE\b/i,
-];
-
-function splitExecutableStatements(sql: string): Array<string> {
-  return sql
-    .split(';')
-    .map((statement) => statement.trim())
-    .filter(Boolean);
-}
-
-function hasTopLevelKeyword(statement: string, keyword: string): boolean {
-  let depth = 0;
-  for (let index = 0; index < statement.length; index++) {
-    const character = statement[index];
-    if (character === '(') {
-      depth++;
-      continue;
-    }
-    if (character === ')') {
-      depth = Math.max(0, depth - 1);
-      continue;
-    }
-    if (depth !== 0) {
-      continue;
-    }
-    if (
-      statement.slice(index, index + keyword.length).toUpperCase() === keyword &&
-      !/[A-Z0-9_]/i.test(statement[index - 1] ?? '') &&
-      !/[A-Z0-9_]/i.test(statement[index + keyword.length] ?? '')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function hasUnboundedWrite(statement: string): boolean {
-  // Referential actions in table definitions are not UPDATE/DELETE statements.
-  // ALTER TABLE ADD ... REFERENCES may declare them outside parentheses, too.
-  if (/^(?:CREATE\s+(?:(?:TEMP|TEMPORARY|UNLOGGED)\s+)?|ALTER\s+)TABLE\b/i.test(statement)) {
-    return false;
-  }
-  if (/\bDELETE\s+FROM\b/i.test(statement)) {
-    return !hasTopLevelKeyword(statement, 'WHERE');
-  }
-  if (/\bUPDATE\b[\s\S]*\bSET\b/i.test(statement)) {
-    return !hasTopLevelKeyword(statement, 'WHERE');
-  }
-  return false;
-}
-
-/**
- * Check if a SQL migration contains destructive operations.
- */
-export function isDestructive(sql: string): boolean {
-  const executable = getExecutableSql(sql.replaceAll(/\r\n?/g, '\n'));
-  return splitExecutableStatements(executable).some((statement) => {
-    return (
-      DESTRUCTIVE_PATTERNS.some((pattern) => pattern.test(statement)) ||
-      hasUnboundedWrite(statement)
-    );
-  });
-}
 
 /**
  * Validate migration files. Returns the validated list with destructive flags.
@@ -97,7 +21,7 @@ export function validateMigrations(
   const errors: Array<string> = [];
 
   for (const file of files) {
-    const destructive = isDestructive(file.sql);
+    const destructive = isDestructiveSql(file.sql);
     if (destructive && !hasStandalonePragma(file.sql, DESTRUCTIVE_PRAGMA)) {
       errors.push(file.name);
     }
