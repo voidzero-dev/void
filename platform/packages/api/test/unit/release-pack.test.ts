@@ -287,6 +287,26 @@ describe('release pack writes', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('drops a stalled pack on time while writes keep arriving, as the asset pack queues them', async () => {
+    vi.useFakeTimers();
+    const { bucket, state } = stalledPut(1);
+    const pack = writeReleasePack(bucket, KEY, 12);
+    const writes = [track(pack.write(bytes('abc')))];
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.read).toEqual(['abc']);
+    // R2 takes nothing from here; a new write every 9 s must not keep the pack alive.
+    writes.push(track(pack.write(bytes('def'))));
+    const stored = track(pack.stored());
+    await vi.advanceTimersByTimeAsync(9000);
+    writes.push(track(pack.write(bytes('ghi'))));
+    await vi.advanceTimersByTimeAsync(RELEASE_PACK_IDLE_MS - 9000 - 1);
+    expect(stored.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stored).toEqual({ settled: true, value: false });
+    expect(writes.map((write) => write.settled)).toEqual([true, true, true]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('keeps a stored pack, with no timer left, when the body aborts afterwards', async () => {
     vi.useFakeTimers();
     const bucket = {

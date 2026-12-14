@@ -81,9 +81,11 @@ export function writeReleasePack(
       ),
     );
   const wait = async (step: Promise<unknown>) => {
-    waiting++;
-    clearTimeout(timer);
-    timer = setTimeout(idle, RELEASE_PACK_IDLE_MS);
+    // The limit runs from when R2 last finished a step, not from the last
+    // write queued, so writes that keep arriving cannot keep a stall alive.
+    if (waiting++ === 0) {
+      timer = setTimeout(idle, RELEASE_PACK_IDLE_MS);
+    }
     try {
       await step;
     } catch (error) {
