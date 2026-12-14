@@ -2,7 +2,14 @@ import { getUser } from '../auth/index.ts';
 import type { AuthUser } from '../auth/index.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
 import type { CloudContext, CloudEnv } from '../handler/index.ts';
-import { connectionInstanceName, internalUrl, topicDigest, topicInstanceName } from './names.ts';
+import {
+  LIVE_TOPIC_MAX_PARTS,
+  LIVE_TOPIC_PART_SIZE,
+  connectionInstanceName,
+  internalUrl,
+  topicDigest,
+  topicInstanceName,
+} from './names.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -34,6 +41,8 @@ export type LiveControlOperation =
       id: string;
       topic: string;
       lastEventId?: string;
+      /** The last `cursor` this subscription saw, so the result can say whether it missed events. */
+      resume?: string;
     }
   | {
       kind: 'unsubscribe';
@@ -50,6 +59,7 @@ export type LiveControlErrorCode =
   | 'OWNER_MISMATCH'
   | 'SUBSCRIPTION_LIMIT'
   | 'TOPIC_FULL'
+  | 'REVOKED'
   | 'PAYLOAD_TOO_LARGE'
   | 'INTERNAL_ERROR';
 
@@ -64,6 +74,10 @@ export type LiveControlOperationResult =
       kind: 'subscribe' | 'unsubscribe';
       id: string;
       topic?: string;
+      /** The topic's position when the subscription started. */
+      cursor?: string;
+      /** With `resume`: whether the topic published since that cursor, or can't tell. */
+      missed?: boolean;
     }
   | {
       ok: false;
@@ -88,6 +102,8 @@ export type LiveClientEvent<Data = unknown> = {
   topic: string;
   type?: string;
   eventId?: string;
+  /** The topic's position after this event. Void sends it back as `resume` after a reconnect. */
+  cursor?: string;
   data: Data;
 };
 
@@ -144,7 +160,12 @@ export type LiveStream = {
   connect(ctx: CloudContext, options?: LiveConnectOptions): Promise<Response>;
   control(ctx: CloudContext, options?: LiveControlOptions): Promise<Response>;
   publish(topic: string, data: unknown, options?: LivePublishOptions): Promise<void>;
-  withEnv(env: unknown): Pick<LiveStream, 'publish'>;
+  /**
+   * Ends every subscription `owner` has to `topic`, in every tab. A publish that starts after
+   * this resolves doesn't reach them. A later subscribe runs `onSubscribe` again.
+   */
+  revoke(topic: string, owner: string): Promise<void>;
+  withEnv(env: unknown): Pick<LiveStream, 'publish' | 'revoke'>;
 };
 
 let liveBindingName = 'VOID_LIVE';
@@ -155,13 +176,13 @@ let liveDev = false;
 const registeredStreamIds = new Set<string>();
 const DEFAULT_LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
-  maxSubscriptionsPerTopic: 256,
+  maxSubscriptionsPerTopic: LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS,
   maxOperationsPerControlRequest: 100,
   maxQueuedEventsPerConnection: 100,
   maxEncodedEventSize: 64 * 1024,
   deliveryAttemptTimeoutMs: 1500,
 };
-const MAX_SUBSCRIPTIONS_PER_TOPIC = 256;
+const MAX_SUBSCRIPTIONS_PER_TOPIC = LIVE_TOPIC_PART_SIZE * LIVE_TOPIC_MAX_PARTS;
 
 export function __setLiveBindingName(name: string): void {
   liveBindingName = assertBindingName(name);
@@ -224,8 +245,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     assertOptionalString('eventId', publishOptions.eventId);
     assertJsonSerializable(data);
     const topicKey = await topicDigest(streamId, topic);
-    const id = binding.idFromName(topicInstanceName(streamId, topicKey));
-    const response = await binding.get(id).fetch(internalUrl('/publish'), {
+    const response = await topicRoot(binding, streamId, topicKey).fetch(internalUrl('/publish'), {
       method: 'POST',
       body: JSON.stringify({
         streamId,
@@ -244,6 +264,20 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         throw new Error(`${parsed.error.code}: ${parsed.error.message}`);
       }
       throw new Error(body || response.statusText);
+    }
+  }
+
+  async function revokeWithEnv(env: unknown, topic: string, owner: string): Promise<void> {
+    const binding = getLiveBinding(env);
+    assertTopic(topic);
+    assertBoundedString('owner', owner, 1, 512);
+    const topicKey = await topicDigest(streamId, topic);
+    const response = await topicRoot(binding, streamId, topicKey).fetch(internalUrl('/revoke'), {
+      method: 'POST',
+      body: JSON.stringify({ streamId, topicKey, owner, revokedAt: Date.now() }),
+    });
+    if (!response.ok) {
+      throw new Error((await response.text()) || response.statusText);
     }
   }
 
@@ -277,6 +311,8 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     async control(ctx, controlOptions) {
       try {
         const request = ctx.req.raw;
+        // Taken before any onSubscribe check, so a revoke that lands later still wins.
+        const authorizedAt = Date.now();
         const body = await readControlRequest(request, limits);
         const { owner, user } = await resolveOwner(ctx, request, controlOptions);
         const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
@@ -323,6 +359,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
               owner,
               operations: authorized.map((entry) => entry.operation),
               limits,
+              authorizedAt,
             }),
           });
           const controlResponse = await response.json<LiveControlResponse>();
@@ -370,14 +407,37 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       return publishWithEnv(env, topic, data, publishOptions);
     },
 
+    revoke(topic, owner) {
+      let env: unknown;
+      try {
+        env = getRawRuntimeEnv();
+      } catch {
+        throw new Error(
+          'live: revoke() was called outside a Void server runtime context. Pass an explicit env with stream.withEnv(env).revoke(...).',
+        );
+      }
+      return revokeWithEnv(env, topic, owner);
+    },
+
     withEnv(env) {
       return {
         publish(topic, data, publishOptions) {
           return publishWithEnv(env, topic, data, publishOptions);
         },
+        revoke(topic, owner) {
+          return revokeWithEnv(env, topic, owner);
+        },
       };
     },
   };
+}
+
+function topicRoot(
+  binding: DurableObjectNamespace,
+  streamId: string,
+  topicKey: string,
+): DurableObjectStub {
+  return binding.get(binding.idFromName(topicInstanceName(streamId, topicKey)));
 }
 
 function defaultOwner(user: unknown): string | null {
@@ -458,6 +518,13 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
       }
     }
+    let resume: string | undefined;
+    if (record.resume !== undefined) {
+      resume = parseBoundedString(record.resume, 1, 128) ?? undefined;
+      if (resume === undefined) {
+        return invalidOperation(index, 'subscribe', id, 'BAD_REQUEST');
+      }
+    }
     return {
       ok: true,
       index,
@@ -466,6 +533,7 @@ function parseOperation(value: unknown, index: number): ParsedControlOperation {
         id,
         topic,
         ...(lastEventId !== undefined && { lastEventId }),
+        ...(resume !== undefined && { resume }),
       },
     };
   }

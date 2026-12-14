@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { CloudContext } from '../../src/runtime/handler/index.ts';
 import { __setLiveDev, defineLiveStream } from '../../src/runtime/live/index.ts';
-import type { LiveLimits } from '../../src/runtime/live/index.ts';
+import type { LiveControlOperationResult, LiveLimits } from '../../src/runtime/live/index.ts';
 import { createLiveDurableObject } from '../../src/runtime/live/server.ts';
+
+const CURSOR = expect.stringMatching(/^[\w-]+:\d+$/);
 
 const LIMITS: LiveLimits = {
   maxSubscriptionsPerConnection: 256,
@@ -50,9 +52,9 @@ describe('live Durable Object runtime', () => {
       defineLiveStream({
         id,
         allowAnonymousControl: true,
-        limits: { maxSubscriptionsPerTopic: 257 },
+        limits: { maxSubscriptionsPerTopic: 16_385 },
       }),
-    ).toThrow('limits.maxSubscriptionsPerTopic must be at most 256');
+    ).toThrow('limits.maxSubscriptionsPerTopic must be at most 16384');
     expect(() => defineLiveStream({ id, allowAnonymousControl: true })).not.toThrow();
   });
 
@@ -540,10 +542,27 @@ describe('live Durable Object runtime', () => {
       expect(frames).toEqual(
         nextTopic === 'post:12'
           ? [
-              { subscriptionId: 'post-card', topic: 'post:12', data: { title: 'one' } },
-              { subscriptionId: 'post-card', topic: 'post:12', data: { title: 'two' } },
+              {
+                subscriptionId: 'post-card',
+                topic: 'post:12',
+                cursor: CURSOR,
+                data: { title: 'one' },
+              },
+              {
+                subscriptionId: 'post-card',
+                topic: 'post:12',
+                cursor: CURSOR,
+                data: { title: 'two' },
+              },
             ]
-          : [{ subscriptionId: 'post-card', topic: 'post:13', data: { title: 'two' } }],
+          : [
+              {
+                subscriptionId: 'post-card',
+                topic: 'post:13',
+                cursor: CURSOR,
+                data: { title: 'two' },
+              },
+            ],
       );
       expect(await harness.subscriberCount(`live:app:topic:${oldTopicKey}`)).toBe(
         nextTopic === 'post:12' ? 1 : 0,
@@ -840,6 +859,9 @@ function createHarness(options?: {
     async alarm(name: string): Promise<void> {
       await instances.get(name)?.alarm?.();
     },
+    storage(name: string): DurableObjectStorage {
+      return states.get(name)!.storage;
+    },
     async subscriberCount(name: string): Promise<number> {
       const rows = await states.get(name)?.storage.list({ prefix: 'sub:' });
       return rows?.size ?? 0;
@@ -986,4 +1008,216 @@ async function topicDigest(streamId: string, topic: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', bytes);
   const binary = String.fromCharCode(...new Uint8Array(digest));
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+const PARTS_LIMITS: LiveLimits = { ...LIMITS, maxSubscriptionsPerTopic: 16_384 };
+
+describe('live topic parts, revoke and resume', () => {
+  const stream = defineLiveStream({ id: 'app', allowAnonymousControl: true });
+
+  it('splits a topic past 256 subscribers into parts and delivers to all of them in order', async () => {
+    const harness = createHarness();
+    const connections = await openConnections(harness, 300);
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(256);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(44);
+
+    expect((await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS)).ok).toBe(true);
+    expect((await harness.publish('app', 'post:12', { n: 2 }, PARTS_LIMITS)).ok).toBe(true);
+    for (const connection of [
+      connections[0],
+      connections[255],
+      connections[256],
+      connections[299],
+    ]) {
+      expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: { n: 1 } });
+      expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: { n: 2 } });
+    }
+  });
+
+  it('refuses past maxSubscriptionsPerTopic and gives a freed slot to the lowest part', async () => {
+    const harness = createHarness();
+    const limits = { ...LIMITS, maxSubscriptionsPerTopic: 260 };
+    const connections = await openConnections(harness, 260, limits);
+    const extra = await openConnection(harness, 'connection-extra', 'user:1', limits);
+    expect((await extra.control([subscribe('post:12')]))[0]).toMatchObject({
+      ok: false,
+      error: { code: 'TOPIC_FULL' },
+    });
+
+    await connections[0].control([{ kind: 'unsubscribe', id: 'card' }]);
+    expect((await extra.control([subscribe('post:12')]))[0].ok).toBe(true);
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}`)).toBe(256);
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(4);
+  });
+
+  it('drops an event that reaches a part after a newer one', async () => {
+    const harness = createHarness();
+    const connection = await openConnection(harness, 'connection-order');
+    await connection.control([subscribe('post:12')]);
+    const topicKey = await topicDigest('app', 'post:12');
+    const partName = `live:app:topic:${topicKey}:part:1`;
+    const part = harness.stub(partName);
+    await part.fetch(jsonRequest('/unregister', {}));
+    for (const [key, row] of await harness
+      .storage(`live:app:topic:${topicKey}`)
+      .list({ prefix: 'sub:' })) {
+      await harness.storage(partName).put(key, row);
+    }
+
+    const publish = (cursor: string, data: string) =>
+      part.fetch(
+        jsonRequest('/publish', {
+          streamId: 'app',
+          topic: 'post:12',
+          topicKey,
+          data,
+          limits: PARTS_LIMITS,
+          part: 1,
+          cursor,
+        }),
+      );
+    await publish('epoch:2', 'new');
+    await publish('epoch:1', 'old');
+    await publish('epoch:3', 'newest');
+    expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: 'new' });
+    expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: 'newest' });
+  });
+
+  it('revokes an owner in every tab and refuses subscribes authorized before the revoke', async () => {
+    const harness = createHarness();
+    const tab1 = await openConnection(harness, 'connection-tab-1', 'user:1');
+    const tab2 = await openConnection(harness, 'connection-tab-2', 'user:1');
+    const other = await openConnection(harness, 'connection-other', 'user:2');
+    for (const connection of [tab1, tab2, other]) {
+      expect((await connection.control([subscribe('doc:42')]))[0].ok).toBe(true);
+    }
+
+    await stream.withEnv(harness.env).revoke('doc:42', 'user:1');
+    for (const tab of [tab1, tab2]) {
+      const frame = await readFrame(tab.reader);
+      expect(frame).toContain('event: revoked');
+      expect(parseData(frame)).toEqual({
+        subscriptionId: 'card',
+        topic: 'doc:42',
+        code: 'REVOKED',
+      });
+    }
+    await harness.publish('app', 'doc:42', { n: 1 }, PARTS_LIMITS);
+    expect(parseData(await readFrame(other.reader))).toMatchObject({ data: { n: 1 } });
+
+    expect((await tab1.control([subscribe('doc:42')], Date.now() - 60_000))[0]).toMatchObject({
+      ok: false,
+      error: { code: 'REVOKED' },
+    });
+    // A subscribe checked after the revoke goes through, through the Worker's control(). One
+    // checked in the same millisecond is refused, so step past it.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2);
+    });
+    const response = await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId: 'connection-tab-1',
+        operations: [subscribe('doc:42')],
+      }),
+      { owner: 'user:1' },
+    );
+    expect(
+      (await response.json<{ results: Array<LiveControlOperationResult> }>()).results[0].ok,
+    ).toBe(true);
+    await harness.publish('app', 'doc:42', { n: 2 }, PARTS_LIMITS);
+    expect(parseData(await readFrame(tab1.reader))).toMatchObject({ data: { n: 2 } });
+  });
+
+  it('revokes subscriptions held in a topic part', async () => {
+    const harness = createHarness();
+    await openConnections(harness, 256, PARTS_LIMITS, 'user:2');
+    const revoked = await openConnection(harness, 'connection-in-part', 'user:1');
+    expect((await revoked.control([subscribe('post:12')]))[0].ok).toBe(true);
+    const topicKey = await topicDigest('app', 'post:12');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(1);
+
+    await stream.withEnv(harness.env).revoke('post:12', 'user:1');
+    expect(await harness.subscriberCount(`live:app:topic:${topicKey}:part:1`)).toBe(0);
+    expect(await readFrame(revoked.reader)).toContain('event: revoked');
+  });
+
+  it('tells a resumed subscription whether the topic published since its cursor', async () => {
+    const harness = createHarness();
+    const connection = await openConnection(harness, 'connection-resume');
+    const [first] = await connection.control([subscribe('post:12')]);
+    const start = first.ok ? first.cursor : undefined;
+    expect(start).toEqual(CURSOR);
+
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    const event = parseData(await readFrame(connection.reader)) as { cursor: string };
+    expect(event.cursor).not.toBe(start);
+
+    expect((await connection.control([subscribe('post:12', { resume: start })]))[0]).toMatchObject({
+      ok: true,
+      missed: true,
+    });
+    expect(
+      (await connection.control([subscribe('post:12', { resume: event.cursor })]))[0],
+    ).toMatchObject({ ok: true, missed: false });
+  });
+
+  it('delivers to rows stored before rows recorded their owner', async () => {
+    const harness = createHarness();
+    const connection = await openConnection(harness, 'connection-upgrade');
+    await connection.control([subscribe('post:12')]);
+    const storage = harness.storage(`live:app:topic:${await topicDigest('app', 'post:12')}`);
+    for (const [key, row] of await storage.list<Record<string, unknown>>({ prefix: 'sub:' })) {
+      const { owner: _owner, ...stored } = row;
+      await storage.put(key, stored);
+    }
+
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    expect(parseData(await readFrame(connection.reader))).toMatchObject({ data: { n: 1 } });
+  });
+});
+
+function subscribe(topic: string, extra: Record<string, unknown> = {}) {
+  return { kind: 'subscribe' as const, id: 'card', topic, ...extra };
+}
+
+async function openConnection(
+  harness: ReturnType<typeof createHarness>,
+  connectionId: string,
+  owner = 'user:1',
+  limits: LiveLimits = PARTS_LIMITS,
+) {
+  const connection = harness.stub(`live:app:connection:${connectionId}`);
+  const message = { streamId: 'app', connectionId, owner, limits };
+  const response = await connection.fetch(jsonRequest('/connect', message));
+  const reader = response.body!.getReader();
+  await readFrame(reader);
+  return {
+    reader,
+    async control(
+      operations: Array<Record<string, unknown>>,
+      authorizedAt = Date.now(),
+    ): Promise<Array<LiveControlOperationResult>> {
+      const result = await connection.fetch(
+        jsonRequest('/control', { ...message, operations, authorizedAt }),
+      );
+      return (await result.json<{ results: Array<LiveControlOperationResult> }>()).results;
+    },
+  };
+}
+
+async function openConnections(
+  harness: ReturnType<typeof createHarness>,
+  count: number,
+  limits: LiveLimits = PARTS_LIMITS,
+  owner = 'user:1',
+) {
+  const connections = [];
+  for (let index = 0; index < count; index++) {
+    const connection = await openConnection(harness, `connection-${index}`, owner, limits);
+    expect((await connection.control([subscribe('post:12')]))[0].ok).toBe(true);
+    connections.push(connection);
+  }
+  return connections;
 }
