@@ -6502,6 +6502,30 @@ describe('platform installer', () => {
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
+  it('checks saved project limits before a runtime without them replaces this one', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    expect(upgraded.manifest.projectLimits).toBe(1);
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    const { projectLimits: _protocol, ...withoutProjectLimits } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved project limits'));
+    const deployWorker = vi.fn();
+    const rollBack = (runtime: typeof current) =>
+      installPlatform(upgradedPlan, secrets, upgraded.manifest, {
+        acquireDatabaseLifecycleLock: async () =>
+          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+        claimDatabase,
+        client: upgradeClient,
+        deployWorker,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime,
+      });
+    await expect(
+      rollBack({ ...current, manifest: withoutProjectLimits, manifestSha256: 'f'.repeat(64) }),
+    ).rejects.toThrow('saved project limits');
+    expect(guard).toHaveBeenCalledOnce();
+    expect(deployWorker).not.toHaveBeenCalled();
+  });
+
   it('checks retained flag resources before removing runtime support with feature flags disabled', async () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
