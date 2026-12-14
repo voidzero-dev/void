@@ -666,8 +666,8 @@ function unwrappedAstroWorkerEntry(root: string): string | undefined {
  * Astro middleware lives at a single discoverable entry, so if the user
  * already has one (`src/middleware.js`, `src/middleware/index.ts`, ...) we
  * don't write ours. The wrapper around the adapter's request handler answers
- * the triggers then, also for a custom Worker entry that calls `handle()`. An entry that reaches Astro another way
- * skips the wrapper, so we warn about one.
+ * the triggers then, also for a custom Worker entry that calls `handle()`. An
+ * entry that reaches Astro another way skips the wrapper, so we warn about one.
  *
  * If we wrote the file we remove it when the last dev server using it closes,
  * so the user's source tree stays clean. `src/middleware.ts` belongs to the
