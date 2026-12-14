@@ -380,10 +380,11 @@ A Void platform honors only some of these keys. [Cloudflare Keys on a Void Platf
 
 - When the app uses D1, KV, or R2, the platform binds each resource as `DB`, `KV`, or `STORAGE`, respectively, or uses the name in [`inference.bindings`](#inference-bindings). PostgreSQL and MySQL apps use `HYPERDRIVE`. Other binding names in `d1_databases`, `kv_namespaces`, `r2_buckets`, or `hyperdrive` stop the deploy.
 - `browser` and `images` bind the platform's [Browser Run](../guide/image-generation.md) and [Images](../guide/images.md#void-platform) proxies when the platform enables them.
-- Use [`void/ai`](../guide/ai.md) for Workers AI on a Void platform. Requests go through the platform proxy.
+- [`void/ai`](../guide/ai.md) and a named [`ai` binding](../guide/ai.md#calling-the-binding-directly) both reach Workers AI through the platform proxy.
+- `vars` merge with [`worker.vars`](#worker), and `limits.cpu_ms` works like `worker.limits.cpu_ms`. `limits.subrequests`, Smart Placement (`placement`), `version_metadata`, and the `assets` binding name and `run_worker_first` rules apply as written, within the platform plan's limits.
 - The platform provides the Durable Objects defined in `durable-objects/`, WebSocket routes, live updates, and the sandbox, with their migrations and the sandbox's container. Other `durable_objects` bindings and `containers` stop the deploy.
 
-Keys such as `analytics_engine_datasets`, `services`, or `vars` work only with `void deploy --platform cloudflare`. Use [`worker.vars`](#worker) for variables on both. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
+Keys such as `analytics_engine_datasets` or `services` work only with `void deploy --platform cloudflare`. A platform deploy skips keys that don't change what your code receives, such as `account_id`, `routes` and `observability`, and prints the platform's equivalent.
 
 Bindings declared here are typed on `c.env` after `void prepare` or starting a dev server or build. See [Custom Binding Types](../guide/type-safety.md#custom-binding-types) for an example and RPC type overrides.
 
