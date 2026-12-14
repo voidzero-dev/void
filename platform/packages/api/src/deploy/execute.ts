@@ -848,7 +848,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       if (requestedCpuMs !== undefined && maxCpuMs > 0 && requestedCpuMs > maxCpuMs) {
         return { cpuLimit: { requested: requestedCpuMs, maximum: maxCpuMs } } as const;
       }
-      // The project lock serializes its deploys, so this count can't race another one.
+      // A project runs one deployment at a time (ConcurrentDeployError), and this claim
+      // holds the project row lock, so no other deploy adds resources between this count
+      // and provisioning.
       const resourceLimit = await resourceLimitError(tx, projectId, incomingManifest, planLimits);
       if (resourceLimit) {
         return { resourceLimit } as const;

@@ -1154,7 +1154,7 @@ export async function assertProjectLimitsRollbackSafe(client: QueryConnection): 
   const result = await client.query<{ plans: Array<string> | null }>(
     `SELECT array_agg(plan->>'id' ORDER BY plan->>'id') AS plans
      FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
-     WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['maxProjects']`,
+     WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['maxProjects','resourcesPerProject']`,
   );
   const plans = result.rows[0]?.plans ?? [];
   if (plans.length > 0) {

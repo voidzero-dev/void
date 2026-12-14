@@ -1493,7 +1493,7 @@ describe('POST /projects/:id/deploy', () => {
       expect(res.status).toBe(400);
       await expect(res.json()).resolves.toMatchObject({
         message:
-          'This deployment adds 2 D1, KV, R2 or Queue resources to the 1 the project has. Your plan allows 2 per project.',
+          "This deployment adds 2 resources (D1 OTHER, KV CACHE) to the 1 the project has, and your plan allows 2 resources per project. A project keeps its resources until it is deleted, so removing a binding doesn't free one. Ask a platform administrator for a plan with a higher limit.",
       });
       expect(
         await env.db.select().from(resources).where(eq(resources.project_id, project.id)),

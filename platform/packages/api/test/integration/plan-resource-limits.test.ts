@@ -120,7 +120,7 @@ describe('resourcesPerProject and the removed storage limits', () => {
     });
     expect(await resourceLimitError(env.db, project.id, manifest('jobs'), limits)).toBeNull();
     expect(await resourceLimitError(env.db, project.id, manifest('emails'), limits)).toBe(
-      'This deployment adds 1 D1, KV, R2 or Queue resources to the 1 the project has. Your plan allows 1 per project.',
+      "This deployment adds 1 resource (Queue JOBS) to the 1 the project has, and your plan allows 1 resource per project. A project keeps its resources until it is deleted, so removing a binding doesn't free one. Ask a platform administrator for a plan with a higher limit.",
     );
   });
 });

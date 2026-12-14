@@ -224,6 +224,10 @@ it('refuses a rollback past project limits only while the catalog saves one', as
     'This runtime cannot read the project limits saved on these plans: employee.',
   );
   await database.exec(
+    `UPDATE platform_settings SET value = '{"plans":[{"id":"team","limits":{"resourcesPerProject":5}}]}'`,
+  );
+  await expect(check()).rejects.toThrow('saved on these plans: team.');
+  await database.exec(
     `UPDATE platform_settings SET value = '{"plans":[{"id":"employee","limits":{"requestsPerMonth":1}}]}'`,
   );
   await check();

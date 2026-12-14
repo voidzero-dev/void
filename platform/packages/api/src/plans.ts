@@ -1,5 +1,5 @@
 import { createDeployResourcePlan } from '@void/deploy-core';
-import type { DeployManifest, WorkflowDefinition } from '@void/deploy-core';
+import type { DeployManifest, DeployResource, WorkflowDefinition } from '@void/deploy-core';
 import {
   createDefaultPlanCatalog,
   missingPlanLimitDefaults,
@@ -248,6 +248,23 @@ export async function assertProjectLimit(tx: DbOrTx, ownerId: string): Promise<v
 }
 
 const LIMITED_RESOURCE_TYPES = ['d1', 'kv', 'r2', 'queue'] as const;
+type LimitedResourceType = (typeof LIMITED_RESOURCE_TYPES)[number];
+const LIMITED_RESOURCE_LABELS: Record<LimitedResourceType, string> = {
+  d1: 'D1',
+  kv: 'KV',
+  r2: 'R2',
+  queue: 'Queue',
+};
+
+function resourceCount(n: number) {
+  return `${n} ${n === 1 ? 'resource' : 'resources'}`;
+}
+
+function isLimitedResource(
+  resource: DeployResource,
+): resource is Extract<DeployResource, { type: LimitedResourceType }> {
+  return (LIMITED_RESOURCE_TYPES as ReadonlyArray<string>).includes(resource.type);
+}
 
 /**
  * Refuses a deployment that would provision D1, KV, R2 or Queue resources past
@@ -275,18 +292,23 @@ export async function resourceLimitError(
       ),
     );
   const existing = new Set(rows.map((row) => `${row.type}:${row.name}`));
-  const added = new Set<string>();
+  const added = new Map<string, string>();
   for (const resource of createDeployResourcePlan(manifest).resources) {
-    if (resource.type === 'hyperdrive' || resource.type === 'flagship') {
+    if (!isLimitedResource(resource)) {
       continue;
     }
     // Provisioning keys a queue's row by its queue name, not its binding.
     const key = `${resource.type}:${resource.type === 'queue' ? resource.resourceName : resource.bindingName}`;
     if (!existing.has(key)) {
-      added.add(key);
+      added.set(key, `${LIMITED_RESOURCE_LABELS[resource.type]} ${resource.bindingName}`);
     }
   }
-  return added.size > 0 && existing.size + added.size > limit
-    ? `This deployment adds ${added.size} D1, KV, R2 or Queue resources to the ${existing.size} the project has. Your plan allows ${limit} per project.`
-    : null;
+  if (added.size === 0 || existing.size + added.size <= limit) {
+    return null;
+  }
+  return [
+    `This deployment adds ${resourceCount(added.size)} (${[...added.values()].join(', ')}) to the ${existing.size} the project has, and your plan allows ${resourceCount(limit)} per project.`,
+    "A project keeps its resources until it is deleted, so removing a binding doesn't free one.",
+    'Ask a platform administrator for a plan with a higher limit.',
+  ].join(' ');
 }

@@ -139,13 +139,13 @@ To replace a Workflow at the definition limit, remove it and deploy. On the defa
 
 The built-in `standard` plan allows 20 projects. The other built-in plans and your own plans, including one you named `standard`, have no project limit unless you set one.
 
-A plan that sets a project limit other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before project limits.
-
 ### Resource limit
 
-`resourcesPerProject` counts a project's D1 databases, KV namespaces, R2 buckets and Queues. A deploy that would provision more is refused before anything is built or created. A resource stays with its project until the project is deleted, so one the app no longer binds still counts. A project already above a lowered limit keeps deploying as long as it adds no resources.
+`resourcesPerProject` counts a project's D1 databases, KV namespaces, R2 buckets and Queues. A deploy that would provision more is refused before anything is provisioned. A resource stays with its project until the project is deleted, so one the app no longer binds still counts. A project already above a lowered limit keeps deploying as long as it adds no resources.
 
-`standard` allows 20 resources per project. The other built-in plans have no resource limit. Plans saved before this limit existed get no limit on upgrade, except a plan with the ID `standard`, which gets 20.
+The built-in `standard` plan allows 20 resources per project. Other plans have no resource limit unless you set one.
+
+A plan that sets `maxProjects` or `resourcesPerProject` to anything other than its default blocks a [rollback](../installation/maintenance.md#upgrade-the-platform) to a runtime from before these limits.
 
 ### Build and runtime limits
 
