@@ -310,16 +310,6 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required. To read the visitor's identity on a Void platform without Void auth, use [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives).
 
-::: warning Choosing an audience on a Void platform
-With [Project Zero Trust](./platform/administration/zero-trust.md#access-applications-void-creates), ask your platform operator for the team domain and the AUD tag for the hostnames where visitors sign in.
-
-- For the platform-provided project URL or its `workers.dev` testing URL, use the shared project application's AUD.
-- For managed custom domains, use the project's custom-domain application AUD. One application covers all of that project's managed custom domains.
-- If visitors sign in on both, pass both AUD tags in the `audience` array.
-
-Only accept the shared AUD if you trust the owners of the other protected projects on the platform. An owner who receives a visitor's token for that AUD could use it to sign in to your app as that visitor.
-:::
-
 ## Database and Migrations
 
 Auth tables live alongside your app's tables. During local development, Void creates them automatically. While the dev server runs, saving `auth.ts`, or a local file it imports, updates the auth schema Void generates for your app. New auth tables and columns are created in the local database the next time the dev server starts.
