@@ -144,7 +144,7 @@ To replace the screen on the server with your own page, add `public/500.html`. V
 
 ## Failed page loads
 
-A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If it fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components.
+A page's code can fail to load during client-side navigation, for example when a deploy removed the file the open tab expects, or the network dropped. Void then loads the page as a new document once. If it fails again within a few seconds, Void shows `_error`, or the fallback screen when there is none. This also covers the first page load, and apps without error components. Void records the reload in session storage; when the browser blocks it, Void skips the reload and shows `_error` or the fallback screen straight away.
 
 ## Error reports
 
@@ -163,7 +163,7 @@ On the server, Void writes one JSON line per failure to the console with [`void/
 }
 ```
 
-In the browser, Void passes each failure an error component catches, or that leaves no error component able to render, to [`reportError()`](https://developer.mozilla.org/docs/Web/API/Window/reportError), with the id on the error as `pageErrorId`. The browser logs it to the console and dispatches an `error` event, so error monitoring tools that capture uncaught errors receive it too. To send it yourself, listen for that event in your app's browser code:
+In the browser, Void passes each failure an error component catches, or that leaves no error component able to render, to [`reportError()`](https://developer.mozilla.org/docs/Web/API/Window/reportError), with the id on the error as `pageErrorId`. A thrown value that can't take the property, such as a string or a frozen error, is passed as the `cause` of an `Error` that carries the id. The browser logs it to the console and dispatches an `error` event, so error monitoring tools that capture uncaught errors receive it too. To send it yourself, listen for that event in your app's browser code:
 
 ```ts
 window.addEventListener('error', (event) => {

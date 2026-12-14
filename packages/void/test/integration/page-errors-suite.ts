@@ -11,6 +11,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
+import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
@@ -240,6 +241,13 @@ export const loader = defineHandler(c => {
       ),
     );
     write(`pages/chunk-probe.${extension}`, component('<h1>Chunk probe</h1>'));
+    write(
+      `pages/frozen.${extension}`,
+      component(
+        '<h1>Frozen route</h1>',
+        `if(typeof window!=='undefined') throw Object.freeze(new Error('SECRET_FROZEN_MARKER'));`,
+      ),
+    );
     write(`pages/nested/other.${extension}`, component('<h1>Other nested page</h1>'));
     write(`pages/islands/index.island.${extension}`, component('<h1>Island document</h1>'));
     write('pages/islands/index.server.ts', 'export const loader = c => c.notFound();');
@@ -532,6 +540,69 @@ export const loader = defineHandler(c => {
       await expect
         .poll(() => page.locator('#error-meta').textContent())
         .toMatch(/^server\|[0-9a-f]{16}\|no-stack$/);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('renders _error for a frozen error and reports it wrapped, with the id', async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const reports = await recordReports(page);
+    try {
+      await page.goto(base);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      void page.evaluate(`window.testRouter.visit('/frozen')`).catch(() => {});
+      await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      const meta = await page.locator('#error-meta').textContent();
+      expect(meta).toMatch(/^browser\|[0-9a-f]{16}\|no-stack$/);
+      expect(await reports()).toEqual([
+        { message: 'SECRET_FROZEN_MARKER', id: meta?.split('|')[1] },
+      ]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('renders _error with an id over plain HTTP away from localhost', async () => {
+    // crypto.randomUUID() only exists in secure contexts; this host is not one.
+    const insecure = await chromium.launch({
+      args: ['--host-resolver-rules=MAP insecure.test 127.0.0.1'],
+    });
+    try {
+      const page = await insecure.newPage();
+      page.setDefaultTimeout(8000);
+      await page.goto(base.replace(/\/\/[^:/]+/, '//insecure.test'));
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      expect(await page.evaluate(() => window.isSecureContext)).toBe(false);
+      await page.getByRole('link', { name: 'Crash', exact: true }).click();
+      await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      expect(await page.locator('#error-meta').textContent()).toMatch(
+        /^browser\|[0-9a-f]{16}\|no-stack$/,
+      );
+    } finally {
+      await insecure.close();
+    }
+  });
+
+  it('renders _error without reloading when the reload cannot be recorded', async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    // Storage is full: the next document could not tell it already reloaded.
+    await page.addInitScript(() => {
+      Storage.prototype.setItem = () => {
+        throw new DOMException('Storage is full', 'QuotaExceededError');
+      };
+    });
+    await page.route('**/*chunk-probe*.js', (route) => route.abort());
+    let documentLoads = 0;
+    page.on('load', () => documentLoads++);
+    try {
+      await page.goto(base + '/chunk-probe');
+      await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      // Long enough for a reload to have started.
+      await page.waitForTimeout(1000);
+      expect(documentLoads).toBe(1);
     } finally {
       await page.close();
     }
@@ -927,6 +998,19 @@ export const loader = defineHandler(c => {
       const [report] = await reports();
       expect(text).toContain(`Reference ${String(report.id)}`);
       expect(text).not.toContain('dev only');
+
+      // A render failure shows the same screen, though no boundary exists to catch it.
+      const crash = await browser.newPage();
+      try {
+        await crash.goto(server.base + '/');
+        await crash.waitForSelector('#app[data-hydrated="true"]');
+        void crash.evaluate(`window.testRouter.visit('/crash')`).catch(() => {});
+        const crashScreen = crash.locator('main[data-void-page-error]');
+        await crashScreen.waitFor({ timeout: 8000 });
+        expect(await crashScreen.textContent()).toContain('browser');
+      } finally {
+        await crash.close();
+      }
     } finally {
       await page.close();
       await killChild(child);
