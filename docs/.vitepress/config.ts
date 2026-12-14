@@ -307,6 +307,7 @@ export default extendConfig(
             collapsed: false,
             items: [
               { text: 'Server Routing', link: '/guide/server-routing' },
+              { text: 'Request State', link: '/guide/request-state' },
               {
                 text: 'Pages Routing',
                 collapsed: true,

@@ -274,3 +274,55 @@ function defineHead<P = Record<string, unknown>>(
   handler: (c: CloudContext, props: P) => HeadConfig | undefined,
 ): (c: CloudContext, props: P) => HeadConfig | undefined;
 ```
+
+## `requestLocal<T>(init)` {#requestlocal-t-init}
+
+Creates a value that lives for one request. Declare it once at module scope. `init` runs on the first `.get()` in each request. Both methods throw outside a request. See [Request State](../../guide/request-state.md).
+
+```ts
+import { defineHandler, requestLocal } from 'void';
+
+const reads = requestLocal(() => ({ count: 0 }));
+
+export const GET = defineHandler((c) => {
+  reads.get().count++;
+  return c.json(reads.get());
+});
+```
+
+**Signature:**
+
+```ts
+function requestLocal<T>(init: () => T): RequestLocal<T>;
+```
+
+## `RequestLocal<T>` {#requestlocal-t}
+
+```ts
+interface RequestLocal<T> {
+  /** This request's value. Runs `init` on the first read. Throws outside a request. */
+  get(): T;
+  /** Replaces this request's value. Throws outside a request. */
+  set(value: T): void;
+}
+```
+
+## `afterResponse(callback)` {#afterresponse-callback}
+
+Runs `callback` once this request's response is done: after the last byte of the body is sent, the client disconnects, or the handler throws. For cron, queue, email, WebSocket messages and Durable Object calls, it runs once the handler settles. Callbacks run in the same request, start in registration order, run concurrently, and log their errors without affecting each other. Throws outside a request. See [Work after the response](../../guide/request-state.md#work-after-the-response).
+
+```ts
+import { afterResponse, defineHandler } from 'void';
+
+export const POST = defineHandler(async (c) => {
+  const event = await c.req.json<{ name: string }>();
+  afterResponse(() => c.env.ANALYTICS.writeDataPoint({ blobs: [event.name] }));
+  return c.body(null, 204);
+});
+```
+
+**Signature:**
+
+```ts
+function afterResponse(callback: () => void | Promise<void>): void;
+```

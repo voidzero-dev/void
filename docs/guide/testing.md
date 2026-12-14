@@ -131,6 +131,26 @@ it('counts visits', async () => {
 });
 ```
 
+### Request state {#request-state}
+
+Each `t.run()` is one request, so [request locals](./request-state.md) start fresh in every call. `t.run()` resolves once your function and its `afterResponse()` callbacks finish, so you can assert what a callback did. It rejects with the first callback error.
+
+```ts
+import { expect, it, vi } from 'vite-plus/test';
+// src/held-publishes.test.ts
+import { createTestEnv } from 'void/testing';
+import { publishAfterWrites } from './held-publishes';
+import { live } from './live';
+
+it('publishes after the response', async () => {
+  const t = await createTestEnv();
+  const publish = vi.spyOn(live, 'publish').mockResolvedValue(undefined);
+  await t.run(() => publishAfterWrites('post:12', { title: 'Hi' }));
+  expect(publish).toHaveBeenCalledWith('post:12', { title: 'Hi' });
+  await t.dispose();
+});
+```
+
 ## Rooms {#rooms}
 
 To test a chat broadcast, connect two users to the same room, send a message from one and inspect what the other received. Pass `rooms: true` to `createTestEnv()` to run the room in a local Worker with the test database.

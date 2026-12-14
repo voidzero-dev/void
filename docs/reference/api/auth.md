@@ -28,7 +28,7 @@ function defineAuth(config: VoidAuthConfig): VoidAuthConfig;
 
 ## `getUser()` {#getuser}
 
-Returns the current authenticated user, or `null` when no user is present.
+Returns the current authenticated user, or `null` when no user is present. It works in any server code during a request, including [`afterResponse()`](../../guide/request-state.md#work-after-the-response) callbacks, and returns `null` outside a request.
 
 ```ts
 import { getUser } from 'void/auth';

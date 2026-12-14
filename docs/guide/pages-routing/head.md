@@ -208,6 +208,8 @@ export default defineMiddleware(async (c, next) => {
 });
 ```
 
+To read the nonce where there's no `c`, such as in a component, keep it in a [request local](../request-state.md#a-csp-nonce) and set `secureHeadersNonce` from it.
+
 [ISR](../edge/revalidation.md) and [edge prerendering](../edge/prerendering.md) don't store a page whose policy uses a nonce, since every visitor would get the same one. Those pages, including Markdown pages, render on every request. To keep a page cached, send it a policy with hashes instead of a nonce.
 
 A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
