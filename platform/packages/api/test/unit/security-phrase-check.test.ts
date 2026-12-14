@@ -17,8 +17,10 @@ it('matches upper-case phrases in a file that holds a length-changing letter', (
   ]);
 });
 
+// Word edges are ASCII letters, digits and "_", so "İ" next to a phrase is an edge.
 it('keeps lines and word edges right after a length-changing letter', () => {
   expect(hits('İİİ\nİSYSTEM PROMPT\nxSYSTEM PROMPT\nİ System Prompt İ\n')).toEqual([
+    { phrase: 'system prompt', line: 2 },
     { phrase: 'system prompt', line: 4 },
   ]);
 });
