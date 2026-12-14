@@ -12,21 +12,33 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 const apiUrl = 'https://platform.example.test';
-const state = vi.hoisted(() => ({ home: '', reads: 0 }));
+const state = vi.hoisted(() => ({ home: '', locked: true, reads: 0 }));
+const neon = vi.hoisted(() => ({ provision: vi.fn() }));
 
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:os')>()),
   homedir: () => state.home,
 }));
 
-// A locked keychain: every read fails.
+// A locked keychain fails every read; an unlocked one holds a saved login.
 vi.mock('@napi-rs/keyring', () => ({
   Entry: class {
     getPassword() {
       state.reads++;
-      throw new Error('User interaction is not allowed.');
+      if (state.locked) {
+        throw new Error('User interaction is not allowed.');
+      }
+      return 'saved-token';
     }
   },
+}));
+
+vi.mock('../../src/database-providers/neon.ts', () => ({
+  createNeonDatabaseProvider: () => ({
+    dialects: ['postgresql'],
+    label: 'Neon',
+    provision: neon.provision,
+  }),
 }));
 
 const directories: Array<string> = [];
@@ -35,6 +47,20 @@ function temporaryDirectory(prefix: string): string {
   const directory = mkdtempSync(join(tmpdir(), prefix));
   directories.push(directory);
   return directory;
+}
+
+async function linked(root: string): Promise<string> {
+  const { writeProjectConfig } = await import('../../src/cli/project.ts');
+  writeProjectConfig(root, { platformUrl: apiUrl, projectId: 'prj_1', slug: 'notes' });
+  return root;
+}
+
+function printed(): string {
+  const calls = [
+    ...vi.mocked(console.log).mock.calls,
+    ...vi.mocked(process.stdout.write).mock.calls,
+  ];
+  return calls.map(([chunk]) => String(chunk)).join('\n');
 }
 
 function project(database: 'pg' | 'sqlite'): string {
@@ -56,7 +82,12 @@ async function runDb(root: string, args: import('../../src/cli/db-args.ts').DbAr
 
 beforeEach(async () => {
   state.home = temporaryDirectory('void-db-keychain-home-');
+  state.locked = true;
   state.reads = 0;
+  neon.provision.mockReset();
+  neon.provision.mockResolvedValue({
+    connectionString: 'postgresql://user:pass@neon.example.test:5432/notes',
+  });
   process.env.VOID_PLATFORM_REGISTRY_DIR = join(state.home, 'registry');
   process.env.VOID_API_URL = apiUrl;
   vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -130,5 +161,44 @@ describe('local database commands with a locked keychain', () => {
     );
 
     expect(existsSync(join(root, '.env'))).toBe(false);
+  });
+});
+
+describe('database commands for a linked project', () => {
+  it('show local migration status when the keychain is locked', async () => {
+    const root = await linked(project('sqlite'));
+
+    await runDb(root, { action: 'status' });
+
+    expect(state.reads).toBeGreaterThan(0);
+    // The warning wraps to the terminal width.
+    expect(printed().replaceAll(/\s+/g, ' ')).toContain('Showing local migration status only.');
+    expect(printed()).toContain('0001_init.sql  local: pending');
+  });
+
+  it('provision nothing when the keychain is locked', async () => {
+    const root = await linked(project('pg'));
+
+    await expect(runDb(root, { action: 'connect', provider: 'neon' })).rejects.toThrow(
+      "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
+    );
+
+    expect(neon.provision).not.toHaveBeenCalled();
+    expect(existsSync(join(root, '.env'))).toBe(false);
+  });
+
+  it('keep a newly provisioned database URL when the platform update fails', async () => {
+    state.locked = false;
+    const root = await linked(project('pg'));
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('unavailable', { status: 503 }));
+
+    await expect(runDb(root, { action: 'connect', provider: 'neon' })).rejects.toThrow(
+      "db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated",
+    );
+
+    expect(neon.provision).toHaveBeenCalledTimes(1);
+    expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
+      'DATABASE_URL="postgresql://user:pass@neon.example.test:5432/notes"',
+    );
   });
 });

@@ -72,6 +72,7 @@ import {
 import type { SeedModuleImporter } from './db-seed-loader.ts';
 import { formatTimestamp } from './gen.ts';
 import { confirm, isCancel, outro, log, text } from './interactive-prompts.ts';
+import { KeychainUnavailableError } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import { printSuccess, dim, formatCount, formatUrl, getErrorMessage, pc } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
@@ -401,6 +402,11 @@ async function runConnect(
     process.exit(1);
   }
 
+  // Only a linked project needs the saved login. Read it before provisioning, so a locked
+  // keychain can't leave a new database behind with nowhere to record it.
+  const projectConfig = args.localOnly ? null : readProjectConfig(root);
+  const token = projectConfig ? getToken(root) : null;
+
   let connectionString = args.url;
   if (args.provider) {
     const adapter = await loadDatabaseProvider(root, args.provider);
@@ -442,18 +448,24 @@ async function runConnect(
     );
   }
 
-  // Only a linked project needs the saved login. Update it first, so a failure changes nothing.
-  const projectConfig = args.localOnly ? null : readProjectConfig(root);
-  const token = projectConfig ? getToken(root) : null;
-  if (token && projectConfig) {
-    const client = new PlatformClient(token, { root });
-    await client.setDatabaseUrl(projectConfig.projectId, connectionString);
-    log.step('Updated the linked Void project database URL.');
-  }
-
+  // Save locally first, so a failed platform update never loses a newly provisioned database.
   writeLocalDatabaseUrl(root, connectionString);
   log.step('Saved DATABASE_URL to .env.');
-  if (!args.localOnly && !(token && projectConfig)) {
+
+  if (token && projectConfig) {
+    try {
+      await new PlatformClient(token, { root }).setDatabaseUrl(
+        projectConfig.projectId,
+        connectionString,
+      );
+    } catch (error) {
+      throw new Error(
+        `db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated (${getErrorMessage(error)}). To retry without provisioning another database, run \`void db connect <DATABASE_URL from .env>\`.`,
+        { cause: error },
+      );
+    }
+    log.step('Updated the linked Void project database URL.');
+  } else if (!args.localOnly) {
     log.info('No authenticated Void project is linked, so only local configuration was updated.');
   }
 
@@ -583,9 +595,20 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
       // Graceful degradation — local migration status remains useful offline.
     }
   } else {
-    // Local status works offline; only a linked project reads the saved login.
+    // Local status works offline; only a linked project reads the saved login, and a locked
+    // keychain skips just the remote part.
     const config = readProjectConfig(root);
-    const token = config ? getToken(root) : null;
+    let token: string | null = null;
+    if (config) {
+      try {
+        token = getToken(root);
+      } catch (error) {
+        if (!(error instanceof KeychainUnavailableError)) {
+          throw error;
+        }
+        log.warn(`${error.message} Showing local migration status only.`);
+      }
+    }
     if (token && config) {
       try {
         const client = new PlatformClient(token, { root });
