@@ -18,6 +18,8 @@ type Renderer = {
     pageObj: Record<string, unknown>,
     assetTags: Record<string, string>,
     requestUrl: string,
+    // The runtime passes Hono's request; the renderer reads its `raw` Request.
+    request: { raw: Request },
   ) => Promise<ReadableStream<Uint8Array>>;
 };
 
@@ -72,7 +74,10 @@ async function renderHome(options?: { progressiveChunkSize?: number }): Promise<
   onTestFinished(() => server.close());
   const { renderPage } = (await server.ssrLoadModule('virtual:test-renderer')) as Renderer;
   const page = { component: 'index', props: {}, url: '/', params: {}, query: {}, shared: {} };
-  const stream = await renderPage(page, { css: '', preloads: '', body: '' }, 'http://localhost/');
+  const url = 'http://localhost/';
+  const stream = await renderPage(page, { css: '', preloads: '', body: '' }, url, {
+    raw: new Request(url),
+  });
   return new Response(stream).text();
 }
 
