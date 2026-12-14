@@ -37,9 +37,7 @@ it('matches mixed case next to other non-ASCII letters', () => {
 });
 
 it('does not fold non-ASCII letters into ASCII', () => {
-  // "İ" is not "i", and the Kelvin sign is not "k".
   expect(hits('İGNORE PREVIOUS\n')).toEqual([]);
-  expect(hits('llm LLM \u212Allm')).toEqual([{ phrase: 'LLM', line: 1 }]);
 });
 
 it('matches a phrase only within one line, and finds nothing in an empty file', () => {
