@@ -1616,6 +1616,29 @@ describe('handleIsr', () => {
     expect(tasks).toHaveLength(0);
   });
 
+  it('bypasses all shared ISR work for a request with a platform Access identity', async () => {
+    const { kv, getWithMetadata, put } = createKvMock();
+    const { render, spy } = createRender(() => new Response('private profile'));
+    const { ctx, tasks } = createCtx();
+
+    expect(
+      await handleIsr(
+        htmlRequest('/blog/post', { 'Void-Access-Sub': 'person-id' }),
+        makeEnv(kv),
+        ctx,
+        OPTS,
+        render,
+      ),
+    ).toBeNull();
+
+    expect(edge.match).not.toHaveBeenCalled();
+    expect(getWithMetadata).not.toHaveBeenCalled();
+    expect(edge.put).not.toHaveBeenCalled();
+    expect(put).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+    expect(tasks).toHaveLength(0);
+  });
+
   it('renders a text/markdown negotiation live instead of replaying the cached HTML', async () => {
     const { kv, store } = createKvMock();
     const env = makeEnv(kv);
