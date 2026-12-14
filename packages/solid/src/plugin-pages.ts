@@ -76,9 +76,10 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
 function generateRendererModule(scan: PageScanResult, pagesDir: string): string {
   return `
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
+import { nonceRoot } from "@void/solid/pages-nonce";
 import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
-import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext, NonceContext } from "@void/solid";
+import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext } from "@void/solid";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
 import { serializePageData } from "void/pages-server";
@@ -134,12 +135,8 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
     });
   }
 
-  // Use createComponent to match the client's hydration tree structure. NonceContext wraps
-  // both trees so useNonce() can read it here and the hydration keys stay aligned.
-  const html = await renderToStringAsync(
-    () => createComponent(NonceContext.Provider, { value: assetTags.nonce, get children() { return createComponent(ServerApp, {}); } }),
-    { nonce: assetTags.nonce },
-  );
+  // The client wraps the same root, so useNonce() reads it here and hydration keys line up.
+  const html = await renderToStringAsync(nonceRoot(assetTags.nonce, ServerApp), { nonce: assetTags.nonce });
 
   const pageData = serializePageData(pageObj);
   const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
@@ -175,7 +172,8 @@ import { createSignal, createComponent, createMemo, mergeProps, untrack, batch }
 import { createMutable } from "solid-js/store";
 import { hydrate, render } from "solid-js/web";
 import { PageErrorBoundary } from "@void/solid/pages-boundary";
-import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext, NonceContext, setActionRouter } from "@void/solid";
+import { nonceRoot } from "@void/solid/pages-nonce";
+import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext, setActionRouter } from "@void/solid";
 import { documentNonce, pageBoundarySlots, showTerminalPageError, createLivePageQuery, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
@@ -337,8 +335,8 @@ function App() {
 
 const appEl = document.getElementById("app");
 if (!appEl) throw new Error("pages: Missing #app element for Void Solid pages hydration.");
-// The server renders the same NonceContext wrapper, so hydration keys line up.
-const root = () => createComponent(NonceContext.Provider, { value: documentNonce(), get children() { return createComponent(App, {}); } });
+// The server renders the same root, so hydration keys line up.
+const root = nonceRoot(documentNonce(), App);
 if (appEl.getAttribute("data-void-ssr") === "false") {
   render(root, appEl);
 } else {
