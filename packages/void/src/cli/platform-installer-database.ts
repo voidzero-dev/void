@@ -1159,7 +1159,7 @@ export async function assertProjectLimitsRollbackSafe(client: QueryConnection): 
   const plans = result.rows[0]?.plans ?? [];
   if (plans.length > 0) {
     throw new Error(
-      `platform: This runtime cannot read the project limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports project limits, or first set those limits to 0 on your own plans and reset built-in plans with \`void platform config plans reset <plan-id>\`.`,
+      `platform: The rollback runtime cannot read the project limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports project limits, or first set those limits to 0 with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
     );
   }
 }
