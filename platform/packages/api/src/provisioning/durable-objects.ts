@@ -40,6 +40,7 @@ import {
   withKnownLength,
   workerUploadBody,
   workerUploadDeadline,
+  WorkerModuleIntegrityError,
 } from '../worker-upload.ts';
 import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
@@ -741,8 +742,11 @@ async function loadSnapshot(
   signal?: AbortSignal,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
   const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
+  // A release missing its snapshot or a module, or whose module changed,
+  // stays that way: these throw WorkerModuleIntegrityError, which no retry
+  // fixes. Anything else may be R2 failing for a moment.
   if (!snapshot) {
-    throw new Error('Custom Durable Object release snapshot is missing.');
+    throw new WorkerModuleIntegrityError('Custom Durable Object release snapshot is missing.');
   }
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
@@ -763,10 +767,10 @@ async function loadSnapshot(
       key = `${prefix}${file.name}`;
       size = legacy.get(key)?.size;
       if (size === undefined) {
-        throw new Error(errors.missing);
+        throw new WorkerModuleIntegrityError(errors.missing);
       }
     } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
-      throw new Error(errors.changed);
+      throw new WorkerModuleIntegrityError(errors.changed);
     }
     modules.push(
       r2WorkerModule(

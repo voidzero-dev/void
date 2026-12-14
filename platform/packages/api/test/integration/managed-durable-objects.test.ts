@@ -876,6 +876,59 @@ describe('managed native Durable Objects', () => {
     );
   });
 
+  it('moves its cursor past a release whose copy meets other bytes', async () => {
+    const release = await deploy('one');
+    // Another copy already holds other bytes where this one belongs.
+    const target = `worker-bundles/${project.id}/${release.id}/durable/modules/index.js`;
+    await env.STATIC_ASSETS_R2.put(target, 'export default {};');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+
+    const result = await materializeDurableSnapshots(env.db, bindings);
+
+    expect(result).toMatchObject({
+      failed: 1,
+      complete: true,
+      nextCursor: null,
+      releases: [
+        expect.objectContaining({
+          deployment: release.id,
+          error: expect.stringContaining('snapshot changed'),
+        }),
+      ],
+    });
+    expect(await (await env.STATIC_ASSETS_R2.get(target))?.text()).toBe('export default {};');
+  });
+
+  it('resumes at a release whose plan R2 failed to read', async () => {
+    const release = await deploy('one');
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    let failing = true;
+    const r2 = Object.create(env.STATIC_ASSETS_R2) as R2Bucket;
+    r2.get = async (...args: Parameters<R2Bucket['get']>) => {
+      if (failing && args[0].endsWith('/durable/snapshot.json')) {
+        throw new Error('get: internal error (10001)');
+      }
+      return await env.STATIC_ASSETS_R2.get(...args);
+    };
+
+    const failed = await materializeDurableSnapshots(env.db, {
+      ...bindings,
+      STATIC_ASSETS_R2: r2,
+    });
+    expect(failed).toMatchObject({ failed: 1, complete: false, nextCursor: release.id });
+
+    failing = false;
+    const resumed = await materializeDurableSnapshots(
+      env.db,
+      { ...bindings, STATIC_ASSETS_R2: r2 },
+      { cursor: failed.nextCursor! },
+    );
+    expect(resumed).toMatchObject({ failed: 0, complete: true, nextCursor: null });
+    expect(resumed.releases).toEqual([
+      expect.objectContaining({ deployment: release.id, copied: 1 }),
+    ]);
+  });
+
   it('reads the releases it materializes concurrently', async () => {
     const releases = 3;
     for (let index = 0; index < releases; index++) {

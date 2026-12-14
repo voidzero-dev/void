@@ -38,7 +38,9 @@ export const MATERIALIZE_BUDGET_MS = 240_000;
  * still restore it (design doc 0097). Each call stops starting work after
  * `budgetMs`: pass `nextCursor` back until `complete`. The cursor names the
  * first release the next call reads, which may be one this call only partly
- * copied or whose copies failed. A dry run reports what each release lacks.
+ * copied or that failed for a reason that may pass. A release that fails an
+ * integrity check is reported and passed over. A dry run reports what each
+ * release lacks.
  */
 export async function materializeDurableSnapshots(
   db: Db,
@@ -113,11 +115,12 @@ export async function materializeDurableSnapshots(
           project: release.projectId,
           error: error instanceof Error ? error.message : String(error),
         });
-        // A release that cannot be planned lacks its snapshot, and a copy that
-        // fails an integrity check lacks a source or meets other bytes: both
-        // stay that way, so the cursor moves past them. Any other copy failure
-        // is R2 failing after its retries, and the next call starts here.
-        if (!('error' in entry) && !(error instanceof WorkerModuleIntegrityError)) {
+        // A release that fails an integrity check, in its plan or a copy,
+        // lacks its snapshot or a source, or a copy met other bytes: it stays
+        // that way, so the cursor moves past it. Any other failure, such as an
+        // R2 read, listing or write that failed after its retries, may pass,
+        // and the next call starts here.
+        if (!(error instanceof WorkerModuleIntegrityError)) {
           resumeAt ??= release.id;
         }
         continue;
