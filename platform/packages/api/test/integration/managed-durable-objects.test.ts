@@ -765,6 +765,31 @@ describe('managed native Durable Objects', () => {
     }
   });
 
+  it('resumes at a release whose module copies failed', async () => {
+    const release = await deploy('one', [binding], {}, {}, chunks(2));
+    const bindings = env as unknown as ApiEnv['Bindings'];
+    // R2 refuses every attempt to copy one module during the first call.
+    const put = env.STATIC_ASSETS_R2.put.bind(env.STATIC_ASSETS_R2);
+    let failing = true;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'put').mockImplementation(async (key, value, options) => {
+      if (failing && key.endsWith('/durable/modules/chunk-0.js')) {
+        throw new Error('put: internal error (10001)');
+      }
+      return put(key, value, options);
+    });
+
+    const failed = await materializeDurableSnapshots(env.db, bindings);
+    expect(failed).toMatchObject({ failed: 1, complete: false, nextCursor: release.id });
+
+    failing = false;
+    const resumed = await materializeDurableSnapshots(env.db, bindings, {
+      cursor: failed.nextCursor!,
+    });
+    expect(resumed).toMatchObject({ failed: 0, complete: true, nextCursor: null });
+    const key = `worker-bundles/${project.id}/${release.id}/durable/modules/chunk-0.js`;
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe('export const chunk0 = 0;');
+  });
+
   it('reports a missing source per release and still copies a healthy release', async () => {
     const broken = await deploy('one');
     const healthy = await deploy('two');
@@ -1585,6 +1610,38 @@ describe('managed native Durable Objects', () => {
         baseDeploymentId: first.id,
         reason: 'missing',
       });
+    });
+
+    it('says whether a retried upload attempt stored the release pack', async () => {
+      // The first application upload sends its whole body, then loses the
+      // connection before Cloudflare answers.
+      let failed = false;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!failed && init?.method === 'PUT' && /\/scripts\/user-[^/]+$/.test(url)) {
+          failed = true;
+          await new Response(init.body).arrayBuffer();
+          throw new TypeError('fetch failed');
+        }
+        return stubbed(input, init);
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const result = await deploy('one', [binding], {}, {}, chunks(2));
+      expect(failed).toBe(true);
+      expect(result.id).toBeDefined();
+      const records = warn.mock.calls.flatMap(([line]) => {
+        try {
+          const record = JSON.parse(String(line)) as Record<string, unknown>;
+          return record.phase === 'worker_upload' && record.msg === 'attempt_failed'
+            ? [record]
+            : [];
+        } catch {
+          return [];
+        }
+      });
+      expect(records).toEqual([expect.objectContaining({ attempt: 0, packStored: true })]);
     });
 
     it('deploys when the pack cannot be stored', async () => {
