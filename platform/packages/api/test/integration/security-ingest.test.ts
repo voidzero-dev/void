@@ -26,6 +26,7 @@ import {
 import { securityScanInputPrefix, securityScanProjectPrefix } from '../../src/security/enqueue.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
 import { prepareSecurityScanInput } from '../../src/security/input/prepare.ts';
+import { securityCoverageLabel } from '../../src/security/input/tier.ts';
 import { securityRawOutputPrefix } from '../../src/security/maintenance.ts';
 import { runSecurityNotifications } from '../../src/security/notifications.ts';
 import { readSecurityPolicyLenient } from '../../src/security/policy.ts';
@@ -632,6 +633,21 @@ describe('a large first scan in parts', () => {
     });
   });
 
+  it("a rescan continues only the base scan's own backlog, never a stale copy", async () => {
+    const app = await largeApp();
+    await app.step('ss_1');
+    expect(await app.step('ss_2')).toMatchObject({ files_scanned: 25, backlog_files: 11 });
+    // The base's own copy is gone and the project copy is an older scan's list.
+    await app.r2.put(
+      app.backlogKey,
+      JSON.stringify({ version: 1, scan_id: 'ss_1', paths: paths.slice(0, 11) }),
+    );
+    await app.r2.delete(`${securityRawOutputPrefix(app.project.id, 'ss_2')}backlog.json`);
+    const whole = await app.step('ss_3', {}, { trigger: 'rescan' });
+    expect(whole.coverage_notes).not.toContain('in-parts');
+    expect((await app.scope('ss_3')).full).toBe(true);
+  });
+
   it('halves the batch after scans that ran out of turns; an older full scan is no miss', async () => {
     const app = await largeApp();
     await insertSecurityScan(env, app.project.id, app.deployment.id, {
@@ -660,21 +676,115 @@ describe('a large first scan in parts', () => {
     expect(await app.step('ss_4')).toMatchObject({ tier: 'built_diff', files_scanned: 25 });
   });
 
-  it('a rescan or sweep of an app still in parts keeps a backlog, even when it claims complete', async () => {
+  it('a sweep of an app still in parts keeps a backlog, even when it claims complete', async () => {
     const app = await largeApp();
     await app.step('ss_1');
-    // A rescan or sweep reads the whole app but keeps the backlog, and does not count it as
-    // looked at.
-    for (const [id, trigger] of [
-      ['ss_2', 'rescan'],
-      ['ss_3', 'sweep'],
+    // A sweep reads the whole app but keeps the backlog, and does not count it as looked at.
+    // (A rescan takes the next batch instead: see below.)
+    const row = await app.step('ss_2', {}, { trigger: 'sweep' });
+    expect(row).toMatchObject({ status: 'succeeded', tier: 'full', backlog_files: 36 });
+    expect(row.coverage_notes).not.toContain('in-parts');
+    const scope = await app.scope('ss_2');
+    expect(scope.full).toBe(true);
+    expect(scope.paths.sort()).toEqual(paths.slice(0, 25).sort());
+  });
+
+  const label = (row: typeof securityScans.$inferSelect) =>
+    securityCoverageLabel({
+      tier: row.tier,
+      coverage: row.coverage,
+      coverageNotes: row.coverage_notes,
+      filesScanned: row.files_scanned,
+      backlogFiles: row.backlog_files,
+    });
+
+  it('a rescan reviews one batch until the app has no backlog left, then the whole app', async () => {
+    const app = await largeApp();
+    // A rescan that runs out of turns is a miss in parts, so the next batch is halved.
+    const ranOut = { status: 'incomplete', reason: 'run_incomplete' };
+    const missed = await app.step('ss_1', ranOut, { trigger: 'rescan' });
+    expect(missed).toMatchObject({ status: 'incomplete', tier: 'full', files_scanned: 25 });
+    expect(label(missed)).toBe('full scan (rescan) · 25 files · partial (backlog 36 files)');
+    expect(missed.coverage_notes).not.toContain('first-scan');
+    // Its fallback (M26) is the same rescan: in parts while no scan has succeeded.
+    const fallback = await app.step(
+      'ss_2',
+      {},
+      { trigger: 'fallback', coverage_notes: ['rescan'] },
+    );
+    expect(fallback).toMatchObject({ status: 'succeeded', files_scanned: 12, backlog_files: 49 });
+    expect(label(fallback)).toBe('full scan (rescan) · 12 files · partial (backlog 49 files)');
+    expect(await app.scope('ss_2')).toMatchObject({ full: false, paths: paths.slice(0, 12) });
+    const promoted = await app.r2.get(app.backlogKey);
+    expect(JSON.parse(await promoted!.text())).toMatchObject({ scan_id: 'ss_2' });
+    // The succeeded rescan is the base: the next deploy scan drains its backlog.
+    expect(await app.step('ss_3')).toMatchObject({
+      tier: 'built_diff',
+      files_scanned: 25,
+      backlog_files: 24,
+    });
+    // A rescan while the app is still in parts takes the next batch from its backlog only.
+    const last = await app.step('ss_4', {}, { trigger: 'rescan' });
+    expect(last).toMatchObject({ status: 'succeeded', files_scanned: 24, backlog_files: 0 });
+    expect(label(last)).toBe('full scan (rescan) · 24 files');
+    const scoped = await app.scope('ss_4');
+    expect(scoped.full).toBe(false);
+    expect(scoped.paths).not.toContain(paths[0]);
+    // Nothing left: the next rescan reads the whole app.
+    const whole = await app.step('ss_5', {}, { trigger: 'rescan' });
+    expect(whole).toMatchObject({ status: 'succeeded', tier: 'full', backlog_files: 0 });
+    expect(label(whole)).toBe('full scan (rescan)');
+    expect((await app.scope('ss_5')).full).toBe(true);
+  });
+
+  it('a rescan with the client asset pass reads the whole app, even before a scan succeeded', async () => {
+    const app = await largeApp();
+    const ranOut = { status: 'incomplete', reason: 'run_incomplete' };
+    const whole = await app.step('ss_1', ranOut, {
+      trigger: 'rescan',
+      coverage_notes: ['client-assets'],
+    });
+    expect(whole.coverage_notes).not.toContain('in-parts');
+    expect((await app.scope('ss_1')).full).toBe(true);
+  });
+
+  it('a whole-app rescan or sweep that ran out of turns keeps the batch halving', async () => {
+    const app = await largeApp();
+    const ranOut = { status: 'incomplete', reason: 'run_incomplete' };
+    const finishedAt = (id: string, minutesAgo: number) =>
+      env.db
+        .update(securityScans)
+        .set({ finished_at: new Date(Date.now() - minutesAgo * 60_000).toISOString() })
+        .where(eq(securityScans.id, id));
+    expect(await app.step('ss_1', ranOut)).toMatchObject({ files_scanned: 25 });
+    await finishedAt('ss_1', 5);
+    // Whole-app passes (from before rescans ran in parts) that ran out, between misses.
+    // Five of them: passes it skips do not push the batch miss out of the window.
+    for (const [trigger, status, note] of [
+      ['rescan', 'incomplete', 'rescan'],
+      ['sweep', 'timed_out', 'sweep'],
+      ['fallback', 'incomplete', 'rescan'],
+      ['rescan', 'timed_out', 'rescan'],
+      ['sweep', 'incomplete', 'sweep'],
     ] as const) {
-      const row = await app.step(id, {}, { trigger });
-      expect(row).toMatchObject({ status: 'succeeded', tier: 'full', backlog_files: 36 });
-      expect(row.coverage_notes).not.toContain('in-parts');
-      const scope = await app.scope(id);
-      expect(scope.full).toBe(true);
-      expect(scope.paths.sort()).toEqual(paths.slice(0, 25).sort());
+      const id = await insertSecurityScan(env, app.project.id, app.deployment.id, {
+        trigger,
+        status,
+        tier: 'full',
+        coverage_notes: [note],
+      });
+      await finishedAt(id, 4);
     }
+    expect(await app.step('ss_2', ranOut)).toMatchObject({ files_scanned: 12 });
+    expect(await app.step('ss_3', ranOut)).toMatchObject({ files_scanned: 6 });
+    // Any other scan that is no miss still ends the run.
+    await insertSecurityScan(env, app.project.id, app.deployment.id, {
+      trigger: 'rescan',
+      status: 'failed',
+      tier: 'full',
+      coverage_notes: ['rescan'],
+      finished_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect(await app.step('ss_4', ranOut)).toMatchObject({ files_scanned: 25 });
   });
 });

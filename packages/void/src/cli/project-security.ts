@@ -766,11 +766,11 @@ export function rescanConfirmLines(preview: SecurityRescanPreview): Array<string
   const cost = typeof estimate === 'number' ? ` Estimated cost: up to ${usd(estimate)}.` : '';
   const whole = preview.clientAssets
     ? 'This reviews the whole app, and the sources of its client bundles.'
-    : 'This reviews the whole app.';
+    : 'This reviews the whole app, or its next part while it is reviewed in parts.';
   const lines = [
     preview.alreadyScanned
-      ? `Live deployment ${id} was already scanned. Run a full scan with ${model}? ${whole}${cost}`
-      : `Run a full scan of live deployment ${id} with ${model}? ${whole}${cost}`,
+      ? `Live deployment ${id} was already scanned. Run a scan with ${model}? ${whole}${cost}`
+      : `Run a scan of live deployment ${id} with ${model}? ${whole}${cost}`,
   ];
   const budget = preview.budget;
   lines.push(
@@ -982,7 +982,7 @@ export async function runProjectSecurityCommand(
     }
     const queued = await client.startProjectSecurityScan(projectId, scanOptions);
     print(args, queued, [
-      `✓ Full scan ${cleanLine(queued.scanId)} of ${cleanLine(queued.deploymentId)} queued${queued.clientAssets ? ', with client bundle sources' : ''}.`,
+      `✓ Scan ${cleanLine(queued.scanId)} of ${cleanLine(queued.deploymentId)} queued${queued.clientAssets ? ', with client bundle sources' : ''}.`,
       '  It waits its turn like any scan. See the result: void project security status',
     ]);
     return;
