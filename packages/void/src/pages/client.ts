@@ -146,6 +146,10 @@ export type VoidRouter = {
    * `cacheFor`. Always false during SSR.
    */
   isPrefetched(href: string): boolean;
+  /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
+  readonly prefetchSignal?: AbortSignal;
+  /** Stable identity shared by this router's facades and prefetch context factories. */
+  readonly prefetchScope?: object;
 };
 
 export type VoidRouterAdapter = PageNavigationAdapter & {
@@ -257,9 +261,14 @@ export function createRouterFacade(
   getCurrentUrl: () => string,
   getCurrentParams: () => Record<string, string> = () => router.params,
   getCurrentQuery: () => Record<string, unknown> = () => readPageQuery(router),
+  getPrefetchSignal: () => AbortSignal | undefined = () => router.prefetchSignal,
 ): VoidRouter {
   const readPage = createRouterPageReader();
   return {
+    prefetchScope: router.prefetchScope,
+    get prefetchSignal() {
+      return getPrefetchSignal();
+    },
     get _hoverDelay() {
       return router._hoverDelay;
     },
@@ -518,7 +527,7 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen. They differ while a visit has
   // rendered but not committed, and after its commit fails.
-  type RenderedPage = Pick<PageNavigationResult, 'pageData' | 'component' | 'layouts'>;
+  type RenderedPage = PageNavigationResult;
   let committedPage: RenderedPage = {
     pageData: engine.initialPageData,
     component: engine.initialComponent,
@@ -653,6 +662,10 @@ export async function createVoidRouter(config: VoidRouterConfig): Promise<{
 
   const readPage = createRouterPageReader();
   const router: VoidRouter = {
+    get prefetchSignal() {
+      return renderedPage.prefetchSignal;
+    },
+    prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
 
