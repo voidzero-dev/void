@@ -17,7 +17,7 @@ import { parsePlatformInstallationManifest } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { join, resolve } from 'pathslash';
 import { writeFileAtomic } from '../shared/atomic-write.ts';
-import { readKeyringPassword, writeKeyringPassword } from './keyring.ts';
+import { KeychainUnavailableError, readKeyringPassword, writeKeyringPassword } from './keyring.ts';
 import { Buffer } from './node-buffer.ts';
 import { voidHomeDirectory } from './void-home.ts';
 
@@ -834,7 +834,15 @@ function platformRecoveryKey(directory: string, create: boolean): Buffer | null 
     return parseRecoveryKey(fromEnvironment, 'VOID_PLATFORM_RECOVERY_KEY');
   }
   const account = `recovery:${createHash('sha256').update(resolve(directory)).digest('hex')}`;
-  const saved = readKeyringPassword(PLATFORM_RECOVERY_KEYRING_SERVICE, account);
+  let saved: string | null;
+  try {
+    saved = readKeyringPassword(PLATFORM_RECOVERY_KEYRING_SERVICE, account);
+  } catch (error) {
+    throw new KeychainUnavailableError(
+      "platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.",
+      { cause: error },
+    );
+  }
   if (saved) {
     return parseRecoveryKey(saved, 'system keychain recovery key');
   }

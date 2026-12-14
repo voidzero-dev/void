@@ -440,10 +440,10 @@ describe('platform registry', () => {
     expect(() =>
       writePendingInstallationSecrets(second, { databaseUrl: 'postgres://second' }, directory),
     ).toThrow(
-      'keychain: The system keychain is locked or unavailable (User interaction is not allowed). Unlock it, or set one up, and try again.',
+      `platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.`,
     );
     expect(() => readInstallationRecoverySecrets(first, directory)).toThrow(
-      'platform: Could not read encrypted recovery material: keychain: The system keychain is locked or unavailable (User interaction is not allowed). Unlock it, or set one up, and try again.',
+      `platform: Could not read encrypted recovery material: platform: The system keychain is locked or unavailable, so the platform recovery key can't be read. Unlock or set up a system keychain, or set VOID_PLATFORM_RECOVERY_KEY from your secret manager in headless environments.`,
     );
 
     keychain.locked = false;
