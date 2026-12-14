@@ -113,6 +113,11 @@ describe('platform config auth arguments', () => {
       ['auth', 'disable', 'company', '--id', 'other'],
       ['auth', 'add', 'oidc', '--client-secret-env', 'bad=name'],
       ['auth', 'list', '--json', '--json'],
+      ['auth', 'session'],
+      ['auth', 'session', '--lifetime', '2w'],
+      ['auth', 'session', '--lifetime', '0d'],
+      ['auth', 'session', 'company', '--lifetime', '7d'],
+      ['auth', 'admission', '--lifetime', '7d'],
     ].map((args) => ({ args })),
   )('rejects invalid or unsafe arguments %j', ({ args }) => {
     expect(() => parsePlatformConfigArgs(args)).toThrow();
@@ -120,6 +125,21 @@ describe('platform config auth arguments', () => {
 });
 
 describe('platform config auth execution', () => {
+  it('sets the session lifetime from a duration', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    await runPlatformAuthConfig(
+      parsePlatformConfigArgs(['auth', 'session', '--lifetime', '7d', '--yes', '--json']),
+    );
+    const changes = calls.filter((call) => call.body);
+    expect(changes.map((call) => call.url)).toEqual([
+      'https://api.example.com/operator/v1/config/auth/session',
+      'https://api.example.com/operator/v1/config/auth/session',
+    ]);
+    expect(changes[0]?.body).toEqual({ revision: 1, sessionSeconds: 604_800, dryRun: true });
+    expect(changes[1]?.body).toEqual({ revision: 1, sessionSeconds: 604_800 });
+    expect(parsePlatformConfigArgs(['auth', 'session', '--lifetime', '30m']).lifetime).toBe(1800);
+    expect(parsePlatformConfigArgs(['auth', 'session', '--lifetime', '12h']).lifetime).toBe(43_200);
+  });
   it('submits a normalized signup policy without requiring a login-method positional argument', async () => {
     const file = join(directory, 'signup.json');
     await writeFile(

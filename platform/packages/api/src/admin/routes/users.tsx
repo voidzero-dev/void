@@ -7,6 +7,7 @@ import {
   changeOperatorUserRole,
   deleteOperatorUser,
   restoreOperatorUser,
+  signOutOperatorUser,
   suspendOperatorUser,
 } from '../../operator/tenant-service.ts';
 import { renderFateDetailPage, renderFateListPage } from '../fate/render.ts';
@@ -59,6 +60,18 @@ app.post('/:id/suspend', async (context) => {
     async () => {
       await suspendOperatorUser(context, userId, reason);
       return { response: context.redirect(`/admin/users/${userId}`), succeeded: true };
+    },
+  );
+});
+
+app.post('/:id/sign-out', async (context) => {
+  const userId = context.req.param('id');
+  return executeAuditedMutation(
+    context,
+    operatorAuditIntent(`users/${userId}/sign-out`),
+    async () => {
+      await signOutOperatorUser(context, userId);
+      return { response: context.redirect(`/admin/users/${userId}`, 303), succeeded: true };
     },
   );
 });

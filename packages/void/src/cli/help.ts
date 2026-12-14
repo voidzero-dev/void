@@ -272,7 +272,16 @@ const HELP_TREE = {
         'Sign in again, then verify and link another login method to your existing account.',
         'void account link [connection-id]',
       ),
-      logout: basicSubcommand('Log out and remove credentials.', 'void account logout'),
+      logout: {
+        summary: 'Log out and remove credentials.',
+        usage: ['void account logout [--everywhere]'],
+        options: [
+          {
+            command: '--everywhere',
+            description: 'Also end every other session: browsers, CLIs and connected apps',
+          },
+        ],
+      },
       whoami: basicSubcommand('Show the logged-in username.', 'void account whoami'),
       token: basicSubcommand('Copy auth token to clipboard.', 'void account token'),
     },
@@ -452,6 +461,10 @@ const HELP_TREE = {
               {
                 command: 'admission',
                 description: 'Choose invited, company-approved, or public signup',
+              },
+              {
+                command: 'session --lifetime <duration>',
+                description: 'Set how long new login sessions last, such as 7d or 12h',
               },
               {
                 command: 'protection <enable|disable|show>',

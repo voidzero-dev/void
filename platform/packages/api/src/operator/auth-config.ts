@@ -22,6 +22,7 @@ import {
   enableLoginConnection,
   linkTestedIdentity,
   updateAuthenticationAdmission,
+  updateAuthenticationSessionLifetime,
 } from '../auth/management.ts';
 import type { AuthenticationActor } from '../auth/management.ts';
 import {
@@ -350,6 +351,23 @@ export async function configureAuthenticationAdmission(
 authenticationConfigRoutes.post('/config/auth/admission', async (context) =>
   context.json(await configureAuthenticationAdmission(context, await readBody(context))),
 );
+authenticationConfigRoutes.post('/config/auth/session', async (context) => {
+  const body = await readBody(context);
+  const sessionSeconds = await updateAuthenticationSessionLifetime(
+    context.get('db'),
+    authenticationActor(context),
+    { revision: revisionField(body.revision), sessionSeconds: body.sessionSeconds },
+    dryRun(body),
+  );
+  return context.json(
+    dryRun(body)
+      ? preview('Change session lifetime', 'platform', {
+          sessionSeconds,
+          existingSessionsKeepTheirExpiry: true,
+        })
+      : { ok: true, sessionSeconds },
+  );
+});
 authenticationConfigRoutes.get('/config/auth', async (context) =>
   context.json(await getAuthenticationConfiguration(context)),
 );

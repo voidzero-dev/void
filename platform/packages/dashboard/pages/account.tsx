@@ -21,6 +21,15 @@ export default function AccountPage({ methods, error }: Props) {
           </form>
         ))}
       </VStack>
+      <h2>Sessions</h2>
+      <p>
+        Sign out of every browser, CLI and connected app that uses your account. Project deploy
+        tokens keep working.
+      </p>
+      <form method="post">
+        <input type="hidden" name="intent" value="sign-out-everywhere" />
+        <Button label="Sign out everywhere" type="submit" variant="secondary" />
+      </form>
       <a href="/">Back to account</a>
     </main>
   );
