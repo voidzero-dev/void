@@ -80,13 +80,19 @@ function isControlCharacter(code: number): boolean {
   return code < 0x20 || (code >= 0x7f && code <= 0x9f);
 }
 
-/** A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters. */
+/**
+ * A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters, and no
+ * `'` or `\`. The path goes into Analytics Engine SQL as a string literal, and how that SQL
+ * escapes quotes is not documented, so the two characters that could end a literal are refused.
+ * Recorded paths never hold `\` (URL parsing turns it into `/`).
+ */
 function validPath(path: string): boolean {
   if (!path.startsWith('/') || new TextEncoder().encode(path).length > MAX_PATH_BYTES) {
     return false;
   }
   for (let index = 0; index < path.length; index++) {
-    if (isControlCharacter(path.charCodeAt(index))) {
+    const code = path.charCodeAt(index);
+    if (isControlCharacter(code) || path[index] === "'" || path[index] === '\\') {
       return false;
     }
   }
@@ -317,7 +323,7 @@ function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
       return badParam(
         context,
         'invalid_path',
-        'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
+        'Use a path that starts with "/", has no control characters, quotes or backslashes, and is at most 1024 bytes.',
       );
     }
   }

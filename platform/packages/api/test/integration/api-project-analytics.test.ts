@@ -226,6 +226,9 @@ describe('GET /projects/:id/analytics', () => {
     [`?path=/${'a'.repeat(1024)}`, 'invalid_path'],
     ['?path=/a%0Ab', 'invalid_path'],
     ['?path=/a%7Fb', 'invalid_path'],
+    ["?path=/it's", 'invalid_path'],
+    ['?path=/a%27b', 'invalid_path'],
+    ['?path=/a%5Cb', 'invalid_path'],
   ])('rejects %s without querying analytics', async (query, error) => {
     const { reader, project } = await setup();
     const queries = mockAnalytics();
@@ -237,10 +240,10 @@ describe('GET /projects/:id/analytics', () => {
     expect(queries).toHaveLength(0);
   });
 
-  it('escapes the path and filters by a project host', async () => {
+  it('quotes the path and filters by a project host', async () => {
     const { reader, project } = await setup();
     const queries = mockAnalytics();
-    const path = String.raw`/it's\here`;
+    const path = '/docs/guide';
 
     const res = await getAnalytics(
       project.id,
@@ -256,9 +259,8 @@ describe('GET /projects/:id/analytics', () => {
     });
     expect(queries).toHaveLength(6);
     for (const sql of queries) {
-      expect(sql).toContain(String.raw`AND blob8 = '/it\'s\\here'`);
+      expect(sql).toContain("AND blob8 = '/docs/guide'");
       expect(sql).toContain("AND blob9 = 'shop.void.app'");
-      expect(sql).not.toContain(path);
     }
   });
 
@@ -1052,10 +1054,10 @@ describe('GET /projects/:id/analytics/breakdown', () => {
     expect(sql).not.toContain('blob15');
   });
 
-  it('filters bots, a project host and an escaped path', async () => {
+  it('filters bots, a project host and a path', async () => {
     const { reader, project } = await setup();
     const queries = mockBreakdown();
-    const path = String.raw`/it's\here`;
+    const path = '/docs/guide';
 
     const res = await getBreakdown(
       project.id,
@@ -1072,8 +1074,7 @@ describe('GET /projects/:id/analytics/breakdown', () => {
     const [sql] = queries;
     expect(sql).toContain("AND blob15 != ''");
     expect(sql).toContain("AND blob9 = 'shop.void.app'");
-    expect(sql).toContain(String.raw`AND blob8 = '/it\'s\\here'`);
-    expect(sql).not.toContain(path);
+    expect(sql).toContain("AND blob8 = '/docs/guide'");
   });
 
   it.each([
@@ -1093,6 +1094,8 @@ describe('GET /projects/:id/analytics/breakdown', () => {
     ['?by=path&host=evil.example.com', 'invalid_host'],
     ['?by=path&path=no-slash', 'invalid_path'],
     ['?by=path&path=/a%0Ab', 'invalid_path'],
+    ['?by=path&path=/a%27b', 'invalid_path'],
+    ['?by=path&path=/a%5Cb', 'invalid_path'],
   ])('rejects %s without querying analytics', async (query, error) => {
     const { reader, project } = await setup();
     const queries = mockBreakdown();
