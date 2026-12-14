@@ -55,6 +55,7 @@ import {
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -419,14 +420,18 @@ export async function uploadDeploymentWorker(input: {
     let base: ReturnType<typeof readAssetPack> | undefined;
     const fromPack = new Set<string>();
     const readTimer = assetReadTimer();
-    const readStoredAsset = async (hash: string): Promise<Uint8Array> => {
-      const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-      if (!object) {
+    const readStoredAsset = async (hash: string, signal: AbortSignal): Promise<Uint8Array> => {
+      const bytes = await readR2Bytes(
+        context.env.STATIC_ASSETS_R2,
+        `assets/${projectId}/${hash}`,
+        signal,
+      );
+      if (!bytes) {
         throw new StaticAssetDisappearedError([hash]);
       }
-      return new Uint8Array(await object.arrayBuffer());
+      return bytes;
     };
-    const loadAsset = async (hash: string) => {
+    const loadAsset = async (hash: string, signal: AbortSignal) => {
       const local = assetsByHash.get(hash);
       if (local) {
         return local;
@@ -440,7 +445,7 @@ export async function uploadDeploymentWorker(input: {
       if (slice) {
         fromPack.add(hash);
       }
-      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash)));
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash, signal)));
       // The base pack and the copies the new pack holds share one budget.
       pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
       return { bytes, ...typeOf(hash) };

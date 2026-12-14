@@ -254,7 +254,8 @@ export async function uploadAssetBuckets(
   accountId: string,
   jwt: string,
   buckets: ReadonlyArray<ReadonlyArray<string>>,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
+  /** Stops reading once `signal` aborts, after the first failed read. */
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
   {
     retryDelayMs = ASSET_BUCKET_UPLOAD_RETRY_DELAY_MS,
     gatewayDelayMs = GATEWAY_BACKOFF_BASE_MS,
@@ -320,7 +321,7 @@ export async function uploadAssetBuckets(
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
         parts ??= await abortable(
-          resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
+          resolveAssetUploadParts(bucket, bucketIndex, load, reads),
           reads.signal,
         );
         const postStartedAt = Date.now();
@@ -510,25 +511,33 @@ type AssetUploadPart = Readonly<{
 async function resolveAssetUploadParts(
   bucket: ReadonlyArray<string>,
   bucketIndex: number,
-  load: (hash: string) => Promise<AssetEntry | undefined>,
-  signal: AbortSignal,
+  load: (hash: string, signal: AbortSignal) => Promise<AssetEntry | undefined>,
+  reads: AbortController,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
   await uploadPool(
     bucket,
     R2_CONCURRENCY,
     async (hash, index) => {
-      const entry = await load(hash);
-      if (!entry) {
-        throw new AssetHashMissError(
-          `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
-            `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
-            `but the corresponding file was not included in the upload.`,
-        );
+      try {
+        const entry = await load(hash, reads.signal);
+        if (!entry) {
+          throw new AssetHashMissError(
+            `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
+              `This indicates a manifest/upload mismatch — the hash was declared in the manifest ` +
+              `but the corresponding file was not included in the upload.`,
+          );
+        }
+        parts[index] = { hash, entry };
+      } catch (error) {
+        // The pool waits for every read it started, so the first failure stops
+        // them all, this bucket's and every other's, rather than waiting on
+        // reads nothing will use.
+        reads.abort(error);
+        throw error;
       }
-      parts[index] = { hash, entry };
     },
-    signal,
+    reads.signal,
   );
   return parts;
 }

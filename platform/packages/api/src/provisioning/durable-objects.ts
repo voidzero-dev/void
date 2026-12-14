@@ -34,6 +34,7 @@ import {
   consumeStream,
   listR2Objects,
   r2WorkerModule,
+  readR2Bytes,
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
@@ -696,22 +697,16 @@ async function readSnapshot(
   deploymentId: string,
   signal?: AbortSignal,
 ): Promise<Snapshot | undefined> {
-  const pending = env.STATIC_ASSETS_R2.get(snapshotKey(projectId, deploymentId));
-  let object: R2ObjectBody | null;
-  try {
-    object = await untilAborted(pending, signal);
-  } catch (error) {
-    pending.then((late) => late?.body.cancel()).catch(() => {});
-    throw error;
-  }
-  if (!object) {
+  const key = snapshotKey(projectId, deploymentId);
+  const text = signal
+    ? await readR2Bytes(env.STATIC_ASSETS_R2, key, signal).then(
+        (bytes) => bytes && new TextDecoder().decode(bytes),
+      )
+    : await env.STATIC_ASSETS_R2.get(key).then((object) => object && object.text());
+  if (text === null) {
     return undefined;
   }
-  const credential = JSON.parse(
-    signal
-      ? new TextDecoder().decode(await readSnapshotAsset(object, signal))
-      : await object.text(),
-  ) as Credential;
+  const credential = JSON.parse(text) as Credential;
   return JSON.parse(
     await decryptPlatformCredential(env, projectId, `durable:${deploymentId}`, credential),
   ) as Snapshot;
