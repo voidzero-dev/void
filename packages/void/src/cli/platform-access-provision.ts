@@ -337,7 +337,14 @@ export function platformAccessPublicApplication(
 }
 export const PLATFORM_PUBLIC_ACCESS_POLICY = 'Void platform public access';
 
+/** Bookmarks and SaaS apps only link to a hostname; Access does not enforce them there. */
+const LINK_APPLICATION_TYPES = new Set(['bookmark', 'saas']);
+
+/** The public hostnames and paths where an application decides Access. */
 export function platformAccessPublicDestinations(application: ObjectValue): Array<string> {
+  if (LINK_APPLICATION_TYPES.has(String(application.type))) {
+    return [];
+  }
   const destinations = Array.isArray(application.destinations) ? application.destinations : [];
   return [
     ...(typeof application.domain === 'string' ? [application.domain] : []),

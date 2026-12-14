@@ -353,6 +353,25 @@ describe('Cloudflare Access provisioning', () => {
     expect(env.calls.some((call) => call.method === 'POST')).toBe(false);
   });
 
+  it.each(['bookmark', 'saas'])(
+    'creates protection beside a %s app that links to a platform hostname',
+    async (type) => {
+      const env = fixture();
+      env.apps.set('link', { id: 'link', name: 'Platform API', type, domain: 'api.example.com' });
+      const result = await provisionPlatformAccess(
+        env.client,
+        { ...base, protection: {} },
+        fresh(),
+        () => {},
+      );
+      expect(result.protection?.applications.map((app) => app.origin)).toEqual([
+        base.apiUrl,
+        base.proxyUrl,
+      ]);
+      expect(env.apps.has('link')).toBe(true);
+    },
+  );
+
   it('replaces only recorded public applications that cover exactly one platform hostname', async () => {
     const env = fixture();
     const name = 'void-team-installation-public-api-0123456789ab-0123456789abcdef';

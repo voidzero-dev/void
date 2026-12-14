@@ -121,18 +121,12 @@ export function platformRetiredPublicAccess(
   );
 }
 
-/** Bookmarks and SaaS apps only link to a hostname; Access does not enforce them there. */
-const LINK_APPLICATION_TYPES = new Set(['bookmark', 'saas']);
-
 /** An application on the whole hostname (not only a path under it) already decides its traffic. */
 function coversHostname(app: Record<string, unknown>, hostname: string): boolean {
-  return (
-    !LINK_APPLICATION_TYPES.has(String(app.type)) &&
-    platformAccessPublicDestinations(app).some(
-      (destination) =>
-        !destination.replace(/\/\*?$/, '').includes('/') &&
-        platformAccessHostnameMatches(destination.replace(/\/\*?$/, ''), hostname),
-    )
+  return platformAccessPublicDestinations(app).some(
+    (destination) =>
+      !destination.replace(/\/\*?$/, '').includes('/') &&
+      platformAccessHostnameMatches(destination.replace(/\/\*?$/, ''), hostname),
   );
 }
 

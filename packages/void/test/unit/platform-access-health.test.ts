@@ -783,6 +783,8 @@ describe('platform hostnames under account Default-Deny', () => {
         },
       );
       await ensurePlatformAccessHealthChecks(input);
+      // Resuming must not count the link as a second application on the hostname.
+      await ensurePlatformAccessHealthChecks(input);
       expect(
         [...env.apps.values()]
           .flatMap((app) => (app.domain === apiHost ? [String(app.type)] : []))
