@@ -11,14 +11,11 @@ import {
   vi,
 } from 'vite-plus/test';
 import { defaultInsightsCapacity } from '../../src/analytics/insights/capacity.ts';
-import type { DimsFamily, DimsRow } from '../../src/analytics/insights/dims-query.ts';
-import { writeDimsRecords } from '../../src/analytics/insights/dims-writer.ts';
 import {
   clearInsightsFreshnessCache,
   computeInsightsFreshness,
 } from '../../src/analytics/insights/freshness.ts';
 import type { InsightsFreshness } from '../../src/analytics/insights/freshness.ts';
-import { buildDims } from '../../src/analytics/insights/lists.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
 import { referrerGroup } from '../../src/analytics/insights/report-read.ts';
@@ -33,11 +30,10 @@ import type {
   SourcesReportBody,
   TrafficReportBody,
 } from '../../src/analytics/insights/report-types.ts';
-import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
-import type { InsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
-import { deployments, domains, insightCore } from '../../src/schema.ts';
+import { deployments, domains } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -48,6 +44,14 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import {
+  HOUR,
+  schedulerAnswering,
+  schedulerHarness,
+  seedCore,
+  seedDims,
+} from './insights-harness.ts';
+import type { CoreSeed } from './insights-harness.ts';
 
 let env: TestEnv;
 
@@ -70,65 +74,8 @@ afterEach(() => {
 
 /** 10:07:30 UTC. The current hour starts at HOUR; the last closed hour at HOUR - 1 h. */
 const NOW = Date.UTC(2026, 11, 14, 10, 7, 30);
-const HOUR = Date.UTC(2026, 11, 14, 10);
 const LAST_HOUR = HOUR - HOUR_MS;
 const SEEN = Math.floor((LAST_HOUR + 30 * MINUTE_MS) / 1000);
-
-type CoreSeed = {
-  grain: '5m' | '1h' | '1d';
-  at: number;
-  type?: string;
-  deploy?: string;
-  requests?: number;
-  bytes?: number;
-  views?: number;
-  visits?: number;
-  bot_requests?: number;
-  bot_views?: number;
-  s4xx?: number;
-  s404?: number;
-  bot_s4xx?: number;
-  s5xx?: number;
-  cache_hit?: number;
-  cache_miss?: number;
-  p50?: number;
-  p95?: number;
-  bins?: Array<number>;
-};
-
-async function seedCore(projectId: string, rows: ReadonlyArray<CoreSeed>) {
-  await env.db.insert(insightCore).values(
-    rows.map(({ grain, at, type, deploy, p50, p95, bins, ...measures }) => ({
-      project_id: projectId,
-      grain,
-      bucket_start: new Date(at).toISOString(),
-      type: type ?? 'ssr',
-      deploy_id: deploy ?? 'dpl_new',
-      ...measures,
-      p50_ms: p50 ?? null,
-      p95_ms: p95 ?? null,
-      latency_bins: bins ?? [],
-    })),
-  );
-}
-
-async function seedDims(
-  projectId: string,
-  family: DimsFamily,
-  rows: Array<Omit<DimsRow, 'projectId'>>,
-  minimal = false,
-) {
-  const records = buildDims(
-    family,
-    rows.map((row) => ({ ...row, projectId })),
-    { scale: 'hourly', minimal },
-  );
-  await writeDimsRecords(
-    env.db,
-    { grain: '1h', bucketStart: LAST_HOUR, provisional: false, source: 'hourly' },
-    records.values(),
-  );
-}
 
 /** 48 latency bins with `count` requests in bin `index`. */
 function binsAt(index: number, count: number): Array<number> {
@@ -151,7 +98,7 @@ async function seededProject() {
     cf_hostname_id: 'cf-shop',
     status: 'active',
   });
-  await seedCore(project.id, [
+  await seedCore(env.db, project.id, [
     {
       grain: '1h',
       at: LAST_HOUR,
@@ -184,24 +131,24 @@ async function seededProject() {
     // The current hour comes from 5m rows.
     { grain: '5m', at: HOUR, requests: 10, views: 5, bins: binsAt(12, 10) },
   ]);
-  await seedDims(project.id, 'd1', [
+  await seedDims(env.db, project.id, 'd1', [
     { key: ['shop.void.app', '/docs', 'document'], measures: [30, 10] },
     { key: ['shop.example.com', '/blog', 'nav'], measures: [5, 2] },
   ]);
-  await seedDims(project.id, 'd2', [
+  await seedDims(env.db, project.id, 'd2', [
     { key: ['shop.void.app', '', '/docs'], measures: [20, 8] },
     { key: ['shop.void.app', 'news.ycombinator.com', '/docs'], measures: [10, 2] },
     { key: ['shop.example.com', 'chatgpt.com', '/blog'], measures: [5, 2] },
     // A move between the project's own hosts is not a source.
     { key: ['shop.void.app', 'shop.example.com', '/docs'], measures: [3, 0] },
   ]);
-  await seedDims(project.id, 'd3', [
+  await seedDims(env.db, project.id, 'd3', [
     // requests · views · nav views
     { key: ['shop.void.app', 'DE', 'desktop', 'Chrome', 0], measures: [60, 30, 0] },
     { key: ['shop.example.com', 'US', 'mobile', 'Safari', 0], measures: [20, 5, 5] },
     { key: ['shop.void.app', 'US', 'desktop', 'Other', 1], measures: [30, 10, 0] },
   ]);
-  await seedDims(project.id, 'd4', [
+  await seedDims(env.db, project.id, 'd4', [
     { key: ['shop.void.app', 'GPTBot', 'ai', '/llms.txt', 3, '2'], measures: [5, 0, 500, SEEN] },
     { key: ['shop.void.app', 'GPTBot', 'ai', '/docs', 1, '2'], measures: [8, 8, 800, SEEN] },
     {
@@ -210,7 +157,7 @@ async function seededProject() {
     },
     { key: ['shop.void.app', 'GPTBot', 'ai', '/app.js', 7, '2'], measures: [4, 0, 40, SEEN] },
   ]);
-  await seedDims(project.id, 'd5', [
+  await seedDims(env.db, project.id, 'd5', [
     { key: ['/api/x', 'api', '500', 0], measures: [30, ...coarse(30, 0), SEEN] },
     { key: ['/wp-login.php', 'ssr', '404', 1], measures: [12, ...coarse(12, 0), SEEN] },
     { key: ['/slow', 'ssr', '200', 0], measures: [25, ...coarse(0, 25), SEEN] },
@@ -247,35 +194,6 @@ type Bodies = {
 async function json<T>(response: Response): Promise<T> {
   expect(response.status).toBe(200);
   return response.json<T>();
-}
-
-/** A scheduler double that answers `/freshness` with `freshness`. */
-function schedulerAnswering(freshness: Partial<InsightsFreshness>) {
-  const calls: Array<string> = [];
-  const value: InsightsFreshness = {
-    lastTickAt: NOW - 3 * MINUTE_MS,
-    coreThrough: HOUR + 5 * MINUTE_MS,
-    dimsThrough: HOUR,
-    dailyThrough: null,
-    tiers: { core: '5m', d1d4: '1h', d5: '30m' },
-    nextCoreAt: HOUR + 12 * MINUTE_MS,
-    nextDimsAt: HOUR + HOUR_MS + 2 * MINUTE_MS,
-    heldBack: null,
-    gaps: [],
-    ...freshness,
-  };
-  return {
-    calls,
-    namespace: {
-      idFromName: (name: string) => name,
-      get: () => ({
-        fetch: async (url: string) => {
-          calls.push(url);
-          return Response.json(value);
-        },
-      }),
-    },
-  };
 }
 
 describe('GET /projects/:id/analytics from the Insights rollups', () => {
@@ -591,10 +509,11 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
       cf_hostname_id: 'cf-nav',
       status: 'active',
     });
-    await seedCore(project.id, [
+    await seedCore(env.db, project.id, [
       { grain: '1h', at: LAST_HOUR, requests: 500, views: 251, bot_requests: 13, bot_views: 13 },
     ]);
     await seedDims(
+      env.db,
       project.id,
       'd1',
       [
@@ -608,9 +527,10 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
         })),
         { key: ['nav.example.com', '/blog', 'nav'], measures: [6, 1] },
       ],
-      minimal,
+      { minimal },
     );
     await seedDims(
+      env.db,
       project.id,
       'd3',
       [
@@ -619,9 +539,10 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
         { key: ['nav.example.com', 'US', 'mobile', 'Safari', 0], measures: [8, 6, 6] },
         { key: ['nav.example.com', 'US', 'desktop', 'Other', 1], measures: [3, 3, 1] },
       ],
-      minimal,
+      { minimal },
     );
     await seedDims(
+      env.db,
       project.id,
       'd4',
       [
@@ -631,7 +552,7 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
           measures: [3, 3, 30, SEEN],
         },
       ],
-      minimal,
+      { minimal },
     );
     return { owner, project };
   }
@@ -669,29 +590,23 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
 describe('7d bodies', () => {
   const TODAY = Date.UTC(2026, 11, 14);
 
-  async function seedPages(
+  const seedPages = (
     projectId: string,
     grain: '1h' | '1d',
-    bucketStart: number,
+    at: number,
     path: string,
     views: number,
-  ) {
-    const records = buildDims(
-      'd1',
-      [{ projectId, key: ['shop.void.app', path, 'document'], measures: [views, 1] }],
-      { scale: grain === '1d' ? 'daily' : 'hourly', minimal: false },
-    );
-    await writeDimsRecords(
+  ) =>
+    seedDims(
       env.db,
+      projectId,
+      'd1',
+      [{ key: ['shop.void.app', path, 'document'], measures: [views, 1] }],
       {
         grain,
-        bucketStart,
-        provisional: false,
-        source: grain === '1d' ? 'daily_pass' : 'hourly',
+        bucketStart: at,
       },
-      records.values(),
     );
-  }
 
   it('counts a closed day from its hourly lists until its daily pass has run', async () => {
     const owner = await createTestUser(env.db, 'insights-owner');
@@ -722,7 +637,7 @@ describe('7d bodies', () => {
     for (let day = 1; day <= 14; day++) {
       days.push({ grain: '1d', at: TODAY - day * DAY_MS, requests: day <= 7 ? 20 : 10 });
     }
-    await seedCore(project.id, days);
+    await seedCore(env.db, project.id, days);
 
     const traffic = await json<Bodies['traffic']>(
       await get(project.id, owner.jwt, '?range=7d&report=traffic'),
@@ -793,8 +708,7 @@ describe('Insights freshness and the legacy stale field', () => {
   });
 
   it('answers /freshness from the scheduler state of the project shard', async () => {
-    const storage = new Map<string, unknown>();
-    const state: InsightsState = emptyInsightsState();
+    const state = emptyInsightsState();
     state.shards = [
       { ...newShard({ lo: null, hi: 'proj_m' }), coreThrough: HOUR, dimsThrough: LAST_HOUR },
       {
@@ -804,16 +718,7 @@ describe('Insights freshness and the legacy stale field', () => {
       },
     ];
     state.pausedUntil = NOW + 2 * MINUTE_MS;
-    storage.set('insights:state', state);
-    const ctx = {
-      storage: {
-        get: async <T>(key: string) => structuredClone(storage.get(key)) as T | undefined,
-        put: async () => {},
-        getAlarm: async () => null,
-        setAlarm: async () => {},
-      },
-    };
-    const scheduler = new InsightsScheduler(ctx as unknown as DurableObjectState, env as never);
+    const { scheduler } = schedulerHarness(env, { state });
 
     const res = await scheduler.fetch(
       new Request('https://insights-scheduler/freshness?project=proj_zzzzzzzzzzzz'),

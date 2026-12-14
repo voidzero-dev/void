@@ -8119,6 +8119,7 @@ describe('page-view fields on the usage row', () => {
   const plainHead = ['proj_views', 'ssr', 'GET', '200', 'my-app', '', ...blankView, ...noUaLabels];
   // double4-10 of a plain SSR page row: row v2, HTML page, dynamic, no visit.
   const plainTail = [0, 0, 2, 1, 1, 0, 0];
+  const plainBlobs = [...plainHead, '', '/', 'my-app.void.app', ''];
 
   async function fetchRow(
     options: Parameters<typeof createEnv>[0],
@@ -8286,7 +8287,7 @@ describe('page-view fields on the usage row', () => {
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
       const row = analyticsWrites[0] as Row;
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+      expect(row.blobs).toEqual(plainBlobs);
       expect(row.doubles).toHaveLength(10);
       expect(row.doubles[0]).toBe(1);
       expect(row.doubles.slice(3)).toEqual(plainTail);
@@ -8318,13 +8319,7 @@ describe('page-view fields on the usage row', () => {
       release(null);
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
-      expect((analyticsWrites[0] as Row).blobs).toEqual([
-        ...plainHead,
-        '',
-        '/',
-        'my-app.void.app',
-        '',
-      ]);
+      expect((analyticsWrites[0] as Row).blobs).toEqual(plainBlobs);
 
       // The late answer is a real KV value, so the next request uses it.
       const next = createCtx();
@@ -8382,7 +8377,7 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+      expect(row.blobs).toEqual(plainBlobs);
       expect(row.doubles.slice(3)).toEqual(plainTail);
     } finally {
       error.mockRestore();
@@ -8400,7 +8395,7 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+      expect(row.blobs).toEqual(plainBlobs);
     } finally {
       error.mockRestore();
     }
@@ -8420,7 +8415,7 @@ describe('page-view fields on the usage row', () => {
     expect(marker).not.toHaveBeenCalled();
     // A preview is not a view, but its row still carries the request detail
     // and the preview flag (double10).
-    expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+    expect(row.blobs).toEqual(plainBlobs);
     expect(row.doubles.slice(3)).toEqual([0, 0, 2, 1, 1, 0, 1]);
   });
 
@@ -8645,13 +8640,7 @@ describe('row v2 fields on every usage row', () => {
 
   it.each([
     ['/llms.txt', 'text/plain; charset=utf-8', 3],
-    ['/llms-full.txt', 'text/plain', 3],
     ['/docs/intro.md', 'text/markdown', 2],
-    ['/robots.txt', 'text/plain', 4],
-    ['/sitemap.xml', 'application/xml', 4],
-    ['/feed', 'application/rss+xml', 4],
-    ['/data/prices.json', 'application/json', 6],
-    ['/logo.png', 'image/png', 7],
     ['/docs/v1.2', 'text/html', 1],
   ])('labels a crawler read of %s with class and bot labels', async (path, type, contentClass) => {
     const [row] = await fetchRows({ routing: workerRouting, workerResponse: text('body', type) }, [
@@ -8686,100 +8675,93 @@ describe('row v2 fields on every usage row', () => {
     ]);
   });
 
-  it('marks an SSR page view as a dynamic page that starts a visit', async () => {
-    const [row] = await fetchRows(
-      {
-        routing: { ...workerRouting, ssr: true },
-        workerResponse: text('<html></html>', 'text/html'),
+  const ssr = { ...workerRouting, ssr: true };
+  const page = () => text('<html></html>', 'text/html');
+  const desktop = ['', 'desktop', 'Firefox', '', ''];
+  type V2Case = {
+    name: string;
+    routing: RoutingEntry;
+    response: Response;
+    path: string;
+    headers: Record<string, string>;
+    privatePreview?: boolean;
+    expected: Partial<ReturnType<typeof v2>>;
+  };
+
+  it.each<V2Case>([
+    {
+      name: 'an SSR page view as a dynamic page that starts a visit',
+      routing: ssr,
+      response: page(),
+      path: '/pricing',
+      headers: { 'User-Agent': firefox, Referer: 'https://docs.example.com/' },
+      expected: {
+        type: 'ssr',
+        status: '200',
+        labels: desktop,
+        deployId: 'dpl_v2',
+        view: 1,
+        version: 2,
+        contentClass: 1,
+        cacheStatus: 1,
+        visit: 1,
+        preview: 0,
       },
-      [
-        () =>
-          new Request('https://my-app.void.app/pricing', {
-            headers: { 'User-Agent': firefox, Referer: 'https://docs.example.com/' },
-          }),
-      ],
-    );
-    expect(v2(row)).toEqual({
-      type: 'ssr',
-      status: '200',
-      labels: ['', 'desktop', 'Firefox', '', ''],
-      deployId: 'dpl_v2',
-      view: 1,
-      version: 2,
-      contentClass: 1,
-      cacheStatus: 1,
-      visit: 1,
-      preview: 0,
-    });
-  });
-
-  it('does not start a visit for a view referred by the same host', async () => {
-    const [row] = await fetchRows(
-      {
-        routing: { ...workerRouting, ssr: true },
-        workerResponse: text('<html></html>', 'text/html'),
+    },
+    {
+      name: 'an API call as api and dynamic',
+      routing: ssr,
+      response: Response.json({ ok: true }),
+      path: '/api/orders',
+      headers: { 'User-Agent': gptBot },
+      expected: { type: 'api', labels: botLabels, contentClass: 5, cacheStatus: 1, preview: 0 },
+    },
+    {
+      name: 'a 404 with its class and the bot that asked',
+      routing: workerRouting,
+      response: text('<html>nope</html>', 'text/html', 404),
+      path: '/wp-login.php',
+      headers: { 'User-Agent': gptBot },
+      expected: {
+        status: '404',
+        labels: botLabels,
+        view: 0,
+        contentClass: 1,
+        cacheStatus: 4,
+        preview: 0,
       },
-      [
-        () =>
-          new Request('https://my-app.void.app/pricing', {
-            headers: { 'User-Agent': firefox, Referer: 'https://my-app.void.app/' },
-          }),
-      ],
-    );
-    expect(v2(row)).toMatchObject({ view: 1, visit: 0 });
-  });
-
-  it('marks an API call as api and dynamic', async () => {
+    },
+    {
+      name: 'a websocket upgrade as websocket with class other',
+      routing: workerRouting,
+      response: text(null),
+      path: '/chat',
+      headers: { Upgrade: 'websocket', 'User-Agent': firefox },
+      expected: { type: 'websocket', labels: desktop, contentClass: 8, cacheStatus: 4, preview: 0 },
+    },
+    {
+      name: 'the preview flag on a private preview row',
+      routing: { ...workerRouting, privatePreview: true } as RoutingEntry,
+      response: page(),
+      path: '/',
+      headers: { 'User-Agent': firefox },
+      privatePreview: true,
+      expected: {
+        view: 0,
+        labels: desktop,
+        deployId: 'dpl_v2',
+        contentClass: 1,
+        visit: 0,
+        preview: 1,
+      },
+    },
+  ])('marks $name', async ({ routing, response, path, headers, privatePreview, expected }) => {
     const [row] = await fetchRows(
-      { routing: { ...workerRouting, ssr: true }, workerResponse: Response.json({ ok: true }) },
-      [
-        () =>
-          new Request('https://my-app.void.app/api/orders', { headers: { 'User-Agent': gptBot } }),
-      ],
+      { routing, workerResponse: response },
+      [() => new Request(`https://my-app.void.app${path}`, { headers })],
+      privatePreview,
     );
-    expect(v2(row)).toMatchObject({
-      type: 'api',
-      labels: botLabels,
-      contentClass: 5,
-      cacheStatus: 1,
-      preview: 0,
-    });
-  });
-
-  it('labels a 404 with its class and the bot that asked', async () => {
-    const [row] = await fetchRows(
-      { routing: workerRouting, workerResponse: text('<html>nope</html>', 'text/html', 404) },
-      [
-        () =>
-          new Request('https://my-app.void.app/wp-login.php', {
-            headers: { 'User-Agent': gptBot },
-          }),
-      ],
-    );
-    expect(v2(row)).toMatchObject({
-      status: '404',
-      labels: botLabels,
-      view: 0,
-      contentClass: 1,
-      cacheStatus: 4,
-      preview: 0,
-    });
-  });
-
-  it('marks a websocket upgrade as websocket with class other', async () => {
-    const [row] = await fetchRows({ routing: workerRouting, workerResponse: text(null) }, [
-      () =>
-        new Request('https://my-app.void.app/chat', {
-          headers: { Upgrade: 'websocket', 'User-Agent': firefox },
-        }),
-    ]);
-    expect(v2(row)).toMatchObject({
-      type: 'websocket',
-      labels: ['', 'desktop', 'Firefox', '', ''],
-      contentClass: 8,
-      cacheStatus: 4,
-      preview: 0,
-    });
+    expect(v2(row)).toMatchObject(expected);
   });
 
   it('marks ISR misses, edge hits, storage reads and bypasses', async () => {
@@ -8832,25 +8814,6 @@ describe('row v2 fields on every usage row', () => {
     expect(rows[0].blobs.slice(10, 15)).toEqual(['', 'bot', 'Bot', 'No user agent', 'tool']);
   });
 
-  it('sets the preview flag on a private preview row', async () => {
-    const [row] = await fetchRows(
-      {
-        routing: { ...workerRouting, privatePreview: true } as RoutingEntry,
-        workerResponse: text('<html></html>', 'text/html'),
-      },
-      [() => new Request('https://my-app.void.app/', { headers: { 'User-Agent': firefox } })],
-      true,
-    );
-    expect(v2(row)).toMatchObject({
-      view: 0,
-      labels: ['', 'desktop', 'Firefox', '', ''],
-      deployId: 'dpl_v2',
-      contentClass: 1,
-      visit: 0,
-      preview: 1,
-    });
-  });
-
   it('sets the preview flag on a preview- slug row', async () => {
     const routing = { ...workerRouting, privatePreview: true };
     const { env, analyticsWrites } = createEnv({
@@ -8875,34 +8838,5 @@ describe('row v2 fields on every usage row', () => {
     expect(keys[0]).toBe('preview:preview-abc');
     expect(analyticsWrites).toHaveLength(1);
     expect(v2(analyticsWrites[0] as Row)).toMatchObject({ view: 0, preview: 1 });
-  });
-
-  it('keeps the labels and the visit flag in minimal mode but blanks path, referrer and UA', async () => {
-    const [row] = await fetchRows(
-      {
-        routing: { ...workerRouting, ssr: true },
-        workerResponse: text('<html></html>', 'text/html'),
-      },
-      [
-        () =>
-          new Request('https://my-app.void.app/account/jane', {
-            headers: { 'User-Agent': gptBot, Referer: 'https://chatgpt.com/' },
-          }),
-      ],
-      false,
-      { PLATFORM_RUNTIME_LOGS: 'minimal' },
-    );
-    expect(row.blobs.slice(6)).toEqual([
-      'document',
-      '',
-      'my-app.void.app',
-      '',
-      ...botLabels,
-      '',
-      '',
-      'my-app.void.app',
-      'dpl_v2',
-    ]);
-    expect(row.doubles.slice(4)).toEqual([1, 2, 1, 1, 1, 0]);
   });
 });

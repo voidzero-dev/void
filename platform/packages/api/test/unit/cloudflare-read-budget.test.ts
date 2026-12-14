@@ -74,7 +74,7 @@ function counterEnv(initialMode: Mode = 'ok', extra: Partial<ReadBudgetEnv> = {}
   const setMode = (next: Mode) => {
     mode = next;
   };
-  return { env, calls, names, data, setMode };
+  return { env, calls, names, data, storage, setMode };
 }
 
 afterEach(() => {
@@ -499,29 +499,21 @@ describe('scheduled reads', () => {
   });
 
   it('a 429 seen by a scheduled read blocks user reads in the counter, and the reverse', async () => {
-    const counterRead = (data: Map<string, unknown>, kind: 'rest' | 'scheduled') =>
-      beginRead(
-        {
-          get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
-          put: async () => {},
-          delete: async () => true,
-        },
-        { units: 1, kind },
-        Date.now(),
-      );
+    const counterRead = (storage: ReadBudgetStorage, kind: 'rest' | 'scheduled') =>
+      beginRead(storage, { units: 1, kind }, Date.now());
     const scheduled = counterEnv();
     await expect(
       readBudget(scheduled.env).checkAnalyticsResponse(
         new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } }),
       ),
     ).rejects.toBeInstanceOf(PlatformBusyError);
-    expect(await counterRead(scheduled.data, 'rest')).toMatchObject({
+    expect(await counterRead(scheduled.storage, 'rest')).toMatchObject({
       status: 'refused',
       blocked: true,
     });
     const user = counterEnv();
     await readBudget(user.env).rateLimited(120);
-    expect(await counterRead(user.data, 'scheduled')).toMatchObject({
+    expect(await counterRead(user.storage, 'scheduled')).toMatchObject({
       status: 'refused',
       blocked: true,
     });

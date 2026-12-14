@@ -635,31 +635,20 @@ describe('parseProjectArgs analytics', () => {
 
   it('reads --report with the range, host and traffic filters', () => {
     expect(
-      parseProjectArgs([
-        'analytics',
-        '--report',
-        'bots',
-        '--range',
-        '30d',
-        '--host',
-        'docs.example.com',
-      ]),
+      parseProjectArgs('analytics --report bots --range 30d --host docs.example.com'.split(' ')),
     ).toMatchObject({ action: 'show', report: 'bots', range: '30d', host: 'docs.example.com' });
   });
 
-  it('rejects an unknown --report, and --report with --by, --path or on/off', () => {
-    expect(() => parseProjectArgs(['analytics', '--report', 'visitors'])).toThrow(
+  it.each([
+    [
+      'analytics --report visitors',
       "Invalid --report 'visitors'. Use one of traffic|pages|sources|audience|bots|errors|performance|deploys.",
-    );
-    expect(() => parseProjectArgs(['analytics', '--report', 'pages', '--by', 'path'])).toThrow(
-      '--report and --by cannot be used together.',
-    );
-    expect(() =>
-      parseProjectArgs(['analytics', '--report', 'pages', '--path', '/blog/hello']),
-    ).toThrow('--path is not used with --report.');
-    expect(() => parseProjectArgs(['analytics', 'off', '--report', 'pages'])).toThrow(
-      '--report is not used with analytics off.',
-    );
+    ],
+    ['analytics --report pages --by path', '--report and --by cannot be used together.'],
+    ['analytics --report pages --path /blog/hello', '--path is not used with --report.'],
+    ['analytics off --report pages', '--report is not used with analytics off.'],
+  ])('rejects %s', (line, message) => {
+    expect(() => parseProjectArgs(line.split(' '))).toThrow(message);
   });
 
   it.each([

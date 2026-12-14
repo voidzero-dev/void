@@ -141,7 +141,14 @@ const page = new Hono()
     await next();
   })
   .get('/projects/:slug/reports', async (context) => context.json(await loader(context as never)))
-  .get('/projects/:slug/reports/export', (context) => exportRun(context as never) as never);
+  .get('/projects/:slug/reports/export', (context) => exportRun(context as never) as never)
+  // The first query key names the action; a refused one renders the page as Void would.
+  .post('/projects/:slug/reports', async (context) => {
+    const action = new URL(context.req.url).searchParams.keys().next()
+      .value as keyof typeof actions;
+    const result = await actions[action](context as never);
+    return result instanceof Response ? result : context.json(await loader(context as never));
+  });
 
 async function load(search = ''): Promise<Props> {
   const response = await page.request(
@@ -154,25 +161,12 @@ async function load(search = ''): Promise<Props> {
   return response.json<Props>();
 }
 
-/** Posts a named action, then renders the page as Void would after a refused one. */
-async function submit(
+function submit(
   action: keyof typeof actions,
   fields: Record<string, string>,
   { origin = DASHBOARD, search = '' } = {},
 ) {
-  const app = new Hono()
-    .use(async (context, next) => {
-      context.set('token' as never, 'session-token' as never);
-      await next();
-    })
-    .post('/projects/:slug/reports', async (context) => {
-      const result = await actions[action](context as never);
-      if (result instanceof Response) {
-        return result;
-      }
-      return context.json(await loader(context as never));
-    });
-  return app.request(
+  return page.request(
     `${DASHBOARD}/projects/acme-web/reports?${action}${search}`,
     {
       method: 'POST',

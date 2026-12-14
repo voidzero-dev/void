@@ -37,26 +37,19 @@ function dims(family: 'd1' | 'd2', rows: Array<DimsRow>) {
   return buildDims(family, rows, { scale: 'hourly', minimal: false });
 }
 
-/** The text up to the first space or comma. */
-function firstWord(text: string): string {
-  let end = 0;
-  while (end < text.length && text[end] !== ' ' && text[end] !== ',') {
-    end++;
-  }
-  return text.slice(0, end);
-}
-
 describe('D1-D5 queries', () => {
   const window = { from: new Date(HOUR - HOUR_MS), to: new Date(HOUR) };
+  const query = (family: 'd1' | 'd2' | 'd3' | 'd4' | 'd5', lo: string | null = null) =>
+    buildDimsQuery({
+      dataset: 'void_requests',
+      family,
+      ...window,
+      target: { shard: { lo, hi: null } },
+    });
 
   it('reads all projects with the forced filters, aliases that are not columns and no LIMIT', () => {
     for (const family of ['d1', 'd2', 'd3', 'd4', 'd5'] as const) {
-      const sql = buildDimsQuery({
-        dataset: 'void_requests',
-        family,
-        ...window,
-        target: { shard: { lo: null, hi: null } },
-      });
+      const sql = query(family);
       expect(sql).toContain(
         "WHERE blob2 != 'browser' AND double10 = 0 AND timestamp >= toDateTime('2026-12-14 09:00:00') AND timestamp < toDateTime('2026-12-14 10:00:00')",
       );
@@ -65,33 +58,18 @@ describe('D1-D5 queries', () => {
       expect(sql).not.toContain('LIMIT');
       expect(sql.endsWith('FORMAT JSON')).toBe(true);
       for (const alias of sql.split(' AS ').slice(1)) {
-        const name = firstWord(alias);
+        const name = alias.split(' ')[0].split(',')[0];
         expect(name.startsWith('c_') || name.startsWith('m_') || name.startsWith('h')).toBe(true);
         expect(name.startsWith('blob') || name.startsWith('double')).toBe(false);
       }
     }
-    const d1 = buildDimsQuery({
-      dataset: 'void_requests',
-      family: 'd1',
-      ...window,
-      target: { shard: { lo: null, hi: null } },
-    });
-    expect(d1).toContain("AND double5 > 0 AND blob15 = ''");
-    const d4 = buildDimsQuery({
-      dataset: 'void_requests',
-      family: 'd4',
-      ...window,
-      target: { shard: { lo: 'proj_c000', hi: null } },
-    });
+    expect(query('d1')).toContain("AND double5 > 0 AND blob15 = ''");
+    const d4 = query('d4', 'proj_c000');
     expect(d4).toContain("AND blob1 >= 'proj_c000' AND blob15 != ''");
     expect(d4).toContain('substring(blob4, 1, 1) AS c_sc');
-    const d5 = buildDimsQuery({
-      dataset: 'void_requests',
-      family: 'd5',
-      ...window,
-      target: { shard: { lo: null, hi: null } },
-    });
-    expect(d5).toContain("(blob4 LIKE '4%' OR blob4 LIKE '5%' OR blob2 IN ('ssr', 'isr', 'api'))");
+    expect(query('d5')).toContain(
+      "(blob4 LIKE '4%' OR blob4 LIKE '5%' OR blob2 IN ('ssr', 'isr', 'api'))",
+    );
   });
 
   it('takes an IN list, one project, or a HAVING floor, and refuses bad input', () => {
@@ -262,18 +240,14 @@ describe('list builder', () => {
   });
 
   it('stores no path or referrer set in minimal mode', () => {
-    const record = buildDims(
-      'd4',
-      [{ projectId: P1, key: ['h', 'GPTBot', 'ai', '', 1, '2'], measures: [1, 0, 0, 1] }],
-      {
-        scale: 'hourly',
-        minimal: true,
-      },
-    ).get(P1)!;
-    expect(Object.keys(record.entries)).toEqual(['crawlers']);
-    expect(
-      buildDims('d1', [page(P1, '', 1)], { scale: 'hourly', minimal: true }).get(P1)?.entries,
-    ).toEqual({});
+    const minimal = { scale: 'hourly' as const, minimal: true };
+    const crawler: DimsRow = {
+      projectId: P1,
+      key: ['h', 'GPTBot', 'ai', '', 1, '2'],
+      measures: [1, 0, 0, 1],
+    };
+    expect(Object.keys(buildDims('d4', [crawler], minimal).get(P1)!.entries)).toEqual(['crawlers']);
+    expect(buildDims('d1', [page(P1, '', 1)], minimal).get(P1)?.entries).toEqual({});
   });
 
   it('a HAVING floor marks the set incomplete', () => {
@@ -452,30 +426,15 @@ describe('job plan for DIMS', () => {
 describe('deploy boost admission', () => {
   it('needs the switch on and lets an owner start 2 boosts per hour', () => {
     const state = emptyInsightsState();
-    const capacity = { deployBoost: true };
-    expect(
-      admitBoost(state, { deployBoost: false }, { projectId: P1, ownerId: 'u1' }, HOUR),
-    ).toEqual({ ok: false, reason: 'off' });
-    expect(admitBoost(state, capacity, { projectId: 'bad', ownerId: 'u1' }, HOUR)).toEqual({
-      ok: false,
-      reason: 'invalid',
-    });
-    expect(admitBoost(state, capacity, { projectId: P1, ownerId: 'u1' }, HOUR)).toEqual({
-      ok: true,
-    });
-    expect(admitBoost(state, capacity, { projectId: P2, ownerId: 'u1' }, HOUR + 1)).toEqual({
-      ok: true,
-    });
-    expect(admitBoost(state, capacity, { projectId: P2, ownerId: 'u1' }, HOUR + 2)).toEqual({
-      ok: false,
-      reason: 'owner_limit',
-    });
-    expect(admitBoost(state, capacity, { projectId: P2, ownerId: 'u2' }, HOUR + 3)).toEqual({
-      ok: true,
-    });
+    const admit = (projectId: string, ownerId: string, at: number, deployBoost = true) =>
+      admitBoost(state, { deployBoost }, { projectId, ownerId }, at);
+    expect(admit(P1, 'u1', HOUR, false)).toEqual({ ok: false, reason: 'off' });
+    expect(admit('bad', 'u1', HOUR)).toEqual({ ok: false, reason: 'invalid' });
+    expect(admit(P1, 'u1', HOUR)).toEqual({ ok: true });
+    expect(admit(P2, 'u1', HOUR + 1)).toEqual({ ok: true });
+    expect(admit(P2, 'u1', HOUR + 2)).toEqual({ ok: false, reason: 'owner_limit' });
+    expect(admit(P2, 'u2', HOUR + 3)).toEqual({ ok: true });
     expect(state.boosts.map((boost) => boost.projectId)).toEqual([P1, P2]);
-    expect(
-      admitBoost(state, capacity, { projectId: P2, ownerId: 'u1' }, HOUR + HOUR_MS + 1),
-    ).toEqual({ ok: true });
+    expect(admit(P2, 'u1', HOUR + HOUR_MS + 1)).toEqual({ ok: true });
   });
 });

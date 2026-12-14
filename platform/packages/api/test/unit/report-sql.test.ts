@@ -59,6 +59,14 @@ function count(haystack: string, needle: string): number {
   return total;
 }
 
+/** A fixed-seed generator, so each fuzz run replays the same cases. */
+function lcg(seed: number): () => number {
+  return () => {
+    seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
+    return seed / 4_294_967_296;
+  };
+}
+
 /** The SQL with the contents of every string literal blanked out. */
 function outsideStrings(sql: string): string {
   let out = '';
@@ -133,40 +141,30 @@ function expectSafe(result: CompileReportResult, forced = FORCED): void {
 }
 
 describe('compileReport golden SQL', () => {
-  it('emits 1 - -1 with a parenthesised negative', () => {
-    expect(ok('SELECT 1 - -1 AS x FROM requests').sql).toBe(
-      `SELECT ( 1 - ( -1 ) ) AS c1${FORCED}${NO_PREVIEW} LIMIT 100 FORMAT JSON`,
-    );
-  });
-
-  it('emits a / -1 with a parenthesised negative', () => {
-    expect(ok('SELECT bytes / -1 AS x FROM requests').sql).toBe(
-      `SELECT ( double2 / ( -1 ) ) AS c1${FORCED}${NO_PREVIEW} LIMIT 100 FORMAT JSON`,
-    );
-  });
-
-  it('reads x--y as x and a dropped comment', () => {
-    expect(ok('SELECT bytes--y\nFROM requests').sql).toBe(
-      `SELECT double2 AS c1${FORCED}${NO_PREVIEW} LIMIT 100 FORMAT JSON`,
-    );
-    expect(ok('SELECT count() AS n FROM requests WHERE status = 200--1').sql).toBe(
-      `SELECT SUM ( _sample_interval ) AS c1${FORCED}${NO_PREVIEW}` +
-        ' AND ( ( toUInt32 ( blob4 ) = 200 ) ) LIMIT 100 FORMAT JSON',
-    );
-  });
-
-  it('keeps x - -y spaced', () => {
-    expect(ok('SELECT bytes - -1 AS x, -duration_ms AS y FROM requests').sql).toBe(
-      `SELECT ( double2 - ( -1 ) ) AS c1 , ( - double3 ) AS c2${FORCED}${NO_PREVIEW}` +
-        ' LIMIT 100 FORMAT JSON',
-    );
-  });
-
-  it('re-emits numbers from their parsed value', () => {
-    expect(ok('SELECT 007 AS a, 0.50 AS b, -0 AS c, 123456789012345 AS d FROM requests').sql).toBe(
-      `SELECT 7 AS c1 , 0.50 AS c2 , 0 AS c3 , 123456789012345 AS c4${FORCED}${NO_PREVIEW}` +
-        ' LIMIT 100 FORMAT JSON',
-    );
+  it.each([
+    // Negative operands are parenthesised; x--y is x and a dropped comment.
+    ['SELECT 1 - -1 AS x FROM requests', 'SELECT ( 1 - ( -1 ) ) AS c1', ''],
+    ['SELECT bytes / -1 AS x FROM requests', 'SELECT ( double2 / ( -1 ) ) AS c1', ''],
+    ['SELECT bytes--y\nFROM requests', 'SELECT double2 AS c1', ''],
+    [
+      'SELECT count() AS n FROM requests WHERE status = 200--1',
+      'SELECT SUM ( _sample_interval ) AS c1',
+      ' AND ( ( toUInt32 ( blob4 ) = 200 ) )',
+    ],
+    [
+      'SELECT bytes - -1 AS x, -duration_ms AS y FROM requests',
+      'SELECT ( double2 - ( -1 ) ) AS c1 , ( - double3 ) AS c2',
+      '',
+    ],
+    // Numbers are re-emitted from their parsed value.
+    [
+      'SELECT 007 AS a, 0.50 AS b, -0 AS c, 123456789012345 AS d FROM requests',
+      'SELECT 7 AS c1 , 0.50 AS c2 , 0 AS c3 , 123456789012345 AS c4',
+      '',
+    ],
+    ['SELECT count(*) AS n FROM requests', 'SELECT SUM ( _sample_interval ) AS c1', ''],
+  ])('emits %j', (input, select, filter) => {
+    expect(ok(input).sql).toBe(`${select}${FORCED}${NO_PREVIEW}${filter} LIMIT 100 FORMAT JSON`);
   });
 
   it('compiles the coworker query with content != asset', () => {
@@ -243,12 +241,6 @@ LIMIT 10000`;
       'number',
     ]);
     expect(result.sensitive).toBe(false);
-  });
-
-  it('accepts count(*) as count()', () => {
-    expect(ok('SELECT count(*) AS n FROM requests').sql).toBe(
-      `SELECT SUM ( _sample_interval ) AS c1${FORCED}${NO_PREVIEW} LIMIT 100 FORMAT JSON`,
-    );
   });
 
   it('maps content and cache names to codes and keeps their column types', () => {
@@ -359,22 +351,19 @@ describe('compileReport limits and rows', () => {
   });
 
   it('refuses invalid options from the platform', () => {
-    expect(() => compile('SELECT host FROM requests', { projectId: "proj_x' OR 1=1" })).toThrow(
-      TypeError,
-    );
-    expect(() =>
-      compile('SELECT host FROM requests', { dataset: 'void_requests WHERE 1' }),
-    ).toThrow(TypeError);
-    expect(() => compile('SELECT host FROM requests', { dataset: 'Void' })).toThrow(TypeError);
-    expect(() => compile('SELECT host FROM requests', { from: OPTIONS.to })).toThrow(RangeError);
-    expect(() => compile('SELECT host FROM requests', { from: new Date('nope') })).toThrow(
-      RangeError,
-    );
-    expect(() =>
-      compile('SELECT host FROM requests', { from: new Date('2026-09-01T00:00:00Z') }),
-    ).toThrow(RangeError);
-    expect(() => compile('SELECT host FROM requests', { maxRows: 10_001 })).toThrow(RangeError);
-    expect(() => compile('SELECT host FROM requests', { maxRows: 0 })).toThrow(RangeError);
+    const bad: Array<[Partial<CompileReportOptions>, ErrorConstructor]> = [
+      [{ projectId: "proj_x' OR 1=1" }, TypeError],
+      [{ dataset: 'void_requests WHERE 1' }, TypeError],
+      [{ dataset: 'Void' }, TypeError],
+      [{ from: OPTIONS.to }, RangeError],
+      [{ from: new Date('nope') }, RangeError],
+      [{ from: new Date('2026-09-01T00:00:00Z') }, RangeError],
+      [{ maxRows: 10_001 }, RangeError],
+      [{ maxRows: 0 }, RangeError],
+    ];
+    for (const [overrides, error] of bad) {
+      expect(() => compile('SELECT host FROM requests', overrides)).toThrow(error);
+    }
   });
 
   it('accepts a 90-day window and the staging dataset', () => {
@@ -394,25 +383,15 @@ describe('compileReport limits and rows', () => {
 });
 
 describe('compileReport minimal mode', () => {
-  for (const column of ['path', 'page_path', 'referrer_host', 'user_agent']) {
-    it(`refuses ${column} anywhere`, () => {
-      fails(`SELECT ${column} FROM requests`, 'not recorded on this platform', { minimal: true });
-      fails(
-        `SELECT count() AS n FROM requests WHERE ${column} = 'x'`,
-        'not recorded on this platform',
-        {
-          minimal: true,
-        },
-      );
-      fails(
-        `SELECT count() AS n FROM requests GROUP BY ${column}`,
-        'not recorded on this platform',
-        {
-          minimal: true,
-        },
-      );
-    });
-  }
+  it.each(['path', 'page_path', 'referrer_host', 'user_agent'])('refuses %s anywhere', (column) => {
+    for (const sql of [
+      `SELECT ${column} FROM requests`,
+      `SELECT count() AS n FROM requests WHERE ${column} = 'x'`,
+      `SELECT count() AS n FROM requests GROUP BY ${column}`,
+    ]) {
+      fails(sql, 'not recorded on this platform', { minimal: true });
+    }
+  });
 
   it('keeps bounded columns such as host and bot', () => {
     const result = ok('SELECT host, bot, count() AS n FROM requests GROUP BY host, bot', {
@@ -678,79 +657,15 @@ describe('compileReport escape suite', () => {
   it('never emits unsafe SQL for random token soup', () => {
     // A fixed-seed generator over fragments that try to break out of the group.
     const fragments = [
-      'SELECT',
-      'FROM',
-      'requests',
-      'void_requests',
-      'WHERE',
-      'AND',
-      'OR',
-      'NOT',
-      '(',
-      ')',
-      ',',
-      'count()',
-      'AS',
-      'n',
-      'host',
-      'path',
-      'status',
-      'bytes',
-      '=',
-      '!=',
-      '<',
-      '>',
-      '-',
-      '--',
-      '/',
-      '*',
-      '/*',
-      '*/',
-      '+',
-      '%',
-      '1',
-      '-1',
-      '0.5',
-      "'a'",
-      "'x'",
-      "''",
-      "'",
-      '\\',
-      ';',
-      'UNION',
-      'blob1',
-      'GROUP',
-      'BY',
-      'ORDER',
-      'LIMIT',
-      '10',
-      'HAVING',
-      'LIKE',
-      "'%'",
-      'IN',
-      'BETWEEN',
-      'TRUE',
-      'FALSE',
-      'is_preview',
-      'content',
-      "'asset'",
-      'lower(',
-      'if(',
+      ...(
+        'SELECT FROM requests void_requests WHERE AND OR NOT ( ) , count() AS n host path status bytes' +
+        String.raw` = != < > - -- / * /* */ + % 1 -1 0.5 'a' 'x' '' ' \ ; UNION blob1 GROUP BY ORDER LIMIT 10` +
+        " HAVING LIKE '%' IN BETWEEN TRUE FALSE is_preview content 'asset' lower( if("
+      ).split(' '),
       '\n',
-      'FORMAT',
-      'JSON',
-      'SETTINGS',
-      'time',
-      "'2026-12-10'",
-      'DESC',
-      'sum(',
-      'quantile(',
+      ..."FORMAT JSON SETTINGS time '2026-12-10' DESC sum( quantile(".split(' '),
     ];
-    let seed = 24_301;
-    const random = () => {
-      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
-      return seed / 4_294_967_296;
-    };
+    const random = lcg(24_301);
     let compiled = 0;
     for (let run = 0; run < 3000; run++) {
       const length = 1 + Math.floor(random() * 24);
@@ -771,11 +686,7 @@ describe('compileReport escape suite', () => {
   });
 
   it('keeps random valid filters inside one group', () => {
-    let seed = 1234;
-    const random = () => {
-      seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0;
-      return seed / 4_294_967_296;
-    };
+    const random = lcg(1234);
     const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)];
     const strings = ["'a'", "') OR (1 = 1'", "'FROM void_requests'", "'%'", "'x y'", "''"];
     const literals = ['1', '-1', '0.5', '- 1', '200'];

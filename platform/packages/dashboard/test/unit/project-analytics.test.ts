@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { readFilters } from '../../lib/analytics.ts';
-import type { InsightsReportBody, TrafficReportBody } from '../../lib/api.ts';
+import type { InsightsReportBody } from '../../lib/api.ts';
 import { actions, formatAge, loader } from '../../pages/projects/[slug]/analytics.server.ts';
 import type { Props } from '../../pages/projects/[slug]/analytics.server.ts';
 import AnalyticsPage from '../../pages/projects/[slug]/analytics.tsx';
@@ -45,10 +45,6 @@ function stubApi(routes: Record<string, (url: URL) => Response>) {
 function projectList(role = 'owner', analyticsEnabled = true) {
   return () =>
     Response.json([{ id: 'proj_1', slug: 'acme-web', role, analytics_enabled: analyticsEnabled }]);
-}
-
-function analyticsBody(overrides: Partial<TrafficReportBody> = {}): TrafficReportBody {
-  return traffic(overrides);
 }
 
 const page = new Hono()
@@ -229,9 +225,8 @@ describe('insights loader', () => {
         text: 'Showing analytics from 5 minutes ago. The platform is busy, so fresh numbers will load in about 2 minutes.',
       },
     ]);
-    expect(render(props)).toContain(
-      '<p class="security-notice" role="status">Showing analytics from',
-    );
+    const html = render(props);
+    expect(html).toContain('<p class="security-notice" role="status">Showing analytics from');
   });
 
   it('shows the ?done= line after a settings change, and ignores keys it does not own', async () => {
@@ -345,7 +340,7 @@ describe('insights tabs', () => {
     slug: 'acme-web',
     project: { id: 'proj_1', role: 'owner', analyticsEnabled: true },
     filters: { report: 'traffic', range: '7d', host: null, traffic: 'human' },
-    report: analyticsBody(),
+    report: traffic(),
     freshness: 'Updated 3 min ago · every 5 min',
     notices: [],
   };
@@ -354,11 +349,13 @@ describe('insights tabs', () => {
     filters: { ...base.filters, report: report.report },
     report,
   });
+  /** The tab text for a report rendered with the base props. */
+  const tab = (report: InsightsReportBody) => text(render(withReport(report)));
 
   it.each(ALL_REPORTS.map((report) => [report.report, report] as const))(
     'renders the %s tab from seeded rows',
     (name, report) => {
-      const html = text(render(withReport(report)));
+      const html = tab(report);
       expect(html).toContain(
         `href="/projects/acme-web/analytics${name === 'traffic' ? '' : `?report=${name}`}" aria-current="page"`,
       );
@@ -369,16 +366,16 @@ describe('insights tabs', () => {
   );
 
   it('shows each tab’s own numbers', () => {
-    expect(text(render(withReport(traffic())))).toContain('+12% vs previous');
-    expect(text(render(withReport(pages())))).toContain('/guide/intro');
-    expect(text(render(withReport(sources())))).toContain('chatgpt.com');
-    expect(text(render(withReport(sources())))).toContain('AI assistants · 12 visits');
-    expect(text(render(withReport(audience())))).toContain('Firefox');
-    const botsHtml = text(render(withReport(bots())));
+    expect(tab(traffic())).toContain('+12% vs previous');
+    expect(tab(pages())).toContain('/guide/intro');
+    expect(tab(sources())).toContain('chatgpt.com');
+    expect(tab(sources())).toContain('AI assistants · 12 visits');
+    expect(tab(audience())).toContain('Firefox');
+    const botsHtml = tab(bots());
     expect(botsHtml).toContain('GPTBot');
     expect(botsHtml).toContain('/llms.txt');
     expect(botsHtml).toContain('By user agent');
-    const perf = text(render(withReport(performance())));
+    const perf = tab(performance());
     expect(perf).toContain('≈ 380 ms');
     expect(perf).toContain('/search');
     expect(perf).toContain('Not page load time');
@@ -396,7 +393,7 @@ describe('insights tabs', () => {
   });
 
   it('splits the Errors headline: 5xx rate, 4xx without 404, and 404 on its own line', () => {
-    const html = text(render(withReport(errors())));
+    const html = tab(errors());
     expect(html).toContain('5xx rate');
     expect(html).toContain('0.5%');
     expect(html).toContain('4xx rate (excluding 404)');
@@ -408,18 +405,14 @@ describe('insights tabs', () => {
   });
 
   it('says when traffic first appears for a project with no request yet', () => {
-    const html = text(
-      render(
-        withReport(
-          traffic({
-            generatedAt: null,
-            dataThrough: null,
-            nextUpdateAt: '2026-12-08T10:17:00Z',
-            totals: { ...traffic().totals, requests: 0, views: 0, visits: 0 },
-            series: [],
-          }),
-        ),
-      ),
+    const html = tab(
+      traffic({
+        generatedAt: null,
+        dataThrough: null,
+        nextUpdateAt: '2026-12-08T10:17:00Z',
+        totals: { ...traffic().totals, requests: 0, views: 0, visits: 0 },
+        series: [],
+      }),
     );
     expect(html).toContain(
       'Traffic appears within 5 min of the first request. Next update at 10:17 UTC.',
@@ -427,16 +420,12 @@ describe('insights tabs', () => {
   });
 
   it('gives the first update time of an empty list in its first hour', () => {
-    const html = text(
-      render(
-        withReport(
-          pages({
-            pages: [],
-            landing: [],
-            lists: { ...LISTS, dataThrough: null, nextUpdateAt: '2026-12-08T10:20:00Z' },
-          }),
-        ),
-      ),
+    const html = tab(
+      pages({
+        pages: [],
+        landing: [],
+        lists: { ...LISTS, dataThrough: null, nextUpdateAt: '2026-12-08T10:20:00Z' },
+      }),
     );
     expect(html).toContain('Top pages: first update at 10:20 UTC, then hourly.');
     expect(html).toContain('Landing pages: first update at 10:20 UTC, then hourly.');
@@ -447,26 +436,22 @@ describe('insights tabs', () => {
     expect(text(render(before))).toContain('The full daily list is built after 00:10 UTC.');
     const after = withReport(pages({ range: '30d', lists: { ...LISTS, prebuilt: true } }));
     expect(text(render(after))).not.toContain('The full daily list');
-    expect(text(render(withReport(pages())))).not.toContain('The full daily list');
+    expect(tab(pages())).not.toContain('The full daily list');
   });
 
   it('flags a top list that may miss items', () => {
-    const html = text(render(withReport(pages({ lists: { ...LISTS, complete: false } }))));
+    const html = tab(pages({ lists: { ...LISTS, complete: false } }));
     expect(html).toContain('Top list may miss items.');
   });
 
   it('says page views are off on Pages, Sources and the views of Traffic', () => {
     const off = { enabled: false, hidden: 'analytics_off' as const };
-    const pagesHtml = text(
-      render(withReport(pages({ ...off, pages: null, landing: null, kinds: null, other: null }))),
-    );
+    const pagesHtml = tab(pages({ ...off, pages: null, landing: null, kinds: null, other: null }));
     expect(pagesHtml).toContain('Page views are off for this project.');
     expect(pagesHtml).not.toContain('/guide/intro');
-    const sourcesHtml = text(
-      render(withReport(sources({ ...off, referrers: null, refPages: null, groups: null }))),
-    );
+    const sourcesHtml = tab(sources({ ...off, referrers: null, refPages: null, groups: null }));
     expect(sourcesHtml).toContain('Page views are off for this project.');
-    const trafficHtml = text(render(withReport(traffic({ enabled: false, viewsHidden: true }))));
+    const trafficHtml = tab(traffic({ enabled: false, viewsHidden: true }));
     expect(trafficHtml).toContain('Page views are off for this project.');
     expect(trafficHtml).toContain('Requests by type');
     expect(switchTag(render(withReport(traffic({ enabled: false }))))).not.toContain('checked');
@@ -482,13 +467,13 @@ describe('insights tabs', () => {
       errors({ pathsHidden: true, topPaths: null }),
       performance({ pathsHidden: true, slowPaths: null }),
     ]) {
-      const html = text(render(withReport(report)));
+      const html = tab(report);
       expect([report.report, html.includes(minimal)]).toEqual([report.report, true]);
       expect(html).not.toContain('/guide/intro');
       expect(html).not.toContain('/llms.txt');
     }
     // The crawler table stays.
-    expect(text(render(withReport(bots({ ...hidden, files: null }))))).toContain('GPTBot');
+    expect(tab(bots({ ...hidden, files: null }))).toContain('GPTBot');
   });
 
   it('works without JavaScript: tab and range links keep the filters, the GET form keeps the tab', () => {
@@ -558,6 +543,7 @@ describe('analytics switch while the report read fails', () => {
 
   it('still hides the switch from readers', async () => {
     stubApi({ 'GET /projects': projectList('reader'), [`GET ${PROJECT_PATH}`]: unavailable });
-    expect(render(await load())).not.toContain('action="?settings"');
+    const html = render(await load());
+    expect(html).not.toContain('action="?settings"');
   });
 });

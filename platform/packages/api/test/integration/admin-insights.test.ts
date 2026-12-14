@@ -16,17 +16,12 @@ import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.t
 import { emptyTier2Counts } from '../../src/analytics/custom-reports/runner.ts';
 import { INSIGHTS_CAPACITY_SETTING } from '../../src/analytics/insights/capacity.ts';
 import { HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
-import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsState, InsightsTickReport } from '../../src/analytics/insights/scheduler.ts';
 import { app } from '../../src/index.ts';
 import { getPlatformSetting } from '../../src/platform-settings.ts';
-import {
-  customReportRevisions,
-  customReportRuns,
-  customReports,
-  insightCore,
-  operatorEvents,
-} from '../../src/schema.ts';
+import { customReports, insightCore, operatorEvents } from '../../src/schema.ts';
+import { adminFetch, memoryScheduler, seedReport, seedRun } from './custom-reports-harness.ts';
 import {
   clearTables,
   createTestProject,
@@ -84,40 +79,18 @@ function inputValue(html: string, name: string): string | null {
   return from === -1 ? null : tag.slice(from + key.length, tag.indexOf('"', from + key.length));
 }
 
-async function get(path: string, bindings: Record<string, unknown> = env): Promise<Response> {
-  return app.fetch(
-    new Request(`http://localhost${path}`, {
-      headers: { Cookie: `admin_token=${cookie}` },
-      redirect: 'manual',
-    }),
-    bindings,
-  );
-}
-
 async function page(path: string, bindings: Record<string, unknown> = env): Promise<string> {
-  const response = await get(path, bindings);
+  const response = await adminFetch(bindings, cookie, path);
   expect([path, response.status]).toEqual([path, 200]);
   return text(await response.text());
 }
 
-async function post(
+function post(
   path: string,
   fields: Record<string, string>,
   bindings: Record<string, unknown> = env,
-): Promise<Response> {
-  return app.fetch(
-    new Request(`http://localhost${path}`, {
-      method: 'POST',
-      headers: {
-        Cookie: `admin_token=${cookie}`,
-        Origin: 'http://localhost',
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams(fields).toString(),
-      redirect: 'manual',
-    }),
-    bindings,
-  );
+) {
+  return adminFetch(bindings, cookie, path, fields);
 }
 
 function lane(ok: number, failed = 0) {
@@ -152,25 +125,8 @@ function tick(overrides: Partial<InsightsTickReport> = {}): InsightsTickReport {
 
 /** The InsightsScheduler with in-memory storage, bound as INSIGHTS_SCHEDULER. */
 function scheduler(state: InsightsState): Record<string, unknown> {
-  const storage = new Map<string, unknown>([['insights:state', state]]);
-  const ctx = {
-    storage: {
-      get: async <T>(key: string) => structuredClone(storage.get(key)) as T | undefined,
-      put: async (key: string, value: unknown) => {
-        storage.set(key, structuredClone(value));
-      },
-      getAlarm: async () => null,
-      setAlarm: async () => {},
-    },
-  };
   const bindings: Record<string, unknown> = { ...env };
-  const instance = new InsightsScheduler(ctx as unknown as DurableObjectState, bindings as never);
-  bindings.INSIGHTS_SCHEDULER = {
-    idFromName: (name: string) => ({ name }),
-    get: () => ({
-      fetch: async (input: string, init?: RequestInit) => instance.fetch(new Request(input, init)),
-    }),
-  };
+  memoryScheduler(bindings, new Map([['insights:state', state]]));
   return bindings;
 }
 
@@ -183,65 +139,6 @@ function stateWithTick(overrides: Partial<InsightsState> = {}): InsightsState {
   state.lastTick = tick();
   state.drift = [[HOUR - 2 * HOUR_MS, 0.004]];
   return { ...state, ...overrides };
-}
-
-async function seedReport(
-  projectId: string,
-  options: Readonly<{
-    name: string;
-    state: 'pending' | 'active';
-    paused?: 'admin' | 'owner';
-    approved?: boolean;
-  }>,
-): Promise<{ id: string; revisionId: string }> {
-  const id = `crp_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`;
-  const revisionId = `crv_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`;
-  const approved = options.approved ?? options.state === 'active';
-  await env.db.insert(customReports).values({
-    id,
-    project_id: projectId,
-    name: options.name,
-    state: options.state,
-    tier: '1h',
-    window_seconds: 7 * 86_400,
-    row_cap: 10_000,
-    paused_reason: options.paused ?? null,
-    next_run_at: new Date(HOUR + HOUR_MS).toISOString(),
-  });
-  await env.db.insert(customReportRevisions).values({
-    id: revisionId,
-    project_id: projectId,
-    report_id: id,
-    void_sql: 'SELECT status, count() AS hits FROM requests GROUP BY status',
-    compiled_sql: 'SELECT blob5 AS c1 , SUM ( _sample_interval ) AS c2 FROM void_requests',
-    columns: [],
-    sensitive_columns: [],
-    tier: '1h',
-    window_seconds: 7 * 86_400,
-    submitted_at: new Date(NOW - 30 * MINUTE_MS).toISOString(),
-    estimate:
-      options.state === 'pending'
-        ? {
-            at: new Date(NOW - 20 * MINUTE_MS).toISOString(),
-            runsPerDay: 24,
-            windowSeconds: 7 * 86_400,
-            storedRows: 1200,
-            represented: 2400,
-            elapsedMs: 310,
-            previewRows: 12,
-            previewElapsedMs: 120,
-          }
-        : null,
-    decision: approved ? 'auto' : null,
-  });
-  await env.db
-    .update(customReports)
-    .set({
-      current_revision_id: revisionId,
-      ...(approved ? { approved_revision_id: revisionId } : {}),
-    })
-    .where(eq(customReports.id, id));
-  return { id, revisionId };
 }
 
 describe('/admin/insights', () => {
@@ -329,8 +226,11 @@ describe('/admin/insights/reports', () => {
   it('lists pending revisions with their SQL, estimate and owner usage, and approved reports', async () => {
     const owner = await createTestUser(env.db, 'report-owner', 'github', undefined, 'free');
     const project = await createTestProject(env.db, owner.id, 'docs-site');
-    const pending = await seedReport(project.id, { name: 'status codes', state: 'pending' });
-    const running = await seedReport(project.id, { name: 'by host', state: 'active' });
+    const pending = await seedReport(env.db, project.id, {
+      name: 'status codes',
+      state: 'pending',
+    });
+    const running = await seedReport(env.db, project.id, { name: 'by host' });
 
     const html = await page('/admin/insights/reports');
     expect(html).toContain('Waiting for review (1)');
@@ -355,7 +255,10 @@ describe('/admin/insights/reports', () => {
   it('approves from the queue form and the report leaves the queue', async () => {
     const owner = await createTestUser(env.db, 'report-owner', 'github', undefined, 'pro');
     const project = await createTestProject(env.db, owner.id, 'docs-site');
-    const pending = await seedReport(project.id, { name: 'status codes', state: 'pending' });
+    const pending = await seedReport(env.db, project.id, {
+      name: 'status codes',
+      state: 'pending',
+    });
     const response = await post(
       `/admin/insights/reports/${pending.id}/revisions/${pending.revisionId}/approve`,
       { tier: '1h', window: '7d', rowCap: '10000' },
@@ -370,7 +273,7 @@ describe('/admin/insights/reports', () => {
 });
 
 describe('Plans: Insights caps', () => {
-  it('shows each plan’s caps and saves an unticked deploy boost', async () => {
+  it('shows each plan’s caps, saves an unticked deploy boost, and the owner usage reads it', async () => {
     const html = await page('/admin/config/plans');
     expect(html).toContain('id="plans:insights-caps"');
     expect(html).toContain('Insights caps');
@@ -382,9 +285,9 @@ describe('Plans: Insights caps', () => {
       boostField: 'yes',
       reports: '3',
       runsPerDay: '72',
-      previewsPerHour: '10',
-      submitsPerHour: '5',
-      'tier:1h': 'yes',
+      previewsPerHour: '2',
+      submitsPerHour: '1',
+      'tier:15m': 'yes',
       'tier:1d': 'yes',
     });
     expect(response.status).toBe(302);
@@ -392,7 +295,23 @@ describe('Plans: Insights caps', () => {
       `/admin/config/plans#${encodeURIComponent(INSIGHTS_CAPS_SETTING)}`,
     );
     expect(await getPlatformSetting(env.db, INSIGHTS_CAPS_SETTING)).toMatchObject({
-      free: { reports: 3, runsPerDay: 72, tiers: ['1h', '1d'], boost: false },
+      free: { reports: 3, runsPerDay: 72, tiers: ['15m', '1d'], boost: false },
+    });
+    // The next usage read of a free owner uses the saved caps, not the plan defaults.
+    const owner = await createTestUser(env.db, 'caps-owner', 'github', undefined, 'free');
+    const project = await createTestProject(env.db, owner.id);
+    const list = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/reports`, {
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      env,
+    );
+    expect((await list.json<{ usage: unknown }>()).usage).toMatchObject({
+      reports: 3,
+      tiers: ['15m', '1d'],
+      runsPerDay: 72,
+      previewsPerHour: 2,
+      submitsPerHour: 1,
     });
   });
 });
@@ -412,18 +331,8 @@ describe('project Insights section', () => {
         latency_bins: [],
       })),
     );
-    const report = await seedReport(project.id, { name: 'status codes', state: 'active' });
-    await env.db.insert(customReportRuns).values({
-      id: `crr_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`,
-      project_id: project.id,
-      report_id: report.id,
-      revision_id: report.revisionId,
-      kind: 'scheduled',
-      window_from: new Date(HOUR - 7 * 86_400_000).toISOString(),
-      window_to: new Date(HOUR).toISOString(),
-      started_at: new Date(HOUR + MINUTE_MS).toISOString(),
-      status: 'ok',
-    });
+    const report = await seedReport(env.db, project.id, { name: 'status codes' });
+    await seedRun(env.db, report, { windowTo: HOUR, startedAt: HOUR + MINUTE_MS });
 
     const html = await page(`/admin/projects/${project.id}`);
     expect(html).toContain('id="insights"');

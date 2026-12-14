@@ -374,69 +374,61 @@ describe('refresh lease', () => {
 });
 
 describe('scheduled window', () => {
+  const granted = { status: 'granted' };
+  const read = (
+    storage: ReadBudgetStorage,
+    units: number,
+    at: number,
+    kind: 'rest' | 'graphql' | 'scheduled' = 'scheduled',
+    scheduledLimit?: number,
+  ) => beginRead(storage, { units, kind, scheduledLimit }, at);
+
   it('counts scheduled units apart, so they never reduce the 300 user units', async () => {
     const storage = memoryStorage();
-    expect(await beginRead(storage, { units: 150, kind: 'scheduled' }, T0)).toEqual({
-      status: 'granted',
-    });
-    expect(await beginRead(storage, { units: 1, kind: 'scheduled' }, T0 + 1000)).toMatchObject({
+    expect(await read(storage, 150, T0)).toEqual(granted);
+    expect(await read(storage, 1, T0 + 1000)).toMatchObject({
       status: 'refused',
       blocked: false,
       retryAfterSeconds: 309,
     });
     // The user window is untouched: all 300 units are still there.
-    expect(await beginRead(storage, { units: 300, kind: 'rest' }, T0 + 1000)).toEqual({
-      status: 'granted',
-    });
-    expect(await beginRead(storage, { units: 1, kind: 'rest' }, T0 + 1000)).toMatchObject({
-      status: 'refused',
-    });
+    expect(await read(storage, 300, T0 + 1000, 'rest')).toEqual(granted);
+    expect(await read(storage, 1, T0 + 1000, 'rest')).toMatchObject({ status: 'refused' });
   });
 
   it('is not reduced by user units either', async () => {
     const storage = memoryStorage();
-    expect(await beginRead(storage, { units: 300, kind: 'rest' }, T0)).toEqual({
-      status: 'granted',
-    });
-    expect(await beginRead(storage, { units: 150, kind: 'scheduled' }, T0)).toEqual({
-      status: 'granted',
-    });
+    expect(await read(storage, 300, T0, 'rest')).toEqual(granted);
+    expect(await read(storage, 150, T0)).toEqual(granted);
   });
 
   it('honours the administrator window in 50..300 and ignores other values', async () => {
     const storage = memoryStorage();
-    expect(
-      await beginRead(storage, { units: 60, kind: 'scheduled', scheduledLimit: 60 }, T0),
-    ).toEqual({ status: 'granted' });
-    expect(
-      await beginRead(storage, { units: 1, kind: 'scheduled', scheduledLimit: 60 }, T0),
-    ).toMatchObject({ status: 'refused', blocked: false });
+    expect(await read(storage, 60, T0, 'scheduled', 60)).toEqual(granted);
+    expect(await read(storage, 1, T0, 'scheduled', 60)).toMatchObject({
+      status: 'refused',
+      blocked: false,
+    });
     // 1,000 is out of range, so the default 150 applies: 90 more fit, 91 do not.
-    expect(
-      await beginRead(storage, { units: 91, kind: 'scheduled', scheduledLimit: 1000 }, T0),
-    ).toMatchObject({ status: 'refused' });
-    expect(
-      await beginRead(storage, { units: 90, kind: 'scheduled', scheduledLimit: 1000 }, T0),
-    ).toEqual({ status: 'granted' });
+    expect(await read(storage, 91, T0, 'scheduled', 1000)).toMatchObject({ status: 'refused' });
+    expect(await read(storage, 90, T0, 'scheduled', 1000)).toEqual(granted);
   });
 
   it('resets after 300 s', async () => {
     const storage = memoryStorage();
-    await beginRead(storage, { units: 150, kind: 'scheduled' }, T0);
-    expect(await beginRead(storage, { units: 1, kind: 'scheduled' }, T0 + 299_000)).toMatchObject({
+    await read(storage, 150, T0);
+    expect(await read(storage, 1, T0 + 299_000)).toMatchObject({
       status: 'refused',
       retryAfterSeconds: 11,
     });
-    expect(await beginRead(storage, { units: 150, kind: 'scheduled' }, T0 + 311_000)).toEqual({
-      status: 'granted',
-    });
+    expect(await read(storage, 150, T0 + 311_000)).toEqual(granted);
   });
 
   it('a token 429 from either side blocks both', async () => {
     const scheduledSide = memoryStorage();
     await recordRateLimit(scheduledSide, 120, undefined, T0);
     for (const kind of ['rest', 'graphql', 'scheduled'] as const) {
-      expect(await beginRead(scheduledSide, { units: 1, kind }, T0 + 1000)).toMatchObject({
+      expect(await read(scheduledSide, 1, T0 + 1000, kind)).toMatchObject({
         status: 'refused',
         blocked: true,
         blockScope: 'all',
@@ -446,9 +438,7 @@ describe('scheduled window', () => {
     // A GraphQL-only block leaves scheduled reads running, like REST.
     const graphqlSide = memoryStorage();
     await recordRateLimit(graphqlSide, 120, undefined, T0, 'graphql');
-    expect(await beginRead(graphqlSide, { units: 1, kind: 'scheduled' }, T0 + 1000)).toEqual({
-      status: 'granted',
-    });
+    expect(await read(graphqlSide, 1, T0 + 1000)).toEqual(granted);
   });
 
   it('reads 3-entry slots stored before scheduled reads and writes 4 entries only when needed', async () => {
@@ -458,12 +448,8 @@ describe('scheduled window', () => {
       blockedUntil: 0,
       graphqlBlockedUntil: 0,
     });
-    expect(await beginRead(storage, { units: 150, kind: 'scheduled' }, T0 + 1000)).toEqual({
-      status: 'granted',
-    });
-    expect(await beginRead(storage, { units: 1, kind: 'rest' }, T0 + 1000)).toEqual({
-      status: 'granted',
-    });
+    expect(await read(storage, 150, T0 + 1000)).toEqual(granted);
+    expect(await read(storage, 1, T0 + 1000, 'rest')).toEqual(granted);
     expect(storage.data.get(BUDGET_STATE_KEY)).toMatchObject({ slots: [[T0, 300, 0, 150]] });
   });
 });

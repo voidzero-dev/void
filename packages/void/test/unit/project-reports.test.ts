@@ -110,68 +110,42 @@ async function run(root: string, argv: Array<string>): Promise<string> {
 }
 
 describe('void project reports arguments', () => {
-  it('parses each action and its flags', () => {
+  it('parses no action as the list', () => {
     expect(parseProjectArgs(['reports'])).toEqual({
       subcommand: 'reports',
       action: '',
       projectSlug: '',
       json: false,
     });
-    expect(
-      parseProjectArgs([
-        'reports',
-        'create',
-        'agent-files',
-        '--file',
-        'q.sql',
-        '--tier',
-        '1d',
-        '--window',
-        '30d',
-      ]),
-    ).toMatchObject({
-      action: 'create',
-      name: 'agent-files',
-      file: 'q.sql',
-      tier: '1d',
-      window: '30d',
-    });
-    expect(
-      parseProjectArgs(['reports', 'export', 'a', '--format', 'json', '--out', 'a.json']),
-    ).toMatchObject({
-      action: 'export',
-      format: 'json',
-      out: 'a.json',
-      run: null,
-    });
-    expect(
-      parseProjectArgs(['reports', 'delete', 'a', '--yes', '--project', 'shop']),
-    ).toMatchObject({
-      action: 'delete',
-      yes: true,
-      projectSlug: 'shop',
-    });
   });
 
-  it('refuses bad input before any request', () => {
-    expect(() => parseProjectArgs(['reports', 'nope'])).toThrow('Usage: void project reports');
-    expect(() => parseProjectArgs(['reports', 'show'])).toThrow('Name the report');
-    expect(() => parseProjectArgs(['reports', 'show', '-x'])).toThrow("Unknown flag '-x'");
-    expect(() => parseProjectArgs(['reports', 'show', 'a b'])).toThrow('is not a report name');
-    expect(() => parseProjectArgs(['reports', 'create', 'a'])).toThrow('needs --file');
-    expect(() =>
-      parseProjectArgs(['reports', 'create', 'a', '--file', 'q.sql', '--tier', '2h']),
-    ).toThrow('--tier must be one of');
-    expect(() => parseProjectArgs(['reports', 'preview', 'a', '--window', '1w'])).toThrow(
-      '--window',
-    );
-    expect(() => parseProjectArgs(['reports', 'preview', 'a', '--tier', '1h'])).toThrow(
-      '--tier is not used with reports preview',
-    );
-    expect(() => parseProjectArgs(['reports', 'edit', 'a'])).toThrow('needs --file, --tier');
-    expect(() => parseProjectArgs(['reports', 'export', 'a', '--format', 'xlsx'])).toThrow(
-      '--format must be csv or json',
-    );
+  it.each([
+    [
+      'reports create agent-files --file q.sql --tier 1d --window 30d',
+      { action: 'create', name: 'agent-files', file: 'q.sql', tier: '1d', window: '30d' },
+    ],
+    [
+      'reports export a --format json --out a.json',
+      { action: 'export', format: 'json', out: 'a.json', run: null },
+    ],
+    ['reports delete a --yes --project shop', { action: 'delete', yes: true, projectSlug: 'shop' }],
+  ])('parses %s', (line, expected) => {
+    expect(parseProjectArgs(line.split(' '))).toMatchObject(expected);
+  });
+
+  it.each([
+    [['reports', 'nope'], 'Usage: void project reports'],
+    [['reports', 'show'], 'Name the report'],
+    [['reports', 'show', '-x'], "Unknown flag '-x'"],
+    [['reports', 'show', 'a b'], 'is not a report name'],
+    [['reports', 'create', 'a'], 'needs --file'],
+    ['reports create a --file q.sql --tier 2h'.split(' '), '--tier must be one of'],
+    ['reports preview a --window 1w'.split(' '), '--window'],
+    ['reports preview a --tier 1h'.split(' '), '--tier is not used with reports preview'],
+    [['reports', 'edit', 'a'], 'needs --file, --tier'],
+    ['reports export a --format xlsx'.split(' '), '--format must be csv or json'],
+  ])('refuses %j before any request', (argv, message) => {
+    expect(() => parseProjectArgs(argv)).toThrow(message);
   });
 });
 
@@ -231,14 +205,9 @@ describe('void project reports', () => {
       }
       return undefined;
     });
-    const failure = await run(root, [
-      'create',
-      'agent-files',
-      '--file',
-      'q.sql',
-      '--tier',
-      '1d',
-    ]).catch((error: unknown) => error);
+    const failure = await run(root, 'create agent-files --file q.sql --tier 1d'.split(' ')).catch(
+      (error: unknown) => error,
+    );
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toBe(
       [

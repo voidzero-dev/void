@@ -168,19 +168,16 @@ describe('CORE query', () => {
     expect(sql).toContain("SUM(if(blob4 = '404', _sample_interval, 0)) AS m_s404");
     expect(sql.endsWith('FORMAT JSON')).toBe(true);
     expect(sql).not.toContain('blob1 >=');
-    const aliases = sql.split(' AS ').slice(1);
-    for (const alias of aliases) {
-      let name = '';
-      for (const char of alias) {
-        if (char === ' ' || char === ',') {
-          break;
-        }
-        name += char;
-      }
-      expect(name.startsWith('blob') || name.startsWith('double') || name === 'timestamp').toBe(
-        false,
-      );
-    }
+    const aliases = sql
+      .split(' AS ')
+      .slice(1)
+      .map((alias) => alias.split(' ')[0].split(',')[0]);
+    expect(aliases.length).toBeGreaterThan(0);
+    expect(
+      aliases.filter(
+        (name) => name.startsWith('blob') || name.startsWith('double') || name === 'timestamp',
+      ),
+    ).toEqual([]);
     expect(INSIGHT_LATENCY_BOUNDS_MS).toHaveLength(48);
     expect(sql).toContain('SUM(if(double3 < 30000, _sample_interval, 0)) AS h48');
   });
@@ -194,33 +191,20 @@ describe('CORE query', () => {
       shard: { lo: 'proj_i000', hi: 'proj_r000' },
     });
     expect(sql).toContain("AND blob1 >= 'proj_i000' AND blob1 < 'proj_r000' GROUP BY");
-    expect(() =>
-      buildCoreQuery({
-        dataset: 'void_requests',
-        grainSeconds: 300,
-        from: new Date(HOUR - TICK_MS),
-        to: new Date(HOUR),
-        shard: { lo: "proj_' OR 1=1 --", hi: null },
-      }),
-    ).toThrow(TypeError);
-    expect(() =>
-      buildCoreQuery({
-        dataset: 'void_requests; DROP',
-        grainSeconds: 300,
-        from: new Date(HOUR - TICK_MS),
-        to: new Date(HOUR),
-        shard: { lo: null, hi: null },
-      }),
-    ).toThrow(TypeError);
-    expect(() =>
-      buildCoreQuery({
-        dataset: 'void_requests',
-        grainSeconds: 3600,
-        from: new Date(HOUR - TICK_MS),
-        to: new Date(HOUR),
-        shard: { lo: null, hi: null },
-      }),
-    ).toThrow(RangeError);
+    const tick = {
+      dataset: 'void_requests',
+      grainSeconds: 300 as const,
+      from: new Date(HOUR - TICK_MS),
+      to: new Date(HOUR),
+    };
+    const shard = { lo: null, hi: null };
+    expect(() => buildCoreQuery({ ...tick, shard: { lo: "proj_' OR 1=1 --", hi: null } })).toThrow(
+      TypeError,
+    );
+    expect(() => buildCoreQuery({ ...tick, dataset: 'void_requests; DROP', shard })).toThrow(
+      TypeError,
+    );
+    expect(() => buildCoreQuery({ ...tick, grainSeconds: 3600, shard })).toThrow(RangeError);
   });
 
   it('turns the cumulative histogram into per-bin counts and drops non-project rows', () => {

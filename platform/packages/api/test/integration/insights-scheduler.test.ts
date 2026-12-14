@@ -10,21 +10,8 @@ import {
   vi,
 } from 'vite-plus/test';
 import { INSIGHTS_CAPACITY_SETTING } from '../../src/analytics/insights/capacity.ts';
-import { INSIGHT_LATENCY_BOUNDS_MS } from '../../src/analytics/insights/core-query.ts';
-import type { CoreRow } from '../../src/analytics/insights/core-query.ts';
-import type { ShardRange } from '../../src/analytics/insights/core-query.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
-import { writeDimsRecords } from '../../src/analytics/insights/dims-writer.ts';
-import { buildDims } from '../../src/analytics/insights/lists.ts';
-import {
-  DAY_MS,
-  HOUR_MS,
-  MINUTE_MS,
-  TICK_MS,
-  newShard,
-} from '../../src/analytics/insights/plan.ts';
-import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
-import type { InsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { DAY_MS, HOUR_MS, MINUTE_MS, TICK_MS } from '../../src/analytics/insights/plan.ts';
 import { customReportRevisions, customReports } from '../../src/analytics/schema.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import { scheduled } from '../../src/index.ts';
@@ -35,11 +22,18 @@ import {
   clearTables,
   createTestProject,
   createTestUser,
-  readBudgetNamespace,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
-import type { ReadBudgetDouble, TestEnv } from './helpers.ts';
+import type { TestEnv } from './helpers.ts';
+import {
+  HOUR,
+  backfilledState,
+  coreRow,
+  fakeAnalytics,
+  schedulerHarness,
+  seedDims,
+} from './insights-harness.ts';
 
 let env: TestEnv;
 
@@ -55,8 +49,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** A whole hour, so tick slot 0 is HOUR + 2 min. */
-const HOUR = Date.UTC(2026, 11, 14, 10);
 const QUERY_LIMIT_TOO_LARGE =
   'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.';
 
@@ -67,172 +59,8 @@ async function twoProjects() {
   return [first.id, second.id] as const;
 }
 
-// ---------------------------------------------------------------------------
-// A fake Analytics Engine: it keeps request events and answers the CORE query
-// the scheduler sends, honouring its window, grain, shard and preview filter.
-// ---------------------------------------------------------------------------
-
-type FakeEvent = {
-  project: string;
-  at: number;
-  type?: string;
-  deploy?: string;
-  status?: string;
-  latency?: number;
-  preview?: boolean;
-  bot?: boolean;
-};
-
-/** The text after `marker` up to the next `'`. */
-function quotedAfter(text: string, marker: string): string | null {
-  const start = text.indexOf(marker);
-  if (start < 0) {
-    return null;
-  }
-  const from = start + marker.length;
-  return text.slice(from, text.indexOf("'", from));
-}
-
-function analyticsDate(text: string | null): number {
-  return Date.parse(`${(text ?? '').replace(' ', 'T')}Z`);
-}
-
-function answerCore(events: ReadonlyArray<FakeEvent>, query: string) {
-  const grain = query.includes(', 3600) * 3600') ? 3600 : 300;
-  const from = analyticsDate(quotedAfter(query, "timestamp >= toDateTime('"));
-  const to = analyticsDate(quotedAfter(query, "timestamp < toDateTime('"));
-  const lo = quotedAfter(query, "blob1 >= '");
-  const hi = quotedAfter(query, "blob1 < '");
-  const withoutPreview = query.includes('double10 = 0');
-  const groups = new Map<string, Array<FakeEvent>>();
-  for (const event of events) {
-    if (event.at < from || event.at >= to) {
-      continue;
-    }
-    if ((lo !== null && event.project < lo) || (hi !== null && event.project >= hi)) {
-      continue;
-    }
-    if (withoutPreview && event.preview) {
-      continue;
-    }
-    const bucket = Math.floor(event.at / 1000 / grain) * grain;
-    const key = JSON.stringify([event.project, bucket, event.type ?? 'ssr', event.deploy ?? '']);
-    groups.set(key, [...(groups.get(key) ?? []), event]);
-  }
-  return [...groups.entries()].map(([key, group]) => {
-    const [project, bucket, type, deploy] = JSON.parse(key) as [string, number, string, string];
-    const latencies = group.map((event) => event.latency ?? 10).sort((a, b) => a - b);
-    const row: Record<string, unknown> = {
-      c_project: project,
-      c_bucket: String(bucket),
-      c_type: type,
-      c_deploy: deploy,
-      m_req: group.length,
-      m_s404: group.filter((event) => event.status === '404').length,
-      m_s4: group.filter((event) => (event.status ?? '200').startsWith('4')).length,
-      m_bot_req: group.filter((event) => event.bot).length,
-      m_p50: latencies[Math.floor((latencies.length - 1) / 2)],
-      m_p95: latencies[Math.floor((latencies.length - 1) * 0.95)],
-    };
-    INSIGHT_LATENCY_BOUNDS_MS.forEach((bound, index) => {
-      row[`h${index + 1}`] = latencies.filter((latency) => latency < bound).length;
-    });
-    return row;
-  });
-}
-
-type FakeAnalytics = {
-  events: Array<FakeEvent>;
-  queries: Array<string>;
-  /** Answers sent before the fake computes one, in order. */
-  queued: Array<() => Response>;
-};
-
-function fakeAnalytics(): FakeAnalytics {
-  const fake: FakeAnalytics = { events: [], queries: [], queued: [] };
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (!url.endsWith('/analytics_engine/sql')) {
-      throw new Error(`unexpected fetch ${url}`);
-    }
-    const query = String(init?.body);
-    fake.queries.push(query);
-    const queued = fake.queued.shift();
-    if (queued) {
-      return queued();
-    }
-    // D1-D5 answers are covered by insights-dims.test.ts; here they are empty.
-    return Response.json(
-      { data: query.includes('AS m_p50') ? answerCore(fake.events, query) : [] },
-      { headers: { ratelimit: '"default";r=1199;t=1', 'x-abr-multiplier': '1' } },
-    );
-  });
-  return fake;
-}
-
-// ---------------------------------------------------------------------------
-// The Durable Object, with in-memory storage and the shared counter double.
-// ---------------------------------------------------------------------------
-
-type Harness = {
-  scheduler: InsightsScheduler;
-  storage: Map<string, unknown>;
-  alarm: () => number | null;
-  setAlarm: (at: number | null) => void;
-  budget: ReadBudgetDouble;
-  bindings: Record<string, unknown>;
-  state: () => InsightsState;
-};
-
-/** A state whose launch backfill is done, so only the regular lanes run. */
-function backfilledState(shards: Array<ShardRange> = [{ lo: null, hi: null }]): InsightsState {
-  const state = emptyInsightsState();
-  state.shards = shards.map((range) => ({
-    ...newShard(range),
-    dailyThrough: Math.floor(HOUR / DAY_MS) * DAY_MS,
-  }));
-  return state;
-}
-
-function harness(overrides: Record<string, unknown> = {}): Harness {
-  const storage = new Map<string, unknown>([['insights:state', backfilledState()]]);
-  let alarm: number | null = null;
-  const budget = readBudgetNamespace();
-  const bindings: Record<string, unknown> = {
-    ...env,
-    SANDBOX_CONCURRENCY_COUNTER: budget.namespace,
-    ...overrides,
-  };
-  const ctx = {
-    storage: {
-      get: async <T>(key: string) => structuredClone(storage.get(key)) as T | undefined,
-      put: async (key: string, value: unknown) => {
-        storage.set(key, structuredClone(value));
-      },
-      getAlarm: async () => alarm,
-      setAlarm: async (at: number) => {
-        alarm = at;
-      },
-    },
-  };
-  return {
-    scheduler: new InsightsScheduler(ctx as unknown as DurableObjectState, bindings as never),
-    storage,
-    alarm: () => alarm,
-    setAlarm: (at) => {
-      alarm = at;
-    },
-    budget,
-    bindings,
-    state: () => storage.get('insights:state') as InsightsState,
-  };
-}
-
-async function tickAt(h: Harness, at: number) {
-  vi.useFakeTimers({ toFake: ['Date'] });
-  vi.setSystemTime(at);
-  await h.scheduler.alarm();
-}
+/** The scheduler with `bindings` over the test env. */
+const harness = (bindings: Record<string, unknown> = {}) => schedulerHarness(env, { bindings });
 
 async function coreRows(grain: '5m' | '1h') {
   return env.db
@@ -245,38 +73,8 @@ async function coreRows(grain: '5m' | '1h') {
 // ---------------------------------------------------------------------------
 
 describe('insight_core upsert', () => {
-  function row(projectId: string, requests: number): CoreRow {
-    const measures = Object.fromEntries(
-      [
-        'requests',
-        'bytes',
-        'views',
-        'visits',
-        'bot_requests',
-        'bot_views',
-        's4xx',
-        's404',
-        'bot_s4xx',
-        's5xx',
-        'platform_failures',
-        'cache_hit',
-        'cache_stale',
-        'cache_miss',
-        'cache_bypass',
-        'cache_storage',
-      ].map((name) => [name, 0]),
-    ) as CoreRow['measures'];
-    return {
-      projectId,
-      bucketStart: HOUR,
-      type: 'ssr',
-      deployId: 'v1',
-      measures: { ...measures, requests },
-      p50: 12,
-      p95: 40,
-      bins: [requests, 0, 0],
-    };
-  }
+  const row = (projectId: string, requests: number) =>
+    coreRow(projectId, HOUR, requests, { bins: [requests, 0, 0] });
 
   async function xmins() {
     const result = await env.db.execute<{ project_id: string; xmin: string }>(
@@ -324,9 +122,9 @@ describe('InsightsScheduler', () => {
   it('reads nothing while the platform is staged, and looks again in 10 minutes', async () => {
     const fake = fakeAnalytics();
     const h = harness({ PLATFORM_TRAFFIC_STATE: 'staging' });
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS);
     expect(fake.queries).toEqual([]);
-    expect(h.alarm()).toBe(HOUR + 12 * MINUTE_MS);
+    expect(h.alarm.at).toBe(HOUR + 12 * MINUTE_MS);
   });
 
   it('reads nothing while the installation is disabled', async () => {
@@ -334,7 +132,7 @@ describe('InsightsScheduler', () => {
     const h = harness({ PLATFORM_INSTALLATION_ID: 'installation' });
     const { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } = await import('@void/platform');
     await env.ROUTING.put(PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE);
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS);
     expect(fake.queries).toEqual([]);
     await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
   });
@@ -342,7 +140,7 @@ describe('InsightsScheduler', () => {
   it('a tick with no traffic opens no Postgres connection', async () => {
     const fake = fakeAnalytics();
     const h = harness();
-    const { queries } = await captureQueries(env.db, () => tickAt(h, HOUR + 2 * MINUTE_MS));
+    const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
     expect(queries).toEqual([]);
     // CORE and the slot-0 bundle (SETTLE + D1-D5) ran and moved their watermarks.
     expect(fake.queries).toHaveLength(7);
@@ -351,7 +149,7 @@ describe('InsightsScheduler', () => {
       settleThrough: HOUR,
       dimsThrough: HOUR,
     });
-    expect(h.alarm()).toBe(HOUR + 7 * MINUTE_MS);
+    expect(h.alarm.at).toBe(HOUR + 7 * MINUTE_MS);
   });
 
   it('writes 5m rows from CORE and the exact hour from SETTLE, without preview traffic', async () => {
@@ -370,7 +168,7 @@ describe('InsightsScheduler', () => {
       { project: second, at: HOUR - MINUTE_MS, type: 'api', deploy: 'v2', latency: 50 },
     );
     const h = harness();
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS);
 
     for (const query of fake.queries) {
       expect(query).toContain("WHERE blob2 != 'browser' AND double10 = 0");
@@ -428,7 +226,7 @@ describe('InsightsScheduler', () => {
     expect(fake.queries).toEqual([]);
     expect(h.state().lastTick?.held).toBe('budget');
     // One retry 30 s later, then the regular cadence.
-    expect(h.alarm()).toBe(HOUR + 2 * MINUTE_MS + 30_000);
+    expect(h.alarm.at).toBe(HOUR + 2 * MINUTE_MS + 30_000);
     expect(await budget.begin(300)).toEqual({ status: 'granted' });
   });
 
@@ -439,19 +237,19 @@ describe('InsightsScheduler', () => {
     );
     const h = harness();
     const now = HOUR + 2 * MINUTE_MS;
-    await tickAt(h, now);
+    await h.tick(now);
     expect(fake.queries).toHaveLength(1);
     expect(h.state().pausedUntil).toBe(now + 400_000);
-    expect(h.alarm()).toBe(now + 400_000);
+    expect(h.alarm.at).toBe(now + 400_000);
     expect(h.state().lastTick?.held).toBe('blocked');
     // The block sits in the shared counter, so a user read is refused.
     const user = readBudget({ SANDBOX_CONCURRENCY_COUNTER: h.budget.namespace });
     expect(await user.begin(1)).toMatchObject({ status: 'refused' });
 
     // An early alarm (a poke) during the pause makes no call.
-    await tickAt(h, now + 60_000);
+    await h.tick(now + 60_000);
     expect(fake.queries).toHaveLength(1);
-    expect(h.alarm()).toBe(now + 400_000);
+    expect(h.alarm.at).toBe(now + 400_000);
   });
 
   it('splits a shard that answers too large and retries both halves once', async () => {
@@ -460,7 +258,7 @@ describe('InsightsScheduler', () => {
     fake.events.push({ project: first, at: HOUR - 3 * MINUTE_MS });
     fake.queued.push(() => new Response(QUERY_LIMIT_TOO_LARGE, { status: 429 }));
     const h = harness();
-    await tickAt(h, HOUR + 7 * MINUTE_MS);
+    await h.tick(HOUR + 7 * MINUTE_MS);
 
     // CORE failed whole, then ran as two halves; slot 1 has no SETTLE for 2 shards.
     expect(fake.queries).toHaveLength(3);
@@ -480,29 +278,28 @@ describe('InsightsScheduler', () => {
     const [first] = await twoProjects();
     const fake = fakeAnalytics();
     const h = harness();
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS);
     expect(h.state().shards[0].coreThrough).toBe(HOUR);
 
     // The alarm dies for 3 hours while traffic keeps coming.
-    h.setAlarm(null);
+    h.alarm.at = null;
     for (let minute = 10; minute < 180; minute += 20) {
       fake.events.push({ project: first, at: HOUR + minute * MINUTE_MS });
     }
     const later = HOUR + 3 * HOUR_MS + 2 * MINUTE_MS;
     vi.setSystemTime(later);
     await setPlatformSetting(env.db, INSIGHTS_CAPACITY_SETTING, { catchupPer5Min: 2 });
-    const response = await scheduled(
-      {} as ScheduledController,
-      { ...h.bindings, INSIGHTS_SCHEDULER: schedulerNamespace(h) } as never,
-      { waitUntil: () => {}, passThroughOnException: () => {} } as unknown as ExecutionContext,
-    );
+    const response = await scheduled({} as ScheduledController, h.bound(), {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+    } as unknown as ExecutionContext);
     expect(response).toBeUndefined();
     // The poke armed the alarm and stored the capacity.
-    expect(h.alarm()).not.toBeNull();
+    expect(h.alarm.at).not.toBeNull();
     expect(h.storage.get('insights:capacity')).toMatchObject({ catchupPer5Min: 2 });
 
     fake.queries.length = 0;
-    await tickAt(h, later);
+    await h.tick(later);
     const shard = h.state().shards[0];
     // CORE + the bundle (SETTLE + D1-D5) for the current boundary, the
     // new-project pass (D1-D4; the project's first core row is new), then 2
@@ -535,7 +332,7 @@ describe('InsightsScheduler', () => {
     h.storage.set('insights:state', state);
     // The 5-minute horizon is now HOUR - 24 h + 5 min, inside the edge hour.
     const now = HOUR + 7 * MINUTE_MS;
-    await tickAt(h, now);
+    await h.tick(now);
 
     expect(h.state().lastTick?.at).toBe(now);
     expect(h.state().lastTick?.catchUp).toEqual({ ok: 6, failed: 0 });
@@ -551,7 +348,7 @@ describe('InsightsScheduler', () => {
     }
     expect(h.state().shards[0].missingSettle).toEqual([]);
     expect(h.state().shards[0].missingDims).toEqual([]);
-    expect(h.alarm()).toBe(HOUR + 12 * MINUTE_MS);
+    expect(h.alarm.at).toBe(HOUR + 12 * MINUTE_MS);
   });
 
   it('a job whose query cannot be built fails alone and the tick keeps its progress', async () => {
@@ -566,7 +363,7 @@ describe('InsightsScheduler', () => {
     });
     h.storage.set('insights:state', state);
     const now = HOUR + 7 * MINUTE_MS;
-    await tickAt(h, now);
+    await h.tick(now);
 
     // CORE ran and its watermark was saved; the broken job used no unit and no call.
     expect(fake.queries).toHaveLength(1);
@@ -583,14 +380,9 @@ describe('InsightsScheduler', () => {
     const [projectId] = await twoProjects();
     const fake = fakeAnalytics();
     // Rollups and Tier 2 snapshots stored before the platform switched to minimal logs.
-    await writeDimsRecords(
-      env.db,
-      { grain: '1h', bucketStart: HOUR - HOUR_MS, provisional: false, source: 'hourly' },
-      buildDims('d1', [{ projectId, key: ['h', '/secret', 'document'], measures: [2, 1] }], {
-        scale: 'hourly',
-        minimal: false,
-      }).values(),
-    );
+    await seedDims(env.db, projectId, 'd1', [
+      { key: ['h', '/secret', 'document'], measures: [2, 1] },
+    ]);
     const reportId = 'crp_minimalbacklog0001';
     const revisionId = 'crv_minimalbacklog0001';
     await env.db.insert(customReports).values({
@@ -630,9 +422,11 @@ describe('InsightsScheduler', () => {
         ).rows[0].count,
       );
 
-    const h = harness({ PLATFORM_RUNTIME_LOGS: 'minimal' });
-    h.storage.set('insights:capacity', { paused: true });
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    const h = schedulerHarness(env, {
+      capacity: { paused: true },
+      bindings: { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    });
+    await h.tick(HOUR + 2 * MINUTE_MS);
 
     // Paused: no Analytics Engine call, but the stored path data is gone.
     expect(fake.queries).toEqual([]);
@@ -640,28 +434,25 @@ describe('InsightsScheduler', () => {
     expect(pages.entries).toEqual({});
     // One pass clears at most 10,000 snapshots; the next alarm finishes the rest.
     expect(await storedResults()).toBe(backlog - 10_000);
-    await tickAt(h, HOUR + 7 * MINUTE_MS);
+    await h.tick(HOUR + 7 * MINUTE_MS);
     expect(await storedResults()).toBe(0);
     expect(fake.queries).toEqual([]);
 
     // Done: a later alarm opens no Postgres connection for it.
-    const { queries } = await captureQueries(env.db, () => tickAt(h, HOUR + 12 * MINUTE_MS));
+    const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 12 * MINUTE_MS));
     expect(queries).toEqual([]);
   });
 
   it('never makes more calls in a 310 s window than the plan says', async () => {
     const [first, second] = await twoProjects();
     const fake = fakeAnalytics();
-    const h = harness();
     // Three shards: bundles in slots 0, 3 and 6.
-    h.storage.set(
-      'insights:state',
-      backfilledState([
-        { lo: null, hi: 'proj_c000' },
-        { lo: 'proj_c000', hi: 'proj_o000' },
-        { lo: 'proj_o000', hi: null },
-      ]),
-    );
+    const shards = [
+      { lo: null, hi: 'proj_c000' },
+      { lo: 'proj_c000', hi: 'proj_o000' },
+      { lo: 'proj_o000', hi: null },
+    ];
+    const h = schedulerHarness(env, { state: backfilledState({ shards }) });
     for (let minute = 0; minute < 120; minute += 3) {
       fake.events.push({ project: minute % 2 ? first : second, at: HOUR + minute * MINUTE_MS });
     }
@@ -669,11 +460,11 @@ describe('InsightsScheduler', () => {
     await writeCoreRows(
       env.db,
       '1d',
-      [first, second].map((id) => historyRow(id)),
+      [first, second].map((id) => coreRow(id, HOUR - 3 * DAY_MS, 1)),
     );
     let peak = 0;
     for (let tick = 0; tick < 12; tick++) {
-      await tickAt(h, HOUR + HOUR_MS + tick * TICK_MS + 2 * MINUTE_MS);
+      await h.tick(HOUR + HOUR_MS + tick * TICK_MS + 2 * MINUTE_MS);
       const report = h.state().lastTick!;
       expect(report.windowCalls).toBeLessThanOrEqual(report.plannedPeak);
       peak = Math.max(peak, report.windowCalls);
@@ -683,45 +474,3 @@ describe('InsightsScheduler', () => {
     expect(peak).toBe(13);
   });
 });
-
-function historyRow(projectId: string): CoreRow {
-  const measures = Object.fromEntries(
-    [
-      'requests',
-      'bytes',
-      'views',
-      'visits',
-      'bot_requests',
-      'bot_views',
-      's4xx',
-      's404',
-      'bot_s4xx',
-      's5xx',
-      'platform_failures',
-      'cache_hit',
-      'cache_stale',
-      'cache_miss',
-      'cache_bypass',
-      'cache_storage',
-    ].map((name) => [name, 0]),
-  ) as CoreRow['measures'];
-  return {
-    projectId,
-    bucketStart: HOUR - 3 * DAY_MS,
-    type: 'ssr',
-    deployId: '',
-    measures: { ...measures, requests: 1 },
-    p50: null,
-    p95: null,
-    bins: [1],
-  };
-}
-
-function schedulerNamespace(h: Harness) {
-  return {
-    idFromName: (name: string) => name,
-    get: () => ({
-      fetch: async (url: string, init: RequestInit) => h.scheduler.fetch(new Request(url, init)),
-    }),
-  };
-}

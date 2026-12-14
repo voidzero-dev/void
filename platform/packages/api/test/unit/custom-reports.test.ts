@@ -13,10 +13,9 @@ import {
   runOffsetMs,
   snapshotCsv,
 } from '../../src/analytics/custom-reports/result.ts';
+import { HOUR_MS } from '../../src/analytics/insights/plan.ts';
 import { compileReport } from '../../src/analytics/report-sql/index.ts';
 import type { CompiledReport } from '../../src/analytics/report-sql/index.ts';
-
-const HOUR_MS = 3_600_000;
 
 describe('Tier 2 caps', () => {
   it('uses the plan defaults: free gets 2 reports at 1h or 1d and no boost', () => {

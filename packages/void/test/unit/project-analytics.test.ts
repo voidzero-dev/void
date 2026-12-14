@@ -675,35 +675,34 @@ function errorsReport(overrides: Partial<ErrorsReportBody> = {}): ErrorsReportBo
   };
 }
 
+/** Lines without color codes. */
+function plain(lines: Array<string>): Array<string> {
+  return lines.map((line) => stripVTControlCharacters(line));
+}
+
 describe('Insights output', () => {
   it('adds an updated line to the overview from the rollups', () => {
-    const lines = analyticsLines(fixture(META), { columns: 120, now: NOW }).map((line) =>
-      stripVTControlCharacters(line),
-    );
+    const lines = plain(analyticsLines(fixture(META), { columns: 120, now: NOW }));
     expect(lines[0]).toBe('Updated 4 min ago · refreshes every 5 min · lists every hour');
     expect(lines[1]).toBe('Views (7d, all hosts)  ≈12,340   human 10,120   AI & bots 2,220');
   });
 
   it('says when the first update comes, the oldest data and missing spans', () => {
-    const lines = analyticsLines(
-      fixture({
-        ...META,
-        generatedAt: null,
-        lists: undefined,
-        since: '2026-12-10T00:00:00Z',
-        gaps: [{ from: '2026-12-13T06:00:00Z', to: '2026-12-13T07:00:00Z' }],
-      }),
-      { columns: 120, now: NOW },
-    ).map((line) => stripVTControlCharacters(line));
+    const body = fixture({
+      ...META,
+      generatedAt: null,
+      lists: undefined,
+      since: '2026-12-10T00:00:00Z',
+      gaps: [{ from: '2026-12-13T06:00:00Z', to: '2026-12-13T07:00:00Z' }],
+    });
+    const lines = plain(analyticsLines(body, { columns: 120, now: NOW }));
     expect(lines[0]).toBe(
       'Not updated yet; first update by 10:12 UTC · refreshes every 5 min · data since 2026-12-10 · 1 span has no data',
     );
   });
 
   it('prints an errors report with the 404 hint and failing paths', () => {
-    const lines = reportLines(errorsReport(), { columns: 100, now: NOW }).map((line) =>
-      stripVTControlCharacters(line),
-    );
+    const lines = plain(reportLines(errorsReport(), { columns: 100, now: NOW }));
     expect(lines.slice(0, 4)).toEqual([
       'Errors (24h, all hosts)',
       'Updated 4 min ago · refreshes every 5 min · lists every hour',
@@ -764,10 +763,8 @@ describe('Insights output', () => {
   });
 
   it('hides path tables in minimal mode', () => {
-    const lines = reportLines(errorsReport({ pathsHidden: true, topPaths: null }), {
-      columns: 100,
-      now: NOW,
-    }).map((line) => stripVTControlCharacters(line));
+    const hidden = errorsReport({ pathsHidden: true, topPaths: null });
+    const lines = plain(reportLines(hidden, { columns: 100, now: NOW }));
     expect(lines).toContain('This platform does not record request paths.');
     expect(lines.join('\n')).not.toContain('Failing path');
   });

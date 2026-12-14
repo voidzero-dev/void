@@ -278,20 +278,8 @@ describe('recordRequest with a page view', () => {
 
   it('writes the view fields in blobs 7-10 and the visit flag in double9', () => {
     const { env, writes } = createMockEnv();
-    recordRequest(
-      env,
-      {
-        ...usage,
-        labels: {
-          country: 'DE',
-          device: 'bot',
-          browser: 'Bot',
-          botLabel: 'GPTBot',
-          botGroup: 'ai',
-        },
-      },
-      view,
-    );
+    const bot = { device: 'bot', browser: 'Bot', botLabel: 'GPTBot', botGroup: 'ai' } as const;
+    recordRequest(env, { ...usage, labels: { ...usage.labels, ...bot } }, view);
     const dp = onlyRow(writes);
     expect(dp.indexes).toEqual(['proj_1']);
     expect(dp.blobs).toEqual([

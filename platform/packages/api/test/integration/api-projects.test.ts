@@ -29,7 +29,6 @@ import {
   deployments,
   domains,
   emailDestinations,
-  insightCore,
   projects,
   projectMembers,
   resources,
@@ -57,6 +56,7 @@ import {
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
+import { schedulerAnswering, seedCore } from './insights-harness.ts';
 import { setTestDb } from './setup.ts';
 
 let env: TestEnv;
@@ -223,27 +223,13 @@ describe('GET /projects', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
     const end = Date.UTC(2026, 11, 14, 10, 5);
-    const coreRow = (
-      projectId: string,
-      start: number,
-      requests: number,
-      s4xx: number,
-      s5xx: number,
-    ) => ({
-      project_id: projectId,
-      grain: '5m' as const,
-      bucket_start: new Date(start).toISOString(),
-      type: 'ssr',
-      requests,
-      s4xx,
-      s5xx,
-      latency_bins: [],
-    });
-    await env.db.insert(insightCore).values([
-      coreRow(alpha.id, end - 10 * 60_000, 4, 1, 0),
-      coreRow(beta.id, end - 5 * 60_000, 9, 0, 2),
+    await seedCore(env.db, alpha.id, [
+      { grain: '5m', at: end - 10 * 60_000, requests: 4, s4xx: 1 },
+    ]);
+    await seedCore(env.db, beta.id, [
+      { grain: '5m', at: end - 5 * 60_000, requests: 9, s5xx: 2 },
       // Older than 15 minutes: only in the sparkline.
-      coreRow(beta.id, end - 30 * 60_000, 5, 0, 0),
+      { grain: '5m', at: end - 30 * 60_000, requests: 5 },
     ]);
     const cf = mockCfApi();
 
@@ -296,16 +282,8 @@ describe('GET /projects', () => {
     return listed.traffic;
   }
 
-  async function seedFiveMinute(projectId: string, start: number, requests: number) {
-    await env.db.insert(insightCore).values({
-      project_id: projectId,
-      grain: '5m',
-      bucket_start: new Date(start).toISOString(),
-      type: 'ssr',
-      requests,
-      latency_bins: [],
-    });
-  }
+  const seedFiveMinute = (projectId: string, at: number, requests: number) =>
+    seedCore(env.db, projectId, [{ grain: '5m', at, requests }]);
 
   it('without the scheduler, ends the traffic window on the newest bucket CORE has written', async () => {
     const user = await createTestUser(env.db, 'traffic-user');
@@ -332,23 +310,11 @@ describe('GET /projects', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(now);
     await seedFiveMinute(project.id, coreThrough - 5 * 60_000, 4);
-    const scheduler = {
-      idFromName: (name: string) => name,
-      get: () => ({
-        fetch: async () =>
-          Response.json({
-            lastTickAt: now - 60_000,
-            coreThrough,
-            dimsThrough: coreThrough,
-            dailyThrough: null,
-            tiers: { core: '30m', d1d4: '1h', d5: '1h' },
-            nextCoreAt: coreThrough + 32 * 60_000,
-            nextDimsAt: coreThrough + 62 * 60_000,
-            heldBack: { reason: 'degraded', until: coreThrough + 32 * 60_000 },
-            gaps: [],
-          }),
-      }),
-    };
+    const scheduler = schedulerAnswering({
+      coreThrough,
+      tiers: { core: '30m', d1d4: '1h', d5: '1h' },
+      heldBack: { reason: 'degraded', until: coreThrough + 32 * 60_000 },
+    }).namespace;
 
     const traffic = await listTraffic(user.jwt, {
       ...env,

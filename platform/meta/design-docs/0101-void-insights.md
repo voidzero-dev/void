@@ -94,7 +94,8 @@ Account Analytics Read token (revoked afterwards). Data: the account's earlier V
 datasets (the largest holds 1,479 stored rows over 32 projects, row v1 layout) and one
 throwaway Worker with its own dataset (deleted afterwards). Checks 2, 4 and 6 (peak use) need
 the real platform dataset; [`platform/scripts/insights-spike.ts`](../../scripts/insights-spike.ts)
-repeats checks 1-4, 6 and 7 read-only on staging (about 25 reads).
+runs checks 2 and 4 read-only on staging with the shipped CORE and DIMS queries and records the
+`Ratelimit` header (about 18 reads).
 
 ### Decided
 

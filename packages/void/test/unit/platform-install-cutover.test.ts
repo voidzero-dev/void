@@ -921,24 +921,31 @@ it.each(['activation', 'next worker'] as const)(
   },
 );
 
-async function installBeforeInsights(cloud: Awaited<ReturnType<typeof createFakeCloudflare>>) {
+type FakeCloud = Awaited<ReturnType<typeof createFakeCloudflare>>;
+
+/** The runtime of a 1.15.0 platform: security audits, no Insights. */
+function runtimeBeforeInsights() {
   const runtime = resolvePlatformRuntime();
-  return runInstall(cloud, null, {
-    runtime: {
-      ...runtime,
-      manifestSha256: '1'.repeat(64),
-      manifest: { ...runtime.manifest, platformVersion: '1.15.0', insights: undefined },
-    },
-  });
+  return {
+    ...runtime,
+    manifestSha256: '1'.repeat(64),
+    manifest: { ...runtime.manifest, platformVersion: '1.15.0', insights: undefined },
+  };
+}
+
+function schedulerSteps(manifest: PlatformInstallationManifest) {
+  return manifest.steps.filter((step) => step.key.startsWith('worker-scheduler-migration:'));
+}
+
+function binds(cloud: FakeCloud, worker: string, className: string) {
+  return cloud.client.hasWorkerDurableObjectBinding('account', worker, className);
 }
 
 it('upgrades an installation with security audits to Insights through a maintenance version', async () => {
   const cloud = await createFakeCloudflare();
-  const { manifest } = await installBeforeInsights(cloud);
+  const { manifest } = await runInstall(cloud, null, { runtime: runtimeBeforeInsights() });
   const { apiWorker } = manifest.deployment.resources;
-  expect(
-    await cloud.client.hasWorkerDurableObjectBinding('account', apiWorker, 'InsightsScheduler'),
-  ).toBe(false);
+  expect(await binds(cloud, apiWorker, 'InsightsScheduler')).toBe(false);
   expect(cloud.provisionedOnUpdate).toEqual([]);
 
   const start = cloud.commands.length;
@@ -946,26 +953,18 @@ it('upgrades an installation with security audits to Insights through a maintena
   expect(upgraded.manifest.status).toBe('installed');
   // Cloudflare creates the class only through a deploy; the staged and enabled versions
   // that bind it follow as version uploads.
-  expect(
-    cloud.commands
-      .slice(start)
-      .filter(
-        ({ args, worker }) =>
-          worker === apiWorker &&
-          (args.type === 'worker.deploy' || args.type === 'versions.upload'),
-      )
-      .map(({ args }) => args.type),
-  ).toEqual(['worker.deploy', 'versions.upload', 'versions.upload']);
+  const uploads = new Set(['worker.deploy', 'versions.upload']);
+  const apiUploads = cloud.commands
+    .slice(start)
+    .filter(({ args, worker }) => worker === apiWorker && uploads.has(args.type))
+    .map(({ args }) => args.type);
+  expect(apiUploads).toEqual(['worker.deploy', 'versions.upload', 'versions.upload']);
   // Only the new class went through the maintenance version; the security class stayed bound.
   expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
-  for (const className of ['SecurityScanScheduler', 'InsightsScheduler']) {
-    expect(await cloud.client.hasWorkerDurableObjectBinding('account', apiWorker, className)).toBe(
-      true,
-    );
+  for (const className of SCHEDULER_CLASSES) {
+    expect(await binds(cloud, apiWorker, className)).toBe(true);
   }
-  const steps = upgraded.manifest.steps.filter((step) =>
-    step.key.startsWith('worker-scheduler-migration:'),
-  );
+  const steps = schedulerSteps(upgraded.manifest);
   expect(steps.map((step) => step.resultHash)).toEqual(['InsightsScheduler']);
   const gate =
     upgraded.manifest.resources.find((resource) => resource.key === 'routing-kv')!.id +
@@ -975,60 +974,34 @@ it('upgrades an installation with security audits to Insights through a maintena
 
   // Nothing is left to provision: a repeat run uploads no maintenance version.
   const repeated = await runInstall(cloud, upgraded.manifest);
-  expect(
-    repeated.manifest.steps.filter((step) => step.key.startsWith('worker-scheduler-migration:')),
-  ).toEqual(steps);
+  expect(schedulerSteps(repeated.manifest)).toEqual(steps);
   expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
 });
 
 it('refuses to resume an interrupted Insights migration with a runtime that lacks the class', async () => {
   const cloud = await createFakeCloudflare();
-  const { manifest } = await installBeforeInsights(cloud);
+  const { manifest } = await runInstall(cloud, null, { runtime: runtimeBeforeInsights() });
   cloud.loseSchedulerActivationResponse();
   await expect(runInstall(cloud, manifest)).rejects.toThrow('lost activation response');
   const failed = currentManifest();
-  expect(
-    failed.steps
-      .filter((step) => step.key.startsWith('worker-scheduler-migration:'))
-      .map((step) => step.resultHash),
-  ).toEqual(['InsightsScheduler']);
-  const runtime = resolvePlatformRuntime();
-  await expect(
-    runInstall(cloud, failed, {
-      runtime: {
-        ...runtime,
-        manifestSha256: '1'.repeat(64),
-        manifest: { ...runtime.manifest, platformVersion: '1.15.0', insights: undefined },
-      },
-    }),
-  ).rejects.toThrow('Resume this installation with a runtime that exports InsightsScheduler.');
+  expect(schedulerSteps(failed).map((step) => step.resultHash)).toEqual(['InsightsScheduler']);
+  await expect(runInstall(cloud, failed, { runtime: runtimeBeforeInsights() })).rejects.toThrow(
+    'Resume this installation with a runtime that exports InsightsScheduler.',
+  );
   const completed = await runInstall(cloud, failed);
   expect(completed.manifest.status).toBe('installed');
-  expect(
-    await cloud.client.hasWorkerDurableObjectBinding(
-      'account',
-      completed.manifest.deployment.resources.apiWorker,
-      'InsightsScheduler',
-    ),
-  ).toBe(true);
+  const { apiWorker } = completed.manifest.deployment.resources;
+  expect(await binds(cloud, apiWorker, 'InsightsScheduler')).toBe(true);
 });
 
 it('binds both scheduler classes on a fresh install without a maintenance version', async () => {
   const cloud = await createFakeCloudflare();
   const { manifest } = await runInstall(cloud, null);
-  for (const className of ['SecurityScanScheduler', 'InsightsScheduler']) {
-    expect(
-      await cloud.client.hasWorkerDurableObjectBinding(
-        'account',
-        manifest.deployment.resources.apiWorker,
-        className,
-      ),
-    ).toBe(true);
+  for (const className of SCHEDULER_CLASSES) {
+    expect(await binds(cloud, manifest.deployment.resources.apiWorker, className)).toBe(true);
   }
   expect(cloud.provisionedOnUpdate).toEqual([]);
-  expect(manifest.steps.some((step) => step.key.startsWith('worker-scheduler-migration:'))).toBe(
-    false,
-  );
+  expect(schedulerSteps(manifest)).toEqual([]);
 });
 
 it('finishes binding the scheduler while a disabled platform stays disabled', async () => {
