@@ -50,7 +50,6 @@ import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
-import { getProjectQueueName } from '../naming.ts';
 import { initialPlanDefaultFor, requireAssignablePlan, resolvePlanLimits } from '../plans.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 import {
@@ -59,7 +58,7 @@ import {
   queryBatchProjectUsageWindows,
   ZERO_USAGE,
 } from '../routes/usage.ts';
-import { readQueueRoute, serializeQueueRoute } from '../routing-records.ts';
+import { readQueueRoute, serializeQueueRoute, queueRouteKey } from '../routing-records.ts';
 import {
   computeDispatchLimits,
   projectRouteKeys,
@@ -770,7 +769,7 @@ async function republishProjectOwnerState(
     }
     // The queue relay reads its limits from these entries, as fetch does from the routes above.
     for (const queue of manifest?.queues ?? []) {
-      const key = `queue:${getProjectQueueName(project.id, queue.name)}`;
+      const key = queueRouteKey(project.id, queue.name);
       const raw = await context.env.ROUTING.get(key);
       const route = raw ? readQueueRoute(raw) : null;
       if (route) {

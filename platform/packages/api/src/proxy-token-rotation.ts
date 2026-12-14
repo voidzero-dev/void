@@ -5,7 +5,7 @@ import { snapshotCronScheduler, syncCronScheduler } from './cron-scheduler-clien
 import { getActiveDeployment, getDeployment, getProjectResources } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import type { ApiEnv } from './env.ts';
-import { getProjectDeploymentWorkerName, getProjectQueueName } from './naming.ts';
+import { getProjectDeploymentWorkerName } from './naming.ts';
 import { hasProjectCapability, projectRoleForUser } from './project-access.ts';
 import { requireNormalizedProject } from './project-state.ts';
 import { verifyManagedDurableObjectOwnership } from './provisioning/durable-objects.ts';
@@ -24,7 +24,7 @@ import {
 } from './proxy-token-rotation-request.ts';
 import type { ProxyTokenRotationReason } from './proxy-token-rotation-request.ts';
 import { deriveProxyToken, proxyTokenStateKey, serializeProxyTokenState } from './proxy-token.ts';
-import { serializeQueueRoute } from './routing-records.ts';
+import { queueRouteRecord } from './routing-records.ts';
 import { resolveProjectDispatchLimits } from './routing.ts';
 import { deployments, projectCleanupJobs, projects, resources, users } from './schema.ts';
 import { isAdminSuspended } from './suspension.ts';
@@ -520,16 +520,14 @@ async function writeCopies(
     throw new Error(`project ${projectId} has no owner`);
   }
   for (const queue of queues) {
-    await env.ROUTING.put(
-      `queue:${getProjectQueueName(projectId, queue.name)}`,
-      serializeQueueRoute({
-        workerName: active.workerName,
-        projectId,
-        queueName: queue.name,
-        proxyToken,
-        limits,
-      }),
-    );
+    const route = queueRouteRecord({
+      workerName: active.workerName,
+      projectId,
+      queueName: queue.name,
+      proxyToken,
+      limits,
+    });
+    await env.ROUTING.put(route.key, route.value);
   }
 }
 

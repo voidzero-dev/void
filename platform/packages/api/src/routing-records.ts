@@ -3,6 +3,7 @@ import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
+import { getProjectQueueName } from './naming.ts';
 
 /** The routing KV key dispatch serves a custom domain from. */
 export function domainRouteKey(hostname: string): string {
@@ -221,14 +222,35 @@ export function readQueueRoute(raw: string): QueueRoutingEntry | null {
   return { workerName, queueName, projectId, proxyToken, limits };
 }
 
+/** Prefix of the routing keys the dispatch queue relay reads, one per Cloudflare queue. */
+export const QUEUE_ROUTE_PREFIX = 'queue:';
+
+/** The routing key of a project queue's relay entry. */
+export function queueRouteKey(projectId: string, queueName: string): string {
+  return `${QUEUE_ROUTE_PREFIX}${getProjectQueueName(projectId, queueName)}`;
+}
+
+type QueueRouteInput = Omit<QueueRoutingEntry, 'limits'> &
+  Readonly<{ limits: QueueRoutingEntry['limits'] | null }>;
+
 /**
- * Serialize a `queue:` routing entry. Every writer goes through this, so each
- * entry carries the plan limits the relay applies, or none when the plan sets none.
+ * The key and value of a project queue's relay entry. Every write of a new entry
+ * goes through this, so each one carries the plan limits the relay applies, or
+ * none when the plan sets none.
  */
-export function serializeQueueRoute(
-  entry: Omit<QueueRoutingEntry, 'limits'> &
-    Readonly<{ limits: QueueRoutingEntry['limits'] | null }>,
-): string {
+export type QueueRouteRecord = Readonly<{ key: string; value: string }>;
+
+export function queueRouteRecord(
+  entry: QueueRouteInput & Readonly<{ projectId: string }>,
+): QueueRouteRecord {
+  return {
+    key: queueRouteKey(entry.projectId, entry.queueName),
+    value: serializeQueueRoute(entry),
+  };
+}
+
+/** Rewrite an existing entry, at the key it was read from, with the same rule. */
+export function serializeQueueRoute(entry: QueueRouteInput): string {
   const { limits, ...rest } = entry;
   return JSON.stringify(limits ? { ...rest, limits } : rest);
 }

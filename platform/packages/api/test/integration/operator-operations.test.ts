@@ -1012,7 +1012,7 @@ describe('operator installation-aware system and worker operations', () => {
   test('queue backfill preview reads all targets without writing or returning tokens', async () => {
     await env.ROUTING.put(
       'queue:operator-test',
-      JSON.stringify({ workerName: 'user-test', projectId: 'test' }),
+      JSON.stringify({ workerName: 'user-test', projectId: 'test', queueName: 'emails' }),
     );
     const put = vi.spyOn(env.ROUTING, 'put');
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(

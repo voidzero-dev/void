@@ -350,6 +350,16 @@ describe('backfillQueueTokens', () => {
     });
   });
 
+  it('skips entries with no queue name, which the relay rejects', async () => {
+    const raw = JSON.stringify({ workerName: 'user-x', projectId: 'proj_x' });
+    const kv = createMockKV({ 'queue:nameless': raw });
+
+    const result = await backfillQueueTokens(kv, makeOpts());
+
+    expect(result).toMatchObject({ scanned: 1, updated: 0, skipped: 1 });
+    expect(kv.store.get('queue:nameless')).toBe(raw);
+  });
+
   it('detects concurrent writes and skips the put to avoid clobbering', async () => {
     const kv = createMockKV({
       'queue:proj-a-emails': JSON.stringify({
@@ -405,7 +415,11 @@ describe('backfillQueueTokens', () => {
     const entries = Object.fromEntries(
       Array.from({ length: 600 }, (_, index) => [
         `queue:proj-${String(index).padStart(4, '0')}-jobs`,
-        JSON.stringify({ workerName: `user-p${index}-dpl`, projectId: `proj_${index}` }),
+        JSON.stringify({
+          workerName: `user-p${index}-dpl`,
+          projectId: `proj_${index}`,
+          queueName: 'emails',
+        }),
       ]),
     );
     const kv = createMockKV(entries, 1000);

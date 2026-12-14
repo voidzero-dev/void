@@ -24,7 +24,6 @@ import {
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
-import { getProjectQueueName } from '../naming.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { addQueueConsumer, removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
@@ -38,7 +37,7 @@ import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
 import { getLimitedUserWorker } from '../routing-limits.ts';
-import { serializeQueueRoute } from '../routing-records.ts';
+import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
 import { finishSecurityScanEnqueue } from '../security/enqueue.ts';
@@ -192,7 +191,7 @@ export async function publishWorkerDeployment(input: {
   const proxyToken = workerBindings.find((b) => b.name === '__VOID_PROXY_TOKEN')?.text;
   const queueConflicts: Array<{ queue: string; ownerScript: string }> = [];
   const projectResources = await getProjectResources(context.get('db'), projectId);
-  await withProjectCutoverFence(deployment.id, async () => {
+  await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
     for (const q of manifest.queues ?? []) {
       const queueBinding = workerBindings.find(
         (binding) => binding.type === 'queue' && binding.name === q.bindingName,
@@ -258,21 +257,24 @@ export async function publishWorkerDeployment(input: {
         .join('; ');
       throw new Error(`queue consumer conflict: ${details}`);
     }
+    // Resolved inside the fence, as the routing switch does, so a plan change or
+    // transfer during the deploy cannot leave the relay on the old plan.
+    const queueLimits = computeDispatchLimits(
+      await resolvePlanLimits(txDb, currentOwner.plan),
+      manifest.limits,
+    );
     for (const outcome of consumerOutcomes) {
       if (!outcome) {
         continue;
       }
-      const queueKey = `queue:${outcome.queueBinding.queue_name}`;
-      await putTrackedRouting(
-        queueKey,
-        serializeQueueRoute({
-          workerName,
-          projectId,
-          queueName: outcome.q.name,
-          proxyToken,
-          limits: computeDispatchLimits(input.planLimits, manifest.limits),
-        }),
-      );
+      const route = queueRouteRecord({
+        workerName,
+        projectId,
+        queueName: outcome.q.name,
+        proxyToken,
+        limits: queueLimits,
+      });
+      await putTrackedRouting(route.key, route.value);
     }
     const desiredQueueNames = new Set((manifest.queues ?? []).map((queue) => queue.name));
     for (const previousQueue of previousManifest?.queues ?? []) {
@@ -289,7 +291,7 @@ export async function publishWorkerDeployment(input: {
             dispatchWorkerName,
           );
         }
-        await deleteTrackedRouting(`queue:${getProjectQueueName(projectId, previousQueue.name)}`);
+        await deleteTrackedRouting(queueRouteKey(projectId, previousQueue.name));
       }
     }
   });

@@ -2,7 +2,7 @@ import { hmacSignState } from '../auth/hmac.ts';
 import { getDispatchWorkerProxyToken } from '../provisioning/cloudflare-api.ts';
 import type { ProxyTokenLookup } from '../provisioning/cloudflare-api.ts';
 import type { computeDispatchLimits } from '../routing-limits.ts';
-import { serializeQueueRoute } from '../routing-records.ts';
+import { QUEUE_ROUTE_PREFIX, readQueueRoute, serializeQueueRoute } from '../routing-records.ts';
 
 type DispatchLimits = ReturnType<typeof computeDispatchLimits>;
 
@@ -64,15 +64,6 @@ export type BackfillQueueTokensResult = Readonly<{
  */
 export const QUEUE_TOKEN_KEYS_PER_RUN = 200;
 
-type QueueRoutingEntry = Readonly<{
-  workerName?: string;
-  projectId?: string;
-  queueName?: string;
-  proxyToken?: string;
-  limits?: Record<string, number>;
-  [key: string]: unknown;
-}>;
-
 /** A limit set in key order; no key and `null` both mean no limit. */
 function canonicalLimits(limits: Record<string, number> | null | undefined): string {
   return JSON.stringify(Object.entries(limits ?? {}).sort(([a], [b]) => a.localeCompare(b)));
@@ -122,7 +113,7 @@ export async function backfillQueueTokens(
   let cursor = opts.cursor;
   do {
     const page = await routing.list({
-      prefix: 'queue:',
+      prefix: QUEUE_ROUTE_PREFIX,
       limit: Math.min(1000, maxKeys - scanned),
       ...(cursor ? { cursor } : {}),
     });
@@ -133,15 +124,9 @@ export async function backfillQueueTokens(
         skipped++;
         continue;
       }
-      let entry: QueueRoutingEntry;
-      try {
-        entry = JSON.parse(snapshotRaw) as QueueRoutingEntry;
-      } catch {
-        skipped++;
-        continue;
-      }
-      if (!entry.workerName) {
-        // Without a workerName there is no Worker to relay to or read a token from.
+      // Entries the relay rejects (no Worker or queue name) have nothing to repair.
+      const entry = readQueueRoute(snapshotRaw);
+      if (!entry?.workerName) {
         skipped++;
         continue;
       }
@@ -196,8 +181,6 @@ export async function backfillQueueTokens(
         name,
         serializeQueueRoute({
           ...entry,
-          workerName: entry.workerName,
-          queueName: entry.queueName ?? '',
           proxyToken,
           limits: limitsStale ? limits : (entry.limits ?? null),
         }),

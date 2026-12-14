@@ -1067,6 +1067,7 @@ describe('proxy token rotation', () => {
       projectId: fx.projectId,
       queueName: 'emails',
       proxyToken: fx.legacy,
+      limits: QUEUE_LIMITS,
     });
 
     expect(await advance(fx.projectId, { waitMs: 60_000 })).toMatchObject({
