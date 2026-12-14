@@ -150,7 +150,7 @@ function cloudflareAccess(options: CloudflareAccessOptions): BetterAuthPlugin;
 
 ## `getAccessIdentity(request)` {#getaccessidentity-request}
 
-Returns the visitor that a Void platform verified with Cloudflare Access for this project, without Void auth. It returns `null` on a public project, on a host whose Access application the platform doesn't manage, and outside a Void platform. On `void dev`, `VOID_DEV_ACCESS_EMAIL` supplies the identity. See [What Your App Receives](../../guide/platform/administration/zero-trust.md#what-your-app-receives).
+Returns the visitor that a Void platform verified with Cloudflare Access for this project, without Void auth. It returns `null` on a public project, on a host whose Access application the platform doesn't manage, and outside a Void platform. On `void dev`, in apps that use Void's routes, `VOID_DEV_ACCESS_EMAIL` supplies the identity; framework apps such as Astro don't get a dev identity yet. See [What Your App Receives](../../guide/platform/administration/zero-trust.md#what-your-app-receives).
 
 ```ts
 import { defineHandler } from 'void';
