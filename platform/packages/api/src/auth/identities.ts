@@ -1,9 +1,11 @@
 import {
   companyLoginsWithoutMembership,
   isPlatformSignupAllowed,
+  parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
 } from '@void/platform';
-import { and, eq, isNull } from 'drizzle-orm';
+import type { PlatformAccessProtection, PlatformAdmissionPolicy } from '@void/platform';
+import { and, eq, isNull, ne } from 'drizzle-orm';
 import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -23,6 +25,8 @@ import {
   AuthenticationConfigurationError,
   lockAuthSettings,
   loginIdentityIssuer,
+  readAuthSettings,
+  readEnabledLoginConnections,
   readLoginConnection,
   readLoginRevision,
 } from './configuration.ts';
@@ -80,12 +84,12 @@ type SignupAllowlist = Awaited<ReturnType<typeof getAllowlist>>;
  */
 function accountGranted(
   allowlist: SignupAllowlist,
-  user: User,
-  current: Parameters<typeof isPlatformSignupAllowed>[0],
+  user: Pick<User, 'provider' | 'login' | 'email'>,
+  current: Parameters<typeof isPlatformSignupAllowed>[0] | null,
   linked: ReadonlyArray<{ connection_id: string; subject: string }>,
 ): boolean {
   return [
-    current,
+    ...(current ? [current] : []),
     {
       provider: user.provider,
       login: user.login,
@@ -101,6 +105,133 @@ function accountGranted(
       subject: login.subject,
     })),
   ].some((candidate) => isPlatformSignupAllowed(candidate, allowlist));
+}
+
+/** The `users.provider` value of an account that joined through this login method. */
+function joiningProvider(connection: { id: string; kind: string }): string {
+  return connection.kind === 'github' || connection.kind === 'google'
+    ? connection.kind
+    : `oidc:${connection.id}`;
+}
+
+/** What admission reads: the stored policy and grants, or what a change would leave. */
+export type AdmissionState = Readonly<{
+  admission: PlatformAdmissionPolicy;
+  protection: PlatformAccessProtection | null;
+  allowlist: SignupAllowlist;
+}>;
+
+/** Null before authentication settings exist; sign-in then never re-checks admission. */
+export async function readAdmissionState(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
+): Promise<AdmissionState | null> {
+  const [settings, allowlist] = await Promise.all([
+    readAuthSettings(db),
+    getAllowlist(env.ROUTING),
+  ]);
+  return settings
+    ? {
+        admission: parsePlatformAdmissionPolicy(settings.admission),
+        protection: settings.protection ? parsePlatformAccessProtection(settings.protection) : null,
+        allowlist,
+      }
+    : null;
+}
+
+const REFUSED_ACCOUNTS_SHOWN = 100;
+
+/** Accounts admission will refuse at their next sign-in; `accounts` holds the first 100 by login. */
+export type RefusedAccounts = Readonly<{
+  total: number;
+  accounts: ReadonlyArray<Readonly<{ id: string; login: string; email: string | null }>>;
+}>;
+
+/**
+ * Accounts `proposed` refuses at their next sign-in, whichever login they use, and when `current` is
+ * given, only those it still admits. An account that a trusted company login or Access company
+ * signup could admit is not listed, because only the groups, domain or Access identity presented at
+ * sign-in decide it. Reads every non-administrator account and linked login once.
+ */
+export async function accountsRefusedAtNextSignIn(
+  db: Db,
+  proposed: AdmissionState,
+  current?: AdmissionState,
+): Promise<RefusedAccounts> {
+  if (proposed.admission.mode === 'public') {
+    return { total: 0, accounts: [] };
+  }
+  const [accounts, logins, companyMembers, connections] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        login: users.login,
+        email: users.email,
+        provider: users.provider,
+        provider_id: users.provider_id,
+        suspended_reason: users.suspended_reason,
+      })
+      .from(users)
+      .where(ne(users.role, 'admin'))
+      .orderBy(users.login),
+    db
+      .select({
+        user_id: platformLoginIdentities.user_id,
+        connection_id: platformLoginIdentities.connection_id,
+        subject: platformLoginIdentities.subject,
+      })
+      .from(platformLoginIdentities),
+    db.select({ user_id: platformCompanyIdentities.user_id }).from(platformCompanyIdentities),
+    readEnabledLoginConnections(db),
+  ]);
+  const linked = new Map<string, Array<(typeof logins)[number]>>();
+  for (const login of logins) {
+    linked.set(login.user_id, [...(linked.get(login.user_id) ?? []), login]);
+  }
+  const members = new Set(companyMembers.map((member) => member.user_id));
+  const configurations = connections.map((connection) => connection.configuration);
+  // The same decision sign-in makes, without the login in use or the identity it presents.
+  const mayAdmit = (state: AdmissionState, account: (typeof accounts)[number]): boolean => {
+    const { admission, protection } = state;
+    const accountLogins = linked.get(account.id) ?? [];
+    if (
+      admission.mode === 'public' ||
+      accountGranted(state.allowlist, account, null, accountLogins)
+    ) {
+      return true;
+    }
+    if (admission.mode !== 'company') {
+      return false;
+    }
+    if (admission.access && protection && members.has(account.id)) {
+      return true;
+    }
+    const unadmitted = new Set(
+      companyLoginsWithoutMembership(admission, configurations, protection).map(({ id }) => id),
+    );
+    return accountLogins.some((login) => {
+      const connection = configurations.find(({ id }) => id === login.connection_id);
+      return (
+        !!connection &&
+        admission.connections.includes(connection.id) &&
+        (!unadmitted.has(connection.id) ||
+          (account.provider === joiningProvider(connection) &&
+            account.provider_id === login.subject))
+      );
+    });
+  };
+  const refused = accounts.filter(
+    (account) =>
+      !isAdminSuspended(account.suspended_reason) &&
+      !mayAdmit(proposed, account) &&
+      (!current || mayAdmit(current, account)),
+  );
+  return {
+    total: refused.length,
+    accounts: refused
+      .slice(0, REFUSED_ACCOUNTS_SHOWN)
+      .map(({ id, login, email }) => ({ id, login, email })),
+  };
 }
 
 /** A refused account keeps nothing: its sessions end, and so do the CI credentials it issued. */
@@ -190,10 +321,7 @@ export async function resolvePlatformLogin(
       throw new AdministratorLoginRequiredError();
     }
     let created = false;
-    const primaryProvider =
-      connection.kind === 'github' || connection.kind === 'google'
-        ? connection.kind
-        : `oidc:${connection.id}`;
+    const primaryProvider = joiningProvider(connection);
     // The login method's own group or Workspace domain rule; failing it also ends its trust.
     const restriction = loginRestrictionFailure(revision.configuration, identity);
     const admission = parsePlatformAdmissionPolicy(settings.admission);

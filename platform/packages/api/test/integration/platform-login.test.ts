@@ -29,7 +29,7 @@ import {
   operatorEvents,
   users,
 } from '../../src/schema.ts';
-import { putAllowlist } from '../../src/signup-allowlist.ts';
+import { getAllowlist, putAllowlist } from '../../src/signup-allowlist.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -763,6 +763,106 @@ describe('configured platform login routes', () => {
       const [session] = await memberSessions();
       expect(session.revoked_at).not.toBeNull();
     });
+  });
+  describe('accounts the saved rules no longer admit', () => {
+    function signup(path: string, body?: Record<string, unknown>) {
+      return app.fetch(
+        new Request(`${origin}/operator/v1/signup${path}`, {
+          method: body === undefined ? 'GET' : 'POST',
+          headers: { Authorization: `Bearer ${operatorToken}`, 'Content-Type': 'application/json' },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        env,
+      );
+    }
+    function adminForm(path: string, fields: Record<string, string>) {
+      return app.fetch(
+        new Request(`${origin}/admin/signup-control${path}`, {
+          method: 'POST',
+          headers: {
+            Cookie: browserAdminCookie,
+            Origin: origin,
+            'Content-Type': 'application/x-www-form-urlencoded',
+          },
+          body: new URLSearchParams(fields).toString(),
+        }),
+        env,
+      );
+    }
+    type Refusals = { refusedAtNextSignIn: { total: number; accounts: Array<{ login: string }> } };
+
+    it('names an account that joined while signup was open before restricting signup refuses it', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      expect((await callback(await start())).status).toBe(302);
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+
+      const preview = await (await signup('/restrict', { dryRun: true })).json<Refusals>();
+      expect(preview.refusedAtNextSignIn).toEqual({
+        total: 1,
+        accounts: [{ id: member.id, login: member.login, email: member.email }],
+      });
+      expect((await signup('/restrict', {})).status).toBe(200);
+      // An upgraded installation already in restricted mode shows the same accounts.
+      expect((await (await signup('')).json<Refusals>()).refusedAtNextSignIn.total).toBe(1);
+      const access = await app.fetch(
+        new Request(`${origin}/admin/signup-control`, { headers: { Cookie: browserAdminCookie } }),
+        env,
+      );
+      expect(await access.text()).toContain('1 existing account is no longer admitted');
+
+      const refused = await callback(await start());
+      expect(refused.status).toBe(403);
+      expect(await refused.text()).toContain('no longer approved');
+      // Refused once, the account stays listed until a grant admits it.
+      await putAllowlist(env.ROUTING, [
+        { type: 'identity', connectionId: 'company', subject: 'employee' },
+      ]);
+      expect((await (await signup('')).json<Refusals>()).refusedAtNextSignIn.total).toBe(0);
+    }, 30_000);
+
+    it('names the accounts a grant removal would refuse, on the CLI and the Access page', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      const grant = { type: 'identity', connectionId: 'company', subject: 'employee' } as const;
+      await putAllowlist(env.ROUTING, [grant]);
+      expect((await callback(await start())).status).toBe(302);
+      const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
+
+      const preview = await (
+        await signup('/disallow', { ...grant, dryRun: true })
+      ).json<Refusals>();
+      expect(preview.refusedAtNextSignIn.accounts).toMatchObject([{ login: member.login }]);
+
+      const review = await adminForm('/delete', grant);
+      expect(review.status).toBe(200);
+      const page = await review.text();
+      expect(page).toContain('1 existing account will lose access');
+      expect(page).toContain(`/admin/users/${member.id}`);
+      expect(page).toContain('name="confirm"');
+      // Nothing changes until the administrator confirms.
+      expect(await getAllowlist(env.ROUTING)).toHaveLength(1);
+
+      expect((await adminForm('/delete', { ...grant, confirm: 'true' })).status).toBe(302);
+      expect(await getAllowlist(env.ROUTING)).toHaveLength(0);
+    }, 30_000);
+
+    it('asks before an Access page policy change that refuses existing accounts', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      expect((await callback(await start())).status).toBe(302);
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      const fields = { revision: String(settings.revision), mode: 'restricted' };
+
+      const review = await adminForm('/policy', fields);
+      expect(review.status).toBe(200);
+      expect(await review.text()).toContain('This signup policy leaves nothing that admits');
+      expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
+        mode: 'public',
+      });
+
+      expect((await adminForm('/policy', { ...fields, confirm: 'true' })).status).toBe(302);
+      expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
+        mode: 'restricted',
+      });
+    }, 30_000);
   });
   it('backfills a GitHub App installation after successful managed GitHub login', async () => {
     const user = await createTestUser(env.db, 'github-user', 'github', '4242');

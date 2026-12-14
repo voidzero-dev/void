@@ -211,19 +211,36 @@ remains visible when that account's login no longer exists.
 
 ### Removing someone's access
 
-With invited/allowlisted or company signup, Void checks admission again each
-time someone signs in. Void checks the account, not just the login in use. An
-account keeps signing in while anything still admits it: a company rule, Access
-company signup, an invitation, or an allowlist entry. Email and GitHub entries
-match the account's saved email and GitHub login. Identity entries match any
-login linked to the account.
+With invited/allowlisted or company signup, the same rules decide who keeps
+access, not just who can join. Void checks the account again each time someone
+signs in, through whichever login they use. The account keeps signing in while
+anything still admits it:
 
-A company login only trusts people in its required groups or Workspace domains.
-Someone who leaves those is refused at their next sign-in through it, unless
-another entry still admits the account. When nothing admits the account any more,
+| What admits the account   | What it matches                                                                      |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| Email entry or invitation | The account’s saved email, or the verified email of the login in use                 |
+| GitHub entry              | The username of an account that joined through GitHub, or of the GitHub login in use |
+| Identity entry            | Any login linked to the account                                                      |
+| Company login             | The login in use, while it passes that method's required groups or Workspace domains |
+| Access company signup     | The Access identity presented at that sign-in                                        |
+
+So someone approved by GitHub username keeps access when they sign in through a
+linked Google login. A company login is different: it vouches only for the
+sign-in it carries. Someone who leaves its required groups is refused at their
+next sign-in through it, unless an entry still admits the account. When nothing
+admits the account any more,
 Void refuses the login and ends all of the account's sessions, including CLI
 logins and connected-app access. Project deploy tokens the account created are
 revoked too.
+
+Before you save a policy change or remove a grant that would refuse existing
+accounts, the Access page names them and asks you to confirm. The
+`void platform signup restrict`, `disallow` and `config auth admission` previews
+list them too. Accounts the saved rules already refuse, such as ones that joined
+while signup was open, stay listed at the top of the Access page and in
+`void platform signup show` until a grant admits them or they are removed.
+Accounts a company login or Access company signup could still admit aren't
+listed, since only their next sign-in can tell.
 
 The check runs when the person signs in, so sessions they already have keep
 working until they sign in again or the sessions expire. To end them right

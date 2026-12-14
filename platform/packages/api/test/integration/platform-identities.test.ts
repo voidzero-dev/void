@@ -4,7 +4,11 @@ import {
   importLegacyAuthentication,
   stageLoginConfiguration,
 } from '../../src/auth/configuration.ts';
-import { resolvePlatformLogin } from '../../src/auth/identities.ts';
+import {
+  accountsRefusedAtNextSignIn,
+  readAdmissionState,
+  resolvePlatformLogin,
+} from '../../src/auth/identities.ts';
 import { suspendUser } from '../../src/db.ts';
 import {
   platformAuthSettings,
@@ -393,6 +397,54 @@ describe('platform admission re-check at login', () => {
       resolvePlatformLogin(env.db, env, sso, { ...oidcIdentity, groups: ['sales'] }),
     ).rejects.toMatchObject({ code: 'oidc_group_not_allowed' });
     expect(await revokedAt(session)).toBeNull();
+  });
+
+  it('lists only accounts no company login, Access identity or grant could admit', async () => {
+    await importLegacyAuthentication(env.db, env);
+    const linkedOnly = await createTestUser(env.db, 'linked-only', 'github', 'linked-subject');
+    await linkCompanyLogin(linkedOnly.id);
+    const joined = await createTestUser(env.db, 'joined', 'oidc:company', 'joined-subject');
+    await env.db.insert(platformLoginIdentities).values({
+      id: crypto.randomUUID(),
+      user_id: joined.id,
+      connection_id: 'company',
+      issuer: oidcIdentity.issuer,
+      subject: 'joined-subject',
+    });
+    await createTestUser(env.db, 'granted', 'github', 'granted-subject');
+    await createTestUser(env.db, 'admin', 'github', 'admin-subject', 'custom', 'admin');
+    await allow([{ type: 'github', pattern: 'granted' }]);
+    // Saved before company admission required OIDC groups: only the joining login stays trusted.
+    await env.db
+      .update(platformAuthSettings)
+      .set({ admission: { mode: 'company', access: false, connections: ['company'] } });
+    const state = (await readAdmissionState(env.db, env))!;
+    const listed = await accountsRefusedAtNextSignIn(env.db, state);
+    expect(listed.accounts.map((account) => account.login)).toEqual(['linked-only']);
+
+    // With a required group, a trusted login may admit anyone linked to it; only sign-in can tell.
+    await stageLoginConfiguration(
+      env.db,
+      env,
+      {
+        id: 'company',
+        kind: 'oidc',
+        label: 'Company SSO',
+        clientId: 'client',
+        issuer: oidcIdentity.issuer,
+        requiredGroups: ['engineering'],
+      },
+      'secret',
+      1,
+    );
+    await env.db
+      .update(platformLoginConnections)
+      .set({ active_revision: 2 })
+      .where(eq(platformLoginConnections.id, 'company'));
+    expect((await accountsRefusedAtNextSignIn(env.db, state)).total).toBe(0);
+    expect(
+      await accountsRefusedAtNextSignIn(env.db, { ...state, admission: { mode: 'restricted' } }),
+    ).toMatchObject({ total: 2, accounts: [{ login: 'joined' }, { login: 'linked-only' }] });
   });
 
   it('applies the group-less exception only to the login the account joined through', async () => {
