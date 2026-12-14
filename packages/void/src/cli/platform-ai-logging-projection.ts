@@ -52,12 +52,12 @@ async function readInputs(client: QueryConnection): Promise<Inputs> {
   let catalog: AiLoggingPlanCatalog;
   let settings: PlanAiLoggingSettings;
   try {
-    // Installed platforms start with the custom plan as the default (see the API's
-    // initialPlanDefaultFor).
+    // An installed platform without a saved catalog defaults to the standard plan (see
+    // the API's initialPlanDefaultFor). Upgraded installations had theirs saved.
     const savedCatalog = saved.get(PLAN_CATALOG_SETTING);
     catalog =
       savedCatalog === undefined || savedCatalog === null
-        ? createDefaultPlanCatalog('custom')
+        ? createDefaultPlanCatalog('standard')
         : parsePlatformPlanCatalog(savedCatalog);
     settings = parsePlanAiLoggingSettings(saved.get(PLAN_AI_LOGGING_SETTING));
   } catch (error) {
