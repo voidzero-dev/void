@@ -18,17 +18,12 @@ import type { CloudflareConfig } from '@cloudflare/vite-plugin';
 import { join, resolve } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
-import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
-import {
-  detectPreset,
-  FRAMEWORK_PRESETS,
-  hasBackendFiles,
-  isStaticAppType,
-} from '../cli/preset.ts';
+import { resolveVoidAuthMigrationSchema } from '../auth/drizzle.ts';
+import { loadVoidAuthRuntime } from '../auth/node.ts';
+import { detectPreset, hasBackendFiles, isStaticAppType } from '../cli/preset.ts';
 import { isNodeTarget, readConfig } from '../config.ts';
-import { addLocalQueueProducers, restoreLocalD1Binding } from '../plugin-cloudflare-config.ts';
+import { addLocalQueueProducers } from '../plugin-cloudflare-config.ts';
 import { DEFAULT_WORKER_COMPAT_DATE } from '../shared/browser-compat.ts';
-import { hasOwnKey } from '../shared/has-own-key.ts';
 import { migrate } from './d1.ts';
 
 export type TestAppOptions = {
@@ -70,21 +65,18 @@ function analyzeTestApp(root: string): ApplicationAnalysis {
     throw unsupported(config.target);
   }
   const app = analyzeApplicationSync(root, { config, environment: 'prod' });
-  const name = app.framework?.name;
+  const { framework } = app;
   const appType = config.inference?.appType;
-  if (
-    name &&
-    hasOwnKey(FRAMEWORK_PRESETS, name) &&
-    FRAMEWORK_PRESETS[name].cloudflareArtifact === 'worker-output'
-  ) {
-    throw unsupported(name);
+  // Class B and C frameworks build their own Worker output instead of Build Output.
+  if (framework && framework.class !== 'a') {
+    throw unsupported(framework.name);
   }
   if (isStaticAppType(appType)) {
     throw unsupported('static');
   }
   if (!existsSync(getRootConfigPath(root)) || !existsSync(getWorkerConfigPath(root))) {
     // Pages can prerender into a Worker. An SSG dependency may only build the docs.
-    if (!name && !appType && !hasBackendFiles(root) && detectPreset(root)) {
+    if (!framework && !appType && !hasBackendFiles(root) && detectPreset(root)) {
       throw unsupported('static');
     }
     throw new Error(
@@ -152,7 +144,6 @@ async function prepareWorkers(
     CloudflareConfig['worker'],
     'env'
   >;
-  restoreLocalD1Binding(worker, app.bindingNames?.d1 ?? 'DB');
   // The sources can need a database that the last build didn't include.
   if (d1 && worker.env?.[d1]?.type !== 'd1') {
     throw new Error(
@@ -248,10 +239,13 @@ export async function createTestApp(options: TestAppOptions = {}): Promise<TestA
   }
   const d1 =
     app.dialect === 'sqlite' && app.needsDatabase ? (app.bindingNames?.d1 ?? 'DB') : undefined;
+  // The auth config sees the explicit vars, as the Worker does, and no local env files.
   const authSchema =
     d1 && app.authEnabled
-      ? (await resolveLocalVoidAuthMigration(root, 'sqlite', app.authConfigPath, { env: vars }))
-          .migrationSchema
+      ? resolveVoidAuthMigrationSchema(
+          await loadVoidAuthRuntime(root, 'sqlite', app.authConfigPath),
+          vars,
+        )
       : undefined;
 
   const { createTestServer } = await import('@cloudflare/test-server');

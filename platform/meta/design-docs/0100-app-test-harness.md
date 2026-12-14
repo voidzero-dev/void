@@ -261,7 +261,7 @@ only for outbound HTTP requests.
 - Copy the root config and default Worker to a temporary project. Build Output rejects
   symlinks. The copy keeps deploy artifacts unchanged, isolates the server from the
   project's env files and lets tests add framework queue producers. Storage starts
-  empty, so local D1 preview IDs don't matter. Reserve server env keys as preview does. Apply explicit `vars` before
+  empty, so local D1 IDs don't matter. Reserve server env keys as preview does. Apply explicit `vars` before
   dropping unset secrets so resource names stay protected. Supply a fixed test secret
   for Better Auth when omitted.
 - Remove Hyperdrive bindings without a local connection string so a provisioned Worker

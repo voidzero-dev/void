@@ -2,7 +2,11 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { getMiniflareDatabasePath } from '../migrations/runner.ts';
-import type { VoidAuthDialect, VoidAuthEnv } from '../runtime/auth/better-auth-shared.ts';
+import type {
+  VoidAuthDialect,
+  VoidAuthEnv,
+  VoidAuthRuntimeOptions,
+} from '../runtime/auth/better-auth-shared.ts';
 import {
   applyMySqlAuthMigrations,
   applyPgAuthMigrations,
@@ -16,34 +20,26 @@ import type { ModuleImporter } from './config.ts';
 import { resolveVoidAuthMigrationSchema } from './drizzle.ts';
 import type { VoidAuthMigrationSchema } from './drizzle.ts';
 
+/** Load the app's auth config with the providers from void.config.ts. */
+export async function loadVoidAuthRuntime(
+  root: string,
+  dialect: VoidAuthDialect,
+  configPath: string | null,
+  importModule: ModuleImporter = projectAuthConfigImporter(root),
+): Promise<VoidAuthRuntimeOptions> {
+  const userConfig = await loadVoidAuthConfig(configPath, importModule);
+  return { dialect, providers: readConfig(root).auth?.providers ?? null, userConfig };
+}
+
 /** Resolve the Better Auth tables for the app's auth config, as `vp dev` applies them. */
 export async function resolveLocalVoidAuthMigration(
   root: string,
   dialect: VoidAuthDialect,
   configPath: string | null = findVoidAuthConfig(root),
-  options: {
-    databaseUrl?: string;
-    importModule?: ModuleImporter;
-    env?: Record<string, unknown>;
-  } = {},
+  databaseUrl?: string,
+  importModule?: ModuleImporter,
 ): Promise<{ migrationSchema: VoidAuthMigrationSchema; connectionString: string | undefined }> {
-  const { databaseUrl, importModule } = options;
-  const authConfig = await loadVoidAuthConfig(
-    configPath,
-    importModule ?? projectAuthConfigImporter(root),
-  );
-  const runtime = {
-    dialect,
-    providers: readConfig(root).auth?.providers ?? null,
-    userConfig: authConfig,
-  };
-  // Built Worker tests resolve their schema with the same explicit values as the Worker.
-  if (options.env) {
-    return {
-      migrationSchema: resolveVoidAuthMigrationSchema(runtime, options.env),
-      connectionString: databaseUrl,
-    };
-  }
+  const runtime = await loadVoidAuthRuntime(root, dialect, configPath, importModule);
   const localEnv = loadLocalEnv(root);
   const connectionString =
     databaseUrl ?? (process.env.DATABASE_URL || localEnv.DATABASE_URL || undefined);
@@ -74,7 +70,8 @@ export async function runLocalVoidAuthMigrations(
     root,
     dialect,
     configPath,
-    { databaseUrl, importModule },
+    databaseUrl,
+    importModule,
   );
 
   if (dialect === 'sqlite') {
