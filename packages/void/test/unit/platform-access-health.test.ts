@@ -8,6 +8,7 @@ import {
   ensurePlatformAccessHealthChecks,
   platformAccessHealthTargets,
   platformPublicAccessTargets,
+  platformRetiredPublicAccess,
   verifyPlatformAccessHealthChecks,
 } from '../../src/cli/platform-access-health.ts';
 import {
@@ -760,99 +761,42 @@ describe('platform hostnames under account Default-Deny', () => {
     expect(env.apps.size).toBe(0);
   });
 
-  it('creates the public application when only a bookmark points at the hostname', async () => {
+  it.each(['bookmark', 'saas'])(
+    'creates the public application when only a %s app points at the hostname',
+    async (type) => {
+      const { env, input, plan } = publicInstall();
+      const apiHost = new URL(plan.apiUrl).hostname;
+      const link = { id: 'link', name: 'Platform API', type, domain: apiHost };
+      env.apps.set(link.id, link);
+      // A bookmark or SaaS app only links to the hostname, so it holds no hostname.
+      vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+        async (path, init) => {
+          if (init?.method !== 'POST') {
+            return env.transport.request(path, init);
+          }
+          env.apps.delete(link.id);
+          try {
+            return await env.transport.request(path, init);
+          } finally {
+            env.apps.set(link.id, link);
+          }
+        },
+      );
+      await ensurePlatformAccessHealthChecks(input);
+      expect(
+        [...env.apps.values()]
+          .flatMap((app) => (app.domain === apiHost ? [String(app.type)] : []))
+          .sort(),
+      ).toEqual([type, 'self_hosted'].sort());
+    },
+  );
+
+  it('leaves a hostname alone when an application of another type holds it', async () => {
     const { env, input, plan } = publicInstall();
     const apiHost = new URL(plan.apiUrl).hostname;
-    const bookmark = { id: 'bookmark', name: 'Platform API', type: 'bookmark', domain: apiHost };
-    env.apps.set(bookmark.id, bookmark);
-    // A bookmark only links from the App Launcher, so it holds no hostname.
-    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
-      async (path, init) => {
-        if (init?.method !== 'POST') {
-          return env.transport.request(path, init);
-        }
-        env.apps.delete(bookmark.id);
-        try {
-          return await env.transport.request(path, init);
-        } finally {
-          env.apps.set(bookmark.id, bookmark);
-        }
-      },
-    );
+    env.apps.set('ssh', { id: 'ssh', name: 'Platform SSH', type: 'ssh', domain: apiHost });
     await ensurePlatformAccessHealthChecks(input);
-    expect(
-      [...env.apps.values()]
-        .flatMap((app) => (app.domain === apiHost ? [String(app.type)] : []))
-        .sort(),
-    ).toEqual(['bookmark', 'self_hosted']);
-  });
-
-  function installed(options: { email?: boolean } = {}) {
-    const { env, input, plan } = publicInstall(options);
-    const completedAt = new Date().toISOString();
-    const ready = (key: string, name: string) => ({
-      configHash: 'hash',
-      id: name,
-      key,
-      kind: 'worker' as const,
-      name,
-      ownership: 'created' as const,
-      state: 'ready' as const,
-    });
-    const { apiWorker, emailGatewayWorker } = plan.deployment.resources;
-    const manifest = recordInstallationStep(
-      {
-        ...input.manifest,
-        resources: [
-          ready('api-worker', apiWorker),
-          ...(options.email ? [ready('email-gateway-worker', emailGatewayWorker)] : []),
-        ],
-        endpoints: { apiUrl: plan.apiUrl, proxyUrl: plan.proxyUrl, dashboardUrl: null },
-      },
-      { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
-      completedAt,
-    );
-    return { env, input, plan, manifest };
-  }
-
-  it('removes the public application of a hostname the platform no longer uses', async () => {
-    const { env, input, plan, manifest } = installed();
-    await ensurePlatformAccessHealthChecks(input);
-    const oldHost = new URL(plan.apiUrl).hostname;
-    const old = [...env.apps.values()].find((app) => app.domain === oldHost);
-    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    await ensurePlatformAccessHealthChecks({
-      ...input,
-      manifest,
-      plan: { ...plan, apiUrl: 'https://platform.example.com' },
-    });
-    expect(env.apps.has(String(old?.id))).toBe(false);
-    expect(domains(env)).toContain('platform.example.com');
-    expect(
-      Object.keys(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources),
-    ).toEqual(
-      expect.not.arrayContaining([
-        platformPublicAccessTargets(plan).find((target) => target.label === 'API')?.key,
-      ]),
-    );
-  });
-
-  it('removes the email gateway public application once email is turned off', async () => {
-    const { env, input, plan, manifest } = installed({ email: true });
-    await ensurePlatformAccessHealthChecks(input);
-    const gateway = `${plan.deployment.resources.emailGatewayWorker}.account.workers.dev`;
-    expect(domains(env)).toContain(gateway);
-    const deployment = createPlatformDeploymentManifest({
-      ...plan.deployment,
-      capabilities: { ...plan.deployment.capabilities, email: false },
-    });
-    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    await ensurePlatformAccessHealthChecks({
-      ...input,
-      manifest: { ...manifest, deployment },
-      plan: { ...plan, actions: [], deployment },
-    });
-    expect(domains(env)).not.toContain(gateway);
+    expect([...env.apps.values()].filter((app) => app.domain === apiHost)).toHaveLength(1);
   });
 
   it('reports every platform application that could not be created', async () => {
@@ -881,23 +825,115 @@ describe('platform hostnames under account Default-Deny', () => {
     );
   });
 
-  async function retiring() {
-    const { env, input, plan, manifest } = installed();
+  it('reports one rejected credential once, as the original error', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const denied = new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method === 'POST') {
+          throw denied;
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
+  });
+
+  it('reports a rejected credential as itself alongside other failures', async () => {
+    const { env, input } = publicInstall({ email: true });
+    const apiHost = new URL(input.plan.apiUrl).hostname;
+    const denied = new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
+    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
+      async (path, init) => {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as { domain?: string };
+          throw body.domain === apiHost
+            ? denied
+            : new PlatformCloudflareApiError(`Cloudflare API error: ${body.domain}`, 500);
+        }
+        return env.transport.request(path, init);
+      },
+    );
+    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
+  });
+
+  /**
+   * An installed public platform whose upgrade moves the API to a domain. The
+   * moving upgrade itself runs against the old recorded endpoints; `after` is
+   * the next run, once the installation recorded the new endpoints.
+   */
+  async function moving() {
+    const { env, input, plan } = publicInstall();
     await ensurePlatformAccessHealthChecks(input);
+    const completedAt = new Date().toISOString();
+    const manifest = recordInstallationStep(
+      {
+        ...input.manifest,
+        resources: [
+          {
+            configHash: 'hash',
+            id: plan.deployment.resources.apiWorker,
+            key: 'api-worker',
+            kind: 'worker' as const,
+            name: plan.deployment.resources.apiWorker,
+            ownership: 'created' as const,
+            state: 'ready' as const,
+          },
+        ],
+        endpoints: { apiUrl: plan.apiUrl, proxyUrl: plan.proxyUrl, dashboardUrl: null },
+      },
+      { key: 'app-access-initialized:v1', completedAt, resultHash: 'setup-complete' },
+      completedAt,
+    );
     const key = platformPublicAccessTargets(plan).find((target) => target.label === 'API')!.key;
     const recorded = () =>
       JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[key] as
         | { id: string; name: string; fingerprint: string }
         | undefined;
     const app = env.apps.get(recorded()!.id)!;
-    const moved = { ...input, manifest, plan: { ...plan, apiUrl: 'https://platform.example.com' } };
-    return { env, input, moved, key, recorded, app };
+    const moved = { ...plan, apiUrl: 'https://platform.example.com' };
+    const during = { ...input, manifest, plan: moved };
+    const after = {
+      ...during,
+      manifest: { ...manifest, endpoints: { ...manifest.endpoints, apiUrl: moved.apiUrl } },
+    };
+    return { env, input, during, after, key, recorded, app };
   }
+
+  it('removes the old hostname application only after the platform moved off it', async () => {
+    const { env, during, after, recorded, app } = await moving();
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(during);
+    expect(domains(env)).toContain('platform.example.com');
+    expect(env.apps.has(String(app.id))).toBe(true);
+    await ensurePlatformAccessHealthChecks(after);
+    expect(env.apps.has(String(app.id))).toBe(false);
+    expect(recorded()).toBeUndefined();
+  });
+
+  it('removes the old hostname application when the upgrade is rerun with a token', async () => {
+    const { env, during, after, recorded, app } = await moving();
+    // The new domain is exempt, so the moving upgrade needed no token.
+    env.organization.deny_unmatched_requests_exempted_zone_names = ['example.com'];
+    await ensurePlatformAccessHealthChecks(during);
+    expect(platformRetiredPublicAccess(after)).toEqual([[expect.any(String), recorded()]]);
+    const notices: Array<string> = [];
+    env.calls.length = 0;
+    await ensurePlatformAccessHealthChecks({ ...after, notify: (m) => notices.push(m) });
+    expect(notices).toEqual([
+      `Void could not remove its public Access applications for hostnames the platform no longer uses: ${String(app.name)} (${String(app.id)}). Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
+    ]);
+    expect(env.calls).toEqual([]);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await ensurePlatformAccessHealthChecks(after);
+    expect(env.apps.has(String(app.id))).toBe(false);
+    expect(recorded()).toBeUndefined();
+  });
 
   it.each(['id', 'name', 'fingerprint', 'policy'] as const)(
     'leaves a retired public application in place when its %s changed',
     async (change) => {
-      const { env, input, moved, key, recorded, app } = await retiring();
+      const { env, input, after, key, recorded, app } = await moving();
       const id = String(app.id);
       if (change === 'id') {
         const original = env.transport.request;
@@ -923,7 +959,7 @@ describe('platform hostnames under account Default-Deny', () => {
       }
       vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
       env.calls.length = 0;
-      await expect(ensurePlatformAccessHealthChecks(moved)).rejects.toThrow(
+      await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
         change === 'policy'
           ? 'does not match the single Bypass policy for Everyone'
           : `changed since Void created it`,
@@ -934,100 +970,48 @@ describe('platform hostnames under account Default-Deny', () => {
     },
   );
 
-  it('warns and continues when no app-access token can remove a retired application', async () => {
-    const { env, input, plan, manifest } = installed({ email: true });
-    await ensurePlatformAccessHealthChecks(input);
-    const gateway = platformPublicAccessTargets(plan).find(
-      (target) => target.label === 'email gateway',
-    )!;
-    const recorded = JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[
-      gateway.key
-    ];
-    const deployment = createPlatformDeploymentManifest({
-      ...plan.deployment,
-      capabilities: { ...plan.deployment.capabilities, email: false },
-    });
-    const notices: Array<string> = [];
-    env.calls.length = 0;
-    await ensurePlatformAccessHealthChecks({
-      ...input,
-      manifest: { ...manifest, deployment },
-      plan: { ...plan, actions: [], deployment },
-      notify: (message) => notices.push(message),
-    });
-    expect(notices).toEqual([
-      `Void could not remove its public Access applications for hostnames the platform no longer uses: ${recorded.name} (${recorded.id}). Set VOID_PLATFORM_APP_ACCESS_TOKEN and rerun the upgrade so Void removes them.`,
-    ]);
-    expect(env.calls).toEqual([]);
-    expect(env.apps.has(recorded.id)).toBe(true);
-  });
-
   it('forgets a retired application that was already deleted', async () => {
-    const { env, input, moved, recorded, app } = await retiring();
+    const { env, input, after, recorded, app } = await moving();
     env.apps.delete(String(app.id));
     vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    await ensurePlatformAccessHealthChecks(moved);
+    await ensurePlatformAccessHealthChecks(after);
     expect(recorded()).toBeUndefined();
-    expect(domains(env)).toContain('platform.example.com');
     expect(input.checkpoint.accessHealthProvisioningJson).not.toContain(String(app.id));
   });
 
   it('removes a retired application whose create outcome was never recorded', async () => {
-    const { env, input, moved, key, recorded, app } = await retiring();
+    const { env, input, after, key, recorded, app } = await moving();
     const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
     state.resources[key] = { ...state.resources[key], pending: true, id: undefined };
     input.checkpoint.accessHealthProvisioningJson = JSON.stringify(state);
     vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    await ensurePlatformAccessHealthChecks(moved);
+    await ensurePlatformAccessHealthChecks(after);
     expect(env.apps.has(String(app.id))).toBe(false);
     expect(recorded()).toBeUndefined();
   });
 
-  it('reports one rejected credential once, as the original error', async () => {
-    const { env, input } = publicInstall({ email: true });
-    const denied = new PlatformCloudflareApiError('Cloudflare API error: denied', 403);
-    vi.spyOn(PlatformCloudflareClient.prototype, 'request').mockImplementation(
-      async (path, init) => {
-        if (init?.method === 'POST') {
-          throw denied;
-        }
-        return env.transport.request(path, init);
-      },
-    );
-    await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
-  });
-
-  it('gives a hostname that moves to another platform role its own application', async () => {
-    const { env, input, plan, manifest } = installed();
-    await ensurePlatformAccessHealthChecks(input);
-    const apiHost = new URL(plan.apiUrl).hostname;
-    const outgoing = [...env.apps.values()].find((app) => app.domain === apiHost)!;
+  it('stops when several applications carry a retired create name', async () => {
+    const { env, input, after, key, recorded, app } = await moving();
+    const state = JSON.parse(input.checkpoint.accessHealthProvisioningJson);
+    state.resources[key] = { ...state.resources[key], pending: true, id: undefined };
+    input.checkpoint.accessHealthProvisioningJson = JSON.stringify(state);
+    env.apps.set('twin', { ...structuredClone(app), id: 'twin', domain: 'other.example.com' });
     vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    const moved = { ...plan, apiUrl: 'https://platform.example.com', proxyUrl: plan.apiUrl };
-    await ensurePlatformAccessHealthChecks({ ...input, manifest, plan: moved });
-    const incoming = [...env.apps.values()].find((app) => app.domain === apiHost);
-    expect(incoming?.id).not.toBe(outgoing.id);
-    expect(domains(env)).toEqual(
-      [
-        apiHost,
-        'platform.example.com',
-        platformAccessHealthTargets(plan)[0].destination.split('/')[0],
-      ].sort((a, b) => a.localeCompare(b)),
+    env.calls.length = 0;
+    await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
+      `Several Access applications are named ${String(app.name)}`,
     );
-    const proxy = platformPublicAccessTargets(moved).find((target) => target.label === 'proxy')!;
-    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[proxy.key].id).toBe(
-      incoming?.id,
-    );
+    expect(env.calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+    expect(recorded()).toMatchObject({ pending: true });
   });
 
   it('keeps the record of a retired application whose deletion failed', async () => {
-    const { env, moved, recorded, app } = await retiring();
+    const { env, after, recorded, app } = await moving();
     env.failDelete(String(app.id), 500);
     vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
-    await expect(ensurePlatformAccessHealthChecks(moved)).rejects.toThrow(
+    await expect(ensurePlatformAccessHealthChecks(after)).rejects.toThrow(
       'Cloudflare API error: delete failed',
     );
     expect(recorded()?.id).toBe(app.id);
-    expect(domains(env)).toContain('platform.example.com');
   });
 });

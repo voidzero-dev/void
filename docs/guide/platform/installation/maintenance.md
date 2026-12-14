@@ -59,7 +59,7 @@ creates one public Access application for each blocked platform hostname: the
 API, the proxy, and the email gateway when email is enabled. Each application
 covers only that hostname and has a single Bypass policy for Everyone. Void's own
 sign-in and tokens still protect these hostnames. Void skips a hostname that
-already has a self-hosted Access application (a bookmark doesn't count), and
+already has an Access application on it (a bookmark or SaaS app doesn't count), and
 `void platform uninstall` removes the applications it created.
 
 Void creates these applications with the app-access token. The token needs
@@ -75,13 +75,13 @@ stops before making changes when Default-Deny would block that hostname. Set
 application. Or create a self-hosted Access application for the hostname with an
 **Action → Bypass**, **Include → Everyone** policy, then rerun.
 
-When an upgrade moves a platform hostname or turns email off, Void removes the
-public application it created for the hostname the platform no longer uses. It
-first checks that the application still covers only that hostname with its
-single Bypass policy. If someone changed it, the upgrade stops and leaves it in
-place for you to review. Without `VOID_PLATFORM_APP_ACCESS_TOKEN`, the upgrade
-continues and names the applications to remove; set the variable and rerun the
-upgrade to remove them.
+When an upgrade moves a platform hostname, the old hostname keeps its public
+application until the platform has switched to the new one. The next upgrade
+removes it, after checking that it still covers only that hostname with its
+single Bypass policy. If someone changed the application, every upgrade stops
+until you delete it or restore it. Without `VOID_PLATFORM_APP_ACCESS_TOKEN`, the
+upgrade continues and names the applications to remove; set the variable and
+rerun the upgrade to remove them.
 
 Platforms with Access protection use the company Access application instead, so
 Void adds no Bypass applications for them. Cloudflare allows one Access

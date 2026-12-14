@@ -218,7 +218,8 @@ these permissions. Void checks Access reads before provisioning and reuses that
 management token during Access setup, so you do not need a second API token.
 For applications in another account, provide a token scoped to that identity
 account when asked. Void saves a token you enter only after Access setup
-succeeds with it, and asks again if Cloudflare later rejects the saved one. Scripts can supply an explicit override through
+succeeds with it, and asks again if Cloudflare later rejects the saved one.
+Scripts can supply an explicit override through
 `VOID_PLATFORM_ACCESS_SETUP_TOKEN`. The platform's runtime token does not need
 Access management permissions. See Cloudflare's
 [Access API](https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/applications/)

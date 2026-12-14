@@ -18,7 +18,10 @@ import {
   recoverPlatformAccessResource,
   verifyPublicApplication,
 } from './platform-access-provision.ts';
-import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
+import type {
+  PlatformAccessCheckpoint,
+  PlatformAccessResource,
+} from './platform-access-provision.ts';
 import { parsePlatformAccessSetupSpec } from './platform-access-setup.ts';
 import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -82,17 +85,48 @@ export function platformPublicAccessTargets(
   return targets.map((target) => ({
     ...target,
     hostname: target.hostname.toLowerCase(),
-    key: `public-${target.workerKey.replace(/-worker$/, '')}-${createHash('sha256').update(target.hostname.toLowerCase()).digest('hex').slice(0, 12)}`,
+    key: publicAccessKey(target.workerKey, target.hostname),
   }));
 }
 
-/** Application types that Access enforces on their hostnames; bookmarks and SaaS apps only link. */
-const HOSTNAME_APPLICATION_TYPES = new Set(['self_hosted', 'ssh', 'vnc', 'rdp']);
+function publicAccessKey(
+  workerKey: PlatformPublicAccessTarget['workerKey'],
+  hostname: string,
+): string {
+  return `public-${workerKey.replace(/-worker$/, '')}-${createHash('sha256').update(hostname.toLowerCase()).digest('hex').slice(0, 12)}`;
+}
+
+/**
+ * Public applications Void recorded for hostnames the platform neither plans
+ * nor still serves. A hostname stays in the recorded endpoints until the
+ * upgrade that moves it has switched the Workers over, so it is never retired
+ * while clients may still use it.
+ */
+export function platformRetiredPublicAccess(
+  input: Pick<AccessHealthInput, 'plan' | 'manifest' | 'checkpoint'>,
+): Array<[string, PlatformAccessResource]> {
+  const encoded = input.checkpoint.accessHealthProvisioningJson;
+  if (!encoded) {
+    return [];
+  }
+  const { apiUrl, proxyUrl } = input.manifest.endpoints;
+  const kept = new Set([
+    ...platformPublicAccessTargets(input.plan).map((target) => target.key),
+    ...(apiUrl ? [publicAccessKey('api-worker', new URL(apiUrl).hostname)] : []),
+    ...(proxyUrl ? [publicAccessKey('proxy-worker', new URL(proxyUrl).hostname)] : []),
+  ]);
+  return Object.entries((JSON.parse(encoded) as PlatformAccessCheckpoint).resources ?? {}).filter(
+    ([key]) => key.startsWith('public-') && !kept.has(key),
+  );
+}
+
+/** Bookmarks and SaaS apps only link to a hostname; Access does not enforce them there. */
+const LINK_APPLICATION_TYPES = new Set(['bookmark', 'saas']);
 
 /** An application on the whole hostname (not only a path under it) already decides its traffic. */
 function coversHostname(app: Record<string, unknown>, hostname: string): boolean {
   return (
-    HOSTNAME_APPLICATION_TYPES.has(String(app.type)) &&
+    !LINK_APPLICATION_TYPES.has(String(app.type)) &&
     platformAccessPublicDestinations(app).some(
       (destination) =>
         !destination.replace(/\/\*?$/, '').includes('/') &&
@@ -265,11 +299,7 @@ async function reconcilePlatformAccessHealthChecks(
     throw new Error('platform: Access health recovery data belongs to a different installation.');
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
-  // Public applications Void recorded for hostnames the platform no longer uses.
-  const currentKeys = new Set(platformPublicAccessTargets(input.plan).map((target) => target.key));
-  let retired = Object.entries(state.resources).filter(
-    ([key]) => key.startsWith('public-') && !currentKeys.has(key),
-  );
+  let retired = platformRetiredPublicAccess(input);
   // Maintenance holds no app-management credential; only an explicit one may write.
   const maintenanceToken = !healthChecks
     ? process.env.VOID_PLATFORM_APP_ACCESS_TOKEN || undefined
@@ -337,28 +367,7 @@ async function reconcilePlatformAccessHealthChecks(
   if (!healthChecks && !publicTargets.length && !retired.length) {
     return;
   }
-  const listed = await access.list('apps');
-  // Retire first: a current target may reuse a retired hostname, and must not
-  // mistake Void's outgoing application for one the operator manages.
-  const retirements = await Promise.allSettled(
-    retired.map(async ([key, recorded]) => {
-      const id = recorded.id ?? listed.find((app) => app.name === recorded.name)?.id;
-      // Removed only while it is still exactly what Void created.
-      if (
-        typeof id === 'string' &&
-        (await readRecordedPublicApplication(access, { ...recorded, id })) !== null
-      ) {
-        await access.delete(`apps/${encodeURIComponent(id)}`);
-      }
-      delete state.resources[key];
-      save();
-      return id;
-    }),
-  );
-  const removed = new Set(
-    retirements.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
-  );
-  const inventory = listed.filter((app) => !removed.has(app.id as string | undefined));
+  const inventory = await access.list('apps');
   // Hostname applications take precedence over Worker and account Access policies.
   const destinations = inventory.flatMap((app) =>
     Array.isArray(app.destinations) ? (app.destinations as Array<Record<string, unknown>>) : [],
@@ -591,7 +600,28 @@ async function reconcilePlatformAccessHealthChecks(
   // run at once: one dispatch health path plus the API, proxy and email gateway.
   // Wait for all of them, so no checkpoint write lands after the caller handles
   // the first failure.
+  // Removed only while it is still exactly what Void created.
+  const retire = async ([key, recorded]: (typeof retired)[number]) => {
+    let id = recorded.id;
+    if (!id) {
+      // An interrupted create for a hostname that is gone: nothing to remove
+      // unless exactly one application carries its recorded name.
+      const matching = inventory.filter((app) => app.name === recorded.name);
+      if (matching.length > 1) {
+        throw new Error(
+          `platform: Several Access applications are named ${recorded.name}. Remove the extra ones, then rerun.`,
+        );
+      }
+      id = matching.length ? String(matching[0].id) : undefined;
+    }
+    if (id && (await readRecordedPublicApplication(access, { ...recorded, id })) !== null) {
+      await access.delete(`apps/${encodeURIComponent(id)}`);
+    }
+    delete state.resources[key];
+    save();
+  };
   const results = await Promise.allSettled([
+    ...retired.map(retire),
     ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) => {
       const hostname = destination.slice(0, -'/health'.length);
       const overrideKey = key + '-override';
@@ -645,11 +675,19 @@ async function reconcilePlatformAccessHealthChecks(
   // Identical failures, such as one rejected credential, say the same thing once.
   const failures = [
     ...new Map(
-      [...retirements, ...results].flatMap((result) =>
+      results.flatMap((result) =>
         result.status === 'rejected' ? [[errorMessage(result.reason), result.reason]] : [],
       ),
     ).values(),
   ];
+  // A rejected credential decides the outcome; callers recognize it by type.
+  const rejected = failures.find(
+    (failure): failure is PlatformCloudflareApiError =>
+      failure instanceof PlatformCloudflareApiError && [401, 403].includes(failure.status),
+  );
+  if (rejected) {
+    throw rejected;
+  }
   if (failures.length > 1) {
     throw new AggregateError(
       failures,
