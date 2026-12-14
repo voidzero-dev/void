@@ -119,7 +119,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
     tz,
   } = pageData;
   const mode = admission?.mode ?? (enabled ? 'restricted' : 'public');
-  const companyMethods = methods.filter((method) => method.enabled && method.kind !== 'github');
+  const companyMethods = methods.filter((method) => method.enabled && method.company);
 
   return (
     <Layout platformName={platformName} title="Access" username={username}>

@@ -1,4 +1,8 @@
-import { PLATFORM_LOGIN_KINDS, parsePlatformLoginConfiguration } from '@void/platform';
+import {
+  PLATFORM_LOGIN_KINDS,
+  establishesCompanyMembership,
+  parsePlatformLoginConfiguration,
+} from '@void/platform';
 import type { PlatformLoginConfiguration } from '@void/platform';
 import { and, eq, gt, inArray, ne } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -339,11 +343,16 @@ export async function loadSignupPage(context: AdminContext, path: string) {
     directEntries,
     initialized: authentication.initialized,
     revision: authentication.initialized ? authentication.revision : null,
-    methods: authentication.methods.map(({ id, kind, label, enabled }) => ({
-      id,
-      kind,
-      label,
-      enabled,
+    methods: authentication.methods.map((method) => ({
+      id: method.id,
+      kind: method.kind,
+      label: method.label,
+      enabled: method.enabled,
+      // Judge the active revision, as company admission validation does.
+      company:
+        'activeConfiguration' in method &&
+        !!method.activeConfiguration &&
+        establishesCompanyMembership(method.activeConfiguration),
     })),
     protection: Boolean(authentication.protection),
     invitations: invitationPage.invitations.map((invitation) => ({

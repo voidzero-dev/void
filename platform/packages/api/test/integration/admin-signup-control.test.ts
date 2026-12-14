@@ -236,23 +236,31 @@ describe('company signup policy', () => {
   });
 
   async function enableOidc(requiredGroups: Array<string>) {
+    const [existing] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'company'));
     await stageLoginConfiguration(
       env.db,
       env,
       {
         id: 'company',
         kind: 'oidc',
-        label: 'Company',
+        label: 'Company SSO',
         clientId: 'client',
         issuer: 'https://accounts.google.com',
         requiredGroups,
       },
       'secret',
-      null,
+      existing?.revision ?? null,
     );
+    const [staged] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'company'));
     await env.db
       .update(platformLoginConnections)
-      .set({ enabled: true, active_revision: 1 })
+      .set({ enabled: true, active_revision: staged.revision })
       .where(eq(platformLoginConnections.id, 'company'));
   }
 
@@ -264,6 +272,23 @@ describe('company signup policy', () => {
       connections: 'company',
     });
   }
+
+  it('offers only login methods that company admission would accept', async () => {
+    // The policy form's company checkboxes, by label.
+    const offered = async () => {
+      const html = (await (await request(page)).text()).replaceAll('<!-- -->', '');
+      const form = html.slice(html.indexOf('action="/admin/signup-control/policy"'));
+      return ['GitHub', 'Company SSO'].filter((label) =>
+        form.slice(0, form.indexOf('</form>')).includes(`>${label}<`),
+      );
+    };
+    // Neither GitHub nor an OIDC login without a group may admit company members.
+    await enableOidc([]);
+    expect(await offered()).toEqual([]);
+
+    await enableOidc(['employees']);
+    expect(await offered()).toEqual(['Company SSO']);
+  });
 
   it('refuses to trust an OIDC login without a required group for company signup', async () => {
     await enableOidc([]);
