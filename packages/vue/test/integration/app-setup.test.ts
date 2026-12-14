@@ -104,6 +104,21 @@ const requestState = inject("app-state").value?.toISOString();
 </script>
 <template><p id="setup-error">{{ observedError }}</p><p id="setup-error-state">{{ requestState }}</p></template>`,
   );
+  mkdirSync(join(pages, 'app-setup-client-error'));
+  writeFileSync(
+    join(pages, 'app-setup-client-error/index.vue'),
+    `<script setup>
+if (!import.meta.env.SSR) throw new Error("client error probe");
+</script><template><p>Page</p></template>`,
+  );
+  writeFileSync(
+    join(pages, 'app-setup-client-error/_error.vue'),
+    `<script setup>
+import { observedError } from "../../src/vue-app.ts";
+defineProps(["error"]);
+</script>
+<template><p id="client-error">{{ observedError }}</p><p id="client-error-origin">{{ error.origin }}</p></template>`,
+  );
   writeFileSync(
     join(pages, 'setup-head.vue'),
     `<script setup>
@@ -292,6 +307,20 @@ it('includes setup styles in the initial HTML of static island pages', async () 
   expect(response.status).toBe(200);
   const html = await response.text();
   expect(html).toContain(SETUP_CSS);
+});
+
+it('gives the setup error handler a browser error that a page boundary caught', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/app-setup-client-error`);
+    // The boundary keeps the error from outer boundaries without hiding it from the app.
+    await expect
+      .poll(() => page.locator('#client-error').textContent())
+      .toBe('Error: client error probe');
+    expect(await page.locator('#client-error-origin').textContent()).toBe('browser');
+  } finally {
+    await page.context().close();
+  }
 });
 
 it('reports a render error to the setup error handler and renders the page boundary', async () => {

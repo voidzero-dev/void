@@ -7,10 +7,11 @@ import {
   realpathSync,
   existsSync,
   readFileSync,
+  readdirSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
-import type { Browser } from 'playwright';
+import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
 import {
@@ -19,7 +20,7 @@ import {
   spawnTestServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
-import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
@@ -38,6 +39,7 @@ export function describePageErrors(framework: PageErrorsFramework): void {
 function pageErrorsSuite(framework: PageErrorsFramework): void {
   let fixture: IsolatedPlayground;
   let child: ReturnType<typeof spawn>;
+  let server: StartedServer;
   let browser: Browser;
   let base: string;
   const extension = framework === 'vue' ? 'vue' : framework === 'svelte' ? 'svelte' : 'tsx';
@@ -89,7 +91,7 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
     );
     write(
       'middleware/shared.ts',
-      `import { defineMiddleware } from 'void/handler'; export default defineMiddleware(async (c,next)=>{c.set('shared',{viewer:'alice',...(c.req.header('X-Test-No-Root') ? { noRoot: true } : {})}); c.header('X-Security','retained'); const guard=c.req.header('X-Test-Guard'); if(guard==='not-found') return c.notFound(); if(guard==='explicit') return c.text('Hidden by guard',404); await next(); if(guard==='after-not-found') c.res=await c.notFound();});`,
+      `import { defineMiddleware } from 'void/handler'; export default defineMiddleware(async (c,next)=>{c.set('shared',{viewer:'alice',...(c.req.header('X-Test-No-Root') ? { noRoot: true } : {}),...(c.req.header('X-Test-Broken-Error') ? { brokenError: true } : {})}); c.header('X-Security','retained'); const guard=c.req.header('X-Test-Guard'); if(guard==='not-found') return c.notFound(); if(guard==='explicit') return c.text('Hidden by guard',404); await next(); if(guard==='after-not-found') c.res=await c.notFound();});`,
     );
     write('pages/style.css', 'nav { color: rgb(20, 80, 100); }');
     write(
@@ -98,6 +100,9 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
 import { HTTPException } from 'hono/http-exception';
 export default defineMiddleware(async (c, next) => {
   const status = c.req.header('X-Test-Error-Status');
+  if (status === 'plain') {
+    throw new Error('SECRET_MIDDLEWARE_MARKER');
+  }
   if (status === '403' || status === '503') {
     c.header('Retry-After', '120');
     throw new HTTPException(status === '403' ? 403 : 503, {
@@ -224,15 +229,17 @@ export const loader = defineHandler(c => {
       'routes/old-terminal.ts',
       "export default (c) => c.redirect('/fatal/terminal?from=old');",
     );
+    const errorMeta = "error.origin + '|' + error.id + '|' + (error.stack ? 'stack' : 'no-stack')";
     write(
       `pages/_error.${extension}`,
       component(
         framework === 'vue'
-          ? '<h1>Error page</h1><p>{{error.message}}</p>'
-          : '<h1>Error page</h1><p>{error.message}</p>',
-        "if(params.kind==='terminal') throw new Error('SECRET_TERMINAL');",
+          ? `<h1>Error page</h1><p>{{error.message}}</p><p id="error-meta">{{${errorMeta}}}</p>`
+          : `<h1>Error page</h1><p>{error.message}</p><p id="error-meta">{${errorMeta}}</p>`,
+        "if(params.kind==='terminal'||shared.brokenError) throw new Error('SECRET_TERMINAL');",
       ),
     );
+    write(`pages/chunk-probe.${extension}`, component('<h1>Chunk probe</h1>'));
     write(`pages/nested/other.${extension}`, component('<h1>Other nested page</h1>'));
     write(`pages/islands/index.island.${extension}`, component('<h1>Island document</h1>'));
     write('pages/islands/index.server.ts', 'export const loader = c => c.notFound();');
@@ -269,13 +276,13 @@ export const loader = defineHandler(c => {
       'export const loader = () => new Response(null,{status:404});',
     );
     write('routes/api/missing.ts', `export const GET = c => c.text('API missing',404);`);
-    execFileSync('vp', ['build'], {
-      cwd: fixture.root,
-      stdio: 'pipe',
-      timeout: 60_000,
-      env: { ...process.env, NODE_ENV: 'production' },
-    });
-    const server = await startServer(
+    build();
+    server = await startBuiltServer();
+    base = server.base;
+    browser = await launchPagesBrowser();
+  }, 90_000);
+  function startBuiltServer() {
+    return startServer(
       (port) =>
         (child = spawnTestServer(process.execPath, ['dist/ssr/index.js'], {
           cwd: fixture.root,
@@ -283,9 +290,59 @@ export const loader = defineHandler(c => {
         })),
       30_000,
     );
-    base = server.base;
-    browser = await launchPagesBrowser();
-  }, 90_000);
+  }
+  function build() {
+    execFileSync('vp', ['build'], {
+      cwd: fixture.root,
+      stdio: 'pipe',
+      timeout: 60_000,
+      env: { ...process.env, NODE_ENV: 'production' },
+    });
+  }
+  /** The structured line the server logged for a request id. */
+  function loggedError(id: string): Record<string, unknown> | undefined {
+    const line = server
+      .output()
+      .split('\n')
+      .find((entry) => entry.includes(`"id":"${id}"`) && entry.includes('"page request failed"'));
+    return line
+      ? (JSON.parse(line.slice(line.indexOf('{'))) as Record<string, unknown>)
+      : undefined;
+  }
+  /** Records what boundaries pass to reportError(), before any app code runs. */
+  async function recordReports(page: Page) {
+    await page.addInitScript(() => {
+      const reports: Array<{ message: string; id: unknown }> = [];
+      Object.assign(window, { reports });
+      const report = window.reportError.bind(window);
+      window.reportError = (error: unknown) => {
+        reports.push({
+          message: error instanceof Error ? error.message : String(error),
+          id: (error as { pageErrorId?: unknown } | null)?.pageErrorId,
+        });
+        report(error);
+      };
+    });
+    return () =>
+      page.evaluate(
+        () => (window as unknown as { reports: Array<{ message: string; id: unknown }> }).reports,
+      );
+  }
+  /**
+   * Visits the chunk probe while its page module cannot load, and counts the document loads
+   * that follow. The module keeps failing, so the one reload lands on the same failure.
+   */
+  async function visitWithFailingModule(page: Page, target: string) {
+    // The document and page data for the URL still load; its page module never does.
+    await page.route('**/*chunk-probe*.js', (route) => route.abort());
+    await page.goto(target);
+    await page.waitForSelector('#app[data-hydrated="true"]');
+    let documentLoads = 0;
+    page.on('load', () => documentLoads++);
+    void page.evaluate(`window.testRouter.visit('/chunk-probe')`).catch(() => {});
+    await page.waitForURL(target.replace(/\/$/, '') + '/chunk-probe');
+    return () => documentLoads;
+  }
   afterAll(async () => {
     await browser?.close();
     if (child) {
@@ -373,6 +430,128 @@ export const loader = defineHandler(c => {
       expect(response.headers.get('Cache-Control')).toBe('no-store');
     },
   );
+
+  it.each(['HTML', 'Pages JSON'] as const)(
+    'renders a plain middleware throw through the root page boundary (%s)',
+    async (format) => {
+      const ray = `${format === 'HTML' ? '8a1b2c3d4e5f6789' : '9b2c3d4e5f6789a0'}-SJC`;
+      // This route throws a different error if its loader is reached.
+      const response = await fetch(base + '/items/unexpected', {
+        headers: {
+          'X-Test-Error-Status': 'plain',
+          'cf-ray': ray,
+          ...(format === 'Pages JSON'
+            ? { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION }
+            : { Accept: 'text/html' }),
+        },
+      });
+      const body = await response.text();
+      expect(response.status).toBe(500);
+      expect(body).not.toContain('SECRET_');
+      if (format === 'Pages JSON') {
+        expect(response.headers.get('X-VoidPages')).toBe('true');
+        const data = deserializePageData<{ props: { error: Record<string, unknown> } }>(body);
+        expect(data).toMatchObject({
+          props: {
+            error: { status: 500, message: 'Internal Server Error', id: ray, origin: 'server' },
+          },
+          shared: { viewer: 'alice' },
+          url: '/items/unexpected',
+        });
+        expect(data.props.error).not.toHaveProperty('stack');
+      } else {
+        expect(response.headers.get('Content-Type')).toContain('text/html');
+        expect(body).toContain('Error page');
+        expect(body).toContain('data-layout="root"');
+        expect(body).toContain(`server|${ray}|no-stack`);
+      }
+      // One structured line carries the id the page shows.
+      await expect
+        .poll(() => loggedError(ray))
+        .toMatchObject({
+          id: ray,
+          origin: 'server',
+          status: 500,
+          path: '/items/unexpected',
+          error: { message: 'SECRET_MIDDLEWARE_MARKER' },
+        });
+    },
+  );
+
+  it('gives each server error a random id off Cloudflare', async () => {
+    const ids: Array<unknown> = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(base + '/items/unexpected', {
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+      });
+      ids.push(
+        deserializePageData<{ props: { error: { id: string } } }>(await response.text()).props.error
+          .id,
+      );
+    }
+    expect(ids[0]).toMatch(/^[0-9a-f]{16}$/);
+    expect(ids[1]).toMatch(/^[0-9a-f]{16}$/);
+    expect(ids[1]).not.toBe(ids[0]);
+  });
+
+  it('renders the fallback screen when the root _error fails too', async () => {
+    const ray = '7c3d4e5f6789a0b1-LHR';
+    const response = await fetch(base + '/items/unexpected', {
+      headers: {
+        'X-Test-Error-Status': 'plain',
+        'X-Test-Broken-Error': 'true',
+        'cf-ray': ray,
+        Accept: 'text/html',
+      },
+    });
+    expect(response.status).toBe(500);
+    const html = await response.text();
+    expect(html).toContain('data-void-page-error');
+    expect(html).toContain("This page couldn't load");
+    expect(html).toContain(`<code>${ray}</code>`);
+    expect(html).not.toContain('SECRET_');
+    expect(html).not.toContain('dev only');
+  });
+
+  it('reports client render errors with the id the boundary shows', async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const reports = await recordReports(page);
+    try {
+      await page.goto(base);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.getByRole('link', { name: 'Crash', exact: true }).click();
+      await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      const meta = await page.locator('#error-meta').textContent();
+      expect(meta).toMatch(/^browser\|[0-9a-f]{16}\|no-stack$/);
+      expect(await reports()).toEqual([
+        { message: 'SECRET_CLIENT_MARKER', id: meta?.split('|')[1] },
+      ]);
+      // A server failure keeps the server's label.
+      await page.getByRole('link', { name: 'Unexpected', exact: true }).click();
+      await expect
+        .poll(() => page.locator('#error-meta').textContent())
+        .toMatch(/^server\|[0-9a-f]{16}\|no-stack$/);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('loads the document once when a page module fails to load, then renders _error', async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    const reports = await recordReports(page);
+    try {
+      const documentLoads = await visitWithFailingModule(page, base + '/');
+      await expect.poll(() => page.locator('h1').textContent()).toBe('Error page');
+      const meta = await page.locator('#error-meta').textContent();
+      expect(meta).toMatch(/^browser\|[0-9a-f]{16}\|no-stack$/);
+      expect(documentLoads()).toBe(1);
+      expect((await reports()).map((report) => report.id)).toEqual([meta?.split('|')[1]]);
+    } finally {
+      await page.close();
+    }
+  });
 
   it('returns status-correct documents and marked error payloads without exposing secrets', async () => {
     for (const [path, status] of [
@@ -541,12 +720,7 @@ export const loader = defineHandler(c => {
   it('refreshes a failed client page, preserves a common nested layout, and settles terminal navigation', async () => {
     const page = await browser.newPage();
     const diagnostics = collectBrowserDiagnostics(page);
-    const consoleErrors: Array<string> = [];
-    page.on('console', (message) => {
-      if (message.type() === 'error') {
-        consoleErrors.push(message.text());
-      }
-    });
+    const reports = await recordReports(page);
     page.setDefaultTimeout(8000);
     try {
       await page.goto(base);
@@ -573,15 +747,19 @@ export const loader = defineHandler(c => {
       ).toBe('yes');
       await visit('/old-terminal');
       await page
-        .getByRole('heading', { level: 1, name: 'Something went wrong', exact: true })
+        .getByRole('heading', { level: 1, name: "This page couldn't load", exact: true })
         .waitFor();
       expect(new URL(page.url()).pathname).toBe('/fatal/terminal');
       expect(new URL(page.url()).search).toBe('?from=old');
       expect(
         await page.getByRole('link', { name: 'Try again', exact: true }).getAttribute('href'),
       ).toBe(base + '/fatal/terminal?from=old');
-      // The adapters' error hooks replace framework logging, so the screen logs the failure.
-      expect(consoleErrors.join('\n')).toContain('SECRET_TERMINAL');
+      // The adapters' error hooks replace framework logging, so the screen reports the
+      // failure, with the reference it shows.
+      const terminal = (await reports()).find((report) => report.message === 'SECRET_TERMINAL');
+      expect(await page.locator('main[data-void-page-error] code').textContent()).toBe(
+        terminal?.id,
+      );
       expect(await page.locator('body').textContent()).not.toContain('SECRET_');
     } catch (error) {
       throw new Error(`Terminal navigation failed at ${page.url()}\n${diagnostics()}`, {
@@ -654,6 +832,22 @@ export const loader = defineHandler(c => {
         const screen = page.locator('main[data-void-page-error]');
         await screen.waitFor();
         expect(await screen.textContent()).toContain('SECRET_TERMINAL');
+        expect(await screen.textContent()).toContain('dev only');
+
+        // Dev sends the stack, from the server and from the browser.
+        const serverError = await fetch(dev.base + '/items/unexpected', {
+          headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        });
+        expect(
+          deserializePageData<{ props: { error: { stack?: string } } }>(await serverError.text())
+            .props.error.stack,
+        ).toContain('SECRET_SERVER_MARKER');
+        await page.goto(dev.base);
+        await page.waitForSelector('#app[data-hydrated="true"]');
+        await page.getByRole('link', { name: 'Crash', exact: true }).click();
+        await expect
+          .poll(() => page.locator('#error-meta').textContent())
+          .toMatch(/^browser\|[0-9a-f]{16}\|stack$/);
       } finally {
         await page.close();
       }
@@ -694,6 +888,55 @@ export const loader = defineHandler(c => {
       rmSync(join(fixture.root, 'public/404.html'));
     }
   });
+  it('reloads once then shows the fallback without boundaries, and serves public/500.html', async () => {
+    await killChild(child);
+    const removed = new Map<string, string>();
+    for (const path of readdirSync(join(fixture.root, 'pages'), {
+      recursive: true,
+    }) as Array<string>) {
+      if (/(?:^|[\\/])_(?:error|not-found)\./.test(path)) {
+        removed.set(path, readFileSync(join(fixture.root, 'pages', path), 'utf8'));
+        rmSync(join(fixture.root, 'pages', path));
+      }
+    }
+    expect(removed.size).toBeGreaterThan(0);
+    write(
+      'void.config.ts',
+      `import { defineConfig } from 'void/config'; export default defineConfig({target:'node'});`,
+    );
+    write('public/500.html', '<!doctype html><title>Custom</title><h1>Custom server error</h1>');
+    build();
+    server = await startBuiltServer();
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      const response = await fetch(server.base + '/items/unexpected', {
+        headers: { Accept: 'text/html', 'X-Test-Error-Status': 'plain' },
+      });
+      expect(response.status).toBe(500);
+      expect(await response.text()).toContain('Custom server error');
+
+      const reports = await recordReports(page);
+      const documentLoads = await visitWithFailingModule(page, server.base + '/');
+      const screen = page.locator('main[data-void-page-error]');
+      await screen.waitFor();
+      expect(documentLoads()).toBe(1);
+      const text = await screen.textContent();
+      expect(text).toContain("This page couldn't load");
+      expect(text).toContain('browser');
+      const [report] = await reports();
+      expect(text).toContain(`Reference ${String(report.id)}`);
+      expect(text).not.toContain('dev only');
+    } finally {
+      await page.close();
+      await killChild(child);
+      rmSync(join(fixture.root, 'public/500.html'));
+      for (const [path, source] of removed) {
+        write(join('pages', path), source);
+      }
+    }
+  });
+
   it('generates a server-only static 404 without request middleware or hydration data', async () => {
     await killChild(child);
     for (const path of [
