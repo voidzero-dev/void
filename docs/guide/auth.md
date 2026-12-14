@@ -305,8 +305,8 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
 - Void reads only the `Cf-Access-Jwt-Assertion` header. It ignores the unsigned `Cf-Access-Authenticated-User-Email` header and the `CF_Authorization` cookie.
 - The app serves only `/api/auth/get-session` and `/api/auth/sign-out`. Other auth endpoints return `404`, so don't combine this plugin with email or social sign-in.
 - `auth.signOut()` ends the Void session, but the next request starts a new one while Access still signs the visitor in. To sign out of Access too, send visitors to `/cdn-cgi/access/logout`.
-- A `POST` from another origin doesn't start a session unless that origin is in `trustedOrigins`.
-- Sessions start on page and API requests, not on WebSocket upgrades. A browser page's WebSocket uses the session from its page. A client that keeps no cookies gets no session on an upgrade.
+- A `POST` or WebSocket connection from another origin doesn't sign the visitor in unless that origin is in `trustedOrigins`.
+- A WebSocket upgrade without a session takes the user from the Access token for that connection and saves no session. A browser page's WebSocket uses the session from its page, and a client that keeps no cookies, such as a Node script, connects without leaving sessions behind.
 - `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required.
