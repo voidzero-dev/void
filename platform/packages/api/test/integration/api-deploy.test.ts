@@ -6243,16 +6243,18 @@ describe('Deploy with prerendering', () => {
 describe('Deploy-time calls into the new Worker', () => {
   /**
    * A dispatch namespace that enforces limits as Cloudflare does: a call to one of
-   * `heavy` paths throws once it runs under a CPU limit.
+   * `heavy` paths throws once it runs under a CPU limit, the first `times` times.
    */
-  function enforcingDispatch(heavy: ReadonlyArray<string>) {
+  function enforcingDispatch(heavy: ReadonlyArray<string>, times = Infinity) {
     const calls: Array<{ path: string; limits: unknown }> = [];
+    let thrown = 0;
     env.DISPATCH = {
       get: (_name: string, _args?: unknown, options?: { limits?: { cpuMs?: number } }) => ({
         fetch: async (request: Request) => {
           const path = new URL(request.url).pathname;
           calls.push({ path, limits: options?.limits });
-          if (heavy.includes(path) && options?.limits?.cpuMs) {
+          if (heavy.includes(path) && options?.limits?.cpuMs && thrown < times) {
+            thrown++;
             throw new Error('Worker exceeded CPU time limit.');
           }
           if (path === '/__void/ready') {
@@ -6281,10 +6283,11 @@ describe('Deploy-time calls into the new Worker', () => {
     return { project, user };
   }
 
-  function deployRequest(projectId: string, jwt: string) {
+  function deployRequest(projectId: string, jwt: string, limits?: { cpuMs: number }) {
     return buildDeployRequest(env, projectId, jwt, {
       manifest: {
         version: 3,
+        ...(limits && { limits }),
         bindings: { d1: ['DB'] },
         migrations: SQLITE_MIGRATIONS,
         revalidate: 60,
@@ -6325,8 +6328,43 @@ describe('Deploy-time calls into the new Worker', () => {
         "The readiness probe exceeded the plan's 10 ms CPU limit per invocation",
       ),
     });
-    // Retrying cannot help, so the probe runs once.
-    expect(calls.filter((call) => call.path === '/__void/ready')).toHaveLength(1);
+    // One retry for a cold isolate, then the deploy fails at once.
+    expect(calls.filter((call) => call.path === '/__void/ready')).toHaveLength(2);
+  });
+
+  it('passes when only the cold first readiness probe goes over the limit', async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-probe-cold');
+    const calls = enforcingDispatch(['/__void/ready'], 1);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt), env);
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({ event: 'done' });
+    expect(calls.filter((call) => call.path === '/__void/ready')).toHaveLength(2);
+  });
+
+  it("names the app's own CPU limit when worker.limits.cpu_ms set it", async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-app-cpu-limit');
+    enforcingDispatch(['/__void/ready']);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt, { cpuMs: 5 }), env);
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining(
+        'The readiness probe exceeded the 5 ms CPU limit set by worker.limits.cpu_ms',
+      ),
+    });
+  });
+
+  it('fails with the limit when the migration capability probe goes over it', async () => {
+    const { project, user } = await deployWithMigrationsAndPrerender('deploy-capability-limit');
+    enforcingDispatch(['/__void/migrate/capabilities']);
+
+    const res = await app.fetch(await deployRequest(project.id, user.jwt), env);
+    expect(parseDeployStream(await res.text()).at(-1)).toMatchObject({
+      event: 'error',
+      message: expect.stringContaining(
+        "The migration capability probe exceeded the plan's 10 ms CPU limit per invocation",
+      ),
+    });
   });
 
   it('names the plan limit for a prerendered page that goes over it', async () => {

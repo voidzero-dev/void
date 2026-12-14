@@ -36,7 +36,7 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import { deleteSandboxController, isManagedSandbox } from '../provisioning/sandbox-controller.ts';
-import { describeDispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
+import { getDeployTimeWorker } from '../routing-limits.ts';
 import { queueRouteKey, queueRouteRecord } from '../routing-records.ts';
 import { domainRouteKey, projectRouteKey } from '../routing.ts';
 import { buildRoutingJson, computeDispatchLimits } from '../routing.ts';
@@ -327,7 +327,6 @@ export async function publishWorkerDeployment(input: {
     const slugHost = platformProjectHostname(project, application);
     const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2);
 
-    const prewarmLimits = computeDispatchLimits(input.planLimits, manifest.limits);
     await prewarmPages({
       targets: prerenderPages,
       deadline: input.deadline,
@@ -344,16 +343,10 @@ export async function publishWorkerDeployment(input: {
         const userWorker = getDeployTimeWorker(
           context.env.DISPATCH,
           workerName,
-          prewarmLimits,
+          { planLimits: input.planLimits, manifestLimits: manifest.limits },
           'prewarm',
         );
-        let response: Response;
-        try {
-          response = await userWorker.fetch(new Request(url, { signal }));
-        } catch (err) {
-          const limit = describeDispatchLimitError(err, prewarmLimits);
-          throw limit ? new Error(limit, { cause: err }) : err;
-        }
+        const response = await userWorker.fetch(new Request(url, { signal }));
         // Mirror dispatch's live-miss / background write gate so prewarm
         // cannot seed an entry the edge would refuse. A render that opts
         // out — `x-revalidate: 0` (→ effectiveTtl 0) or `Cache-Control:

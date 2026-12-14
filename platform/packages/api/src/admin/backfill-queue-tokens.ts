@@ -1,10 +1,8 @@
 import { hmacSignState } from '../auth/hmac.ts';
 import { getDispatchWorkerProxyToken } from '../provisioning/cloudflare-api.ts';
 import type { ProxyTokenLookup } from '../provisioning/cloudflare-api.ts';
-import type { computeDispatchLimits } from '../routing-limits.ts';
+import type { DispatchLimits } from '../routing-limits.ts';
 import { QUEUE_ROUTE_PREFIX, readQueueRoute, serializeQueueRoute } from '../routing-records.ts';
-
-type DispatchLimits = ReturnType<typeof computeDispatchLimits>;
 
 export type BackfillQueueTokensOptions = Readonly<{
   accountId: string;

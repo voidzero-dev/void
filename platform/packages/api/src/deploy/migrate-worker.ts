@@ -8,11 +8,7 @@ import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
-import {
-  computeDispatchLimits,
-  describeDispatchLimitError,
-  getDeployTimeWorker,
-} from '../routing-limits.ts';
+import { DispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
 import type { PlanLimits } from '../tiers.ts';
 import type { DeployManifest, DeployEvent, Deployment, DeploymentStatus } from '../types.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
@@ -86,10 +82,11 @@ export async function migrateDeploymentWorker(input: {
     planLimits,
     deadline,
   } = input;
-  const limits = computeDispatchLimits(planLimits, manifest.limits);
-  const probeWorker = () => getDeployTimeWorker(context.env.DISPATCH, workerName, limits, 'probe');
+  const limitSource = { planLimits, manifestLimits: manifest.limits };
+  const probeWorker = () =>
+    getDeployTimeWorker(context.env.DISPATCH, workerName, limitSource, 'probe');
   const migrationWorker = () =>
-    getDeployTimeWorker(context.env.DISPATCH, workerName, limits, 'migration');
+    getDeployTimeWorker(context.env.DISPATCH, workerName, limitSource, 'migration');
 
   let migrationsApplied = 0;
   const pending = (manifest.migrations?.pending ?? 0) > 0;
@@ -115,8 +112,10 @@ export async function migrateDeploymentWorker(input: {
     };
     const readinessError = 'worker readiness probe failed: new worker not reachable after retries';
     let readinessFailure = 'no readiness attempts completed';
-    // Retrying cannot help a probe that goes over a plan limit.
-    let readinessLimit: string | null = null;
+    // A cold isolate's first request also pays its lazy start-up work, so a
+    // probe over a limit gets one more try on the warm isolate; a second
+    // failure is the app's steady state and fails the deploy at once.
+    let readinessLimitRetried = false;
     try {
       await retryWithBackoff<true>(
         async (attempt) => {
@@ -159,9 +158,11 @@ export async function migrateDeploymentWorker(input: {
             });
             return undefined;
           } catch (err) {
-            readinessLimit = describeDispatchLimitError(err, limits);
-            if (readinessLimit) {
-              throw err;
+            if (err instanceof DispatchLimitError) {
+              if (readinessLimitRetried) {
+                throw err;
+              }
+              readinessLimitRetried = true;
             }
             readinessFailure = `last readiness request threw: ${err instanceof Error ? err.message : String(err)}`;
             logger.warn('migrate', 'readiness_probe_attempt_failed', {
@@ -180,8 +181,8 @@ export async function migrateDeploymentWorker(input: {
         },
       );
     } catch (err) {
-      if (readinessLimit) {
-        throw new Error(`The readiness probe ${readinessLimit}`, { cause: err });
+      if (err instanceof DispatchLimitError) {
+        throw new Error(`The readiness probe ${err.message}`, { cause: err });
       }
       throw new Error(`${readinessError} (${readinessFailure})`, { cause: err });
     }
