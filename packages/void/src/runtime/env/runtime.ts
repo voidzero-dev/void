@@ -1,3 +1,5 @@
+import { getRequestScope, openRequest, runRequestToCompletion } from '../request-local.ts';
+import type { RequestInvocation } from '../request-local.ts';
 /**
  * Public runtime env API — exposed via "void/_env".
  *
@@ -5,7 +7,6 @@
  * Internal platform bindings (__VOID_*, __PROJECT_*) are filtered
  * from getRuntimeEnv() and blocked in getRuntimeBinding().
  */
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   envContext,
   asEnv,
@@ -18,16 +19,6 @@ import type { RuntimeEnv } from './raw.ts';
 
 export type { RuntimeEnv };
 
-type RuntimeRequestScope = {
-  resources: Map<object, unknown>;
-};
-
-// Shared across copies of this module for the reason given at `envContext`.
-const REQUEST_SCOPE_SYMBOL: unique symbol = Symbol.for('void.runtimeRequestScope.v1');
-const shared = globalThis as { [REQUEST_SCOPE_SYMBOL]?: AsyncLocalStorage<RuntimeRequestScope> };
-shared[REQUEST_SCOPE_SYMBOL] ??= new AsyncLocalStorage<RuntimeRequestScope>();
-const runtimeRequestContext = shared[REQUEST_SCOPE_SYMBOL];
-
 /** @internal Reuse a resource only within the current runtime request. */
 export function getRuntimeRequestResource<T>(
   // oxlint-disable-next-line quality/no-object-parameters -- The request cache keys entries by object identity.
@@ -35,7 +26,7 @@ export function getRuntimeRequestResource<T>(
   initialize: () => T,
   outsideScope?: () => T,
 ): T {
-  const scope = runtimeRequestContext.getStore();
+  const scope = getRequestScope();
   if (!scope) {
     if (outsideScope) {
       return outsideScope();
@@ -50,26 +41,24 @@ export function getRuntimeRequestResource<T>(
   return resource;
 }
 
-export function withRuntimeEnv<T>(env: unknown, fn: () => T): T {
+/**
+ * Run an entry point (fetch, cron, queue, email, Durable Object call) as one request.
+ * Inside an existing request, such as a rewrite, only the env changes. `invocation`
+ * supplies the `waitUntil` that after-response callbacks run in.
+ */
+export function withRuntimeEnv<T>(env: unknown, fn: () => T, invocation?: RequestInvocation): T {
   const resolved = asEnv(env);
-  if (!resolved) {
-    return fn();
-  }
-  if (runtimeRequestContext.getStore()) {
-    return envContext.run(resolved, fn);
-  }
-
-  const scope: RuntimeRequestScope = { resources: new Map() };
-  return envContext.run(resolved, () => runtimeRequestContext.run(scope, fn));
+  const run = resolved ? () => envContext.run(resolved, fn) : fn;
+  return getRequestScope() ? run() : openRequest(invocation ?? {}, run);
 }
 
 /**
- * @internal Run `fn` as a new request with `env`, even inside another request. `void/testing`
- * uses it so a nested `run()` never reuses the outer request's database client or session.
+ * @internal Run `fn` as a new request with `env`, even inside another request, and wait
+ * for its after-response callbacks. `void/testing` uses it so a nested `run()` never
+ * reuses the outer request's database client or session.
  */
-export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T): T {
-  const scope: RuntimeRequestScope = { resources: new Map() };
-  return envContext.run(env, () => runtimeRequestContext.run(scope, fn));
+export function withRuntimeRequest<T>(env: RuntimeEnv, fn: () => T | Promise<T>): Promise<T> {
+  return runRequestToCompletion(() => envContext.run(env, fn));
 }
 
 export function withRuntimeBindings<T>(env: unknown, fn: () => T): T {

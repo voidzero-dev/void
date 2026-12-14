@@ -1356,6 +1356,10 @@ export type { QueueMap } from './runtime/queues/index.ts';
 
 export { defer } from './pages/defer.ts';
 
+export { requestLocal, afterResponse } from './runtime/request-local.ts';
+
+export type { RequestLocal } from './runtime/request-local.ts';
+
 export type { Deferred, DeferredState, InferProps } from './pages/defer.ts';
 
 export type { HeadConfig, HeadDescriptor } from './pages/head.ts';

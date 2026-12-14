@@ -659,4 +659,6 @@ export { ValidationError } from '../../pages/validation-error.ts';
 export { defer } from '../../pages/defer.ts';
 export type { Deferred, InferProps } from '../../pages/defer.ts';
 export { matchPage } from '../../pages/match.ts';
+export { requestLocal, afterResponse } from '../request-local.ts';
+export type { RequestLocal } from '../request-local.ts';
 export type { MatchPageOptions, PageMatch } from '../../pages/match.ts';
