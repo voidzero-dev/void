@@ -33,7 +33,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `--platform <cloudflare\|void>` | Override the platform stored in `.void/project.json`                                                             |
 | `--project <name>`              | Target a specific Void project by slug; not supported with `--platform cloudflare`                               |
-| `--dir <path>`                  | Deploy a pre-built static directory (skips build)                                                                |
+| `--dir <path>`                  | Deploy a pre-built static folder such as `dist` (skips build); not the project root or `.void`                   |
 | `--spa`                         | Use SPA mode instead of SSG for static deploys                                                                   |
 | `--skip-build`                  | Skip the build step; on Cloudflare this is supported for static/SPA/SSG deploys only                             |
 | `--skip-migrations`             | Deploy without applying application or authentication SQL migrations; supported on Cloudflare and Void platforms |

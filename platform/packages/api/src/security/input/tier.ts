@@ -1,7 +1,8 @@
 /**
  * Input tier, chosen at scan start (spec §7.1; first match wins):
  *
- *   rescan (operator or project) ────────────────────────────► T3 full   (edge #43)
+ *   rescan (operator or project) ────────────────────────────► T3 full   (edge #43), in parts
+ *                                                               before any scan succeeded
  *   sweep (scheduled, M25) ──────────────────────────────────► T3 full, `standard` profile
  *   local check of a working tree (M32) ─────────────────────► T3 full, never a base
  *   fallback (M26) of a rescan or a sweep ───────────────────► T3 full, as the failed scan
@@ -66,8 +67,8 @@ export function chooseSecurityTier(
 export const SECURITY_RUNTIME_COPY_NOT_MADE_NOTE = 'runtime-copy-not-made';
 
 /**
- * Coverage note of a scan that reviewed one batch: a large first scan in parts, or a later
- * scan that took files from the backlog.
+ * Coverage note of a scan that reviewed one batch: a large first scan (or a rescan before any
+ * scan succeeded) in parts, or a later scan that took files from the backlog.
  */
 export const SECURITY_IN_PARTS_NOTE = 'in-parts';
 

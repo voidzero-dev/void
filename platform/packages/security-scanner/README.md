@@ -23,9 +23,9 @@ controller ──stdin tar──► node runner.mjs --stdin-tar [--root /scan]
 - `task.json` (version 1): `scan_id`, `attempt`, `engine`
   (`void_loop` | `agent_sdk` | `codex_sdk`), `model`, `tier`
   (`source_diff` | `built_diff` | `full`), `changed_files` (relative to
-  `/scan/input`), optional `limits.max_turns` (≤ 40) and `limits.max_verify`
-  (≤ 10). A verify session gets at most 30 turns, or `max_turns` if lower. Unknown
-  fields are ignored.
+  `/scan/input`), optional `limits.max_turns` (≤ 1000, a runaway guard, not a budget) and
+  `limits.max_verify` (≤ 10). A verify session gets at most 30 turns, or `max_turns` if
+  lower. A hunt's length is set by budget shares (below), not turns. Unknown fields are ignored.
 - The tar may hold only `task.json`, `input/…` and `memory/…`. Symlinks, links,
   devices, `..`, absolute paths and duplicates refuse the whole input
   (`failed`, `error_class: input_invalid`).
@@ -45,6 +45,22 @@ The proxy refuses a call with a non-2xx status and `x-void-scan-stop:` one of
 `credits`. Stops end the session as `incomplete` (or `failed (credits)`); any
 other failure (another non-2xx status, a network error, an unreadable body) is
 retried once, then `failed (infrastructure)`.
+
+A chat answer (Engine B) carries `x-void-scan-budget-left:`, the lowest share any per-scan
+cap (spend, calls, input tokens, output tokens, wall clock) has left, from `0` to `1` with
+at most three decimals. A deploy-diff hunt gets the last-turn note once it is at or below
+0.4, to leave room for verify. The note only asks: one large call can still use that room.
+A `standard` sweep's focus hunt `i` of `n`
+gets it at `0.4 + 0.6 × (n − 1 − i) / n` (0.8, 0.6, 0.4); one that starts at or below its
+share gets the note on its first turn.
+
+It also carries `x-void-scan-wrap-up:` one of `spend`, `calls`, `tokens`, `time` when the
+scan's next call or two could meet that cap. The session (hunt or verify) then gets the
+last-turn note once. After a hunt wrap-up no further focus hunt starts, but verify still
+runs, since a verify session starts small; the first verify session that gets a wrap-up or
+is refused ends the scan. A scan with work left ends `incomplete` with the confirmed
+findings it has. A proxy that sends no budget share leaves only this signal and the
+`max_turns` guard. Engines A and C get neither header.
 
 ## Engines
 

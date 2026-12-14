@@ -102,4 +102,18 @@ describe('compile', () => {
     expect(result.frontmatter.title).toBe('Test');
     expect(result.title).toBe('Test');
   });
+
+  it('escapes heading text in the [[toc]] list', async () => {
+    const result = await compile('[[toc]]\n\n## Use `<script>` if 1 &lt; 2 &amp;&amp; 3 &gt; 2\n');
+    const toc = result.html.slice(0, result.html.indexOf('</nav>'));
+    expect(toc).toContain('>Use &lt;script&gt; if 1 &lt; 2 &amp;&amp; 3 &gt; 2</a>');
+    expect(toc).not.toContain('<script>');
+  });
+
+  it('renders GitHub alert titles as inline Markdown', async () => {
+    const result = await compile('> [!NOTE] Use `<b>` & \\<i> &amp; **more**\n> Body');
+    expect(result.html).toContain(
+      '<p class="custom-block-title">Use <code>&lt;b&gt;</code> &amp; &lt;i&gt; &amp; <strong>more</strong></p>',
+    );
+  });
 });

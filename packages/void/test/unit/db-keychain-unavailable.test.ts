@@ -21,15 +21,21 @@ vi.mock('node:os', async (importOriginal) => ({
   homedir: () => state.home,
 }));
 
-// A locked keychain fails every read; an unlocked one holds a saved login.
+// A locked keychain fails every read; an unlocked one holds only a saved Void login.
 vi.mock('@napi-rs/keyring', () => ({
   Entry: class {
+    readonly service: string;
+
+    constructor(service: string) {
+      this.service = service;
+    }
+
     getPassword() {
       state.reads++;
       if (state.locked) {
         throw new Error('User interaction is not allowed.');
       }
-      return 'saved-token';
+      return this.service === 'dev.void.cli' ? 'saved-token' : null;
     }
   },
 }));
@@ -192,12 +198,23 @@ describe('database commands for a linked project', () => {
   it('keep a newly provisioned database URL when the platform update fails', async () => {
     state.locked = false;
     const root = await linked(project('pg'));
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('unavailable', { status: 503 }));
+    // Discovery is briefly unavailable, which the client tolerates; the URL update itself fails.
+    const fetch = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (_input, init) =>
+        init?.method === 'PUT'
+          ? new Response('store unavailable', { status: 500 })
+          : new Response('unavailable', { status: 503 }),
+      );
 
     await expect(runDb(root, { action: 'connect', provider: 'neon' })).rejects.toThrow(
-      "db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated",
+      "db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated (Failed to update database URL: 500 store unavailable). To update it without provisioning another database, run `void db set-url` and paste the URL from .env.",
     );
 
+    expect(fetch).toHaveBeenCalledWith(
+      `${apiUrl}/projects/prj_1/database-url`,
+      expect.objectContaining({ method: 'PUT' }),
+    );
     expect(neon.provision).toHaveBeenCalledTimes(1);
     expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
       'DATABASE_URL="postgresql://user:pass@neon.example.test:5432/notes"',

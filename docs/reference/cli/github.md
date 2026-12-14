@@ -27,7 +27,7 @@ A GitHub identity can belong to only one Void account. If it is already linked e
 void github install
 ```
 
-Open the GitHub App install page in your browser. If your account has no linked GitHub identity yet, `void github install` first runs the GitHub link automatically (browser authorize), then continues. After installing, run `void github connect` to link a repository to your project.
+Open the GitHub App install page in your browser. If your account has no linked GitHub identity yet, `void github install` first runs the GitHub link automatically (browser authorize), then continues. After installing, run `void github connect` to link a repository to your project. Complete the install within 10 minutes of opening the page. If it takes longer, run `void github install` again.
 
 ## `void github installations` {#void-github-installations}
 
@@ -169,6 +169,10 @@ Stream, tail, or download the build logs for a **container** build. With no
 Builds run on **GitHub Actions** keep their logs on GitHub — the command prints
 the Actions run URL instead of streaming. Only the last 10,000 log lines of a
 container build are retained.
+
+Lines printed to the terminal keep their colors, but other escape sequences,
+such as hyperlinks, title changes and screen clears, are removed so build output
+cannot control your terminal. `--output` writes the lines unchanged.
 
 Following waits for the platform to confirm the final log tail. If the platform cannot confirm it, upgrade the platform runtime or read the retained logs without `--follow`. An unfinished final tail reports an error after two minutes; retry to recover it.
 

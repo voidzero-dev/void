@@ -135,7 +135,7 @@ Your severity override persists across scans. Lowering a high or critical findin
 
 ### Check local changes or scan a deployment
 
-Run `check` from the app directory to review code before deploying. Run `scan` to review the full live deployment.
+Run `check` from the app directory to review code before deploying. Run `scan` to review the live deployment. While a large app is still reviewed in parts, `scan` without `--client-assets` reviews its next part, up to 25 files.
 
 ```sh
 void project security check
@@ -371,6 +371,8 @@ This command is hosted-only. Direct Cloudflare deploys are local operations and 
 ## `void project delete [name]` {#void-project-delete-name}
 
 Permanently delete a hosted Void project and all its resources (databases, KV namespaces, R2 buckets, deployments). Requires typing the project slug to confirm; `--force` (`-f`) skips the prompt.
+
+After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 
 If `[name]` is omitted, uses the linked project.
 

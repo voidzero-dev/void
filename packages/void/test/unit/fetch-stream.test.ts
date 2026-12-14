@@ -251,3 +251,85 @@ it('preserves ordinary HTTP errors', async () => {
   vi.mocked(ofetch.raw).mockRejectedValue(error);
   await expect(fetchStream('/api/stream').next()).rejects.toBe(error);
 });
+
+/** An SSE body that stays open after `chunks`, like a model still generating. */
+function openSSEStream(chunks: Array<string>) {
+  const encoder = new TextEncoder();
+  const cancel = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+    },
+    cancel,
+  });
+  return { stream, cancel };
+}
+
+describe('stopping early', () => {
+  it('cancels the response body when the consumer breaks out of the loop', async () => {
+    const { stream, cancel } = openSSEStream(['data: first\n\n', 'data: second\n\n']);
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: stream } as never);
+    for await (const chunk of fetchStream('/api/stream')) {
+      expect(chunk).toBe('first');
+      break;
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the response body after [DONE]', async () => {
+    const { stream, cancel } = openSSEStream(['data: hello\n\ndata: [DONE]\n\n']);
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: stream } as never);
+    const chunks: Array<string> = [];
+    for await (const chunk of fetchStream('/api/stream')) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual(['hello']);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('finishes on [DONE] while a cloned response is still unread', { timeout: 1000 }, async () => {
+    const { stream } = openSSEStream(['data: hello\n\ndata: [DONE]\n\n']);
+    const response = new Response(stream);
+    response.clone();
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: response.body } as never);
+    const chunks: Array<string> = [];
+    for await (const chunk of fetchStream('/api/stream')) {
+      chunks.push(chunk);
+    }
+    expect(chunks).toEqual(['hello']);
+  });
+
+  it('rejects with the generation error when cancelling the body fails', async () => {
+    const { stream, cancel } = openSSEStream([
+      'event: void:error\ndata: {"message":"Model crashed."}\n\n',
+    ]);
+    cancel.mockRejectedValue(new Error('cleanup failed'));
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: stream } as never);
+    await expect(fetchStream('/api/stream').next()).rejects.toThrow('Model crashed.');
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('rejects with the read error when the body fails', async () => {
+    const error = new Error('connection reset');
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(error);
+      },
+    });
+    vi.mocked(ofetch.raw).mockResolvedValue({ _data: stream } as never);
+    await expect(fetchStream('/api/stream').next()).rejects.toBe(error);
+  });
+});
+
+it('delivers data frames without a space after the colon', async () => {
+  vi.mocked(ofetch.raw).mockResolvedValue({
+    _data: makeSSEStream(['data:x\n\n', 'data:  indented\n\n', 'data:{"response":"y"}']),
+  } as never);
+  const chunks: Array<string> = [];
+  for await (const chunk of fetchStream('/api/stream')) {
+    chunks.push(chunk);
+  }
+  expect(chunks).toEqual(['x', ' indented', 'y']);
+});

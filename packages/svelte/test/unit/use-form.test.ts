@@ -17,6 +17,7 @@ type TestForm = {
   readonly hasChanges: boolean;
   readonly pending: boolean;
   readonly wasSuccessful: boolean;
+  readonly result: unknown;
   setError(field: string, message: string): void;
   clearErrors(...fields: Array<string>): void;
   reset(): void;
@@ -474,4 +475,29 @@ it('preserves a separate literal dotted error when editing or clearing its prefi
   form.setError('email', 'Invalid email');
   form.clearErrors('email');
   expect({ ...form.errors }).toEqual({ 'email.work': 'Work email is required' });
+});
+
+describe('useForm action results', () => {
+  it('reports the result of a reload: false action', async () => {
+    const router = {
+      visit: async (_target: string, options: { _onActionResult?: (result: unknown) => void }) => {
+        options._onActionResult?.({ remaining: 2 });
+        return undefined;
+      },
+    } as unknown as VoidRouter;
+    const form = mountForm({}, router);
+
+    await form.post();
+
+    expect(form.result).toEqual({ remaining: 2 });
+    expect(form.wasSuccessful).toBe(true);
+  });
+
+  it('leaves the result undefined when the action reloads the page', async () => {
+    const form = mountForm({});
+
+    await form.post();
+
+    expect(form.result).toBeUndefined();
+  });
 });

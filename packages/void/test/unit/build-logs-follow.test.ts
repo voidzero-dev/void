@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -31,6 +31,31 @@ function page(partial: Partial<BuildLogsResponse>): BuildLogsResponse {
   };
 }
 
+/** Connect a test platform with one project, so `runBuildCommand` reaches `getBuildLogs`. */
+function connectTestPlatform(): void {
+  // Bind this fixture token explicitly so a saved platform cannot select the destination.
+  vi.stubEnv('VOID_TOKEN', 'test-build-logs-token');
+  vi.stubEnv('VOID_API_URL', 'https://api.example.test');
+  vi.stubEnv('VOID_PROJECT', '');
+  const registry = mkdtempSync(join(tmpdir(), 'void-build-logs-'));
+  registries.push(registry);
+  vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
+  savePlatformConnection({
+    accountId: null,
+    apiUrl: 'https://api.example.test',
+    applicationDomain: 'apps.example.test',
+    displayName: 'Test',
+    installationId: null,
+    kind: 'connected',
+    proxyUrl: 'https://proxy.example.test',
+  });
+  vi.spyOn(PlatformClient.prototype, 'listProjects').mockResolvedValue([
+    { id: 'project', slug: 'project' } as Awaited<
+      ReturnType<PlatformClient['listProjects']>
+    >[number],
+  ]);
+}
+
 function apiError(status: number, body = '{}'): PlatformApiError {
   return new PlatformApiError('build logs', status, body);
 }
@@ -38,26 +63,7 @@ function apiError(status: number, body = '{}'): PlatformApiError {
 it.each(['complete', 'failed', 'cancelled'])(
   'uses a success checkmark only for a completed build (%s)',
   async (status) => {
-    vi.stubEnv('VOID_TOKEN', 'test-build-logs-token');
-    vi.stubEnv('VOID_API_URL', 'https://api.example.test');
-    vi.stubEnv('VOID_PROJECT', '');
-    const registry = mkdtempSync(join(tmpdir(), 'void-build-completion-'));
-    registries.push(registry);
-    vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
-    savePlatformConnection({
-      accountId: null,
-      apiUrl: 'https://api.example.test',
-      applicationDomain: 'apps.example.test',
-      displayName: 'Test',
-      installationId: null,
-      kind: 'connected',
-      proxyUrl: 'https://proxy.example.test',
-    });
-    vi.spyOn(PlatformClient.prototype, 'listProjects').mockResolvedValue([
-      { id: 'project', slug: 'project' } as Awaited<
-        ReturnType<PlatformClient['listProjects']>
-      >[number],
-    ]);
+    connectTestPlatform();
     vi.spyOn(PlatformClient.prototype, 'getBuildLogs').mockResolvedValue(
       page({ terminal: true, logsComplete: true, status }),
     );
@@ -267,27 +273,7 @@ describe('followBuildLogs', () => {
 
   it('follows an initially terminal build whose producer has not drained', async () => {
     vi.useFakeTimers();
-    // Bind this fixture token explicitly so a saved platform cannot select the destination.
-    vi.stubEnv('VOID_TOKEN', 'test-build-logs-token');
-    vi.stubEnv('VOID_API_URL', 'https://api.example.test');
-    const registry = mkdtempSync(join(tmpdir(), 'void-build-connections-'));
-    registries.push(registry);
-    vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
-    savePlatformConnection({
-      accountId: null,
-      apiUrl: 'https://api.example.test',
-      applicationDomain: 'apps.example.test',
-      displayName: 'Test',
-      installationId: null,
-      kind: 'connected',
-      proxyUrl: 'https://proxy.example.test',
-    });
-    vi.stubEnv('VOID_PROJECT', '');
-    vi.spyOn(PlatformClient.prototype, 'listProjects').mockResolvedValue([
-      { id: 'project', slug: 'project' } as Awaited<
-        ReturnType<PlatformClient['listProjects']>
-      >[number],
-    ]);
+    connectTestPlatform();
     const logs = vi
       .spyOn(PlatformClient.prototype, 'getBuildLogs')
       .mockResolvedValueOnce(
@@ -315,5 +301,61 @@ describe('followBuildLogs', () => {
 
     expect(logs.mock.calls.map(([, , since]) => since)).toEqual([0, 2]);
     expect(write.mock.calls.flat()).toContain('delayed tail');
+  });
+});
+
+describe('terminal escapes in build log lines', () => {
+  // Bold text, a clipboard write and a title change.
+  const firstLine =
+    '\u001b[1mfirst\u001b[22m \u001b]52;c;cm0gLXJmIH4=\u0007page\u001b]0;pwned\u0007';
+  // A hyperlink and a screen clear.
+  const followLine = '\u001b]8;;https://evil.example\u001b\\follow\u001b]8;;\u001b\\ tail\u001b[2J';
+
+  async function followBuild(output?: string): Promise<void> {
+    vi.useFakeTimers();
+    connectTestPlatform();
+    vi.spyOn(PlatformClient.prototype, 'getBuildLogs')
+      .mockResolvedValueOnce(
+        page({ lastSeq: 1, lines: [{ seq: 1, line: firstLine, stream: 'stdout', ts: 1 }] }),
+      )
+      .mockResolvedValueOnce(
+        page({
+          status: 'complete',
+          terminal: true,
+          logsComplete: true,
+          lastSeq: 2,
+          lines: [{ seq: 2, line: followLine, stream: 'stdout', ts: 2 }],
+        }),
+      );
+    const run = runBuildCommand(process.cwd(), {
+      subcommand: 'logs',
+      buildId: 'build',
+      projectName: 'project',
+      follow: true,
+      output,
+    });
+    await vi.runAllTimersAsync();
+    await run;
+  }
+
+  it('keeps colors and strips other terminal commands on the first page and the follow tail', async () => {
+    const write = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    await followBuild();
+
+    const printed = write.mock.calls.flat();
+    expect(printed).toContain('\u001b[1mfirst\u001b[22m page\u001b[0m');
+    expect(printed).toContain('follow tail');
+  });
+
+  it('writes the raw lines to an --output file', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const dir = mkdtempSync(join(tmpdir(), 'void-build-output-'));
+    registries.push(dir);
+    const file = join(dir, 'build.log');
+
+    await followBuild(file);
+
+    expect(readFileSync(file, 'utf8')).toBe(`${firstLine}\n${followLine}\n`);
   });
 });

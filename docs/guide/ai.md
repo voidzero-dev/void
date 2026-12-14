@@ -77,6 +77,8 @@ If generation stops with an error, Void keeps completed SSE events, drops the un
 
 Void buffers up to 1 MiB of an unfinished event. Larger events stream through directly. If the connection fails midway through one of those events, the stream fails directly because appending a terminal event would corrupt the data already sent.
 
+To stop generating early, `break` out of the `for await` loop. `fetchStream()` then cancels the response, so the server stops generating and the connection closes. It does the same once it reads `data: [DONE]`.
+
 ## Listing Models
 
 Use `ai.models()` to list available models:

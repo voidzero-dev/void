@@ -1,13 +1,15 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
-  readlinkSync,
+  realpathSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs';
-import { join, relative } from 'pathslash';
-import { getPackageDir } from './agents.ts';
+import { basename, dirname, join, relative, toSlash } from 'pathslash';
+import { getPackageDir, isVoidPackageDir } from './agents.ts';
 import type { AgentConfig } from './agents.ts';
 import { log } from './output.ts';
 
@@ -47,37 +49,70 @@ function parseSkills(skillsDir: string): Array<SkillInfo> {
   return skills;
 }
 
+/**
+ * Where the link at `linkPath` resolves: `null` when it points nowhere, and
+ * `undefined` when it can't be resolved for another reason, such as a loop.
+ */
+function resolveLink(linkPath: string): string | null | undefined {
+  try {
+    return toSlash(realpathSync(linkPath));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' || code === 'ENOTDIR' ? null : undefined;
+  }
+}
+
+/** Whether `target` is the `dirName` skill folder inside any Void install. */
+function isVoidSkillDir(target: string, dirName: string): boolean {
+  return (
+    basename(target) === dirName &&
+    basename(dirname(target)) === 'skills' &&
+    isVoidPackageDir(dirname(dirname(target)))
+  );
+}
+
 function linkSkills(
   root: string,
   skillsDir: string,
   skills: Array<SkillInfo>,
   agentSkillsDir: string,
 ): number {
-  const targetDir = join(root, agentSkillsDir);
-  mkdirSync(targetDir, { recursive: true });
+  mkdirSync(join(root, agentSkillsDir), { recursive: true });
+  // The OS resolves a relative link from its real parent, which differs from
+  // the written path when a folder such as .claude is itself a link.
+  const targetDir = toSlash(realpathSync(join(root, agentSkillsDir)));
+  const realSkillsDir = toSlash(realpathSync(skillsDir));
 
   let linked = 0;
   for (const skill of skills) {
     const linkPath = join(targetDir, skill.dirName);
-    const sourcePath = join(skillsDir, skill.dirName);
-    const relativeTarget = relative(targetDir, sourcePath);
+    const sourcePath = join(realSkillsDir, skill.dirName);
 
-    if (existsSync(linkPath)) {
-      try {
-        const existing = readlinkSync(linkPath);
-        if (existing === relativeTarget) {
-          continue;
-        }
-      } catch {
-        // not a symlink
+    const entry = lstatSync(linkPath, { throwIfNoEntry: false });
+    if (entry) {
+      const target = entry.isSymbolicLink() ? resolveLink(linkPath) : undefined;
+      if (target === sourcePath) {
+        continue;
       }
-      log.warn(
-        `${relative(root, linkPath)} exists but is not a link to the ${skill.name} skill, skipping`,
-      );
-      continue;
+      const displayPath = join(agentSkillsDir, skill.dirName);
+      // Void owns a link that points nowhere or at this skill in any Void
+      // install, such as the folder of a version it was upgraded from.
+      if (target === undefined || (target !== null && !isVoidSkillDir(target, skill.dirName))) {
+        log.warn(`${displayPath} exists but is not a link to the ${skill.name} skill, skipping`);
+        continue;
+      }
+      if (target !== null) {
+        // Say so, since the old link may be a checkout someone linked on purpose.
+        log.info(`Relinked ${displayPath} from ${target} to the installed ${skill.name} skill`);
+      }
+      unlinkSync(linkPath);
     }
 
-    symlinkSync(relativeTarget, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(
+      relative(targetDir, sourcePath),
+      linkPath,
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
     linked++;
   }
   return linked;

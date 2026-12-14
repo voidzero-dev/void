@@ -1,6 +1,6 @@
 import { expect } from 'vite-plus/test';
 import { LAST_FAILURE_PATH } from '../../src/runner/engines/proxy-failure.ts';
-import type { Engine, SessionSpec } from '../../src/runner/engines/types.ts';
+import type { Engine, SessionSpec, WrapUpReason } from '../../src/runner/engines/types.ts';
 import type { ScanReport } from '../../src/runner/report.ts';
 import type { OutcomeBody } from '../../src/runner/status.ts';
 import { record } from './findings.ts';
@@ -12,7 +12,7 @@ export function spec(overrides: Partial<SessionSpec> = {}): SessionSpec {
     index: 0,
     system: 'system text',
     prompt: 'hunt',
-    maxTurns: 40,
+    maxTurns: 200,
     ...overrides,
   };
 }
@@ -39,11 +39,21 @@ export function submitted(raws: Array<Record<string, unknown>>, runStatus?: stri
   return { kind: 'submitted', report: reportOf(raws, runStatus), repaired: false };
 }
 
-type Unread = OutcomeBody & { reads?: number };
+type Unread = OutcomeBody & { reads?: number; wrapUp?: WrapUpReason; budgetLeft?: number };
 
 /** A session outcome from a session that read no file. */
 export function unread(body: OutcomeBody): OutcomeBody {
   return { ...body, reads: 0 } as Unread;
+}
+
+/** A session outcome from a session the proxy asked to wrap up. */
+export function wrappedUp(body: OutcomeBody, wrapUp: WrapUpReason): OutcomeBody {
+  return { ...body, wrapUp } as Unread;
+}
+
+/** A session outcome whose last proxy answer said `budgetLeft` of the scan's caps is left. */
+export function leaving(body: OutcomeBody, budgetLeft: number): OutcomeBody {
+  return { ...body, budgetLeft } as Unread;
 }
 
 type Scripted = OutcomeBody | ((spec: SessionSpec) => OutcomeBody | Promise<OutcomeBody>);
@@ -61,13 +71,22 @@ export function scriptedEngine(script: Array<Scripted>): Engine & { specs: Array
       if (next === undefined) {
         throw new Error(`no scripted session for ${spec.phase} ${spec.index}`);
       }
-      const { reads = 1, ...body } = (await (typeof next === 'function'
-        ? next(spec)
-        : next)) as Unread;
-      return {
-        ...body,
-        stats: { turns: 2, modelCalls: 2, inputTokens: 100, outputTokens: 10, reads },
+      const {
+        reads = 1,
+        wrapUp,
+        budgetLeft,
+        ...body
+      } = (await (typeof next === 'function' ? next(spec) : next)) as Unread;
+      const stats = {
+        turns: 2,
+        modelCalls: 2,
+        inputTokens: 100,
+        outputTokens: 10,
+        reads,
+        ...(wrapUp ? { wrapUp } : {}),
+        ...(budgetLeft === undefined ? {} : { budgetLeft }),
       };
+      return { ...body, stats };
     },
   };
 }

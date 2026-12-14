@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { armAlarmBy } from './alarm.ts';
 import { beginRead, recordRateLimit, storeCache } from './cloudflare-read-budget-store.ts';
 import type {
   BeginReadInput,
@@ -152,7 +153,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     const oldestDay = dayOf(Date.now()) - 1;
     // Arm first: an interrupted attempt may already have written receipts
     // that a retry on a later day no longer selects.
-    await this.armBy(sweepTime(oldestDay));
+    await armAlarmBy(this.ctx.storage, sweepTime(oldestDay));
     const receipts = Object.entries(legacy)
       .filter(([, completedAt]) => dayOf(completedAt) >= oldestDay)
       .map(([run, completedAt]) => [receiptDay(dayOf(completedAt)) + run, completedAt] as const);
@@ -165,14 +166,6 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
   private async saveEntries(entries: EntriesMap): Promise<void> {
     await this.ctx.storage.put(STORAGE_KEY, entries);
     this.entries = { ...entries };
-  }
-
-  /** Make sure an alarm fires no later than `time`. */
-  private async armBy(time: number): Promise<void> {
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current > time) {
-      await this.ctx.storage.setAlarm(time);
-    }
   }
 
   private async hasCompletion(id: string, generation: string): Promise<boolean> {
@@ -191,7 +184,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
       receiptDay(dayOf(completedAt)) + runKey(id, generation),
       completedAt,
     );
-    await this.armBy(sweepTime(dayOf(completedAt)));
+    await armAlarmBy(this.ctx.storage, sweepTime(dayOf(completedAt)));
   }
 
   /** Delete expired receipts and return the day of the oldest one left. */
@@ -335,7 +328,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
         await this.saveEntries(entries);
       }
       // Retry final usage even if the controller is subsequently deleted.
-      await this.armBy(Date.now() + RECONCILE_INTERVAL_MS);
+      await armAlarmBy(this.ctx.storage, Date.now() + RECONCILE_INTERVAL_MS);
       const failures = await this.finishStopped(entries, [id]);
       if (failures.length > 0) {
         throw failures[0];
@@ -368,7 +361,7 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
         }
       }
       await this.saveEntries(entries);
-      await this.armBy(Date.now() + RECONCILE_INTERVAL_MS);
+      await armAlarmBy(this.ctx.storage, Date.now() + RECONCILE_INTERVAL_MS);
       const failures = await this.finishStopped(entries, matching);
       if (failures.length > 0) {
         throw failures[0];

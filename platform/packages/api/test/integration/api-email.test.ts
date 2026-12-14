@@ -2404,9 +2404,17 @@ describe('PUT /projects/:id/email/alias', () => {
       [`len-${'a'.repeat(53)}`, 'alias must be at most 56 characters'],
       ['postmaster', 'this name is reserved'],
       ['preview-x', 'this name is reserved'],
+      ['payroll', 'this name is reserved'],
+      // The installation's API hostname is `void.apps.example.com`.
+      ['void', 'this name is reserved'],
     ];
+    const installation = {
+      ...emailEnv(),
+      SITE_DOMAIN: 'apps.example.com',
+      AUTH_REDIRECT_URI: 'https://void.apps.example.com/auth/callback',
+    };
     for (const [alias, error] of cases) {
-      const res = await setAlias(project.id, user.jwt, { alias });
+      const res = await setAlias(project.id, user.jwt, { alias }, installation);
       expect(res.status, alias).toBe(400);
       expect(await res.json()).toEqual({ error });
     }

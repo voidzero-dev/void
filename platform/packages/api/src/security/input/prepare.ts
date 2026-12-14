@@ -626,14 +626,22 @@ async function loadBase(db: Db, scan: ScanContext) {
 
 /** Recent scans looked at for misses. */
 const BATCH_MISS_WINDOW = 5;
+/** Rows read for the window: whole-app passes it skips do not use it up. */
+const BATCH_MISS_ROWS = 50;
 
 /**
  * Scans in parts that ran out of turns, newest first, until one that did not (of the last
  * five that ran; local checks left out). Older rows have no `in-parts` note and never count.
+ * A whole-app rescan or sweep (or its fallback) that ran out is passed over: it says nothing
+ * about the batch.
  */
 async function countSecurityBatchMisses(db: Db, projectId: string, scanId: string) {
   const rows = await db
-    .select({ status: securityScans.status, notes: securityScans.coverage_notes })
+    .select({
+      status: securityScans.status,
+      notes: securityScans.coverage_notes,
+      trigger: securityScans.trigger,
+    })
     .from(securityScans)
     .where(
       and(
@@ -645,12 +653,24 @@ async function countSecurityBatchMisses(db: Db, projectId: string, scanId: strin
       ),
     )
     .orderBy(desc(securityScans.finished_at), desc(securityScans.created_at))
-    .limit(BATCH_MISS_WINDOW);
-  const missed = (row: (typeof rows)[number]) =>
-    (row.status === 'incomplete' || row.status === 'timed_out') &&
-    row.notes.includes(SECURITY_IN_PARTS_NOTE);
-  const run = rows.findIndex((row) => !missed(row));
-  return run === -1 ? rows.length : run;
+    .limit(BATCH_MISS_ROWS);
+  const wholeAppPass = (row: (typeof rows)[number]) =>
+    row.trigger === 'rescan' ||
+    row.trigger === 'sweep' ||
+    (row.trigger === 'fallback' && securityFallbackFullReason(row.notes) !== null);
+  let misses = 0;
+  for (const row of rows) {
+    const ranOut = row.status === 'incomplete' || row.status === 'timed_out';
+    if (ranOut && row.notes.includes(SECURITY_IN_PARTS_NOTE)) {
+      misses++;
+      if (misses === BATCH_MISS_WINDOW) {
+        break;
+      }
+    } else if (!ranOut || !wholeAppPass(row)) {
+      break;
+    }
+  }
+  return misses;
 }
 
 /** The base snapshot's hashes, or `null` when it is gone. */
@@ -1138,6 +1158,13 @@ export async function prepareSecurityScanInputFiles(
     searchedAssets: large.searched,
     unsearchedAssets: large.unsearched.size,
     backlog,
+    firstScan: base === null,
+    // A rescan continues only the base scan's own backlog, never an older copy.
+    baseIsLive:
+      base !== null &&
+      base.deploymentId === scan.deploymentId &&
+      !backlogLost &&
+      (baseBacklog !== null || projectScanId === base.id),
     batch,
     recheckFiles,
     secrets,

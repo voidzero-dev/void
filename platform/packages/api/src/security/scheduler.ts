@@ -1,6 +1,7 @@
 import { isSecurityModelId } from '@void/platform/security-models';
 import type { SecurityPolicy } from '@void/platform/security-policy';
 import { DurableObject } from 'cloudflare:workers';
+import { armAlarmBy } from '../alarm.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import { createDb } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -233,22 +234,6 @@ function infrastructureEnd(errorClass: string): SecurityScanEnd {
 }
 
 /**
- * Arms the alarm at `at` unless an earlier one is set (a `/poke` during the pass is kept).
- * An alarm at or before `passStart` is the one running now, so it is replaced.
- */
-async function armSecurityScheduler(
-  storage: Pick<SchedulerStorage, 'getAlarm' | 'setAlarm'>,
-  at: number,
-  passStart: number,
-): Promise<void> {
-  const current = await storage.getAlarm();
-  if (current !== null && current > passStart && current <= at) {
-    return;
-  }
-  await storage.setAlarm(at);
-}
-
-/**
  * One scheduler pass: start queued scans while the installation has slots.
  *
  *   for each candidate, round-robin by owner:
@@ -379,7 +364,7 @@ export async function runSecurityScanQueue(
     nextAlarm = now + RETRY_BACKOFF_MS;
   }
   if (nextAlarm !== null) {
-    await armSecurityScheduler(deps.storage, nextAlarm, now);
+    await armAlarmBy(deps.storage, nextAlarm);
   }
   return { started, nextAlarm };
 }
@@ -561,7 +546,7 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === 'POST' && url.pathname === '/poke') {
-      await this.ctx.storage.setAlarm(Date.now() + POKE_DELAY_MS);
+      await armAlarmBy(this.ctx.storage, Date.now() + POKE_DELAY_MS);
       return Response.json({ ok: true });
     }
     return new Response('not found', { status: 404 });
@@ -574,7 +559,7 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
     const passStart = Date.now();
     // A disabled or staged platform starts no scan. Queued work waits until it is enabled.
     if (await securityWorkPaused(this.env)) {
-      await armSecurityScheduler(this.ctx.storage, passStart + PAUSED_RECHECK_MS, passStart);
+      await armAlarmBy(this.ctx.storage, passStart + PAUSED_RECHECK_MS);
       return;
     }
     const db = createDb(this.env.HYPERDRIVE.connectionString);
@@ -597,25 +582,21 @@ export class SecurityScanScheduler extends DurableObject<ApiEnv['Bindings']> {
       });
     } catch (error) {
       console.error('[security-scan] scheduler pass failed', error);
-      await armSecurityScheduler(this.ctx.storage, Date.now() + RESCAN_MS, passStart);
+      await armAlarmBy(this.ctx.storage, Date.now() + RESCAN_MS);
     }
-    await this.sendNotifications(db, passStart);
+    await this.sendNotifications(db);
   }
 
   /** Drains the security email outbox (`notifications.ts`) and arms the alarm for what is left. */
-  private async sendNotifications(db: Db, passStart: number): Promise<void> {
+  private async sendNotifications(db: Db): Promise<void> {
     try {
       const run = await runSecurityNotifications(db, this.env);
       if (run.nextAt !== null) {
-        await armSecurityScheduler(
-          this.ctx.storage,
-          Math.max(run.nextAt, Date.now() + POKE_DELAY_MS),
-          passStart,
-        );
+        await armAlarmBy(this.ctx.storage, Math.max(run.nextAt, Date.now() + POKE_DELAY_MS));
       }
     } catch (error) {
       console.error('[security-notify] outbox pass failed', error);
-      await armSecurityScheduler(this.ctx.storage, Date.now() + RESCAN_MS, passStart);
+      await armAlarmBy(this.ctx.storage, Date.now() + RESCAN_MS);
     }
   }
 

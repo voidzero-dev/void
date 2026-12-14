@@ -4478,7 +4478,8 @@ it('settles result-only actions without a page commit and preserves newer visits
   }
   fetch.mockResolvedValueOnce(pageJson(page));
   await submitAction(router, '/next', { method: 'POST' });
-  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(false);
+  // Every submit asks for a result; the server answers with one only for `reload: false`.
+  expect(new Headers(fetch.mock.lastCall?.[1].headers).has(resultHeader)).toBe(true);
 
   fetch.mockResolvedValueOnce(Response.json({ success: true }));
   await submitIslandAction('/preview/2?save', 'POST', {});

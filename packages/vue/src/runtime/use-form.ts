@@ -17,10 +17,15 @@ import type {
   VoidRouter,
   VoidActionError,
 } from 'void/pages-client';
-import type { ActionUrl, ResolveActionBody, ActionFormOptions } from 'void/routes';
+import type {
+  ActionFormOptions,
+  ActionUrl,
+  ResolveActionBody,
+  ResolveActionResult,
+} from 'void/routes';
 import { computed, reactive, ref, shallowRef, inject, watch } from 'vue';
 
-type FormReturn<TData> = FormState<TData, 'in-place'> &
+type FormReturn<TData, TResult = undefined> = FormState<TData, 'in-place', TResult> &
   Readonly<{
     post(opts?: FormSubmitOptions): Promise<void>;
     put(opts?: FormSubmitOptions): Promise<void>;
@@ -32,13 +37,13 @@ export function useForm<U extends ActionUrl & string>(
   url: U,
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U>,
-): FormReturn<ResolveActionBody<U>>;
+): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(
   url: string,
   defaults: Record<string, unknown>,
   options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
-): FormReturn<Record<string, unknown>> {
+): FormReturn<Record<string, unknown>, unknown> {
   const initialDefaults = cloneFormValue(defaults);
   const router = inject<VoidRouter | null>('__void_router', null);
   const data = reactive<Record<string, unknown>>(cloneFormValue(initialDefaults));
@@ -47,6 +52,7 @@ export function useForm(
   const pending = ref(false);
   const wasSuccessful = ref(false);
   const recentlySuccessful = ref(false);
+  const result = shallowRef<unknown>(undefined);
 
   const defaults_ = shallowRef(initialDefaults);
   let successTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -104,6 +110,7 @@ export function useForm(
     pending.value = true;
     wasSuccessful.value = false;
     recentlySuccessful.value = false;
+    result.value = undefined;
     if (successTimeout) {
       clearTimeout(successTimeout);
     }
@@ -117,7 +124,7 @@ export function useForm(
 
       // Params are filled in on submit, so a param that would change the
       // request path (such as "..") fails this submit, not the page render.
-      const result = await submitAction(
+      const reply = await submitAction(
         router,
         interpolateRouteParams(url, options?.params),
         {
@@ -132,18 +139,20 @@ export function useForm(
         return;
       }
 
-      if (!result.ok) {
-        const validationErrors = isCallSiteActionError(result.error)
-          ? getValidationErrors(result.error.body)
+      if (!reply.ok) {
+        const validationErrors = isCallSiteActionError(reply.error)
+          ? getValidationErrors(reply.error.body)
           : null;
         if (validationErrors) {
           Object.assign(errors, validationErrors);
         } else {
-          error.value = result.error;
+          error.value = reply.error;
         }
         return;
       }
 
+      // The result first: a sync watcher on the success flags reads it in the same tick.
+      result.value = reply.result;
       wasSuccessful.value = true;
       recentlySuccessful.value = true;
       if (options?.resetOnSuccess) {
@@ -177,6 +186,7 @@ export function useForm(
     hasChanges,
     wasSuccessful,
     recentlySuccessful,
+    result,
     reset,
     setError,
     clearErrors,

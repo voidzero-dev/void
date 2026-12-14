@@ -66,6 +66,22 @@ export function securityScanTimes(
   };
 }
 
+/**
+ * The wall-clock end of a running attempt, from its row: the reserve writes `started_at` with
+ * the claim's `now`, and the lease is `now + 2 × wall clock + grace`. The controller starts its
+ * own clock a moment later, so this is never after its stop. `null` when unknown.
+ */
+export function securityScanWallDeadline(
+  startedAt: string | null,
+  leaseUntil: string | null,
+): number | null {
+  const start = startedAt === null ? Number.NaN : Date.parse(startedAt);
+  const lease = leaseUntil === null ? Number.NaN : Date.parse(leaseUntil) - LEASE_GRACE_MS;
+  return Number.isFinite(start) && Number.isFinite(lease) && lease > start
+    ? (start + lease) / 2
+    : null;
+}
+
 export type SecurityScanCandidate = Readonly<{
   scanId: string;
   projectId: string;

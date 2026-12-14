@@ -45,6 +45,11 @@ export function createPlatformWorkerConfigs(input: {
     Record<'api' | 'dispatch' | 'proxy' | 'tail' | 'emailGateway', string>
   >;
   runtimeApiAssetsDirectory?: string;
+  /**
+   * The account's workers.dev subdomain, where platform Workers also answer. Required
+   * while the outbound network policy is on, so the policy can deny those hostnames.
+   */
+  workersSubdomain?: string;
   trafficState?: 'enabled' | 'sandbox-drain' | 'staging';
 }): PlatformWorkerConfigSet {
   const {
@@ -105,7 +110,34 @@ export function createPlatformWorkerConfigs(input: {
     { binding: 'ISR_CACHE', id: resources.isrCacheKv },
     { binding: 'STATIC_ASSETS', id: resources.legacyAssetsKv },
   ];
-  const dispatchNamespace = [{ binding: 'DISPATCH', namespace: names.dispatchNamespace }];
+  // With the outbound network policy on, project Workers reached through any platform
+  // Worker's DISPATCH send their fetch() subrequests through the tail Worker's fetch
+  // handler. The tail Worker has no routes, so nothing else can reach that handler.
+  const outbound = deployment.network?.outbound;
+  const dispatchNamespace = [
+    {
+      binding: 'DISPATCH',
+      namespace: names.dispatchNamespace,
+      ...(outbound ? { outbound: { service: names.tailWorker } } : {}),
+    },
+  ];
+  if (outbound && !input.workersSubdomain) {
+    throw new Error('The outbound network policy needs the workers.dev subdomain.');
+  }
+  // The policy always refuses the platform's own hostnames.
+  const outboundDeny = outbound
+    ? [
+        ...new Set([
+          ...[apiUrl, proxyUrl, ...(dashboardUrl ? [dashboardUrl] : [])].map(
+            (url) => new URL(url).hostname,
+          ),
+          ...[names.apiWorker, names.proxyWorker, names.emailGatewayWorker].map(
+            (name) => `${name}.${input.workersSubdomain}.workers.dev`,
+          ),
+          ...outbound.deny,
+        ]),
+      ]
+    : [];
   const r2 = [{ binding: 'STATIC_ASSETS_R2', bucket_name: names.assetsBucket }];
   // Installer probes must re-enter the public edge. The optional API-to-proxy
   // health binding is attached only at final cutover, after the proxy exists.
@@ -338,6 +370,7 @@ export function createPlatformWorkerConfigs(input: {
       analytics_engine_datasets: [{ binding: 'ANALYTICS', dataset: names.logsDataset }],
       vars: {
         PLATFORM_DISPATCH_WORKER_NAME: names.dispatchWorker,
+        ...(outbound ? { PLATFORM_OUTBOUND_DENY: outboundDeny.join(',') } : {}),
         ...runtimeLogs,
         ...ownershipVars('tail-worker', names.tailWorker),
       },

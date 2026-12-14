@@ -104,8 +104,8 @@ describe('project Access verification', () => {
 
     await expect(
       verifier.verify(hostname, await assertion('workers-dev-aud'), routing),
-    ).resolves.toBe(true);
-    await expect(verifier.verify(hostname, await assertion(), routing)).resolves.toBe(false);
+    ).resolves.toEqual({ audience: 'workers-dev-aud', email: null, sub: 'employee', name: null });
+    await expect(verifier.verify(hostname, await assertion(), routing)).resolves.toBeNull();
   });
 
   it('verifies Access app assertions and caches the signing keys', async () => {
@@ -113,8 +113,18 @@ describe('project Access verification', () => {
     const verifier = new ProjectAccessVerifier(request);
     const token = await assertion();
 
-    await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toBe(true);
-    await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toBe(true);
+    await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toEqual({
+      audience: 'wildcard-aud',
+      email: null,
+      sub: 'employee',
+      name: null,
+    });
+    await expect(verifier.verify('project.apps.example.com', token, routing)).resolves.toEqual({
+      audience: 'wildcard-aud',
+      email: null,
+      sub: 'employee',
+      name: null,
+    });
     expect(request).toHaveBeenCalledOnce();
   });
 
@@ -122,24 +132,24 @@ describe('project Access verification', () => {
     const request = vi.fn(async () => Response.json({ keys: [jwk] }));
     const verifier = new ProjectAccessVerifier(request);
 
-    await expect(verifier.verify('project.apps.example.com', null, routing)).resolves.toBe(false);
+    await expect(verifier.verify('project.apps.example.com', null, routing)).resolves.toBeNull();
     await expect(
       verifier.verify('project.apps.example.com', await assertion('another-aud'), routing),
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
     await expect(
       verifier.verify(
         'project.apps.example.com',
         await assertion('wildcard-aud', { iat: Math.floor(Date.now() / 1000) + 120 }),
         routing,
       ),
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
     await expect(
       verifier.verify(
         'project.apps.example.com',
         await assertion('wildcard-aud', { type: 'org' }),
         routing,
       ),
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
   });
 
   it('calls the global fetch without binding it to the verifier by default', async () => {
@@ -156,7 +166,7 @@ describe('project Access verification', () => {
 
     await expect(
       verifier.verify('project.apps.example.com', await assertion(), routing),
-    ).resolves.toBe(true);
+    ).resolves.toEqual({ audience: 'wildcard-aud', email: null, sub: 'employee', name: null });
     expect(requests).toEqual([`${teamDomain}/cdn-cgi/access/certs`]);
   });
 
@@ -169,6 +179,6 @@ describe('project Access verification', () => {
 
     await expect(
       verifier.verify('project.apps.example.com', await assertion(), routing),
-    ).resolves.toBe(false);
+    ).resolves.toBeNull();
   });
 });

@@ -460,7 +460,7 @@ async function runConnect(
       );
     } catch (error) {
       throw new Error(
-        `db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated (${getErrorMessage(error)}). To retry without provisioning another database, run \`void db connect <DATABASE_URL from .env>\`.`,
+        `db: DATABASE_URL is saved in .env, but the linked Void project wasn't updated (${getErrorMessage(error)}). To update it without provisioning another database, run \`void db set-url\` and paste the URL from .env.`,
         { cause: error },
       );
     }

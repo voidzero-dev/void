@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parsePlatformAuthenticationSetup } from '@void/platform';
-import { password, text } from '@voidzero-dev/vite-plus-prompts';
+import { multiselect, password, select, text } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
@@ -19,7 +19,9 @@ import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 
 vi.mock('@voidzero-dev/vite-plus-prompts', async (original) => ({
   ...(await original<typeof import('@voidzero-dev/vite-plus-prompts')>()),
+  multiselect: vi.fn(),
   password: vi.fn(),
+  select: vi.fn(),
   text: vi.fn(),
 }));
 
@@ -229,6 +231,82 @@ describe('installer login selection', () => {
     expect(secrets.githubClientId).toBe('');
     expect(secrets.bootstrapGitHubLogin).toBe('');
     expect(secrets.authSetupToken).toBe(result.authSetupToken);
+  });
+  it('resumes a setup started before the company signup rule with the same login file', async () => {
+    vi.stubEnv('TEST_PLATFORM_OIDC_SECRET', 'oidc-secret');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const company = {
+      id: 'company',
+      kind: 'oidc',
+      label: 'Company SSO',
+      issuer: 'https://identity.example.com',
+      clientId: 'client',
+    };
+    const grouplessCompany = { mode: 'company', connections: ['company'], access: false };
+    const authFile = async (value: Record<string, unknown>) => {
+      const file = join(directory, 'auth.json');
+      await writeFile(
+        file,
+        JSON.stringify({
+          connections: [{ configuration: company, clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET' }],
+          admission: grouplessCompany,
+          ...value,
+        }),
+      );
+      return selectInstallationAuthentication(file);
+    };
+    // The checkpoint an earlier release saved for that file.
+    const code = 'c'.repeat(64);
+    const checkpoint = {
+      authenticationSetupJson: JSON.stringify(
+        parsePlatformAuthenticationSetup({
+          connections: [{ configuration: company, clientSecret: 'oidc-secret' }],
+          administratorConnectionId: 'company',
+          admission: grouplessCompany,
+          protection: null,
+          bootstrapCredentialHash: createHash('sha256').update(code).digest('hex'),
+        }),
+      ),
+      authBootstrapCode: code,
+      authSetupToken: 't'.repeat(64),
+    };
+    const collect = async (file: Record<string, unknown>, saved: Record<string, string>) =>
+      collectInstallationAuthentication(await authFile(file), plan, { ...saved }, () => {});
+    const refusal =
+      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.';
+
+    // Same file: nothing about admission changes, so the saved setup resumes as it is.
+    expect(await collect({}, checkpoint)).toEqual(checkpoint);
+    // A changed client ID leaves admission as it was, so it replaces the pending setup.
+    const rotated = await collect(
+      {
+        connections: [
+          {
+            configuration: { ...company, clientId: 'rotated' },
+            clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET',
+          },
+        ],
+      },
+      checkpoint,
+    );
+    expect(JSON.parse(rotated!.authenticationSetupJson)).toMatchObject({ resetPending: true });
+    // Changing who may join, or starting a new installation, meets the rule.
+    const partner = { ...company, id: 'partner', issuer: 'https://partner.example.com' };
+    await expect(
+      collect(
+        {
+          connections: [company, { ...partner, requiredGroups: ['staff'] }].map(
+            (configuration) => ({
+              configuration,
+              clientSecretEnv: 'TEST_PLATFORM_OIDC_SECRET',
+            }),
+          ),
+          admission: { ...grouplessCompany, connections: ['company', 'partner'] },
+        },
+        checkpoint,
+      ),
+    ).rejects.toThrow(new Error(refusal));
+    await expect(collect({}, {})).rejects.toThrow(new Error(refusal));
   });
   it('rejects plaintext credential files and incompatible resume choices', async () => {
     const file = join(directory, 'auth.json');
@@ -443,5 +521,81 @@ describe('pending login replacement', () => {
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
     }
+  });
+});
+
+describe('interactive installer signup choice', () => {
+  type Choice = { message: string; initialValue?: unknown; options: Array<{ value: unknown }> };
+  type Choices = {
+    message: string;
+    initialValues?: Array<unknown>;
+    options: Array<{ value: unknown }>;
+  };
+  let tty: boolean;
+  beforeEach(() => {
+    tty = process.stdin.isTTY;
+    Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.mocked(password).mockResolvedValue('client-secret');
+    // Accept every default, as an administrator pressing Enter would.
+    vi.mocked(select).mockImplementation(
+      async (choice) => (choice as Choice).initialValue ?? (choice as Choice).options[0]?.value,
+    );
+    vi.mocked(multiselect).mockImplementation(
+      async (choice) => (choice as Choices).initialValues ?? [],
+    );
+  });
+  afterEach(() => {
+    Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
+  });
+
+  async function install(providers: Array<'google' | 'oidc'>, answers: Array<string>) {
+    for (const answer of answers) {
+      vi.mocked(text).mockResolvedValueOnce(answer);
+    }
+    const result = await collectInstallationAuthentication(
+      { authentication: { providers, configurable: true } },
+      plan,
+      {},
+      () => {},
+    );
+    const signup = vi
+      .mocked(select)
+      .mock.calls.map(([choice]) => choice as Choice)
+      .find((choice) => choice.message === 'Who can create an account?');
+    const trusted = vi.mocked(multiselect).mock.calls.map(([choice]) => choice as Choices)[0];
+    return {
+      admission: parsePlatformAuthenticationSetup(JSON.parse(result!.authenticationSetupJson))
+        .admission,
+      offered: signup?.options.map((option) => option.value),
+      initialValue: signup?.initialValue,
+      trusted: trusted && {
+        offered: trusted.options.map((option) => option.value),
+        initialValues: trusted.initialValues,
+      },
+    };
+  }
+
+  it('does not offer company signup when the only login is OIDC without a required group', async () => {
+    expect(await install(['oidc'], ['https://accounts.google.com', 'client'])).toEqual({
+      admission: { mode: 'restricted' },
+      offered: ['restricted', 'public'],
+      initialValue: 'restricted',
+      trusted: undefined,
+    });
+  });
+
+  it('offers and preselects only the logins that restrict membership', async () => {
+    expect(
+      await install(
+        ['google', 'oidc'],
+        ['google-client', 'example.com', 'https://accounts.google.com', 'client'],
+      ),
+    ).toEqual({
+      admission: { mode: 'company', connections: ['google'], access: false },
+      offered: ['restricted', 'company', 'public'],
+      initialValue: 'company',
+      trusted: { offered: ['google'], initialValues: ['google'] },
+    });
   });
 });
