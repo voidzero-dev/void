@@ -22,7 +22,7 @@ void platform project list --user <user-id>
 void platform project show <project-id>
 ```
 
-Project details include resources, domains, and recent builds and deployments. [Project history](#project-history) shows who changed a project. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
+Project details include resources, domains, and recent builds and deployments. The [audit log](#project-audit-log) shows who changed a project. The [command reference](../../../reference/cli/platform.md#operator-commands) also covers suspending and restoring users, deleting projects, and removing accounts.
 
 ### Names of Deleted Projects {#deleted-project-names}
 
@@ -30,16 +30,16 @@ A project's slug names its hostname, the OAuth callbacks registered for it, and 
 
 To keep a name from being claimed after the hold ends, sign in as a platform administrator and create a placeholder project with that slug.
 
-### Project History {#project-history}
+### Project Audit Log {#project-audit-log}
 
-Void records who changed a project's team, secrets, database URL and security settings, and who deleted it. Read the history newest first with the project ID:
+Each project has one audit log of who changed its team, secrets, database URL and security settings, and who deleted it. Read it newest first with the project ID:
 
 ```sh
-void platform project events <project-id>
-void platform project events <project-id> --page 2
+void platform project audit-log <project-id>
+void platform project audit-log <project-id> --page 2
 ```
 
-The history stays after the project is deleted, so you can still find out who deleted it and what changed before. Each event shows the slug the project had at the time and who acted: a user, a platform administrator, or Void itself, such as when previews expire.
+The audit log stays after the project is deleted, so you can still find out who deleted it and what changed before. Each entry shows the slug the project had at the time and who acted: a user, a platform administrator, or Void itself, such as when previews expire.
 
 | Change                                                          | Recorded                                    |
 | --------------------------------------------------------------- | ------------------------------------------- |

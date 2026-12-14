@@ -74,7 +74,7 @@ function operatorRequest(path: string, body?: unknown) {
 }
 
 type EventsPage = {
-  events: Array<Record<string, unknown>>;
+  entries: Array<Record<string, unknown>>;
   page: number;
   limit: number;
   total: number;
@@ -99,12 +99,12 @@ it('keeps who changed a project’s secrets and database URL, and who deleted it
   const deleted = await userRequest(owner.jwt, `/projects/${project.id}`, 'DELETE');
   expect(deleted.status).toBe(200);
 
-  const response = await operatorRequest(`/projects/${project.id}/events`);
+  const response = await operatorRequest(`/projects/${project.id}/audit-log`);
   expect(response.status).toBe(200);
   const page = await response.json<EventsPage>();
   const owned = { kind: 'user', userId: owner.id, role: 'owner' };
   expect(
-    page.events.map((event) => ({
+    page.entries.map((event) => ({
       action: event.action,
       slug: event.project_slug,
       actor: { kind: event.actor_kind, userId: event.actor_user_id, role: event.actor_role },
@@ -129,7 +129,7 @@ it('keeps who changed a project’s secrets and database URL, and who deleted it
   expect(stored).not.toContain(DATABASE_PASSWORD);
 });
 
-it('records an installation administrator’s deletion and pages the history', async () => {
+it('records an installation administrator’s deletion and pages the audit log', async () => {
   const owner = await createTestUser(env.db, 'owner');
   const project = await createTestProject(env.db, owner.id, 'operator-removed');
   mockCfApi();
@@ -147,26 +147,26 @@ it('records an installation administrator’s deletion and pages the history', a
   expect((await operatorRequest(`/projects/${project.id}/delete`, {})).status).toBe(200);
 
   const first = await (
-    await operatorRequest(`/projects/${project.id}/events?limit=2`)
+    await operatorRequest(`/projects/${project.id}/audit-log?limit=2`)
   ).json<EventsPage>();
   expect(first).toMatchObject({ page: 1, limit: 2, total: 3, totalPages: 2 });
-  expect(first.events.map((event) => event.action)).toEqual(['project_deleted', 'secret_set']);
-  expect(first.events[0]).toMatchObject({
+  expect(first.entries.map((event) => event.action)).toEqual(['project_deleted', 'secret_set']);
+  expect(first.entries[0]).toMatchObject({
     actor_kind: 'installation_admin',
     actor_user_id: operatorAdminId,
     actor_role: null,
   });
   const second = await (
-    await operatorRequest(`/projects/${project.id}/events?limit=2&page=2`)
+    await operatorRequest(`/projects/${project.id}/audit-log?limit=2&page=2`)
   ).json<EventsPage>();
-  expect(second.events).toMatchObject([{ action: 'secret_set', details: { secret: 'FIRST' } }]);
+  expect(second.entries).toMatchObject([{ action: 'secret_set', details: { secret: 'FIRST' } }]);
 });
 
-it('returns an empty page for a project with no history', async () => {
-  const response = await operatorRequest('/projects/prj_unknown/events');
+it('returns an empty page for a project with no audit log entries', async () => {
+  const response = await operatorRequest('/projects/prj_unknown/audit-log');
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
-    events: [],
+    entries: [],
     page: 1,
     limit: 20,
     total: 0,

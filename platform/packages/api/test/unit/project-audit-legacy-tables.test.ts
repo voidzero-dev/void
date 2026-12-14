@@ -20,7 +20,7 @@ function sourceFiles(directory: string): Array<string> {
   });
 }
 
-it('writes project history only to project_audit_events', () => {
+it('writes to the project audit log only through project_audit_events', () => {
   const offenders = sourceFiles(platformRoot)
     .map((path) => relative(platformRoot, path).replaceAll('\\', '/'))
     .filter(

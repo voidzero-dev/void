@@ -327,7 +327,7 @@ describe('project team lifecycle', () => {
     );
   });
 
-  it('project deletion cascades team, invitation and ownership rows and keeps the project history', async () => {
+  it('project deletion cascades team, invitation and ownership rows and keeps the project audit log', async () => {
     const owner = await createTestUser(env.db, 'owner');
     const member = await createTestUser(env.db, 'member');
     const invitee = await createTestUser(env.db, 'invitee');
@@ -359,7 +359,7 @@ describe('project team lifecycle', () => {
     for (const table of [projectMembers, projectInvitations, projectOwnershipPeriods] as const) {
       expect(await env.db.select().from(table).where(eq(table.project_id, project.id))).toEqual([]);
     }
-    // The project's history outlives it.
+    // The project audit log outlives it.
     expect(
       await env.db
         .select()

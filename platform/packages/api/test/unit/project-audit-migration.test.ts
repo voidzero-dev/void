@@ -9,7 +9,7 @@ const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'ut
 };
 const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_audit_events'))!;
 
-it('carries an existing installation’s team and security history into project_audit_events', async () => {
+it('carries an existing installation’s team and security history into the project audit log', async () => {
   const db = new PGlite();
   try {
     for (const entry of journal.entries.filter((entry) => entry.idx < migration.idx)) {

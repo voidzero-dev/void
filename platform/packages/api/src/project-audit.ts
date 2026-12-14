@@ -82,7 +82,7 @@ export function userActor(userId: string, role: string | null = null): ProjectAu
 }
 
 /**
- * Record a change in the project's history, in the caller's transaction so the
+ * Record a change in the project's audit log, in the caller's transaction so the
  * event commits with the change. The slug is copied from the project row now,
  * so the event still names the project after it is deleted.
  */
@@ -100,16 +100,16 @@ export async function recordProjectAuditEvent(db: DbOrTx, event: ProjectAuditEve
 }
 
 /**
- * One page of a project's history, newest first. Works for a deleted project,
+ * One page of a project's audit log, newest first. Works for a deleted project,
  * whose events outlive its row.
  */
-export async function listProjectAuditEvents(
+export async function readProjectAuditLog(
   db: DbOrTx,
   projectId: string,
   page: Readonly<{ page: number; limit: number; offset: number }>,
 ) {
   const where = eq(projectAuditEvents.project_id, projectId);
-  const [events, totals] = await Promise.all([
+  const [entries, totals] = await Promise.all([
     db
       .select()
       .from(projectAuditEvents)
@@ -121,7 +121,7 @@ export async function listProjectAuditEvents(
   ]);
   const total = totals[0]?.total ?? 0;
   return {
-    events,
+    entries,
     page: page.page,
     limit: page.limit,
     total,

@@ -4,7 +4,7 @@ import { isAiLoggingMode } from '../ai-logging-policy.ts';
 import { readProjectAiLoggingStatus, setProjectAiLogging } from '../ai-logging.ts';
 import type { ApiEnv } from '../env.ts';
 import { initialPlanDefaultFor } from '../plans.ts';
-import { listProjectAuditEvents } from '../project-audit.ts';
+import { readProjectAuditLog } from '../project-audit.ts';
 import {
   allowOperatorSignup,
   getOperatorSignup,
@@ -107,9 +107,9 @@ tenantRoutes.get('/projects', async (context) =>
 tenantRoutes.get('/projects/:id', async (context) =>
   context.json(await getOperatorProject(context.get('db'), context.env, context.req.param('id'))),
 );
-tenantRoutes.get('/projects/:id/events', async (context) =>
+tenantRoutes.get('/projects/:id/audit-log', async (context) =>
   context.json(
-    await listProjectAuditEvents(context.get('db'), context.req.param('id'), pagination(context)),
+    await readProjectAuditLog(context.get('db'), context.req.param('id'), pagination(context)),
   ),
 );
 tenantRoutes.get('/projects/:id/ai-logging', async (context) => {

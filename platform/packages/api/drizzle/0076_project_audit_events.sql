@@ -13,7 +13,7 @@ CREATE TABLE "project_audit_events" (
 );
 --> statement-breakpoint
 CREATE INDEX "idx_project_audit_events_project_created" ON "project_audit_events" USING btree ("project_id","created_at","id");--> statement-breakpoint
--- Team and security history move here. project_access_events and
+-- Team and security history move into the project audit log. project_access_events and
 -- security_project_events stay while the previous runtime may still write them
 -- during an upgrade, and a later release drops them.
 INSERT INTO "project_audit_events" ("id", "project_id", "project_slug", "actor_kind", "actor_user_id", "action", "subject_user_id", "details", "created_at")

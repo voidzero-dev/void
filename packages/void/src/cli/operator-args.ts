@@ -124,9 +124,10 @@ export const operatorCommands: Array<OperatorCommand> = [
   },
   {
     group: 'project',
-    action: 'events',
-    description: "List a project's history of team, secret, protection and deletion changes",
-    path: '/projects/:id/events',
+    action: 'audit-log',
+    description:
+      "Read a project's audit log: who changed its team, secrets, security settings, or deleted it",
+    path: '/projects/:id/audit-log',
     positional: ['id'],
   },
   {
