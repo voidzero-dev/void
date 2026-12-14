@@ -5863,6 +5863,54 @@ describe('rewrite rules', () => {
     expect(forwarded.headers.has('X-Void-Original-URL')).toBe(false);
   });
 
+  // Record 0103: dispatch strips by prefix and registry, not a list of names. These requests
+  // reached the tenant before `stripAtVoidEdge`.
+  it('strips every client Void- and X-Void-Auth- header before the tenant sees it', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: { workerName: 'test-worker', projectId: 'proj-1' },
+      workerResponse: new Response('ok'),
+    });
+
+    const response = await app.fetch(
+      new Request('https://test.void.app/plain', {
+        headers: {
+          'void-forged': '1',
+          'X-Void-Auth-Session': 'stolen-session',
+          'X-Void-Sandbox-Port': '22',
+          'X-Void-Auth-Setup': 'forged-signature',
+          'X-Void-Pages': '1',
+        },
+      }),
+      env,
+      createCtx(),
+    );
+
+    expect(response.status).toBe(200);
+    const forwarded = workerFetch.mock.calls[0][0];
+    expect(forwarded.headers.has('void-forged')).toBe(false);
+    expect(forwarded.headers.has('X-Void-Auth-Session')).toBe(false);
+    expect(forwarded.headers.has('X-Void-Sandbox-Port')).toBe(false);
+    expect(forwarded.headers.has('X-Void-Auth-Setup')).toBe(false);
+    // Protocol headers are not assertions, so they pass through.
+    expect(forwarded.headers.get('X-Void-Pages')).toBe('1');
+  });
+
+  it('strips every Void- header a tenant response asserts before it leaves dispatch', async () => {
+    const { env } = createEnv({
+      routing: { workerName: 'test-worker', projectId: 'proj-1' },
+      workerResponse: new Response('ok', {
+        headers: { 'void-forged': '1', 'X-Void-Test-Error': 'boom', 'X-Void-Pages-Build': 'b1' },
+      }),
+    });
+
+    const response = await app.fetch(new Request('https://test.void.app/plain'), env, createCtx());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.has('void-forged')).toBe(false);
+    expect(response.headers.has('X-Void-Test-Error')).toBe(false);
+    expect(response.headers.get('X-Void-Pages-Build')).toBe('b1');
+  });
+
   // On a rewrite, dispatch must overwrite any client value with the true
   // original URL, not concatenate or pass the spoofed value through.
   it('overrides client-supplied X-Void-Original-URL with the true original URL on rewrite', async () => {

@@ -1,12 +1,13 @@
 import {
-  hasAccessIdentityHeaders,
   isClientManifest,
   isStaleBuildReload,
+  isVoidEdgeHeader,
   matchLiteralPattern,
   pagesPayloadFitsBuild,
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  stripAtVoidEdge,
 } from '@void/edge';
 import {
   clientRevalidateResponse,
@@ -49,7 +50,6 @@ import {
   isSharedCacheableResponse,
   markPagesJsonCachePolicy,
   usesCspNonce,
-  SHARED_CACHE_POLICY_HEADER,
   markSharedCachePolicy,
   resolveRevalidateTtl,
   resolvePageTtl,
@@ -777,6 +777,13 @@ const dispatcher = {
     ctx: ExecutionContext,
     privatePreview = false,
   ): Promise<Response> {
+    // Record 0103: no client may send a header that a Void hop asserts. Dispatch sets its own
+    // after this, so app code only sees the copies dispatch verified.
+    if ([...request.headers.keys()].some((name) => isVoidEdgeHeader(name, 'request'))) {
+      request = rebuildRequest(request, request.url, (headers) => {
+        stripAtVoidEdge(headers, 'request');
+      });
+    }
     env = await resolvePlatformApplicationEnvironment(env);
     const url = new URL(request.url);
     if (
@@ -958,19 +965,8 @@ const dispatcher = {
       );
     }
 
-    // Strip any client-supplied X-Void-Original-URL on entry. Dispatch owns this
-    // header: the only legitimate source is a dispatch-side rewrite below, which
-    // sets it on `workerRequest` with the true original URL. Allowing a client
-    // value to flow through would let callers spoof the "original URL" seen by
-    // user workers that trust the header. Dispatch owns the Access identity
-    // headers the same way.
-    if (
-      accessIdentity ||
-      request.headers.has('X-Void-Original-URL') ||
-      hasAccessIdentityHeaders(request.headers)
-    ) {
+    if (accessIdentity) {
       request = rebuildRequest(request, request.url, (headers) => {
-        headers.delete('X-Void-Original-URL');
         forwardProjectAccess(headers, accessIdentity, routing.projectId);
       });
     }
@@ -1041,12 +1037,11 @@ const dispatcher = {
           }),
         );
       }
+      // Cache API and upstream responses have immutable headers. Strip what the runtime asserts
+      // to dispatch, such as its no-match signal and the shared cache stamp, only from this
+      // writable client response.
       const res = new Response(response.body, response);
-      res.headers.delete('X-Void-No-Match');
-      res.headers.delete('X-Void-Asset-Miss');
-      // Cache API and upstream responses have immutable headers. Strip the
-      // internal cache marker only from this writable client response.
-      res.headers.delete(SHARED_CACHE_POLICY_HEADER);
+      stripAtVoidEdge(res.headers, 'response');
       res.headers.set('X-Hosted-By', 'void.cloud');
       return res;
     };
@@ -1704,7 +1699,6 @@ const dispatcher = {
 
             const clientHeaders = new Headers(cacheHeaders);
             clientHeaders.set('Cache-Control', CLIENT_REVALIDATE_CACHE_CONTROL);
-            clientHeaders.delete(SHARED_CACHE_POLICY_HEADER);
             const clientResponse = new Response(workerResponse.body, {
               status: workerResponse.status,
               headers: clientHeaders,
