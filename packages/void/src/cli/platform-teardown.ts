@@ -322,8 +322,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
   );
   // An application can admit the service token, so delete applications first.
   for (const kind of ['application', 'service-token'] as const) {
-    for (const entry of access.filter((candidate) => candidate.kind === kind)) {
-      targets.push({ phase: 'access', access: entry });
+    for (const entry of access) {
+      if (entry.kind === kind) {
+        targets.push({ phase: 'access', access: entry });
+      }
     }
   }
   // Rules that send mail to the gateway Worker go before the Worker.
@@ -344,9 +346,11 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
     targets.push({ phase: 'ingress', workersDev });
   }
   for (const resource of workers
-    .filter((worker) => !isPlatformTailWorker(manifest, worker))
+    .slice()
     .sort((left, right) => rank(left) - rank(right) || left.key.localeCompare(right.key))) {
-    targets.push({ phase: 'workers', resource });
+    if (!isPlatformTailWorker(manifest, resource)) {
+      targets.push({ phase: 'workers', resource });
+    }
   }
   for (const resource of queues) {
     targets.push({ phase: 'queues', resource });
@@ -356,8 +360,10 @@ function purgeResourcesTargets(manifest: PlatformInstallationManifest): Array<Ta
       targets.push({ phase: 'dispatch', resource });
     }
   }
-  for (const resource of workers.filter((worker) => isPlatformTailWorker(manifest, worker))) {
-    targets.push({ phase: 'tail', resource });
+  for (const resource of workers) {
+    if (isPlatformTailWorker(manifest, resource)) {
+      targets.push({ phase: 'tail', resource });
+    }
   }
   for (const kind of ['hyperdrive', 'kv-namespace'] as const) {
     for (const resource of resources) {
