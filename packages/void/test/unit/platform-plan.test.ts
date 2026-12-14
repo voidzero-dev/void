@@ -397,6 +397,59 @@ describe('platform installation planning', () => {
     ).toBe('minimal');
   });
 
+  it('changes the outbound network policy only on upgrade and keeps it otherwise', async () => {
+    const existing = await createPlatformInstallPlan(client(), input, null);
+    expect(existing.deployment).not.toHaveProperty('network');
+    const recordedOff = manifestFor(existing);
+    // Upgrading an existing installation without the flags keeps the policy off.
+    const upgraded = await createPlatformInstallPlan(client(), input, recordedOff, {
+      allowNetworkChange: true,
+    });
+    expect(upgraded.deployment).toEqual(existing.deployment);
+    expect(formatPlatformInstallPlan(upgraded, recordedOff.deployment)).not.toContain('Outbound');
+
+    const on = await createPlatformInstallPlan(
+      client(),
+      { ...input, outboundDeny: ['intranet.example.com'] },
+      recordedOff,
+      { allowNetworkChange: true },
+    );
+    expect(on.deployment).toMatchObject({
+      network: { outbound: { deny: ['intranet.example.com'] } },
+      schemaVersion: 10,
+    });
+    expect(on.actions).toEqual(existing.actions);
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(on, recordedOff.deployment)),
+    ).toContain('Outbound policy: On, denying intranet.example.com (was off)');
+    const recordedOn = manifestFor(on);
+    // Omitted keeps the recorded policy, and `--outbound on` keeps its list.
+    expect((await createPlatformInstallPlan(client(), input, recordedOn)).deployment).toEqual(
+      on.deployment,
+    );
+    expect(
+      (
+        await createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOn, {
+          allowNetworkChange: true,
+        })
+      ).deployment.network,
+    ).toEqual(on.deployment.network);
+    const off = await createPlatformInstallPlan(
+      client(),
+      { ...input, outbound: 'off' },
+      recordedOn,
+      { allowNetworkChange: true },
+    );
+    expect(off.deployment).toEqual(existing.deployment);
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(off, recordedOn.deployment)),
+    ).toContain('Outbound policy: Off (was on)');
+    // Repair and install resumes refuse a change.
+    await expect(
+      createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOff),
+    ).rejects.toThrow('--resume inputs do not match');
+  });
+
   it('retains an existing advertised origin and rejects malformed configuration before provider reads', async () => {
     const recorded = setInstallationEndpoints(
       legacyInstallation(),
