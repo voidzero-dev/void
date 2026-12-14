@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { classifyPageView, referrerHost, staticPageDataPath } from '../../src/page-view.ts';
+import {
+  classifyPageView,
+  parseRequestUserAgent,
+  referrerHost,
+  requestLabels,
+  staticPageDataPath,
+} from '../../src/page-view.ts';
 
 const CHROME_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -47,7 +53,14 @@ function classify(
   routing: { type?: 'void' | 'spa' | 'static' | 'framework'; privatePreview?: boolean } = voidApp,
   options = opts,
 ) {
-  return classifyPageView(request, response, new URL(request.url).pathname, routing, options);
+  return classifyPageView(request, response, new URL(request.url).pathname, routing, {
+    ...options,
+    ua: parseRequestUserAgent(request),
+  });
+}
+
+function labels(request: Request) {
+  return requestLabels(request, parseRequestUserAgent(request));
 }
 
 describe('classifyPageView', () => {
@@ -64,11 +77,7 @@ describe('classifyPageView', () => {
       path: '/blog/hello',
       host: HOST,
       referrerHost: '',
-      country: 'DE',
-      device: 'desktop',
-      browser: 'Chrome',
-      botLabel: '',
-      botGroup: '',
+      visit: true,
     });
   });
 
@@ -277,25 +286,20 @@ describe('classifyPageView', () => {
           'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot',
       },
     });
-    expect(classify(gpt, html())).toMatchObject({
-      kind: 'document',
-      device: 'bot',
-      botLabel: 'GPTBot',
-      botGroup: 'ai',
-    });
+    expect(classify(gpt, html())).toMatchObject({ kind: 'document' });
+    expect(labels(gpt)).toMatchObject({ device: 'bot', botLabel: 'GPTBot', botGroup: 'ai' });
+    // The monitor row still carries its labels; only the view is dropped.
+    expect(labels(monitor)).toMatchObject({ botGroup: 'monitor' });
   });
 
   it('uses client hints for mobile and Brave', () => {
-    const view = classify(
-      page('/', {
-        headers: {
-          'Sec-CH-UA-Mobile': '?1',
-          'Sec-CH-UA': '"Brave";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
-        },
-      }),
-      html(),
-    );
-    expect(view).toMatchObject({ device: 'mobile', browser: 'Brave' });
+    const request = page('/', {
+      headers: {
+        'Sec-CH-UA-Mobile': '?1',
+        'Sec-CH-UA': '"Brave";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+      },
+    });
+    expect(labels(request)).toMatchObject({ device: 'mobile', browser: 'Brave' });
   });
 
   it('keeps the referrer host of an external page', () => {
@@ -304,10 +308,26 @@ describe('classifyPageView', () => {
       html(),
     );
     expect(view?.referrerHost).toBe('news.ycombinator.com');
+    expect(view?.visit).toBe(true);
+  });
+
+  it.each([
+    [null, true],
+    ['not a url', true],
+    ['android-app://com.google.android.gm/', true],
+    ['https://news.ycombinator.com/', true],
+    ['https://docs.example.com/', true],
+    [`https://${HOST}/other`, false],
+    [`http://www.${HOST}/other`, false],
+    [`ftp://${HOST}/other`, true],
+  ])('Referer %s starts a visit: %s', (referrer, visit) => {
+    const headers: Record<string, string> = referrer === null ? {} : { Referer: referrer };
+    expect(classify(page('/', { headers }), html())?.visit).toBe(visit);
   });
 
   it('records an empty country when Cloudflare gave none', () => {
-    expect(classify(page('/'), html())?.country).toBe('');
+    expect(labels(page('/')).country).toBe('');
+    expect(labels(page('/', { cf: { country: 'JP' } })).country).toBe('JP');
   });
 });
 

@@ -53,6 +53,7 @@ src/
   headers.ts      # Header rule application
   pattern.ts      # Shared path-pattern compiler (compilePattern, matchPattern, substituteParams)
   metering.ts     # Analytics Engine writes + usage queue events
+  content-class.ts # Content class of a request for the usage row (double7)
   page-view.ts    # Decides whether a request is a page view (classifyPageView)
   analytics-setting.ts # Per-project analytics off switch, cached per isolate
   constants.ts
@@ -83,35 +84,85 @@ Any request that resolves to a routing entry and is not suspended records:
 - slug/hostname
 
 Each request writes exactly **one** `void_requests` row; every usage query sums
-`double1` per row, so a second row would double-bill. Every row has 18 blobs and
-6 doubles. Blobs 7-15 hold page-view fields and are `''` on other rows, so each
-slot means the same thing on every row:
+`double1` per row, so a second row would double-bill. Every row this dispatch
+writes is **row v2**: 19 blobs and 10 doubles, and each slot means the same thing
+on every row. Blobs 7-10 hold page-view fields and are `''` on other rows.
 
-| Slot      | Field                                                      | Notes                                              |
-| --------- | ---------------------------------------------------------- | -------------------------------------------------- |
-| index1    | project ID                                                 |                                                    |
-| blob1-6   | project ID, type, method, status, slug\|host, failure kind | every row                                          |
-| blob7     | view kind: `document` or `nav`                             | page views only                                    |
-| blob8     | path before any rewrite, no query, max 512 bytes           | `''` with `PLATFORM_RUNTIME_LOGS=minimal`          |
-| blob9     | request host, lowercase                                    | tells the platform host from the workers.dev alias |
-| blob10    | external referrer host, `www.` removed                     | `''` when direct, same host, or minimal mode       |
-| blob11    | country (`request.cf.country`)                             |                                                    |
-| blob12-15 | device, browser, bot label, bot group                      | from `@void/edge/visit-analytics`                  |
-| blob16    | raw `User-Agent` header, max 512 bytes                     | every row; `''` when missing or minimal mode       |
-| blob17    | path before any rewrite, no query, max 512 bytes           | every row; `''` with minimal mode                  |
-| blob18    | request host, lowercase, no port, max 256 bytes            | every row                                          |
-| double1-3 | 1, response bytes, duration ms                             | every row                                          |
-| double4   | always 0                                                   | the proxy's browser time uses this slot            |
-| double5   | 1 for a page view                                          | the only view marker; old and non-view rows read 0 |
-| double6   | 1 on every row this dispatch writes                        | old rows and a rolled-back dispatch read 0         |
+| Slot      | Field                                                      | Notes                                                      |
+| --------- | ---------------------------------------------------------- | ---------------------------------------------------------- |
+| index1    | project ID                                                 |                                                            |
+| blob1-6   | project ID, type, method, status, slug\|host, failure kind | every row                                                  |
+| blob7     | view kind: `document` or `nav`                             | page views only                                            |
+| blob8     | path before any rewrite, no query, max 512 bytes           | page views only; `''` with `PLATFORM_RUNTIME_LOGS=minimal` |
+| blob9     | request host, lowercase                                    | page views only                                            |
+| blob10    | external referrer host, `www.` removed                     | page views only; `''` when direct, same host, or minimal   |
+| blob11    | country (`request.cf.country`)                             | every row (view rows only before row v2)                   |
+| blob12-15 | device, browser, bot label, bot group                      | every row; from `@void/edge/visit-analytics`               |
+| blob16    | raw `User-Agent` header, max 512 bytes                     | every row; `''` when missing or minimal mode               |
+| blob17    | path before any rewrite, no query, max 512 bytes           | every row; `''` with minimal mode                          |
+| blob18    | request host, lowercase, no port, max 256 bytes            | every row                                                  |
+| blob19    | deploy ID (`routing.version`)                              | every row; `''` when the routing entry has none            |
+| blob20    | free                                                       | kept free on purpose                                       |
+| double1-3 | 1, response bytes, duration ms                             | every row                                                  |
+| double4   | always 0                                                   | the proxy's browser time uses this slot                    |
+| double5   | 1 for a page view                                          | the only view marker; old and non-view rows read 0         |
+| double6   | row version: 2                                             | 1 for rows with blob16-18 only, 0 for older rows           |
+| double7   | content class (below)                                      | 0 on rows before row v2                                    |
+| double8   | cache status (below)                                       | 0 on rows before row v2                                    |
+| double9   | 1 for a page view that starts a visit                      | page views only                                            |
+| double10  | 1 for a preview request                                    | private previews and `preview-` slugs; else 0              |
 
-Blobs 16-18 are request-log data. They follow `PLATFORM_RUNTIME_LOGS`, not the
-per-project analytics switch, so a project with analytics off and a private
-preview still get them. With minimal mode, blob16 and blob17 are `''` even
-though double6 is 1. When a Pages `nav` view fetches `/_void/pages/*.json`,
+Content class (double7) comes from the path the visitor asked for, then from the
+response `Content-Type` when the last path segment has no known extension
+([`content-class.ts`](./src/content-class.ts)). An `/api` path is always `api`.
+
+| Code | Class    | Examples                                                         |
+| ---- | -------- | ---------------------------------------------------------------- |
+| 1    | page     | `.html`, an extensionless `text/html` answer                     |
+| 2    | markdown | `.md`, `.mdx`, `text/markdown`                                   |
+| 3    | llms     | `llms.txt`, `llms-full.txt`                                      |
+| 4    | robots   | `robots.txt`, `sitemap*.xml`, `rss.xml`, `.atom`, RSS/Atom types |
+| 5    | api      | `/api` and `/api/*`                                              |
+| 6    | data     | `.json`, `.xml`, `.csv`, `.txt`, JSON/XML types, Pages page data |
+| 7    | asset    | scripts, styles, images, fonts, media, `.wasm`, `.pdf`           |
+| 8    | other    | no known extension and no telling type (redirects, websockets)   |
+
+Cache status (double8) is set next to `requestType` in each cache branch of
+`index.ts` (`CacheStatus` in [`metering.ts`](./src/metering.ts)):
+
+| Code | Status  | Meaning                                                                                                        |
+| ---- | ------- | -------------------------------------------------------------------------------------------------------------- |
+| 0    | unknown | dispatch answered on its own, such as a redirect rule                                                          |
+| 1    | dynamic | the app's Worker answered a path no Void cache holds (SSR without ISR, API)                                    |
+| 2    | hit     | an edge cache entry answered: hashed asset, static cache, ISR HTML or JSON                                     |
+| 3    | stale   | an expired ISR entry answered while it revalidates                                                             |
+| 4    | miss    | a cache lookup missed and the app's Worker answered                                                            |
+| 5    | bypass  | an ISR page skipped the cache: cookie, auth, Range or an old Pages client                                      |
+| 6    | storage | Void storage (R2/KV) answered without the app: static deploy files, a fresh ISR entry, a recent deploy's asset |
+
+A non-SSR Worker deploy looks every GET up in the static cache first, so its
+first answer for a path is a `miss`, even for a websocket upgrade.
+
+The visit flag (double9) is 1 for a view whose `Referer` is missing, not an
+http(s) URL, or names a host other than the request host (`www.` ignored). The
+routing entry carries no list of the project's hosts, so moving between two of a
+project's own hosts also starts a visit. Readers that list referrers drop the
+project's own hosts, as before.
+
+Blobs 11-19 and doubles 6-8 and 10 are request data. They follow
+`PLATFORM_RUNTIME_LOGS`, not the per-project analytics switch, so a project with
+analytics off and a private preview still get them. The switch covers only the
+page-view fields: blobs 7-10, double5 and double9. Minimal mode blanks blob8,
+blob10, blob16 and blob17 and keeps the bounded labels, deploy ID, class, cache,
+visit and preview fields. When a Pages `nav` view fetches `/_void/pages/*.json`,
 blob8 is the page path and blob17 is the data file. Proxy Browser Run rows
 (`blob2 = 'browser'`) keep their own 6-blob shape. A worst-case row stays under
 3 KB of blobs.
+
+Rows from before row v2 read 0 or `''` in the new slots, including double10, so
+older preview traffic stays mixed in. Every visit query filters `double5 > 0`, so
+labels on non-view rows do not change visit counts. Usage and billing counts do
+not filter double10.
 
 `page-view.ts` counts a GET with a 2xx (not 204/206) or 304 response that is either an HTML
 document load or a Void Pages client navigation on a `void` or `static` app:
@@ -188,5 +239,6 @@ Not cached:
 - `test/unit/headers.test.ts` — header rule application
 - `test/unit/hostname.test.ts` — slug extraction
 - `test/unit/metering.test.ts` — Analytics Engine payload shape and signed usage envelopes
-- `test/unit/page-view.test.ts` — which requests count as page views, path mapping and referrer hosts
+- `test/unit/page-view.test.ts` — which requests count as page views, path mapping, referrer hosts and the visit flag
+- `test/unit/content-class.test.ts` — content class from the path and `Content-Type`
 - `test/unit/platform-log.test.ts` — `void_logs` row shape, and lockstep with `packages/tail`'s script-name split

@@ -8112,9 +8112,13 @@ describe('page-view fields on the usage row', () => {
     ssr: true,
   };
   const on = async () => null;
-  const blankView = Array<string>(9).fill('');
-  // Blobs 1-6 of a plain GET to my-app.void.app, padded through blob15.
-  const plainHead = ['proj_views', 'ssr', 'GET', '200', 'my-app', '', ...blankView];
+  const blankView = Array<string>(4).fill('');
+  // Blobs 11-15 of a request without a User-Agent header: labels go on every row.
+  const noUaLabels = ['', 'bot', 'Bot', 'No user agent', 'tool'];
+  // Blobs 1-15 of a plain GET to my-app.void.app with no User-Agent.
+  const plainHead = ['proj_views', 'ssr', 'GET', '200', 'my-app', '', ...blankView, ...noUaLabels];
+  // double4-10 of a plain SSR page row: row v2, HTML page, dynamic, no visit.
+  const plainTail = [0, 0, 2, 1, 1, 0, 0];
 
   async function fetchRow(
     options: Parameters<typeof createEnv>[0],
@@ -8153,12 +8157,12 @@ describe('page-view fields on the usage row', () => {
       'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
       '/blog/hello',
       'my-app.void.app',
+      '',
     ]);
-    expect(row.doubles).toHaveLength(6);
+    expect(row.doubles).toHaveLength(10);
     expect(row.doubles[0]).toBe(1);
-    expect(row.doubles[3]).toBe(0);
-    expect(row.doubles[4]).toBe(1);
-    expect(row.doubles[5]).toBe(1);
+    // A view (double5) from another site starts a visit (double9).
+    expect(row.doubles.slice(3)).toEqual([0, 1, 2, 1, 1, 1, 0]);
   });
 
   it('writes the row in the background while the setting read is still pending', async () => {
@@ -8237,11 +8241,14 @@ describe('page-view fields on the usage row', () => {
       'my-app',
       '',
       ...blankView,
+      ...noUaLabels,
       '',
       '/old',
       'my-app.void.app',
+      '',
     ]);
-    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+    // No Content-Type: class other (8). Dispatch answered alone: cache unknown (0).
+    expect(row.doubles.slice(3)).toEqual([0, 0, 2, 8, 0, 0, 0]);
   });
 
   it('counts a rewritten page under the path the visitor opened', async () => {
@@ -8279,10 +8286,10 @@ describe('page-view fields on the usage row', () => {
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
       const row = analyticsWrites[0] as Row;
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
-      expect(row.doubles).toHaveLength(6);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+      expect(row.doubles).toHaveLength(10);
       expect(row.doubles[0]).toBe(1);
-      expect(row.doubles[4]).toBe(0);
+      expect(row.doubles.slice(3)).toEqual(plainTail);
     } finally {
       warn.mockRestore();
       vi.useRealTimers();
@@ -8311,7 +8318,13 @@ describe('page-view fields on the usage row', () => {
       release(null);
       await waitForBackgroundTasks(ctx);
       expect(analyticsWrites).toHaveLength(1);
-      expect((analyticsWrites[0] as Row).blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
+      expect((analyticsWrites[0] as Row).blobs).toEqual([
+        ...plainHead,
+        '',
+        '/',
+        'my-app.void.app',
+        '',
+      ]);
 
       // The late answer is a real KV value, so the next request uses it.
       const next = createCtx();
@@ -8334,12 +8347,25 @@ describe('page-view fields on the usage row', () => {
       }),
     );
     expect(row.blobs).toEqual([
-      ...plainHead,
+      'proj_views',
+      'ssr',
+      'GET',
+      '200',
+      'my-app',
+      '',
+      ...blankView,
+      // The labels are request data and stay when analytics is off.
+      '',
+      'desktop',
+      'Safari',
+      '',
+      '',
       'Mozilla/5.0 (Macintosh) Safari/605.1.15',
       '/pricing',
       'my-app.void.app',
+      '',
     ]);
-    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+    expect(row.doubles.slice(3)).toEqual(plainTail);
   });
 
   it('writes one plain row when the setting read throws', async () => {
@@ -8356,8 +8382,8 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
-      expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+      expect(row.doubles.slice(3)).toEqual(plainTail);
     } finally {
       error.mockRestore();
     }
@@ -8374,7 +8400,7 @@ describe('page-view fields on the usage row', () => {
         new Request('https://my-app.void.app/'),
       );
       expect(response.status).toBe(200);
-      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
+      expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
     } finally {
       error.mockRestore();
     }
@@ -8392,9 +8418,10 @@ describe('page-view fields on the usage row', () => {
       true,
     );
     expect(marker).not.toHaveBeenCalled();
-    // A preview is not a view, but its row still carries the request detail.
-    expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app']);
-    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+    // A preview is not a view, but its row still carries the request detail
+    // and the preview flag (double10).
+    expect(row.blobs).toEqual([...plainHead, '', '/', 'my-app.void.app', '']);
+    expect(row.doubles.slice(3)).toEqual([0, 0, 2, 1, 1, 0, 1]);
   });
 
   it('does not read the setting for a HEAD request', async () => {
@@ -8412,9 +8439,11 @@ describe('page-view fields on the usage row', () => {
       'my-app',
       '',
       ...blankView,
+      ...noUaLabels,
       '',
       '/',
       'my-app.void.app',
+      '',
     ]);
   });
 
@@ -8473,13 +8502,19 @@ describe('request detail on the usage row', () => {
       '200',
       'my-app',
       '',
-      ...Array(9).fill(''),
+      ...Array(4).fill(''),
+      '',
+      'desktop',
+      'Chrome',
+      '',
+      '',
       chrome,
       '/api/orders',
       'my-app.void.app',
+      '',
     ]);
-    // double5 0: not a view. double6 1: blob16-18 were recorded.
-    expect(row.doubles.slice(3)).toEqual([0, 0, 1]);
+    // double5 0: not a view. double6 2: row v2. double7 5: api. double8 1: dynamic.
+    expect(row.doubles.slice(3)).toEqual([0, 0, 2, 5, 1, 0, 0]);
   });
 
   it('records the path the visitor opened before a routing rewrite', async () => {
@@ -8495,7 +8530,7 @@ describe('request detail on the usage row', () => {
     );
     expect(new URL(workerFetch.mock.calls[0][0].url).pathname).toBe('/en/docs');
     expect(row.blobs[6]).toBe('');
-    expect(row.blobs.slice(15)).toEqual([chrome, '/docs', 'my-app.void.app']);
+    expect(row.blobs.slice(15)).toEqual([chrome, '/docs', 'my-app.void.app', '']);
   });
 
   it('records the path the visitor opened before a worker fallback rewrite', async () => {
@@ -8522,7 +8557,7 @@ describe('request detail on the usage row', () => {
       new Request('https://my-app.void.app/missing.png'),
     );
     expect(workerFetch).toHaveBeenCalledTimes(2);
-    expect(row.blobs.slice(15)).toEqual(['', '/missing.png', 'my-app.void.app']);
+    expect(row.blobs.slice(15)).toEqual(['', '/missing.png', 'my-app.void.app', 'deploy-1']);
   });
 
   it('leaves out the user agent and path in minimal runtime-logs mode', async () => {
@@ -8533,8 +8568,10 @@ describe('request detail on the usage row', () => {
       }),
       { PLATFORM_RUNTIME_LOGS: 'minimal' },
     );
-    expect(row.blobs.slice(15)).toEqual(['', '', 'my-app.void.app']);
-    expect(row.doubles[5]).toBe(1);
+    expect(row.blobs.slice(15)).toEqual(['', '', 'my-app.void.app', '']);
+    // The bounded labels stay in minimal mode.
+    expect(row.blobs.slice(10, 15)).toEqual(['', 'desktop', 'Chrome', '', '']);
+    expect(row.doubles[5]).toBe(2);
   });
 
   it('cuts an over-long user agent header to 512 bytes', async () => {
@@ -8548,5 +8585,324 @@ describe('request detail on the usage row', () => {
     expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(512);
     expect(stored.startsWith('Mozilla/5.0 x')).toBe(true);
     expect(stored.endsWith('…')).toBe(true);
+  });
+});
+
+describe('row v2 fields on every usage row', () => {
+  beforeEach(() => clearAnalyticsSettingCache());
+  afterEach(() => clearAnalyticsSettingCache());
+
+  type Row = { blobs: Array<string>; doubles: Array<number> };
+  const gptBot =
+    'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; GPTBot/1.1; +https://openai.com/gptbot';
+  const firefox = 'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0';
+  const on = async () => null;
+  const workerRouting: RoutingEntry = {
+    workerName: 'user-app-dpl_v2',
+    projectId: 'proj_v2',
+    type: 'void',
+    version: 'dpl_v2',
+  };
+  const text = (body: string | null, contentType?: string, status = 200) =>
+    new Response(body, {
+      status,
+      headers: contentType ? { 'Content-Type': contentType } : {},
+    });
+
+  /** The v2 view of a row: type, status, labels, deploy ID and doubles 5-10. */
+  function v2(row: Row) {
+    return {
+      type: row.blobs[1],
+      status: row.blobs[3],
+      labels: row.blobs.slice(10, 15),
+      deployId: row.blobs[18],
+      view: row.doubles[4],
+      version: row.doubles[5],
+      contentClass: row.doubles[6],
+      cacheStatus: row.doubles[7],
+      visit: row.doubles[8],
+      preview: row.doubles[9],
+    };
+  }
+
+  async function fetchRows(
+    options: Parameters<typeof createEnv>[0],
+    requests: Array<() => Request>,
+    privatePreview = false,
+    envOverrides: Partial<Env> = {},
+  ): Promise<Array<Row>> {
+    const { env, analyticsWrites } = createEnv({ analyticsMarker: on, ...options });
+    for (const request of requests) {
+      const ctx = createCtx();
+      await app.fetch(request(), { ...env, ...envOverrides }, ctx, privatePreview);
+      await waitForBackgroundTasks(ctx);
+    }
+    expect(analyticsWrites).toHaveLength(requests.length);
+    return analyticsWrites as Array<Row>;
+  }
+
+  const botLabels = ['', 'bot', 'Bot', 'GPTBot', 'ai'];
+
+  it.each([
+    ['/llms.txt', 'text/plain; charset=utf-8', 3],
+    ['/llms-full.txt', 'text/plain', 3],
+    ['/docs/intro.md', 'text/markdown', 2],
+    ['/robots.txt', 'text/plain', 4],
+    ['/sitemap.xml', 'application/xml', 4],
+    ['/feed', 'application/rss+xml', 4],
+    ['/data/prices.json', 'application/json', 6],
+    ['/logo.png', 'image/png', 7],
+    ['/docs/v1.2', 'text/html', 1],
+  ])('labels a crawler read of %s with class and bot labels', async (path, type, contentClass) => {
+    const [row] = await fetchRows({ routing: workerRouting, workerResponse: text('body', type) }, [
+      () => new Request(`https://my-app.void.app${path}`, { headers: { 'User-Agent': gptBot } }),
+    ]);
+    expect(v2(row)).toMatchObject({
+      type: 'static',
+      status: '200',
+      labels: botLabels,
+      deployId: 'dpl_v2',
+      version: 2,
+      contentClass,
+      // A non-SSR deploy looks every GET up in the static cache first: a miss.
+      cacheStatus: 4,
+      preview: 0,
+    });
+    // Only the HTML answer is a page view; a view without a Referer starts a visit.
+    expect([row.doubles[4], row.doubles[8]]).toEqual(contentClass === 1 ? [1, 1] : [0, 0]);
+    expect(row.blobs[16]).toBe(path);
+  });
+
+  it('marks the second read of a cached llms.txt as an edge hit', async () => {
+    const read = () =>
+      new Request('https://my-app.void.app/llms.txt', { headers: { 'User-Agent': gptBot } });
+    const rows = await fetchRows(
+      { routing: workerRouting, workerResponse: text('# Docs', 'text/plain') },
+      [read, read],
+    );
+    expect(rows.map((row) => [row.doubles[6], row.doubles[7]])).toEqual([
+      [3, 4],
+      [3, 2],
+    ]);
+  });
+
+  it('marks an SSR page view as a dynamic page that starts a visit', async () => {
+    const [row] = await fetchRows(
+      {
+        routing: { ...workerRouting, ssr: true },
+        workerResponse: text('<html></html>', 'text/html'),
+      },
+      [
+        () =>
+          new Request('https://my-app.void.app/pricing', {
+            headers: { 'User-Agent': firefox, Referer: 'https://docs.example.com/' },
+          }),
+      ],
+    );
+    expect(v2(row)).toEqual({
+      type: 'ssr',
+      status: '200',
+      labels: ['', 'desktop', 'Firefox', '', ''],
+      deployId: 'dpl_v2',
+      view: 1,
+      version: 2,
+      contentClass: 1,
+      cacheStatus: 1,
+      visit: 1,
+      preview: 0,
+    });
+  });
+
+  it('does not start a visit for a view referred by the same host', async () => {
+    const [row] = await fetchRows(
+      {
+        routing: { ...workerRouting, ssr: true },
+        workerResponse: text('<html></html>', 'text/html'),
+      },
+      [
+        () =>
+          new Request('https://my-app.void.app/pricing', {
+            headers: { 'User-Agent': firefox, Referer: 'https://my-app.void.app/' },
+          }),
+      ],
+    );
+    expect(v2(row)).toMatchObject({ view: 1, visit: 0 });
+  });
+
+  it('marks an API call as api and dynamic', async () => {
+    const [row] = await fetchRows(
+      { routing: { ...workerRouting, ssr: true }, workerResponse: Response.json({ ok: true }) },
+      [
+        () =>
+          new Request('https://my-app.void.app/api/orders', { headers: { 'User-Agent': gptBot } }),
+      ],
+    );
+    expect(v2(row)).toMatchObject({
+      type: 'api',
+      labels: botLabels,
+      contentClass: 5,
+      cacheStatus: 1,
+      preview: 0,
+    });
+  });
+
+  it('labels a 404 with its class and the bot that asked', async () => {
+    const [row] = await fetchRows(
+      { routing: workerRouting, workerResponse: text('<html>nope</html>', 'text/html', 404) },
+      [
+        () =>
+          new Request('https://my-app.void.app/wp-login.php', {
+            headers: { 'User-Agent': gptBot },
+          }),
+      ],
+    );
+    expect(v2(row)).toMatchObject({
+      status: '404',
+      labels: botLabels,
+      view: 0,
+      contentClass: 1,
+      cacheStatus: 4,
+      preview: 0,
+    });
+  });
+
+  it('marks a websocket upgrade as websocket with class other', async () => {
+    const [row] = await fetchRows({ routing: workerRouting, workerResponse: text(null) }, [
+      () =>
+        new Request('https://my-app.void.app/chat', {
+          headers: { Upgrade: 'websocket', 'User-Agent': firefox },
+        }),
+    ]);
+    expect(v2(row)).toMatchObject({
+      type: 'websocket',
+      labels: ['', 'desktop', 'Firefox', '', ''],
+      contentClass: 8,
+      cacheStatus: 4,
+      preview: 0,
+    });
+  });
+
+  it('marks ISR misses, edge hits, storage reads and bypasses', async () => {
+    const rows = await fetchRows(
+      {
+        routing: { ...workerRouting, ssr: true, revalidate: 60 },
+        workerResponse: text('<html>isr</html>', 'text/html'),
+      },
+      [
+        () => new Request('https://my-app.void.app/blog', { headers: { 'User-Agent': firefox } }),
+        () => new Request('https://my-app.void.app/blog', { headers: { 'User-Agent': firefox } }),
+        () => {
+          // Drop the edge copy so the next read comes from R2.
+          edgeCacheStore.clear();
+          return new Request('https://my-app.void.app/blog', {
+            headers: { 'User-Agent': firefox },
+          });
+        },
+        () =>
+          new Request('https://my-app.void.app/blog', {
+            headers: { 'User-Agent': firefox, Cookie: 'session=1' },
+          }),
+      ],
+    );
+    expect(rows.map((row) => [row.blobs[1], row.doubles[6], row.doubles[7]])).toEqual([
+      ['isr', 1, 4],
+      ['isr', 1, 2],
+      ['isr', 1, 6],
+      ['ssr', 1, 5],
+    ]);
+    expect(rows.every((row) => row.doubles[9] === 0 && row.blobs[18] === 'dpl_v2')).toBe(true);
+  });
+
+  it('marks a hashed static asset as a miss, then an edge hit', async () => {
+    const rows = await fetchRows(
+      {
+        routing: { ...workerRouting, hashedAssetsPrefix: 'assets' },
+        workerResponse: text('console.log(1)', 'text/javascript'),
+      },
+      [
+        () => new Request('https://my-app.void.app/assets/app-abc123.js'),
+        () => new Request('https://my-app.void.app/assets/app-abc123.js'),
+      ],
+    );
+    expect(rows.map((row) => [row.blobs[1], row.doubles[6], row.doubles[7]])).toEqual([
+      ['static', 7, 4],
+      ['static', 7, 2],
+    ]);
+    // No User-Agent header: still labelled, as a script.
+    expect(rows[0].blobs.slice(10, 15)).toEqual(['', 'bot', 'Bot', 'No user agent', 'tool']);
+  });
+
+  it('sets the preview flag on a private preview row', async () => {
+    const [row] = await fetchRows(
+      {
+        routing: { ...workerRouting, privatePreview: true } as RoutingEntry,
+        workerResponse: text('<html></html>', 'text/html'),
+      },
+      [() => new Request('https://my-app.void.app/', { headers: { 'User-Agent': firefox } })],
+      true,
+    );
+    expect(v2(row)).toMatchObject({
+      view: 0,
+      labels: ['', 'desktop', 'Firefox', '', ''],
+      deployId: 'dpl_v2',
+      contentClass: 1,
+      visit: 0,
+      preview: 1,
+    });
+  });
+
+  it('sets the preview flag on a preview- slug row', async () => {
+    const routing = { ...workerRouting, privatePreview: true };
+    const { env, analyticsWrites } = createEnv({
+      routing,
+      workerResponse: text('<html></html>', 'text/html'),
+      analyticsMarker: on,
+    });
+    const keys: Array<string> = [];
+    const routed = {
+      ...env,
+      ROUTING: {
+        // Only the preview record exists for this slug.
+        get: async (key: string) => {
+          keys.push(key);
+          return key === 'preview:preview-abc' ? JSON.stringify(routing) : null;
+        },
+      },
+    } as unknown as Env;
+    const ctx = createCtx();
+    await app.fetch(new Request('https://preview-abc.void.app/docs'), routed, ctx, true);
+    await waitForBackgroundTasks(ctx);
+    expect(keys[0]).toBe('preview:preview-abc');
+    expect(analyticsWrites).toHaveLength(1);
+    expect(v2(analyticsWrites[0] as Row)).toMatchObject({ view: 0, preview: 1 });
+  });
+
+  it('keeps the labels and the visit flag in minimal mode but blanks path, referrer and UA', async () => {
+    const [row] = await fetchRows(
+      {
+        routing: { ...workerRouting, ssr: true },
+        workerResponse: text('<html></html>', 'text/html'),
+      },
+      [
+        () =>
+          new Request('https://my-app.void.app/account/jane', {
+            headers: { 'User-Agent': gptBot, Referer: 'https://chatgpt.com/' },
+          }),
+      ],
+      false,
+      { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    );
+    expect(row.blobs.slice(6)).toEqual([
+      'document',
+      '',
+      'my-app.void.app',
+      '',
+      ...botLabels,
+      '',
+      '',
+      'my-app.void.app',
+      'dpl_v2',
+    ]);
+    expect(row.doubles.slice(4)).toEqual([1, 2, 1, 1, 1, 0]);
   });
 });

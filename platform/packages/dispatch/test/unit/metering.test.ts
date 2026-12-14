@@ -1,5 +1,6 @@
 import { verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { describe, it, expect } from 'vite-plus/test';
+import { CONTENT_CLASS } from '../../src/content-class.ts';
 import type { Env } from '../../src/env.ts';
 import {
   MAX_USER_AGENT_BYTES,
@@ -7,7 +8,7 @@ import {
   recordRequest,
   sendUsageEvent,
 } from '../../src/metering.ts';
-import type { PageView } from '../../src/page-view.ts';
+import type { PageView, RequestLabels } from '../../src/page-view.ts';
 
 function createMockEnv(): { env: Env; writes: Array<unknown> } {
   const writes: Array<unknown> = [];
@@ -19,7 +20,22 @@ function createMockEnv(): { env: Env; writes: Array<unknown> } {
   return { env, writes };
 }
 
-const noDetail = { userAgent: null, path: '/', host: 'test.example' };
+const curlLabels: RequestLabels = {
+  country: 'US',
+  device: 'bot',
+  browser: 'Bot',
+  botLabel: 'curl',
+  botGroup: 'tool',
+};
+// Row v2 fields every call passes; the tests below override what they check.
+const rowV2 = {
+  labels: curlLabels,
+  deployId: 'dpl_1',
+  contentClass: CONTENT_CLASS.page,
+  cacheStatus: 'dynamic' as const,
+  preview: false,
+};
+const noDetail = { userAgent: null, path: '/', host: 'test.example', ...rowV2 };
 
 describe('recordRequest', () => {
   it('writes data point with correct shape', () => {
@@ -36,6 +52,8 @@ describe('recordRequest', () => {
       userAgent: 'curl/8.7.1',
       path: '/api/orders',
       host: 'my-app.void.app',
+      ...rowV2,
+      contentClass: CONTENT_CLASS.api,
     });
 
     expect(writes).toHaveLength(1);
@@ -53,12 +71,19 @@ describe('recordRequest', () => {
       '200',
       'my-app',
       '',
-      ...Array(9).fill(''),
+      ...Array(4).fill(''),
+      'US',
+      'bot',
+      'Bot',
+      'curl',
+      'tool',
       'curl/8.7.1',
       '/api/orders',
       'my-app.void.app',
+      'dpl_1',
     ]);
-    expect(dp.doubles).toEqual([1, 1234, 42, 0, 0, 1]);
+    // double6 2: row v2. double7 5: api. double8 1: dynamic. No visit, no preview.
+    expect(dp.doubles).toEqual([1, 1234, 42, 0, 0, 2, 5, 1, 0, 0]);
   });
 
   it('sets index to projectId for sampling', () => {
@@ -157,6 +182,30 @@ describe('recordRequest', () => {
     const recordedTypes = (writes as Array<{ blobs: Array<string> }>).map((w) => w.blobs[1]);
     expect(recordedTypes).toEqual(['api', 'static', 'ssr', 'isr', 'websocket']);
   });
+
+  it.each([
+    ['unknown', 0],
+    ['dynamic', 1],
+    ['hit', 2],
+    ['stale', 3],
+    ['miss', 4],
+    ['bypass', 5],
+    ['storage', 6],
+  ] as const)('stores cache status %s as %d in double8', (cacheStatus, code) => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, {
+      projectId: 'proj_1',
+      type: 'static',
+      method: 'GET',
+      status: 200,
+      responseBytes: 0,
+      durationMs: 0,
+      slug: 'test',
+      ...noDetail,
+      cacheStatus,
+    });
+    expect((writes[0] as { doubles: Array<number> }).doubles[7]).toBe(code);
+  });
 });
 
 describe('recordRequest with a page view', () => {
@@ -172,17 +221,21 @@ describe('recordRequest with a page view', () => {
     userAgent: firefox,
     path: '/blog/hello',
     host: 'shop.example.com',
+    ...rowV2,
+    labels: {
+      country: 'DE',
+      device: 'desktop',
+      browser: 'Firefox',
+      botLabel: '',
+      botGroup: '',
+    } satisfies RequestLabels,
   };
   const view: PageView = {
     kind: 'document',
     path: '/blog/hello',
     host: 'shop.example.com',
     referrerHost: 'news.ycombinator.com',
-    country: 'DE',
-    device: 'desktop',
-    browser: 'Chrome',
-    botLabel: '',
-    botGroup: '',
+    visit: true,
   };
 
   function onlyRow(writes: Array<unknown>) {
@@ -194,7 +247,7 @@ describe('recordRequest with a page view', () => {
     return new TextEncoder().encode(value).length;
   }
 
-  it('pads blobs 7-15 and keeps the request detail on a row without a view', () => {
+  it('pads blobs 7-10 and keeps the labels and request detail on a row without a view', () => {
     const { env, writes } = createMockEnv();
     recordRequest(env, usage);
     const dp = onlyRow(writes);
@@ -209,22 +262,36 @@ describe('recordRequest with a page view', () => {
       '',
       '',
       '',
-      '',
-      '',
-      '',
+      'DE',
+      'desktop',
+      'Firefox',
       '',
       '',
       firefox,
       '/blog/hello',
       'shop.example.com',
+      'dpl_1',
     ]);
-    // double5 = 0: not a view. double6 = 1: blob16-18 were recorded.
-    expect(dp.doubles).toEqual([1, 5120, 42, 0, 0, 1]);
+    // double5 = 0: not a view, so double9 (visit) is 0 too.
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 0, 2, 1, 1, 0, 0]);
   });
 
-  it('writes the view fields in blobs 7-15 and the request detail after them', () => {
+  it('writes the view fields in blobs 7-10 and the visit flag in double9', () => {
     const { env, writes } = createMockEnv();
-    recordRequest(env, usage, { ...view, botLabel: 'GPTBot', botGroup: 'ai', device: 'bot' });
+    recordRequest(
+      env,
+      {
+        ...usage,
+        labels: {
+          country: 'DE',
+          device: 'bot',
+          browser: 'Bot',
+          botLabel: 'GPTBot',
+          botGroup: 'ai',
+        },
+      },
+      view,
+    );
     const dp = onlyRow(writes);
     expect(dp.indexes).toEqual(['proj_1']);
     expect(dp.blobs).toEqual([
@@ -240,15 +307,28 @@ describe('recordRequest with a page view', () => {
       'news.ycombinator.com',
       'DE',
       'bot',
-      'Chrome',
+      'Bot',
       'GPTBot',
       'ai',
       firefox,
       '/blog/hello',
       'shop.example.com',
+      'dpl_1',
     ]);
     // double4 belongs to the proxy's browser time; double5 is the view count.
-    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1, 1]);
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1, 2, 1, 1, 1, 0]);
+  });
+
+  it('leaves double9 at 0 for a view inside a visit', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, usage, { ...view, referrerHost: '', visit: false });
+    expect(onlyRow(writes).doubles[8]).toBe(0);
+  });
+
+  it('sets double10 on a preview row', () => {
+    const { env, writes } = createMockEnv();
+    recordRequest(env, { ...usage, preview: true });
+    expect(onlyRow(writes).doubles[9]).toBe(1);
   });
 
   it('stores an empty user agent when the header is missing', () => {
@@ -257,7 +337,7 @@ describe('recordRequest with a page view', () => {
     expect(onlyRow(writes).blobs[15]).toBe('');
   });
 
-  it('blanks the paths, referrer and user agent in minimal runtime-logs mode', () => {
+  it('blanks the paths, referrer and user agent but keeps the labels in minimal mode', () => {
     const { env, writes } = createMockEnv();
     recordRequest({ ...env, PLATFORM_RUNTIME_LOGS: 'minimal' }, usage, view);
     const dp = onlyRow(writes);
@@ -265,16 +345,15 @@ describe('recordRequest with a page view', () => {
     expect(dp.blobs[7]).toBe('');
     expect(dp.blobs[8]).toBe('shop.example.com');
     expect(dp.blobs[9]).toBe('');
-    expect(dp.blobs[10]).toBe('DE');
-    expect(dp.blobs.slice(15)).toEqual(['', '', 'shop.example.com']);
-    expect(dp.doubles[4]).toBe(1);
-    expect(dp.doubles[5]).toBe(1);
+    expect(dp.blobs.slice(10, 15)).toEqual(['DE', 'desktop', 'Firefox', '', '']);
+    expect(dp.blobs.slice(15)).toEqual(['', '', 'shop.example.com', 'dpl_1']);
+    expect(dp.doubles).toEqual([1, 5120, 42, 0, 1, 2, 1, 1, 1, 0]);
   });
 
   it('blanks the request path and user agent of a non-view row in minimal mode', () => {
     const { env, writes } = createMockEnv();
     recordRequest({ ...env, PLATFORM_RUNTIME_LOGS: 'minimal' }, usage);
-    expect(onlyRow(writes).blobs.slice(15)).toEqual(['', '', 'shop.example.com']);
+    expect(onlyRow(writes).blobs.slice(15)).toEqual(['', '', 'shop.example.com', 'dpl_1']);
   });
 
   it('cuts a long CJK path to 512 bytes on a character boundary', () => {
@@ -311,18 +390,20 @@ describe('recordRequest with a page view', () => {
         userAgent: long,
         path: '/' + long,
         host: long + '.example',
+        labels: { ...usage.labels, country: long },
+        deployId: long,
       },
       {
         ...view,
         path: '/' + long,
         host: long + '.example',
         referrerHost: long + '.example',
-        country: long,
       },
     );
     const dp = onlyRow(writes);
     const total = dp.blobs.reduce((sum, blob) => sum + byteLength(blob), 0);
-    // Capped: 3 x 512 (two paths, user agent) + 4 x 256 (three hosts, country).
+    // Capped: 3 x 512 (two paths, user agent) + 4 x 256 (three hosts, country)
+    // + 128 (deploy ID) + bounded labels.
     expect(total).toBeLessThan(3072);
   });
 });

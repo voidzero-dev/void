@@ -1,10 +1,10 @@
 import { parseUserAgent } from '@void/edge/visit-analytics';
-import type { VisitDevice } from '@void/edge/visit-analytics';
+import type { ParsedUserAgent, VisitDevice } from '@void/edge/visit-analytics';
 import type { RoutingEntry } from '@voidcloud/api/routing-records';
 
 type PageViewKind = 'document' | 'nav';
 
-/** The page-view fields of one `void_requests` row (blobs 7-15). */
+/** The page-view fields of one `void_requests` row (blobs 7-10 and double9). */
 export interface PageView {
   kind: PageViewKind;
   /** Path the visitor asked for, before any rewrite. No query string. */
@@ -13,11 +13,41 @@ export interface PageView {
   host: string;
   /** External referrer host without `www.`; `''` when direct or same host. */
   referrerHost: string;
+  /**
+   * The view starts a visit: its `Referer` is missing or names another host.
+   * The routing entry carries no list of the project's hosts, so a move
+   * between two of them also starts a visit.
+   */
+  visit: boolean;
+}
+
+/** The labels on every `void_requests` row (blobs 11-15). */
+export interface RequestLabels {
   country: string;
   device: VisitDevice;
   browser: string;
   botLabel: string;
   botGroup: string;
+}
+
+/** Parse the visitor's user agent once per request. */
+export function parseRequestUserAgent(request: Request): ParsedUserAgent {
+  return parseUserAgent(
+    request.headers.get('User-Agent'),
+    request.headers.get('Sec-CH-UA-Mobile'),
+    request.headers.get('Sec-CH-UA'),
+  );
+}
+
+export function requestLabels(request: Request, ua: ParsedUserAgent): RequestLabels {
+  const country = request.cf?.country;
+  return {
+    country: typeof country === 'string' ? country : '',
+    device: ua.device,
+    browser: ua.browser,
+    botLabel: ua.botLabel,
+    botGroup: ua.group,
+  };
 }
 
 const STATIC_PAGE_DATA_PREFIX = '/_void/pages';
@@ -105,6 +135,23 @@ export function referrerHost(referrer: string | null, host: string): string {
   return referrerHostname;
 }
 
+/** True when `referrer` is an http(s) URL on `host`, `www.` ignored. */
+function isSameHostReferrer(referrer: string | null, host: string): boolean {
+  if (!referrer) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(referrer);
+  } catch {
+    return false;
+  }
+  return (
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+    withoutWww(parsed.hostname.toLowerCase()) === withoutWww(host)
+  );
+}
+
 function isDocumentRequest(request: Request, response: Response): boolean {
   const dest = request.headers.get('Sec-Fetch-Dest');
   const mode = request.headers.get('Sec-Fetch-Mode');
@@ -134,7 +181,7 @@ export function classifyPageView(
   response: Response,
   pathname: string,
   routing: Pick<RoutingEntry, 'type' | 'privatePreview'>,
-  opts: { previewRoute: boolean; host: string },
+  opts: { previewRoute: boolean; host: string; ua: ParsedUserAgent },
 ): PageView | null {
   if (request.method !== 'GET') {
     return null;
@@ -180,25 +227,16 @@ export function classifyPageView(
     return null;
   }
 
-  const ua = parseUserAgent(
-    request.headers.get('User-Agent'),
-    request.headers.get('Sec-CH-UA-Mobile'),
-    request.headers.get('Sec-CH-UA'),
-  );
-  if (ua.group === 'monitor') {
+  if (opts.ua.group === 'monitor') {
     return null;
   }
 
-  const country = request.cf?.country;
+  const referrer = request.headers.get('Referer');
   return {
     kind,
     path,
     host: opts.host,
-    referrerHost: referrerHost(request.headers.get('Referer'), opts.host),
-    country: typeof country === 'string' ? country : '',
-    device: ua.device,
-    browser: ua.browser,
-    botLabel: ua.botLabel,
-    botGroup: ua.group,
+    referrerHost: referrerHost(referrer, opts.host),
+    visit: !isSameHostReferrer(referrer, opts.host),
   };
 }

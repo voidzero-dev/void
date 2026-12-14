@@ -236,9 +236,13 @@ describe('SPA app — no user fallbacks (zero-overhead common case)', () => {
 
     expect(res.status).toBe(200);
     expect(writes).toHaveLength(1);
-    expect(writes[0].blobs.slice(6, 15)).toEqual(Array(9).fill(''));
-    expect(writes[0].blobs.slice(15)).toEqual(['curl/8.7.1', '/app/settings', 'test.void.app']);
-    expect(writes[0].doubles.slice(4)).toEqual([0, 1]);
+    // Analytics is off: no view fields, but the labels go on every row.
+    expect(writes[0].blobs.slice(6, 10)).toEqual(Array(4).fill(''));
+    expect(writes[0].blobs.slice(10, 15)).toEqual(['', 'bot', 'Bot', 'curl', 'tool']);
+    // A static entry has no version, so blob19 (deploy ID) is empty.
+    expect(writes[0].blobs.slice(15)).toEqual(['curl/8.7.1', '/app/settings', 'test.void.app', '']);
+    // Row v2, an HTML page (1) read from Void storage (6), no visit, no preview.
+    expect(writes[0].doubles.slice(4)).toEqual([0, 2, 1, 6, 0, 0]);
   });
 });
 

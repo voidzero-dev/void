@@ -1,12 +1,41 @@
 import { readUsageSigningKey, signUsageEvent } from '@voidcloud/api/usage-auth';
+import type { ContentClass } from './content-class.ts';
 import type { Env } from './env.ts';
-import type { PageView } from './page-view.ts';
+import type { PageView, RequestLabels } from './page-view.ts';
 
 export type RequestType = 'api' | 'static' | 'ssr' | 'isr' | 'websocket';
 export type FailureKind =
   | 'platform-static-asset-timeout'
   | 'platform-static-asset-error'
   | 'platform-static-asset-missing';
+
+/**
+ * Where the response came from, stored in double8. `unknown` (0) is also what
+ * rows from before row v2 read.
+ *
+ * - `dynamic`: the app's Worker answered a path no Void cache holds.
+ * - `hit`: an edge cache entry (`caches.default`) answered.
+ * - `stale`: an expired ISR entry answered while it revalidates.
+ * - `miss`: a cacheable path missed every cache and the app's Worker answered.
+ * - `bypass`: an ISR page skipped the cache (cookie, auth, Range, an old Pages client).
+ * - `storage`: Void's own storage (R2/KV) answered without running the app:
+ *   static deploy files, a fresh ISR entry from R2, a recent deploy's asset.
+ * - `unknown`: dispatch answered on its own, such as a redirect rule.
+ */
+export type CacheStatus = 'unknown' | 'dynamic' | 'hit' | 'stale' | 'miss' | 'bypass' | 'storage';
+
+const CACHE_STATUS_CODES: Readonly<Record<CacheStatus, number>> = {
+  unknown: 0,
+  dynamic: 1,
+  hit: 2,
+  stale: 3,
+  miss: 4,
+  bypass: 5,
+  storage: 6,
+};
+
+/** double6 of every row this dispatch writes; older rows read 1 or 0. */
+export const ROW_VERSION = 2;
 
 // A row must stay far below the 16 KB blob budget (see `truncateUtf8`
 // below): a row over it is dropped, and with it the billing count. Paths and
@@ -15,25 +44,29 @@ export type FailureKind =
 export const MAX_VIEW_PATH_BYTES = 512;
 const MAX_VIEW_HOST_BYTES = 256;
 export const MAX_USER_AGENT_BYTES = 512;
-const VIEW_BLOB_COUNT = 9;
+const MAX_LABEL_BYTES = 128;
+const VIEW_BLOB_COUNT = 4;
 
 /**
  * Write the one `void_requests` row for a request.
  *
  * Every request gets exactly one row; billing sums double1 per row. Every row
- * has 18 blobs and 6 doubles:
+ * has 19 blobs and 10 doubles (row v2, see the dispatch README):
  *
  *   blob1-6  project ID · type · method · status · slug or host · failure kind
- *   blob7-15 page view only, `''` otherwise: kind · path · host · referrer
- *            host · country · device · browser · bot label · bot group
+ *   blob7-10 page view only, `''` otherwise: kind · path · host · referrer host
+ *   blob11-15 every row: country · device · browser · bot label · bot group
  *   blob16 raw User-Agent · blob17 path before any rewrite · blob18 host
+ *   blob19 deploy ID (`routing.version`, `''` when the entry has none)
  *   double1 1 · double2 bytes · double3 ms · double4 always 0 (the proxy's
- *   browser time lives there) · double5 1 for a page view · double6 1 (the
- *   row has blob16-18; older rows read 0)
+ *   browser time lives there) · double5 1 for a page view · double6 2 (row
+ *   version) · double7 content class · double8 cache status · double9 1 for a
+ *   view that starts a visit · double10 1 for a preview request
  *
- * Blobs 16-18 are request-log data: they follow runtime-logs mode, not the
- * project's analytics switch. With `PLATFORM_RUNTIME_LOGS=minimal` the view
- * path, referrer, user agent and request path are empty.
+ * Blobs 11-19 and doubles 6-8 and 10 are request data: they follow
+ * runtime-logs mode, not the project's analytics switch. With
+ * `PLATFORM_RUNTIME_LOGS=minimal` the view path, referrer, user agent and
+ * request path are empty; the bounded labels stay.
  */
 export function recordRequest(
   env: Env,
@@ -52,6 +85,14 @@ export function recordRequest(
     path: string;
     /** Request host, lowercase and without a port. */
     host: string;
+    /** Country, device, browser and bot labels from the one UA parse. */
+    labels: RequestLabels;
+    /** `routing.version`; `''` when the routing entry has none. */
+    deployId: string;
+    contentClass: ContentClass;
+    cacheStatus: CacheStatus;
+    /** A private preview or `preview-` slug request. */
+    preview: boolean;
   },
   view?: PageView,
 ): void {
@@ -70,22 +111,34 @@ export function recordRequest(
       minimal ? '' : truncateUtf8(view.path, MAX_VIEW_PATH_BYTES),
       truncateUtf8(view.host, MAX_VIEW_HOST_BYTES),
       minimal ? '' : truncateUtf8(view.referrerHost, MAX_VIEW_HOST_BYTES),
-      truncateUtf8(view.country, MAX_VIEW_HOST_BYTES),
-      view.device,
-      view.browser,
-      view.botLabel,
-      view.botGroup,
     );
   } else {
-    // Keep the slots fixed so blob16+ means the same thing on every row.
+    // Keep the slots fixed so blob11+ means the same thing on every row.
     blobs.push(...new Array<string>(VIEW_BLOB_COUNT).fill(''));
   }
   blobs.push(
+    truncateUtf8(data.labels.country, MAX_VIEW_HOST_BYTES),
+    data.labels.device,
+    data.labels.browser,
+    data.labels.botLabel,
+    data.labels.botGroup,
     minimal ? '' : truncateUtf8(data.userAgent ?? '', MAX_USER_AGENT_BYTES),
     minimal ? '' : truncateUtf8(data.path, MAX_VIEW_PATH_BYTES),
     truncateUtf8(data.host, MAX_VIEW_HOST_BYTES),
+    truncateUtf8(data.deployId, MAX_LABEL_BYTES),
   );
-  const doubles = [1, data.responseBytes, data.durationMs, 0, view ? 1 : 0, 1];
+  const doubles = [
+    1,
+    data.responseBytes,
+    data.durationMs,
+    0,
+    view ? 1 : 0,
+    ROW_VERSION,
+    data.contentClass,
+    CACHE_STATUS_CODES[data.cacheStatus],
+    view?.visit ? 1 : 0,
+    data.preview ? 1 : 0,
+  ];
   env.ANALYTICS.writeDataPoint({ indexes: [data.projectId], blobs, doubles });
 }
 
