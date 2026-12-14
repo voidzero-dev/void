@@ -12,8 +12,15 @@ import {
 import { INSIGHTS_CAPACITY_SETTING } from '../../src/analytics/insights/capacity.ts';
 import { INSIGHT_LATENCY_BOUNDS_MS } from '../../src/analytics/insights/core-query.ts';
 import type { CoreRow } from '../../src/analytics/insights/core-query.ts';
+import type { ShardRange } from '../../src/analytics/insights/core-query.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
-import { HOUR_MS, MINUTE_MS, TICK_MS, newShard } from '../../src/analytics/insights/plan.ts';
+import {
+  DAY_MS,
+  HOUR_MS,
+  MINUTE_MS,
+  TICK_MS,
+  newShard,
+} from '../../src/analytics/insights/plan.ts';
 import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsState } from '../../src/analytics/insights/scheduler.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
@@ -151,8 +158,9 @@ function fakeAnalytics(): FakeAnalytics {
     if (queued) {
       return queued();
     }
+    // D1-D5 answers are covered by insights-dims.test.ts; here they are empty.
     return Response.json(
-      { data: answerCore(fake.events, query) },
+      { data: query.includes('AS m_p50') ? answerCore(fake.events, query) : [] },
       { headers: { ratelimit: '"default";r=1199;t=1', 'x-abr-multiplier': '1' } },
     );
   });
@@ -173,8 +181,18 @@ type Harness = {
   state: () => InsightsState;
 };
 
+/** A state whose launch backfill is done, so only the regular lanes run. */
+function backfilledState(shards: Array<ShardRange> = [{ lo: null, hi: null }]): InsightsState {
+  const state = emptyInsightsState();
+  state.shards = shards.map((range) => ({
+    ...newShard(range),
+    dailyThrough: Math.floor(HOUR / DAY_MS) * DAY_MS,
+  }));
+  return state;
+}
+
 function harness(overrides: Record<string, unknown> = {}): Harness {
-  const storage = new Map<string, unknown>();
+  const storage = new Map<string, unknown>([['insights:state', backfilledState()]]);
   let alarm: number | null = null;
   const budget = readBudgetNamespace();
   const bindings: Record<string, unknown> = {
@@ -323,9 +341,13 @@ describe('InsightsScheduler', () => {
     const h = harness();
     const { queries } = await captureQueries(env.db, () => tickAt(h, HOUR + 2 * MINUTE_MS));
     expect(queries).toEqual([]);
-    // CORE and the slot-0 SETTLE both ran and moved their watermarks.
-    expect(fake.queries).toHaveLength(2);
-    expect(h.state().shards[0]).toMatchObject({ coreThrough: HOUR, settleThrough: HOUR });
+    // CORE and the slot-0 bundle (SETTLE + D1-D5) ran and moved their watermarks.
+    expect(fake.queries).toHaveLength(7);
+    expect(h.state().shards[0]).toMatchObject({
+      coreThrough: HOUR,
+      settleThrough: HOUR,
+      dimsThrough: HOUR,
+    });
     expect(h.alarm()).toBe(HOUR + 7 * MINUTE_MS);
   });
 
@@ -373,12 +395,22 @@ describe('InsightsScheduler', () => {
     for (const entry of [...fiveMinute, ...hourly]) {
       expect(entry.latency_bins.reduce((sum, count) => sum + count, 0)).toBe(entry.requests);
     }
+    // Both projects have their first core rows now: the new-project pass
+    // (D1-D4 over one IN list) runs on this 15-minute boundary.
     expect(h.state().lastTick).toMatchObject({
-      calls: 2,
+      calls: 11,
       core: { ok: 1, failed: 0 },
       settle: { ok: 1, failed: 0 },
+      dims: { ok: 5, failed: 0 },
+      newProjects: { ok: 4, failed: 0 },
       held: null,
     });
+    expect(
+      h
+        .state()
+        .newProjects.map((entry) => entry.id)
+        .sort(),
+    ).toEqual([first, second].sort());
   });
 
   it('stops when the scheduled window is full and never takes the user window', async () => {
@@ -469,11 +501,15 @@ describe('InsightsScheduler', () => {
     fake.queries.length = 0;
     await tickAt(h, later);
     const shard = h.state().shards[0];
-    // CORE + SETTLE for the current boundary, then 2 catch-up calls (the lane cap).
-    expect(fake.queries).toHaveLength(4);
+    // CORE + the bundle (SETTLE + D1-D5) for the current boundary, the
+    // new-project pass (D1-D4; the project's first core row is new), then 2
+    // catch-up calls (the lane cap). A DIMS hour needs 5 calls, so it waits.
+    expect(fake.queries).toHaveLength(13);
+    expect(h.state().lastTick?.newProjects).toEqual({ ok: 4, failed: 0 });
     expect(h.state().lastTick?.catchUp).toEqual({ ok: 2, failed: 0 });
     expect(shard.missingCore).toEqual([]);
     expect(shard.missingSettle).toEqual([]);
+    expect(shard.missingDims).toEqual([[HOUR, HOUR + 2 * HOUR_MS]]);
     const fiveMinute = await coreRows('5m');
     expect(fiveMinute.reduce((sum, entry) => sum + entry.requests, 0)).toBe(9);
     const hourly = await coreRows('1h');
@@ -485,16 +521,23 @@ describe('InsightsScheduler', () => {
     const fake = fakeAnalytics();
     const h = harness();
     // Three shards: bundles in slots 0, 3 and 6.
-    const state = emptyInsightsState();
-    state.shards = [
-      newShard({ lo: null, hi: 'proj_c000' }),
-      newShard({ lo: 'proj_c000', hi: 'proj_o000' }),
-      newShard({ lo: 'proj_o000', hi: null }),
-    ];
-    h.storage.set('insights:state', state);
+    h.storage.set(
+      'insights:state',
+      backfilledState([
+        { lo: null, hi: 'proj_c000' },
+        { lo: 'proj_c000', hi: 'proj_o000' },
+        { lo: 'proj_o000', hi: null },
+      ]),
+    );
     for (let minute = 0; minute < 120; minute += 3) {
       fake.events.push({ project: minute % 2 ? first : second, at: HOUR + minute * MINUTE_MS });
     }
+    // Both projects have history, so no unplanned new-project pass runs.
+    await writeCoreRows(
+      env.db,
+      '1d',
+      [first, second].map((id) => historyRow(id)),
+    );
     let peak = 0;
     for (let tick = 0; tick < 12; tick++) {
       await tickAt(h, HOUR + HOUR_MS + tick * TICK_MS + 2 * MINUTE_MS);
@@ -502,10 +545,44 @@ describe('InsightsScheduler', () => {
       expect(report.windowCalls).toBeLessThanOrEqual(report.plannedPeak);
       peak = Math.max(peak, report.windowCalls);
     }
-    // CORE 3 per tick; a bundle tick adds one SETTLE.
-    expect(peak).toBe(7);
+    // CORE 3 per tick; a bundle tick adds SETTLE + D1-D5 (6); the 30m D5
+    // provisional pass adds 1 at :37, :42 and :52. Busiest: :32 (9) + :37 (4).
+    expect(peak).toBe(13);
   });
 });
+
+function historyRow(projectId: string): CoreRow {
+  const measures = Object.fromEntries(
+    [
+      'requests',
+      'bytes',
+      'views',
+      'visits',
+      'bot_requests',
+      'bot_views',
+      's4xx',
+      's404',
+      'bot_s4xx',
+      's5xx',
+      'platform_failures',
+      'cache_hit',
+      'cache_stale',
+      'cache_miss',
+      'cache_bypass',
+      'cache_storage',
+    ].map((name) => [name, 0]),
+  ) as CoreRow['measures'];
+  return {
+    projectId,
+    bucketStart: HOUR - 3 * DAY_MS,
+    type: 'ssr',
+    deployId: '',
+    measures: { ...measures, requests: 1 },
+    p50: null,
+    p95: null,
+    bins: [1],
+  };
+}
 
 function schedulerNamespace(h: Harness) {
   return {

@@ -1,0 +1,51 @@
+/**
+ * Deploy boost (design doc 0101 "scheduler"): when a production deploy goes
+ * live, the Errors and Performance path lists of that project refresh every
+ * 15 minutes for 2 hours. Paid hosted plans and self-hosted installs get it;
+ * the scheduler admits at most 2 boosts per owner per hour and spends at most
+ * `boostCap` calls per window on them.
+ */
+import { sql } from 'drizzle-orm';
+import type { DbOrTx } from '../../db.ts';
+import type { ApiEnv } from '../../env.ts';
+import { isSelfHostedPlatform } from './capacity.ts';
+import { insightsScheduler } from './scheduler.ts';
+import type { BoostDecision } from './scheduler.ts';
+
+/** Hosted free plans have no boost; every other plan and self-hosted installs do. */
+export function deployBoostAllowed(plan: string, selfHosted: boolean): boolean {
+  return selfHosted || plan !== 'free';
+}
+
+/**
+ * Asks the scheduler for a boost of `projectId`. Best effort: a missing
+ * binding, a free plan or any failure only skips the boost.
+ */
+export async function requestInsightsDeployBoost(
+  env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>,
+  db: DbOrTx,
+  projectId: string,
+): Promise<BoostDecision | null> {
+  const stub = insightsScheduler(env);
+  if (!stub) {
+    return null;
+  }
+  try {
+    const result = await db.execute<{ owner_id: string; plan: string }>(sql`
+      SELECT u.id AS owner_id, u.plan FROM projects p JOIN users u ON u.id = p.user_id
+      WHERE p.id = ${projectId}`);
+    const owner = result.rows[0];
+    if (!owner || !deployBoostAllowed(owner.plan, isSelfHostedPlatform(env))) {
+      return null;
+    }
+    const response = await stub.fetch('https://insights-scheduler/boost', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ projectId, ownerId: owner.owner_id }),
+    });
+    return await response.json<BoostDecision>();
+  } catch (error) {
+    console.warn('[insights] deploy boost request failed', { projectId, error });
+    return null;
+  }
+}

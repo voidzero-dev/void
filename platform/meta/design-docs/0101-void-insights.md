@@ -263,12 +263,70 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
   and retries both halves once; a queue answer drops concurrency to 1. One 30 s retry per
   boundary after a failure or a full budget.
-- SETTLE bundle slot k runs at the hh:(5k+2) tick. A bundle is one call until Phase 4 adds DIMS.
+- SETTLE bundle slot k runs at the hh:(5k+2) tick. Phase 4 adds D1-D5 to the bundle (6 calls).
 - Self-hosted installs add the class through the deferred-binding upgrade step that the
   security scheduler uses; the runtime manifest carries `insights: 1`, and rollback below
   that runtime is refused.
-- Not yet built: the degrade ladder (over the soft cap only catch-up is skipped), new-project,
-  boost and Tier 2 lanes, launch backfill, retention pruning, admin meter.
+- Built in Phase 4 (below): DIMS, the daily job, new-project and boost lanes, launch backfill,
+  pruning and the degrade ladder. Not yet built: the Tier 2 lane and the admin meter.
+
+## Phase 4 as built
+
+Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (D1-D5),
+[lists.ts](../../packages/api/src/analytics/insights/lists.ts) (list builder, merge, histogram),
+[dims-writer.ts](../../packages/api/src/analytics/insights/dims-writer.ts) (Postgres),
+[read.ts](../../packages/api/src/analytics/insights/read.ts) (read-time lists),
+[boost.ts](../../packages/api/src/analytics/insights/boost.ts) and the scheduler lanes.
+
+```
+ tick ─▶ degrade ladder ─▶ CORE ─▶ bundle (SETTLE + D1-D5, closed hour, shard slot)
+      ─▶ daily (hour 0 UTC, slot = bundle slot + 2: 1h→1d core in Postgres, D1-D5 over the day)
+      ─▶ fast provisional passes (D5 at 30m: :35 … :55; D1-D4 only if set below 1h)
+      ─▶ low lanes, from what is left: new projects ─▶ boost ─▶ catch-up ─▶ backfill
+      ─▶ Postgres only: 30d/90d lists (100 projects per tick), daily prune, minimal strip
+```
+
+- Sets per dim (`insight_dims.entries` is `{ <set>: { rows, floor, complete } }`; `other` is
+  `{ <set>: measures }`; rows are key cells then measures, columns in `LIST_SPECS`):
+
+  | dim      | sets                      | K hourly / daily                                |
+  | -------- | ------------------------- | ----------------------------------------------- |
+  | pages    | pages, landing            | 100 / 500                                       |
+  | sources  | referrers, ref_pages      | 50 / 200, 100 / 500                             |
+  | audience | audience                  | whole up to 2,000, then top 2,000 by views      |
+  | bots     | crawlers, agent_files     | all; 200 / 2,000 non-asset + 200 asset per host |
+  | paths    | failing_paths, slow_paths | 100 / 200 each                                  |
+
+  The 9 sets are the 9 `insight_lists` names. `floor` = the highest rank measure of a dropped
+  entry; `complete` = nothing dropped. A merge adds the floors of incomplete buckets into
+  `bound` (how short a listed entry can be) and reports `floor` = trim floor + bound.
+
+- Referrers equal to the request host (www. ignored) are dropped when the list is built.
+  `slow_paths` keeps the busiest dynamic paths (ssr, isr, api) with 8 coarse latency bins
+  (50, 100, 250, 500, 1000, 2500, 5000 ms); Phase 5 ranks them by p95 from those bins (`coarseQuantile`).
+- Provisional rows (new-project pass, D5 pass, boost) never replace an exact row; the
+  bundle replaces a provisional row.
+- New projects: found at each 15-minute CORE run (first `insight_core` row under 2 h old),
+  then D1-D4 over the current hour with an IN list of up to 400 (800 tracked).
+- Boost: `requestInsightsDeployBoost` runs after each production go-live (static, worker and
+  recovered cutovers). Hosted free plans get none; self-hosted installs boost every plan. The
+  scheduler admits 2 boosts per owner per hour and spends at most `boostCap` calls per window.
+- Days: the first tick of a shard queues the last 90 closed days for the backfill lane (CORE
+  grouped by hour + D1-D5 per day, 6 calls; newest first, after hourly catch-up). A daily pass
+  missed in hour 0 also moves to that lane. Catch-up of a SETTLE hour inside an already
+  compacted day compacts the day again.
+- A shard of one prefix that is still too large raises a HAVING floor for that DIMS family and
+  scale (×4 from 2); the list is then marked incomplete with that floor.
+- Degrade ladder, on the planned peak of an ordinary hour (the daily pass is not part of it and
+  never degrades): 1 fast DIMS → 1h, 2 CORE 5m → 15m, 3 CORE 15m → 30m, 4 bundles over 11
+  slots. The tick report carries the step and the tiers used.
+- Prune once a day after the daily pass, 5,000 rows per grain per round: core 5m 26 h, 1h 8 d,
+  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; lists whose data ends over 91 d ago. In
+  minimal mode it also empties pages, sources and paths dims, drops `agent_files` from bots
+  and deletes the path and referrer lists.
+- 30d/90d lists: rebuilt after each shard's daily pass and after the backfill finishes. An
+  unchanged body (same SHA-256) is not written, so its `data_through` stays at the day it last
+  changed.
 
 ## Risks still open
 

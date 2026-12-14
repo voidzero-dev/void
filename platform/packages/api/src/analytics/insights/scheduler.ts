@@ -1,13 +1,17 @@
 /**
  * `InsightsScheduler`: the single SQLite Durable Object that reads the newest
  * window from Analytics Engine for all projects at once and keeps the
- * `insight_core` rollups (design doc 0101 "scheduler").
+ * Insights rollups (design doc 0101 "scheduler").
  *
  *   hourly cron ── poke (capacity) ──▶ alarm at :02 :07 … (boundary + 2 min)
+ *   deploy live ── boost (project) ──┘
  *   gate: disabled / staging / sandbox-drain ─▶ look again in 10 min
- *   mark missed spans ─▶ lanes: CORE > SETTLE (bundle slot) > catch-up (≤20)
+ *   degrade ladder on the planned peak ─▶ mark missed spans ─▶ lanes:
+ *     CORE > bundle (SETTLE + D1-D5, shard slot) > daily pass (hour 0 UTC)
+ *     > fast provisional passes > new projects > deploy boost > catch-up/backfill
  *   each call: 1 `scheduled` unit ─▶ AE (25 s) ─▶ one Postgres transaction
- *   per shard ─▶ watermark moves only after the commit
+ *   ─▶ watermark moves only after the commit
+ *   then Postgres only: 30d/90d list rebuilds, daily prune, minimal strip
  *
  * A shard with no rows opens no Postgres connection, and the capacity comes
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
@@ -20,6 +24,7 @@ import type { ReadBudget } from '../../cloudflare-read-budget.ts';
 import { createDb } from '../../db.ts';
 import type { Db } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
+import { isProjectId } from '../../id.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from '../../routes/usage.ts';
 import {
   defaultInsightsCapacity,
@@ -28,25 +33,50 @@ import {
   ratelimitRemaining,
   tickCallCap,
 } from './capacity.ts';
-import type { InsightsCapacity } from './capacity.ts';
+import type { InsightTier, InsightsCapacity } from './capacity.ts';
 import { buildCoreQuery, parseCoreRows } from './core-query.ts';
-import type { ShardRange } from './core-query.ts';
+import type { CoreRow, ShardRange } from './core-query.ts';
 import { sumCoreRequests, writeCoreRows } from './core-writer.ts';
+import { DIMS_FAMILIES, MAX_IN_LIST, buildDimsQuery, parseDimsRows } from './dims-query.ts';
+import type { DimsFamily } from './dims-query.ts';
+import {
+  CORE_RETENTION_MS,
+  compactCoreDay,
+  compactCoreRows,
+  findNewProjects,
+  pruneInsights,
+  rebuildProjectLists,
+  stripMinimalInsights,
+  writeDimsRecords,
+} from './dims-writer.ts';
+import { buildDims } from './lists.ts';
 import {
   ALARM_LAG_MS,
+  BACKFILL_DAYS,
+  BOOST_WINDOW_MS,
   CATCH_UP_HORIZON_MS,
   CORE_OVERLAP_MS,
+  DAY_JOB_CALLS,
+  DAY_MS,
+  DIMS_HOUR_CALLS,
   DRIFT_ALARM_LAG_MS,
+  FAST_PASS_MS,
   HOUR_MS,
+  NEW_PASS_CALLS,
+  NEW_PROJECT_WINDOW_MS,
   addSpan,
   bundleSlot,
   coreDue,
   coreTierMs,
+  dailySlot,
+  degradeLadder,
   newShard,
   newestChunk,
   nextTickAt,
+  normalizeShard,
   plannedCalls,
   plannedPeak,
+  provisionalCheckpoint,
   recentCalls,
   removeSpan,
   shardKey,
@@ -55,7 +85,7 @@ import {
   tickBoundary,
   trimSpans,
 } from './plan.ts';
-import type { ShardState, Span } from './plan.ts';
+import type { FastGroup, ShardState, Span } from './plan.ts';
 
 /** An answer this large is not parsed; the shard splits (Phase 0 check 8: memory is the limit). */
 export const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
@@ -72,11 +102,30 @@ const POKE_DELAY_MS = 50;
 /** Drift above this for 3 settled hours in a row moves the alarm to boundary + 5 min. */
 const DRIFT_LIMIT = 0.01;
 const MAX_GAPS = 50;
+/** New projects tracked at once (2 IN lists), which keeps the stored state small. */
+const MAX_NEW_PROJECTS = 2 * MAX_IN_LIST;
+/** Boosts tracked at once. */
+const MAX_BOOSTS = 100;
+/** Boosts one owner may start per hour (plan "capacity"). */
+export const BOOSTS_PER_OWNER_PER_HOUR = 2;
+/** 30d/90d list rebuilds per tick, and per Postgres round. */
+const LIST_PROJECTS_PER_TICK = 100;
+const LIST_PROJECTS_PER_ROUND = 25;
+/** Prune rounds per tick (each deletes up to 5,000 rows per grain). */
+const PRUNE_ROUNDS_PER_TICK = 4;
+/** A shard that cannot split raises a family's HAVING floor by this factor, from 2. */
+const FLOOR_STEP = 4;
 
 const STATE_KEY = 'insights:state';
 const CAPACITY_KEY = 'insights:capacity';
 
-export type InsightsGap = Readonly<{ family: 'core' | 'settle'; from: number; to: number }>;
+export type InsightsGap = Readonly<{
+  family: 'core' | 'settle' | 'dims';
+  from: number;
+  to: number;
+}>;
+
+type LaneCount = { ok: number; failed: number };
 
 export type InsightsTickReport = {
   at: number;
@@ -85,16 +134,39 @@ export type InsightsTickReport = {
   calls: number;
   /** Calls of this scheduler in the 310 s window, including this tick. */
   windowCalls: number;
-  /** The busiest window of the hour by the plan. */
+  /** The busiest window of the hour by the plan (after the degrade ladder). */
   plannedPeak: number;
   overSoftCap: boolean;
   /** Why the tick stopped early: the per-tick cap, the budget window, or a token 429. */
   held: 'cap' | 'budget' | 'blocked' | null;
-  core: { ok: number; failed: number };
-  settle: { ok: number; failed: number };
-  catchUp: { ok: number; failed: number };
+  core: LaneCount;
+  settle: LaneCount;
+  dims: LaneCount;
+  daily: LaneCount;
+  provisional: LaneCount;
+  newProjects: LaneCount;
+  boost: LaneCount;
+  catchUp: LaneCount;
   rowsWritten: number;
   splits: number;
+  /** Degrade ladder step (0 = none) and the tiers it left. */
+  degradeStep: number;
+  tiers: { core: InsightTier; d1d4: InsightTier; d5: InsightTier; bundleSlots: number };
+};
+
+export type InsightsBoost = {
+  projectId: string;
+  ownerId: string;
+  startedAt: number;
+  lastRunAt: number | null;
+};
+
+/** A 30d/90d rebuild still to do for a shard range after its daily pass. */
+export type ListWork = {
+  lo: string | null;
+  hi: string | null;
+  dayEnd: number;
+  after: string | null;
 };
 
 export type InsightsState = {
@@ -112,6 +184,19 @@ export type InsightsState = {
   /** The boundary whose tick already used its one 30 s retry. */
   retriedBoundary: number | null;
   lastTick: InsightsTickReport | null;
+  /** Projects whose first core row is under 2 h old. */
+  newProjects: Array<{ id: string; firstSeen: number }>;
+  boosts: Array<InsightsBoost>;
+  /** `[owner, epoch ms]` of boosts started in the last hour. */
+  boostLog: Array<[string, number]>;
+  /** `[epoch ms, calls]` of boost calls, for the boost cap per window. */
+  boostCalls: Array<[number, number]>;
+  degradeStep: number;
+  lists: Array<ListWork>;
+  /** The UTC day start a daily pass finished for, which the prune follows. */
+  pruneFor: number | null;
+  /** The UTC day start whose prune finished. */
+  pruneDay: number | null;
 };
 
 export function emptyInsightsState(): InsightsState {
@@ -125,7 +210,25 @@ export function emptyInsightsState(): InsightsState {
     drift: [],
     retriedBoundary: null,
     lastTick: null,
+    newProjects: [],
+    boosts: [],
+    boostLog: [],
+    boostCalls: [],
+    degradeStep: 0,
+    lists: [],
+    pruneFor: null,
+    pruneDay: null,
   };
+}
+
+/** Fills fields a state stored by an older scheduler does not have. */
+export function normalizeInsightsState(stored: Partial<InsightsState>): InsightsState {
+  const state = { ...emptyInsightsState(), ...stored } as InsightsState;
+  state.shards =
+    Array.isArray(stored.shards) && stored.shards.length > 0
+      ? stored.shards.map((shard) => normalizeShard(shard))
+      : [newShard({ lo: null, hi: null })];
+  return state;
 }
 
 /** What one Analytics Engine call came back with. */
@@ -147,10 +250,12 @@ export type InsightsTickDeps = Readonly<{
   state: InsightsState;
   capacity: InsightsCapacity;
   dataset: string;
+  /** `PLATFORM_RUNTIME_LOGS=minimal`: no path or referrer list is stored, and stored ones are stripped. */
+  minimal?: boolean;
   budget: Pick<ReadBudget, 'beginScheduled'>;
   /** One Analytics Engine call. Throws `PlatformBusyError` after a token 429. */
   query(sql: string): Promise<InsightsAnswer>;
-  /** Opened only when a shard has rows to write. */
+  /** Opened only when a shard has rows to write, or Postgres-only work is due. */
   db(): Db;
 }>;
 
@@ -160,15 +265,44 @@ export type InsightsTickResult = Readonly<{
   nextAlarm: number;
 }>;
 
-type Family = 'core' | 'settle';
+type Family = 'core' | 'settle' | 'coreDay' | DimsFamily;
+type Lane =
+  | 'core'
+  | 'settle'
+  | 'dims'
+  | 'daily'
+  | 'provisional'
+  | 'newProjects'
+  | 'boost'
+  | 'catchUp';
 
 type Job = Readonly<{
   family: Family;
-  lane: 'core' | 'settle' | 'catchUp';
-  range: ShardRange;
+  lane: Lane;
+  /** The shard range, or `null` for a job over a list of projects. */
+  range: ShardRange | null;
+  projects: ReadonlyArray<string> | null;
   span: Span;
+  /** DIMS: hourly K into a 1h row, or daily K into a 1d row. */
+  scale: 'hourly' | 'daily';
+  provisional: boolean;
   /** A split half runs once more in the same tick, never twice. */
   retry: boolean;
+}>;
+
+/** Calls that commit together: a shard's bundle DIMS, a daily pass, a backfilled day. */
+type Group = Readonly<{
+  lane: Lane;
+  range: ShardRange | null;
+  jobs: ReadonlyArray<Job>;
+  /** Postgres work before the calls (the daily compaction). */
+  before?: (db: () => Db) => Promise<void>;
+  /** Every job committed for a shard inside `range`. */
+  finish?: (shard: ShardState) => void;
+  /** Every job committed (for every shard). */
+  done?: () => void;
+  /** Hears the rows of every committed call. */
+  onRows?: (range: ShardRange | null, rows: number) => void;
 }>;
 
 const OPEN_LOW = '';
@@ -181,8 +315,8 @@ function contains(outer: ShardRange, inner: ShardRange): boolean {
   );
 }
 
-function cloneState(state: InsightsState): InsightsState {
-  return structuredClone(state);
+function rangeOf(shard: ShardRange): ShardRange {
+  return { lo: shard.lo, hi: shard.hi };
 }
 
 function driftLagMs(drift: ReadonlyArray<[number, number]>): number {
@@ -197,10 +331,27 @@ export function insightsAlarmLag(state: Pick<InsightsState, 'drift'>): number {
   return driftLagMs(state.drift);
 }
 
+function dayStart(at: number): number {
+  return Math.floor(at / DAY_MS) * DAY_MS;
+}
+
+function hourStart(at: number): number {
+  return Math.floor(at / HOUR_MS) * HOUR_MS;
+}
+
+/** The hour a fast pass at `boundary` fills: the current one, or the closed one on the hour. */
+function fastPassSpan(boundary: number): Span {
+  const start = hourStart(boundary - 1);
+  return [start, boundary];
+}
+
 /** Records spans older than the catch-up horizon as gaps. */
 function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number): void {
-  for (const family of ['core', 'settle'] as const) {
-    const key = family === 'core' ? 'missingCore' : 'missingSettle';
+  for (const [family, key] of [
+    ['core', 'missingCore'],
+    ['settle', 'missingSettle'],
+    ['dims', 'missingDims'],
+  ] as const) {
     const { kept, dropped } = trimSpans(shard[key], horizon);
     shard[key] = kept;
     for (const [from, to] of dropped) {
@@ -212,7 +363,8 @@ function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number)
 /**
  * Before any call: spans a lane should have covered but did not (a killed
  * alarm, a failed call) become catch-up work. The watermark then counts them
- * as handled, so they are recorded once.
+ * as handled, so they are recorded once. A shard seen for the first time
+ * queues the launch backfill of the last 90 closed days.
  */
 function markMissed(
   state: InsightsState,
@@ -220,20 +372,29 @@ function markMissed(
   capacity: InsightsCapacity,
   horizon: number,
 ): void {
-  const hourEnd = Math.floor(boundary / HOUR_MS) * HOUR_MS;
+  const hourEnd = hourStart(boundary);
   const closedHour = hourEnd - HOUR_MS;
   const slot = slotOf(boundary);
+  const today = dayStart(boundary);
+  const yesterday = today - DAY_MS;
+  const oldestDay = today - BACKFILL_DAYS * DAY_MS;
   const count = state.shards.length;
   state.shards.forEach((shard, index) => {
     const ownSlot = bundleSlot(index, count, capacity.bundleSlots);
-    const settleTarget = ownSlot < slot ? hourEnd : closedHour;
-    if (shard.settleThrough !== null && shard.settleThrough < settleTarget) {
-      const from = Math.max(shard.settleThrough, horizon);
-      if (shard.settleThrough < from) {
-        state.gaps.push({ family: 'settle', from: shard.settleThrough, to: from });
+    const bundleTarget = ownSlot < slot ? hourEnd : closedHour;
+    for (const [family, through, missing] of [
+      ['settle', 'settleThrough', 'missingSettle'],
+      ['dims', 'dimsThrough', 'missingDims'],
+    ] as const) {
+      const done = shard[through];
+      if (done !== null && done < bundleTarget) {
+        const from = Math.max(done, horizon);
+        if (done < from) {
+          state.gaps.push({ family, from: done, to: from });
+        }
+        shard[missing] = addSpan(shard[missing], [from, bundleTarget]);
+        shard[through] = bundleTarget;
       }
-      shard.missingSettle = addSpan(shard.missingSettle, [from, settleTarget]);
-      shard.settleThrough = settleTarget;
     }
     if (coreDue(boundary, capacity)) {
       const coreFrom = boundary - coreTierMs(capacity) - CORE_OVERLAP_MS;
@@ -246,99 +407,81 @@ function markMissed(
         shard.coreThrough = coreFrom;
       }
     }
+    // Days: yesterday belongs to the daily pass during hour 0; anything older
+    // (or yesterday once hour 0 is over) goes to the backfill lane.
+    if (shard.dailyThrough === null) {
+      shard.dailyThrough = today;
+      shard.missingDays = addSpan(shard.missingDays, [oldestDay, today]);
+    } else {
+      const dailyTarget = boundary - today < HOUR_MS ? yesterday : today;
+      if (shard.dailyThrough < dailyTarget) {
+        shard.missingDays = addSpan(shard.missingDays, [
+          Math.max(shard.dailyThrough, oldestDay),
+          dailyTarget,
+        ]);
+        shard.dailyThrough = dailyTarget;
+      }
+    }
+    shard.missingDays = trimSpans(shard.missingDays, oldestDay).kept;
     trimToHorizon(state, shard, horizon);
   });
 }
 
-/** CORE for every shard that has not covered this boundary yet. */
-function coreJobs(state: InsightsState, boundary: number, capacity: InsightsCapacity): Array<Job> {
-  if (!coreDue(boundary, capacity)) {
-    return [];
+/** The newest piece of at most `size` from sorted spans, aligned to `size` edges. */
+function newestPiece(spans: ReadonlyArray<Span>, size: number): Span | null {
+  const last = spans.at(-1);
+  if (!last) {
+    return null;
   }
-  const from = boundary - coreTierMs(capacity) - CORE_OVERLAP_MS;
-  return state.shards
-    .filter((shard) => (shard.coreThrough ?? -Infinity) < boundary)
-    .map((shard) => ({
-      family: 'core',
-      lane: 'core',
-      range: { lo: shard.lo, hi: shard.hi },
-      span: [from, boundary],
-      retry: false,
-    }));
-}
-
-/** SETTLE of the closed hour for the shards whose bundle slot this is. */
-function settleJobs(
-  state: InsightsState,
-  boundary: number,
-  capacity: InsightsCapacity,
-): Array<Job> {
-  const hourEnd = Math.floor(boundary / HOUR_MS) * HOUR_MS;
-  const slot = slotOf(boundary);
-  const count = state.shards.length;
-  return state.shards
-    .filter(
-      (shard, index) =>
-        bundleSlot(index, count, capacity.bundleSlots) === slot &&
-        (shard.settleThrough ?? -Infinity) < hourEnd,
-    )
-    .map((shard) => ({
-      family: 'settle',
-      lane: 'settle',
-      range: { lo: shard.lo, hi: shard.hi },
-      span: [hourEnd - HOUR_MS, hourEnd],
-      retry: false,
-    }));
-}
-
-/** Catch-up chunks, newest first across shards and families, at most `limit`. */
-function catchUpJobs(state: InsightsState, limit: number): Array<Job> {
-  const candidates: Array<Job> = [];
-  for (const shard of state.shards) {
-    const range = { lo: shard.lo, hi: shard.hi };
-    let core = shard.missingCore;
-    let settle = shard.missingSettle;
-    // Several chunks per shard when the backlog is long; each is a separate call.
-    for (let round = 0; round < limit; round++) {
-      const coreChunk = newestChunk(core);
-      const settleChunk = newestChunk(settle);
-      if (!coreChunk && !settleChunk) {
-        break;
-      }
-      if (coreChunk) {
-        candidates.push({ family: 'core', lane: 'catchUp', range, span: coreChunk, retry: false });
-        core = removeSpan(core, coreChunk);
-      }
-      if (settleChunk) {
-        candidates.push({
-          family: 'settle',
-          lane: 'catchUp',
-          range,
-          span: settleChunk,
-          retry: false,
-        });
-        settle = removeSpan(settle, settleChunk);
-      }
-    }
-  }
-  return candidates.sort((left, right) => right.span[1] - left.span[1]).slice(0, limit);
+  const end = last[1];
+  const start = Math.max(last[0], Math.ceil(end / size) * size - size);
+  return start < end ? [start, end] : null;
 }
 
 /** Runs `worker` over `items`, `size` at a time, until `stopped()`. */
 async function runPool<T>(
   items: ReadonlyArray<T>,
-  size: number,
+  size: () => number,
   stopped: () => boolean,
-  worker: (item: T) => Promise<void>,
+  worker: (item: T) => Promise<boolean>,
 ): Promise<void> {
   let next = 0;
-  const lanes = Array.from({ length: Math.min(size, items.length) }, async () => {
-    while (next < items.length && !stopped()) {
+  const lanes = Array.from({ length: Math.min(size(), items.length) }, async (_, lane) => {
+    while (next < items.length && !stopped() && lane < size()) {
       const item = items[next++];
       await worker(item);
     }
   });
   await Promise.all(lanes);
+}
+
+function makeJob(
+  fields: Omit<Job, 'retry' | 'projects' | 'provisional' | 'scale'> & Partial<Job>,
+): Job {
+  return {
+    projects: null,
+    provisional: false,
+    scale: 'hourly',
+    retry: false,
+    ...fields,
+  };
+}
+
+/** D1-D5 (or the given families) over one span. */
+function dimsJobs(
+  lane: Lane,
+  range: ShardRange | null,
+  span: Span,
+  options: Partial<Pick<Job, 'scale' | 'provisional' | 'projects'>> & {
+    families?: ReadonlyArray<DimsFamily>;
+  } = {},
+): Array<Job> {
+  const { families = DIMS_FAMILIES, ...fields } = options;
+  return families.map((family) => makeJob({ family, lane, range, span, ...fields }));
+}
+
+function laneCount(): LaneCount {
+  return { ok: 0, failed: 0 };
 }
 
 /**
@@ -347,14 +490,16 @@ async function runPool<T>(
  * keeps the last good data and leaves the watermark where it was.
  */
 export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsTickResult> {
-  const { now, capacity } = deps;
-  const state = cloneState(deps.state);
-  if (state.shards.length === 0) {
-    state.shards = [newShard({ lo: null, hi: null })];
-  }
+  const { now } = deps;
+  const minimal = deps.minimal === true;
+  const state = normalizeInsightsState(structuredClone(deps.state));
   const lag = driftLagMs(state.drift);
   const boundary = tickBoundary(now, lag);
   const horizon = boundary - CATCH_UP_HORIZON_MS;
+  const today = dayStart(boundary);
+  const ladder = degradeLadder(deps.capacity, state.shards.length);
+  const capacity = ladder.capacity;
+  state.degradeStep = ladder.step;
   const cap = tickCallCap(capacity, state.ratelimit?.remaining ?? null);
   const windowBefore = recentCalls(state.calls, now);
   const planned = plannedCalls(boundary, state.shards.length, capacity);
@@ -366,14 +511,33 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     plannedPeak: plannedPeak(boundary, state.shards.length, capacity),
     overSoftCap: windowBefore + planned > capacity.insightsSoftCap,
     held: null,
-    core: { ok: 0, failed: 0 },
-    settle: { ok: 0, failed: 0 },
-    catchUp: { ok: 0, failed: 0 },
+    core: laneCount(),
+    settle: laneCount(),
+    dims: laneCount(),
+    daily: laneCount(),
+    provisional: laneCount(),
+    newProjects: laneCount(),
+    boost: laneCount(),
+    catchUp: laneCount(),
     rowsWritten: 0,
     splits: 0,
+    degradeStep: ladder.step,
+    tiers: {
+      core: capacity.coreTier,
+      d1d4: capacity.dimsTier.d1d4,
+      d5: capacity.dimsTier.d5,
+      bundleSlots: capacity.bundleSlots,
+    },
   };
+  if (ladder.step > 0) {
+    console.warn('[insights] planned peak is over the soft cap; degraded', {
+      step: ladder.step,
+      peak: ladder.peak,
+      softCap: capacity.insightsSoftCap,
+    });
+  }
   if (report.overSoftCap) {
-    console.warn('[insights] planned peak is over the soft cap', {
+    console.warn('[insights] this window is over the soft cap', {
       windowCalls: windowBefore,
       planned,
       softCap: capacity.insightsSoftCap,
@@ -392,25 +556,23 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   let blockedUntil = 0;
   const stopped = () => report.held !== null;
 
-  const updateShards = (range: ShardRange, update: (shard: ShardState) => void) => {
-    for (const shard of state.shards) {
-      if (contains(range, shard)) {
-        update(shard);
-      }
-    }
-  };
-
   const split = (range: ShardRange): Array<ShardRange> => {
     const index = state.shards.findIndex((shard) => shardKey(shard) === shardKey(range));
     const halves = index < 0 ? null : splitShard(state.shards[index]);
     if (!halves) {
-      console.error('[insights] a shard cannot be split further', { shard: shardKey(range) });
       return [];
     }
     state.shards.splice(index, 1, ...halves);
     report.splits++;
-    return halves.map((half) => ({ lo: half.lo, hi: half.hi }));
+    return halves.map(rangeOf);
   };
+
+  const shardAt = (range: ShardRange): ShardState | undefined =>
+    state.shards.find((shard) => shardKey(shard) === shardKey(range));
+
+  /** The HAVING floor a DIMS job of this shard and scale runs with. */
+  const floorOf = (target: Job): number =>
+    target.range ? (shardAt(target.range)?.floors[`${target.family}:${target.scale}`] ?? 0) : 0;
 
   const take = async (): Promise<boolean> => {
     if (report.calls >= cap.cap) {
@@ -439,22 +601,118 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     }
   };
 
-  const runJob = async (job: Job): Promise<void> => {
+  const noteNewProjects = async (rows: ReadonlyArray<CoreRow>) => {
+    const known = new Set(state.newProjects.map((entry) => entry.id));
+    const ids = [...new Set(rows.map((row) => row.projectId))].filter((id) => !known.has(id));
+    if (ids.length === 0) {
+      return;
+    }
+    const found = await findNewProjects(openDb(), ids, boundary - NEW_PROJECT_WINDOW_MS);
+    state.newProjects = [...state.newProjects, ...found]
+      .sort((left, right) => left.firstSeen - right.firstSeen)
+      .slice(-MAX_NEW_PROJECTS);
+  };
+
+  const queryFor = (job: Job): string => {
+    const from = new Date(job.span[0]);
+    const to = new Date(job.span[1]);
+    if (job.family === 'core' || job.family === 'settle' || job.family === 'coreDay') {
+      if (!job.range) {
+        throw new TypeError('a CORE query needs a shard range');
+      }
+      return buildCoreQuery({
+        dataset: deps.dataset,
+        grainSeconds: job.family === 'core' ? 300 : 3600,
+        from,
+        to,
+        shard: job.range,
+      });
+    }
+    return buildDimsQuery({
+      dataset: deps.dataset,
+      family: job.family,
+      from,
+      to,
+      target: job.range ? { shard: job.range } : { projects: job.projects ?? [] },
+      minCount: floorOf(job),
+    });
+  };
+
+  /** Parses and writes one answer. Returns the rows it read. */
+  const write = async (job: Job, data: ReadonlyArray<unknown>): Promise<number> => {
+    if (job.family === 'core' || job.family === 'settle') {
+      const rows = parseCoreRows(data);
+      if (rows.length === 0) {
+        return 0;
+      }
+      report.rowsWritten += await writeCoreRows(
+        openDb(),
+        job.family === 'core' ? '5m' : '1h',
+        rows,
+      );
+      if (job.lane === 'settle' && job.range) {
+        const settled = rows.reduce((sum, row) => sum + row.measures.requests, 0);
+        await settleDrift(job.span, job.range, settled);
+      }
+      if (job.family === 'settle' && job.lane === 'catchUp' && job.range) {
+        // Late hours of a day the daily job already compacted: compact it again.
+        const range = job.range;
+        const dailyThrough =
+          state.shards.find((shard) => contains(range, shard))?.dailyThrough ?? null;
+        for (let day = dayStart(job.span[0]); day < job.span[1]; day += DAY_MS) {
+          if (dailyThrough !== null && day + DAY_MS <= dailyThrough) {
+            report.rowsWritten += await compactCoreDay(openDb(), day, job.range);
+          }
+        }
+      }
+      if (job.lane === 'core' && boundary % FAST_PASS_MS === 0) {
+        await noteNewProjects(rows);
+      }
+      return rows.length;
+    }
+    if (job.family === 'coreDay') {
+      const rows = parseCoreRows(data);
+      if (rows.length === 0) {
+        return 0;
+      }
+      const recent = rows.filter((row) => row.bucketStart >= now - CORE_RETENTION_MS['1h']);
+      if (recent.length > 0) {
+        report.rowsWritten += await writeCoreRows(openDb(), '1h', recent);
+      }
+      report.rowsWritten += await writeCoreRows(openDb(), '1d', compactCoreRows(rows, job.span[0]));
+      return rows.length;
+    }
+    const rows = parseDimsRows(job.family, data);
+    if (rows.length === 0) {
+      return 0;
+    }
+    const minCount = floorOf(job);
+    const records = buildDims(job.family, rows, { scale: job.scale, minimal, minCount });
+    report.rowsWritten += await writeDimsRecords(
+      openDb(),
+      {
+        grain: job.scale === 'daily' ? '1d' : '1h',
+        bucketStart: job.scale === 'daily' ? dayStart(job.span[0]) : hourStart(job.span[0]),
+        provisional: job.provisional,
+        source: job.scale === 'daily' ? 'daily_pass' : 'hourly',
+      },
+      records.values(),
+    );
+    return rows.length;
+  };
+
+  /** Runs one call (and its split halves); `onCommit` hears every committed range. */
+  const execute = async (
+    job: Job,
+    onCommit: (range: ShardRange | null, rows: number) => void,
+  ): Promise<void> => {
     if (stopped() || !(await take())) {
       return;
     }
     const counter = report[job.lane];
     let answer: InsightsAnswer;
     try {
-      answer = await deps.query(
-        buildCoreQuery({
-          dataset: deps.dataset,
-          grainSeconds: job.family === 'core' ? 300 : 3600,
-          from: new Date(job.span[0]),
-          to: new Date(job.span[1]),
-          shard: job.range,
-        }),
-      );
+      answer = await deps.query(queryFor(job));
     } catch (error) {
       if (error instanceof PlatformBusyError) {
         blockedUntil = Math.max(blockedUntil, now + error.retryAfterSeconds * 1000);
@@ -472,18 +730,40 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       };
     }
     if (answer.kind === 'split') {
-      console.warn('[insights] a shard answer was too big; splitting', {
-        shard: shardKey(job.range),
+      console.warn('[insights] an answer was too big', {
+        family: job.family,
+        shard: job.range ? shardKey(job.range) : 'projects',
         reason: answer.reason,
       });
-      const halves = split(job.range);
-      if (job.retry || halves.length === 0) {
+      const halves = job.range ? split(job.range) : [];
+      if (job.retry || (halves.length === 0 && !job.range)) {
         counter.failed++;
         failed = true;
         return;
       }
+      if (halves.length === 0) {
+        // One prefix wide and still too big: a DIMS family drops its smallest groups.
+        const shard = job.range ? shardAt(job.range) : undefined;
+        if (
+          !shard ||
+          job.family === 'core' ||
+          job.family === 'settle' ||
+          job.family === 'coreDay'
+        ) {
+          console.error('[insights] a shard cannot be split further', {
+            shard: job.range ? shardKey(job.range) : null,
+          });
+          counter.failed++;
+          failed = true;
+          return;
+        }
+        const floorKey = `${job.family}:${job.scale}`;
+        shard.floors[floorKey] = Math.max(2, (shard.floors[floorKey] ?? 0) * FLOOR_STEP);
+        await execute({ ...job, retry: true }, onCommit);
+        return;
+      }
       for (const half of halves) {
-        await runJob({ ...job, range: half, retry: true });
+        await execute({ ...job, range: half, retry: true }, onCommit);
       }
       return;
     }
@@ -493,69 +773,427 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       }
       console.warn('[insights] an Analytics Engine call failed', {
         family: job.family,
-        shard: shardKey(job.range),
+        shard: job.range ? shardKey(job.range) : 'projects',
         reason: answer.kind === 'queue' ? 'queue' : answer.reason,
       });
       counter.failed++;
       failed = true;
       return;
     }
-    const rows = parseCoreRows(answer.data);
+    let rows: number;
     try {
-      if (rows.length > 0) {
-        report.rowsWritten += await writeCoreRows(
-          openDb(),
-          job.family === 'core' ? '5m' : '1h',
-          rows,
-        );
-        if (job.lane === 'settle') {
-          const settled = rows.reduce((sum, row) => sum + row.measures.requests, 0);
-          await settleDrift(job.span, job.range, settled);
-        }
-      }
+      rows = await write(job, answer.data);
     } catch (error) {
       console.error('[insights] writing a shard failed', {
         family: job.family,
-        shard: shardKey(job.range),
+        shard: job.range ? shardKey(job.range) : 'projects',
         error,
       });
       counter.failed++;
       failed = true;
       return;
     }
-    // Committed: only now does the watermark move.
-    const [from, to] = job.span;
-    updateShards(job.range, (shard) => {
-      if (job.lane === 'catchUp') {
-        const key = job.family === 'core' ? 'missingCore' : 'missingSettle';
-        shard[key] = removeSpan(shard[key], [from, to]);
-      } else if (job.family === 'core') {
-        shard.coreThrough = Math.max(shard.coreThrough ?? to, to);
-        shard.lastRows = rows.length;
-      } else {
-        shard.settleThrough = Math.max(shard.settleThrough ?? to, to);
-      }
-    });
+    // Committed: only now may a watermark move.
+    onCommit(job.range, rows);
     counter.ok++;
-    if (answer.abrMultiplier !== null && answer.abrMultiplier > 1) {
+    if (job.range && answer.abrMultiplier !== null && answer.abrMultiplier > 1) {
       // Read-time sampling blurs small projects; a smaller shard reads them exactly next time.
       split(job.range);
     }
   };
 
-  // Settle jobs are planned after CORE, so they see any shard CORE split.
-  await runPool(coreJobs(state, boundary, capacity), concurrency, stopped, runJob);
-  await runPool(settleJobs(state, boundary, capacity), concurrency, stopped, runJob);
-  // Catch-up only from what is left: never past the soft cap, never on a low Ratelimit.
-  if (!stopped() && !cap.skipLowLanes) {
-    const room = Math.min(
-      capacity.catchupPer5Min,
-      cap.cap - report.calls,
-      capacity.insightsSoftCap - (windowBefore + report.calls),
-    );
-    if (room > 0) {
-      await runPool(catchUpJobs(state, room), 1, stopped, runJob);
+  const runGroup = async (group: Group): Promise<boolean> => {
+    if (stopped()) {
+      return false;
     }
+    if (group.before) {
+      try {
+        await group.before(openDb);
+      } catch (error) {
+        console.error('[insights] Postgres work before a group failed', {
+          lane: group.lane,
+          error,
+        });
+        report[group.lane].failed++;
+        failed = true;
+        return false;
+      }
+    }
+    const committed: Array<{ family: Family; range: ShardRange | null }> = [];
+    for (const job of group.jobs) {
+      if (stopped()) {
+        break;
+      }
+      await execute(job, (range, rows) => {
+        committed.push({ family: job.family, range });
+        group.onRows?.(range, rows);
+      });
+    }
+    const covered = (family: Family, shard: ShardRange | null) =>
+      committed.some(
+        (entry) =>
+          entry.family === family &&
+          (shard === null || (entry.range !== null && contains(entry.range, shard))),
+      );
+    if (group.range === null) {
+      const all = group.jobs.every((job) => covered(job.family, null));
+      if (all) {
+        group.done?.();
+      }
+      return all;
+    }
+    let all = true;
+    for (const shard of state.shards) {
+      if (!contains(group.range, shard)) {
+        continue;
+      }
+      if (group.jobs.every((job) => covered(job.family, shard))) {
+        group.finish?.(shard);
+      } else {
+        all = false;
+      }
+    }
+    if (all) {
+      group.done?.();
+    }
+    return all;
+  };
+
+  const queueLists = (shard: ShardRange, dayEnd: number) => {
+    state.lists = state.lists.filter((work) => !(work.dayEnd <= dayEnd && contains(shard, work)));
+    state.lists.push({ lo: shard.lo, hi: shard.hi, dayEnd, after: null });
+  };
+
+  // --- CORE ---------------------------------------------------------------
+  const coreGroups: Array<Group> = coreDue(boundary, capacity)
+    ? state.shards
+        .filter((shard) => (shard.coreThrough ?? -Infinity) < boundary)
+        .map((shard) => {
+          const span: Span = [boundary - coreTierMs(capacity) - CORE_OVERLAP_MS, boundary];
+          return {
+            lane: 'core',
+            range: rangeOf(shard),
+            jobs: [makeJob({ family: 'core', lane: 'core', range: rangeOf(shard), span })],
+            finish: (target) => {
+              target.coreThrough = Math.max(target.coreThrough ?? boundary, boundary);
+            },
+            onRows: (committed, rows) => {
+              for (const target of state.shards) {
+                if (committed && contains(committed, target)) {
+                  target.lastRows = rows;
+                }
+              }
+            },
+          } satisfies Group;
+        })
+    : [];
+  await runPool(coreGroups, () => concurrency, stopped, runGroup);
+
+  // --- Bundle: SETTLE + D1-D5 of the closed hour, in each shard's slot -----
+  // Planned after CORE, so they see any shard CORE split.
+  const hourEnd = hourStart(boundary);
+  const closed: Span = [hourEnd - HOUR_MS, hourEnd];
+  const slot = slotOf(boundary);
+  const bundleGroups: Array<Group> = [];
+  state.shards.forEach((shard, index) => {
+    if (bundleSlot(index, state.shards.length, capacity.bundleSlots) !== slot) {
+      return;
+    }
+    const range = rangeOf(shard);
+    if ((shard.settleThrough ?? -Infinity) < hourEnd) {
+      bundleGroups.push({
+        lane: 'settle',
+        range,
+        jobs: [makeJob({ family: 'settle', lane: 'settle', range, span: closed })],
+        finish: (target) => {
+          target.settleThrough = Math.max(target.settleThrough ?? hourEnd, hourEnd);
+        },
+      });
+    }
+    if ((shard.dimsThrough ?? -Infinity) < hourEnd) {
+      bundleGroups.push({
+        lane: 'dims',
+        range,
+        jobs: dimsJobs('dims', range, closed),
+        finish: (target) => {
+          target.dimsThrough = Math.max(target.dimsThrough ?? hourEnd, hourEnd);
+        },
+      });
+    }
+  });
+  await runPool(bundleGroups, () => concurrency, stopped, runGroup);
+
+  // --- Daily pass: hour 0 UTC, 10 min after each shard's bundle -----------
+  const yesterday = today - DAY_MS;
+  const dailyGroups: Array<Group> = [];
+  if (boundary - today < HOUR_MS) {
+    state.shards.forEach((shard, index) => {
+      if (
+        shard.dailyThrough !== yesterday ||
+        dailySlot(index, state.shards.length, capacity.bundleSlots) > slot
+      ) {
+        return;
+      }
+      const range = rangeOf(shard);
+      dailyGroups.push({
+        lane: 'daily',
+        range,
+        before: async (open) => {
+          report.rowsWritten += await compactCoreDay(open(), yesterday, range);
+        },
+        jobs: dimsJobs('daily', range, [yesterday, today], { scale: 'daily' }),
+        finish: (target) => {
+          target.dailyThrough = today;
+          queueLists(target, today);
+        },
+        done: () => {
+          state.pruneFor = today;
+        },
+      });
+    });
+  }
+  await runPool(dailyGroups, () => concurrency, stopped, runGroup);
+
+  // --- Fast provisional passes (D5 at 30m hosted; D1-D4 if set faster than 1h)
+  const provisionalGroups: Array<Group> = [];
+  state.shards.forEach((shard, index) => {
+    for (const group of ['d5', 'd1d4'] as const satisfies ReadonlyArray<FastGroup>) {
+      const checkpoint = provisionalCheckpoint(
+        group,
+        boundary,
+        index,
+        state.shards.length,
+        capacity,
+      );
+      if (checkpoint === null || shard.provisional[group] >= checkpoint) {
+        continue;
+      }
+      const range = rangeOf(shard);
+      provisionalGroups.push({
+        lane: 'provisional',
+        range,
+        jobs: dimsJobs('provisional', range, [hourStart(checkpoint), checkpoint], {
+          provisional: true,
+          families: group === 'd5' ? ['d5'] : ['d1', 'd2', 'd3', 'd4'],
+        }),
+        finish: (target) => {
+          target.provisional[group] = checkpoint;
+        },
+      });
+    }
+  });
+  await runPool(provisionalGroups, () => concurrency, stopped, runGroup);
+
+  // --- Low lanes: new projects, deploy boost, catch-up and backfill --------
+  const softRoom = () =>
+    Math.min(cap.cap - report.calls, capacity.insightsSoftCap - (windowBefore + report.calls));
+  state.newProjects = state.newProjects.filter(
+    (entry) => entry.firstSeen + NEW_PROJECT_WINDOW_MS > boundary,
+  );
+  state.boosts = state.boosts.filter((boost) => boost.startedAt + BOOST_WINDOW_MS > now);
+  state.boostLog = state.boostLog.filter(([, at]) => at > now - HOUR_MS);
+  state.boostCalls = state.boostCalls.filter(([at]) => at > now - HOUR_MS);
+
+  if (!stopped() && !cap.skipLowLanes) {
+    // New projects: provisional D1-D4 every 15 min for their first 2 hours.
+    if (boundary % FAST_PASS_MS === 0 && state.newProjects.length > 0) {
+      const ids = state.newProjects.map((entry) => entry.id);
+      for (let start = 0; start < ids.length; start += MAX_IN_LIST) {
+        if (stopped() || softRoom() < NEW_PASS_CALLS) {
+          break;
+        }
+        await runGroup({
+          lane: 'newProjects',
+          range: null,
+          jobs: dimsJobs('newProjects', null, fastPassSpan(boundary), {
+            provisional: true,
+            projects: ids.slice(start, start + MAX_IN_LIST),
+            families: ['d1', 'd2', 'd3', 'd4'],
+          }),
+        });
+      }
+    }
+
+    // Deploy boost: D5 for one project every 15 min for 2 h, inside the boost cap.
+    const boostBefore = recentCalls(state.boostCalls, now);
+    let boostUsed = 0;
+    for (const boost of state.boosts) {
+      if (stopped()) {
+        break;
+      }
+      if (boost.lastRunAt !== null && boundary - boost.lastRunAt < FAST_PASS_MS) {
+        continue;
+      }
+      if (boostBefore + boostUsed >= capacity.boostCap || cap.cap - report.calls < 1) {
+        break;
+      }
+      const before = report.calls;
+      await runGroup({
+        lane: 'boost',
+        range: null,
+        jobs: dimsJobs('boost', null, fastPassSpan(boundary), {
+          provisional: true,
+          projects: [boost.projectId],
+          families: ['d5'],
+        }),
+        done: () => {
+          boost.lastRunAt = boundary;
+        },
+      });
+      boostUsed += report.calls - before;
+    }
+    if (boostUsed > 0) {
+      state.boostCalls.push([now, boostUsed]);
+    }
+
+    // Catch-up and backfill: newest first, only from what is left.
+    let room = Math.min(capacity.catchupPer5Min, softRoom());
+    /** Priority 0: hourly catch-up of the last 24 h; 1: whole days (backfill). */
+    type Candidate = { priority: number; end: number; cost: number; group: Group };
+    const candidates: Array<Candidate> = [];
+    for (const shard of state.shards) {
+      const range = rangeOf(shard);
+      let core = shard.missingCore;
+      let settle = shard.missingSettle;
+      for (let round = 0; round < capacity.catchupPer5Min; round++) {
+        const coreChunk = newestChunk(core);
+        const settleChunk = newestChunk(settle);
+        if (!coreChunk && !settleChunk) {
+          break;
+        }
+        if (coreChunk) {
+          candidates.push({
+            priority: 0,
+            end: coreChunk[1],
+            cost: 1,
+            group: {
+              lane: 'catchUp',
+              range,
+              jobs: [makeJob({ family: 'core', lane: 'catchUp', range, span: coreChunk })],
+              finish: (target) => {
+                target.missingCore = removeSpan(target.missingCore, coreChunk);
+              },
+            },
+          });
+          core = removeSpan(core, coreChunk);
+        }
+        if (settleChunk) {
+          candidates.push({
+            priority: 0,
+            end: settleChunk[1],
+            cost: 1,
+            group: {
+              lane: 'catchUp',
+              range,
+              jobs: [makeJob({ family: 'settle', lane: 'catchUp', range, span: settleChunk })],
+              finish: (target) => {
+                target.missingSettle = removeSpan(target.missingSettle, settleChunk);
+              },
+            },
+          });
+          settle = removeSpan(settle, settleChunk);
+        }
+      }
+      let dims = shard.missingDims;
+      for (let round = 0; round < 4; round++) {
+        const hour = newestPiece(dims, HOUR_MS);
+        if (!hour) {
+          break;
+        }
+        candidates.push({
+          priority: 0,
+          end: hour[1],
+          cost: DIMS_HOUR_CALLS,
+          group: {
+            lane: 'catchUp',
+            range,
+            jobs: dimsJobs('catchUp', range, hour),
+            finish: (target) => {
+              target.missingDims = removeSpan(target.missingDims, hour);
+            },
+          },
+        });
+        dims = removeSpan(dims, hour);
+      }
+      let days = shard.missingDays;
+      for (let round = 0; round < 3; round++) {
+        const day = newestPiece(days, DAY_MS);
+        if (!day) {
+          break;
+        }
+        const daySpan: Span = [dayStart(day[0]), dayStart(day[0]) + DAY_MS];
+        candidates.push({
+          priority: 1,
+          end: daySpan[1],
+          cost: DAY_JOB_CALLS,
+          group: {
+            lane: 'catchUp',
+            range,
+            jobs: [
+              makeJob({ family: 'coreDay', lane: 'catchUp', range, span: daySpan }),
+              ...dimsJobs('catchUp', range, daySpan, { scale: 'daily' }),
+            ],
+            finish: (target) => {
+              target.missingDays = removeSpan(target.missingDays, daySpan);
+              if (target.missingDays.length === 0) {
+                queueLists(target, target.dailyThrough ?? today);
+              }
+            },
+          },
+        });
+        days = removeSpan(days, daySpan);
+      }
+    }
+    candidates.sort((left, right) => left.priority - right.priority || right.end - left.end);
+    for (const candidate of candidates) {
+      if (stopped() || room <= 0) {
+        break;
+      }
+      if (candidate.cost > room) {
+        continue;
+      }
+      room -= candidate.cost;
+      await runGroup(candidate.group);
+    }
+  }
+
+  // --- Postgres only: 30d/90d lists, then the daily prune ------------------
+  try {
+    let budget = LIST_PROJECTS_PER_TICK;
+    while (state.lists.length > 0 && budget > 0) {
+      const work = state.lists[0];
+      const limit = Math.min(LIST_PROJECTS_PER_ROUND, budget);
+      const result = await rebuildProjectLists(openDb(), {
+        range: rangeOf(work),
+        dayEnd: work.dayEnd,
+        after: work.after,
+        limit,
+        minimal,
+        tier: '1d',
+      });
+      budget -= Math.max(1, result.projects);
+      report.rowsWritten += result.written;
+      if (result.projects < limit) {
+        state.lists.shift();
+      } else {
+        work.after = result.last;
+      }
+    }
+    if (state.pruneFor !== null && (state.pruneDay ?? -Infinity) < state.pruneFor) {
+      let more = true;
+      for (let round = 0; round < PRUNE_ROUNDS_PER_TICK && more; round++) {
+        ({ more } = await pruneInsights(openDb(), now, deps.capacity.coreDailyRetentionDays));
+      }
+      if (!more) {
+        if (minimal) {
+          await stripMinimalInsights(openDb());
+        }
+        state.pruneDay = state.pruneFor;
+      }
+    }
+  } catch (error) {
+    console.error('[insights] list rebuild or prune failed', error);
+    failed = true;
   }
 
   if (report.calls > 0) {
@@ -578,6 +1216,41 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     nextAlarm = Math.min(nextAlarm, now + RETRY_MS);
   }
   return { state, report, nextAlarm };
+}
+
+export type BoostRequest = Readonly<{ projectId: string; ownerId: string }>;
+export type BoostDecision = Readonly<
+  { ok: true } | { ok: false; reason: 'off' | 'owner_limit' | 'invalid' }
+>;
+
+/**
+ * Admits a deploy boost: the platform switch must be on, and an owner may
+ * start at most 2 per hour (counted across all of their projects). A new
+ * boost for the same project restarts its 2 hours.
+ */
+export function admitBoost(
+  state: InsightsState,
+  capacity: Pick<InsightsCapacity, 'deployBoost'>,
+  request: BoostRequest,
+  now: number,
+): BoostDecision {
+  if (!isProjectId(request.projectId) || !request.ownerId || request.ownerId.length > 128) {
+    return { ok: false, reason: 'invalid' };
+  }
+  if (!capacity.deployBoost) {
+    return { ok: false, reason: 'off' };
+  }
+  state.boostLog = state.boostLog.filter(([, at]) => at > now - HOUR_MS);
+  const started = state.boostLog.filter(([owner]) => owner === request.ownerId).length;
+  if (started >= BOOSTS_PER_OWNER_PER_HOUR) {
+    return { ok: false, reason: 'owner_limit' };
+  }
+  state.boostLog.push([request.ownerId, now]);
+  state.boosts = [
+    ...state.boosts.filter((boost) => boost.projectId !== request.projectId),
+    { projectId: request.projectId, ownerId: request.ownerId, startedAt: now, lastRunAt: null },
+  ].slice(-MAX_BOOSTS);
+  return { ok: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -697,7 +1370,14 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
 
   private async state(): Promise<InsightsState> {
     const stored = await this.ctx.storage.get<InsightsState>(STATE_KEY);
-    return stored?.version === 1 ? stored : emptyInsightsState();
+    return stored?.version === 1 ? normalizeInsightsState(stored) : emptyInsightsState();
+  }
+
+  private async armSoon(): Promise<void> {
+    // A missing alarm (a tick that failed every retry) runs now; a planned one is kept.
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(Date.now() + POKE_DELAY_MS);
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -710,19 +1390,41 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
           parseInsightsCapacity(body.capacity, this.selfHosted()),
         );
       }
-      const now = Date.now();
-      const armed = await this.ctx.storage.getAlarm();
-      // A missing alarm (a tick that failed every retry) runs now; a planned one is kept.
-      if (armed === null) {
-        await this.ctx.storage.setAlarm(now + POKE_DELAY_MS);
-      }
+      await this.armSoon();
       return Response.json({ ok: true });
+    }
+    if (request.method === 'POST' && url.pathname === '/boost') {
+      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const state = await this.state();
+      const decision = admitBoost(
+        state,
+        await this.capacity(),
+        {
+          projectId: typeof body?.projectId === 'string' ? body.projectId : '',
+          ownerId: typeof body?.ownerId === 'string' ? body.ownerId : '',
+        },
+        Date.now(),
+      );
+      if (decision.ok) {
+        await this.ctx.storage.put(STATE_KEY, state);
+        await this.armSoon();
+      }
+      return Response.json(decision);
     }
     if (request.method === 'GET' && url.pathname === '/status') {
       const state = await this.state();
       return Response.json({
         capacity: await this.capacity(),
         shards: state.shards.length,
+        degradeStep: state.degradeStep,
+        newProjects: state.newProjects.length,
+        boosts: state.boosts.length,
+        listBacklog: state.lists.length,
+        missingDays: state.shards.reduce(
+          (total, shard) =>
+            total + shard.missingDays.reduce((sum, [from, to]) => sum + (to - from) / DAY_MS, 0),
+          0,
+        ),
         pausedUntil: state.pausedUntil,
         ratelimit: state.ratelimit,
         gaps: state.gaps,
@@ -757,6 +1459,7 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         state,
         capacity,
         dataset: getRequestsDataset(this.env),
+        minimal: this.env.PLATFORM_RUNTIME_LOGS === 'minimal',
         budget,
         query: (sql) => queryInsightsAnalytics(this.env, budget, sql),
         db: () => createDb(this.env.HYPERDRIVE.connectionString),

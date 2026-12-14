@@ -11,6 +11,7 @@ import type { ShardRange } from './core-query.ts';
 export const MINUTE_MS = 60_000;
 export const TICK_MS = 5 * MINUTE_MS;
 export const HOUR_MS = 60 * MINUTE_MS;
+export const DAY_MS = 24 * HOUR_MS;
 /** Ticks run this long after each 5-minute boundary (Phase 0 check 5: rows land in 42-86 s). */
 export const ALARM_LAG_MS = 2 * MINUTE_MS;
 /** The lag while SETTLE keeps finding late rows (drift over 1% for 3 hours). */
@@ -21,8 +22,24 @@ export const CORE_OVERLAP_MS = 10 * MINUTE_MS;
 export const CATCH_UP_HORIZON_MS = 24 * HOUR_MS;
 /** One catch-up call covers at most this much (SETTLE groups up to 6 hours by hour). */
 export const CATCH_UP_CHUNK_MS = 6 * HOUR_MS;
-/** Calls in one hourly bundle per shard. Phase 3 runs SETTLE only; DIMS add D1-D5 later. */
-export const BUNDLE_CALLS = 1;
+/** Calls in one hourly bundle per shard: SETTLE plus D1-D5. */
+export const BUNDLE_CALLS = 6;
+/** Calls of one shard's daily AE pass: D1-D5 over the closed UTC day. */
+export const DAILY_CALLS = 5;
+/** Calls of one backfilled day: CORE grouped by hour plus D1-D5. */
+export const DAY_JOB_CALLS = 6;
+/** Calls of one caught-up DIMS hour: D1-D5. */
+export const DIMS_HOUR_CALLS = 5;
+/** Calls of one new-project pass per IN list: D1-D4. */
+export const NEW_PASS_CALLS = 4;
+/** A project whose first core row is younger than this gets the new-project pass. */
+export const NEW_PROJECT_WINDOW_MS = 2 * HOUR_MS;
+/** The new-project pass and a deploy boost run this often. */
+export const FAST_PASS_MS = 15 * MINUTE_MS;
+/** A deploy boost lasts this long. */
+export const BOOST_WINDOW_MS = 2 * HOUR_MS;
+/** The launch backfill reaches back this many closed days. */
+export const BACKFILL_DAYS = 90;
 /** The budget counts a unit for 300 s plus one 10 s slot (`cloudflare-read-budget-store.ts`). */
 export const BUDGET_SPAN_MS = 310_000;
 
@@ -41,6 +58,21 @@ export type ShardState = {
   missingSettle: Array<Span>;
   /** Rows of the last good CORE answer, for the admin page. */
   lastRows: number;
+  /** The hourly D1-D5 bundle has written (or recorded as missing) every hour before this. */
+  dimsThrough: number | null;
+  /** Hours waiting for DIMS catch-up. */
+  missingDims: Array<Span>;
+  /** The daily pass has run every UTC day before this. */
+  dailyThrough: number | null;
+  /** Whole UTC days waiting for the backfill lane (launch backfill and missed daily passes). */
+  missingDays: Array<Span>;
+  /** The provisional checkpoint (epoch ms) each fast pass last covered. */
+  provisional: { d1d4: number; d5: number };
+  /**
+   * HAVING floor a DIMS family needed to fit one answer when the shard cannot
+   * split further, keyed `<family>:<hourly|daily>`.
+   */
+  floors: Record<string, number>;
 };
 
 export function newShard(range: ShardRange): ShardState {
@@ -52,7 +84,18 @@ export function newShard(range: ShardRange): ShardState {
     missingCore: [],
     missingSettle: [],
     lastRows: 0,
+    dimsThrough: null,
+    missingDims: [],
+    dailyThrough: null,
+    missingDays: [],
+    provisional: { d1d4: 0, d5: 0 },
+    floors: {},
   };
+}
+
+/** Fills fields a shard stored before they existed. */
+export function normalizeShard(shard: Partial<ShardState> & ShardRange): ShardState {
+  return { ...newShard({ lo: shard.lo, hi: shard.hi }), ...shard };
 }
 
 /** The 5-minute boundary a tick at `now` covers: the last one at least the lag ago. */
@@ -130,6 +173,10 @@ export function splitShard(shard: ShardState): [ShardState, ShardState] | null {
     ...range,
     missingCore: shard.missingCore.map((span): Span => [span[0], span[1]]),
     missingSettle: shard.missingSettle.map((span): Span => [span[0], span[1]]),
+    missingDims: shard.missingDims.map((span): Span => [span[0], span[1]]),
+    missingDays: shard.missingDays.map((span): Span => [span[0], span[1]]),
+    provisional: { ...shard.provisional },
+    floors: { ...shard.floors },
   });
   return [copy({ lo: shard.lo, hi: middle }), copy({ lo: middle, hi: shard.hi })];
 }
@@ -209,27 +256,116 @@ export function newestChunk(spans: ReadonlyArray<Span>): Span | null {
 // neighbouring ticks in the hour.
 // ---------------------------------------------------------------------------
 
-/** Planned calls of the main lanes (CORE and the hourly bundle) at a boundary. */
+/** Shard `index` of `count` runs its daily pass in this slot of hour 0 UTC: 10 min after its bundle. */
+export function dailySlot(index: number, count: number, slots: number): number {
+  return Math.min(11, bundleSlot(index, count, slots) + 2);
+}
+
+/** A fast (provisional) pass group: D1-D4 at the `d1d4` tier, D5 at the `d5` tier. */
+export type FastGroup = 'd1d4' | 'd5';
+export const FAST_GROUP_CALLS: Readonly<Record<FastGroup, number>> = { d1d4: 4, d5: 1 };
+
+function fastTierMinutes(
+  group: FastGroup,
+  capacity: Pick<InsightsCapacity, 'dimsTier'>,
+): number | null {
+  const minutes = INSIGHT_TIER_MINUTES[capacity.dimsTier[group]];
+  return minutes < 60 ? minutes : null;
+}
+
+/**
+ * Provisional checkpoints of a fast tier T (15 or 30 min): every T minutes
+ * inside the hour. Shard `index` runs the checkpoint at minute m in slot
+ * m/5 + 1 + floor(index × (T/5 − 1) / count), so a 30m D5 pass runs at
+ * :35 … :55 and its shards spread over those slots.
+ */
+function provisionalRuns(
+  group: FastGroup,
+  index: number,
+  count: number,
+  capacity: Pick<InsightsCapacity, 'dimsTier'>,
+): Array<{ minute: number; slot: number }> {
+  const tier = fastTierMinutes(group, capacity);
+  if (tier === null) {
+    return [];
+  }
+  const width = tier / 5 - 1;
+  const runs: Array<{ minute: number; slot: number }> = [];
+  for (let minute = tier; minute < 60; minute += tier) {
+    runs.push({ minute, slot: minute / 5 + 1 + Math.floor((index * width) / count) });
+  }
+  return runs;
+}
+
+/**
+ * The newest provisional checkpoint (epoch ms) of this hour whose run slot
+ * is at or before the boundary's slot, or `null`. A shard whose last covered
+ * checkpoint is older runs the pass now; a missed checkpoint is never
+ * replayed after its hour.
+ */
+export function provisionalCheckpoint(
+  group: FastGroup,
+  boundary: number,
+  index: number,
+  count: number,
+  capacity: Pick<InsightsCapacity, 'dimsTier'>,
+): number | null {
+  const hour = Math.floor(boundary / HOUR_MS) * HOUR_MS;
+  const slot = slotOf(boundary);
+  let checkpoint: number | null = null;
+  for (const run of provisionalRuns(group, index, count, capacity)) {
+    if (run.slot <= slot) {
+      checkpoint = hour + run.minute * MINUTE_MS;
+    }
+  }
+  return checkpoint;
+}
+
+type PlanCapacity = Pick<InsightsCapacity, 'coreTier' | 'bundleSlots' | 'dimsTier'>;
+
+/**
+ * Planned calls of the main lanes at a boundary: CORE, the hourly bundles,
+ * the fast provisional passes and (hour 0 UTC, unless `daily` is false) the
+ * daily pass. New-project, boost, Tier 2 and catch-up calls are not planned;
+ * they run only from what is left.
+ */
 export function plannedCalls(
   boundary: number,
   shardCount: number,
-  capacity: Pick<InsightsCapacity, 'coreTier' | 'bundleSlots'>,
+  capacity: PlanCapacity,
+  options: Readonly<{ daily?: boolean }> = {},
 ): number {
   const slot = slotOf(boundary);
-  let bundles = 0;
+  const hourOfDay = Math.floor((boundary % DAY_MS) / HOUR_MS);
+  let calls = coreDue(boundary, capacity) ? shardCount : 0;
   for (let index = 0; index < shardCount; index++) {
     if (bundleSlot(index, shardCount, capacity.bundleSlots) === slot) {
-      bundles++;
+      calls += BUNDLE_CALLS;
+    }
+    for (const group of ['d1d4', 'd5'] as const) {
+      for (const run of provisionalRuns(group, index, shardCount, capacity)) {
+        if (run.slot === slot) {
+          calls += FAST_GROUP_CALLS[group];
+        }
+      }
+    }
+    if (
+      options.daily !== false &&
+      hourOfDay === 0 &&
+      dailySlot(index, shardCount, capacity.bundleSlots) === slot
+    ) {
+      calls += DAILY_CALLS;
     }
   }
-  return (coreDue(boundary, capacity) ? shardCount : 0) + bundles * BUNDLE_CALLS;
+  return calls;
 }
 
 /** The busiest 310 s window of the hour that holds `boundary`, from the plan alone. */
 export function plannedPeak(
   boundary: number,
   shardCount: number,
-  capacity: Pick<InsightsCapacity, 'coreTier' | 'bundleSlots'>,
+  capacity: PlanCapacity,
+  options: Readonly<{ daily?: boolean }> = {},
 ): number {
   const hour = Math.floor(boundary / HOUR_MS) * HOUR_MS;
   let peak = 0;
@@ -237,10 +373,57 @@ export function plannedPeak(
     const at = hour + slot * TICK_MS;
     peak = Math.max(
       peak,
-      plannedCalls(at, shardCount, capacity) + plannedCalls(at - TICK_MS, shardCount, capacity),
+      plannedCalls(at, shardCount, capacity, options) +
+        plannedCalls(at - TICK_MS, shardCount, capacity, options),
     );
   }
   return peak;
+}
+
+/** An hour that is not hour 0 UTC, for the peak of an ordinary hour. */
+const ORDINARY_HOUR = 12 * HOUR_MS;
+
+export type DegradeResult<C> = Readonly<{
+  /** The capacity with the ladder steps applied. */
+  capacity: C;
+  /** 0 = none; 1 fast DIMS → 1h; 2 CORE 5m → 15m; 3 CORE 15m → 30m; 4 bundles over 11 slots. */
+  step: number;
+  /** The planned peak of an ordinary hour after the steps. */
+  peak: number;
+}>;
+
+/**
+ * The degrade ladder (plan "capacity"): while the planned peak of an
+ * ordinary hour is over the soft cap, take the next step and look again.
+ * The daily pass never degrades and is not part of this peak (it adds to
+ * hour 0 only); DIMS never go slower than 1h.
+ */
+export function degradeLadder<C extends PlanCapacity & Pick<InsightsCapacity, 'insightsSoftCap'>>(
+  capacity: C,
+  shardCount: number,
+): DegradeResult<C> {
+  const peakOf = (value: C) => plannedPeak(ORDINARY_HOUR, shardCount, value, { daily: false });
+  const steps: Array<(value: C) => C | null> = [
+    (value) =>
+      value.dimsTier.d5 === '1h' && value.dimsTier.d1d4 === '1h'
+        ? null
+        : { ...value, dimsTier: { d1d4: '1h', d5: '1h' } },
+    (value) => (value.coreTier === '5m' ? { ...value, coreTier: '15m' } : null),
+    (value) => (value.coreTier === '15m' ? { ...value, coreTier: '30m' } : null),
+    (value) => (value.bundleSlots < 11 ? { ...value, bundleSlots: 11 } : null),
+  ];
+  let current = capacity;
+  let step = 0;
+  let peak = peakOf(current);
+  for (let index = 0; index < steps.length && peak > capacity.insightsSoftCap; index++) {
+    const next = steps[index](current);
+    if (next) {
+      current = next;
+      step = index + 1;
+      peak = peakOf(current);
+    }
+  }
+  return { capacity: current, step, peak };
 }
 
 /** Calls this scheduler made inside the budget window that ends at `now`. */

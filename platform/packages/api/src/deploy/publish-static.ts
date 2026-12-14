@@ -1,5 +1,6 @@
 import { eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { requestInsightsDeployBoost } from '../analytics/insights/boost.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -440,5 +441,7 @@ export async function publishStaticDeployment(input: {
   });
   await finishSecurityScanEnqueue(context.env, context.get('db'), securityScan);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), project.id, 'a deploy');
+  // Insights: refresh this project's error and slow paths every 15 min for 2 h.
+  await requestInsightsDeployBoost(context.env, context.get('db'), project.id);
   await finishOrphanSweep();
 }

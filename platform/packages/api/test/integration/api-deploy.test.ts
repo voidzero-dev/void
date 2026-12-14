@@ -813,6 +813,47 @@ describe('POST /projects/:id/deploy', () => {
     expect(dpl?.status).toBe('live');
   });
 
+  it('asks the Insights scheduler for a deploy boost when a paid project goes live', async () => {
+    const boosts: Array<unknown> = [];
+    const insightsScheduler = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async (url: string, init: RequestInit) => {
+          boosts.push({ url, body: JSON.parse(String(init.body)) });
+          return Response.json({ ok: true });
+        },
+      }),
+    };
+    const withScheduler = {
+      ...env,
+      INSIGHTS_SCHEDULER: insightsScheduler,
+    } as unknown as typeof env;
+    const paid = await createTestUser(env.db, 'paid-owner', 'github', undefined, 'pro');
+    const paidProject = await createTestProject(env.db, paid.id, 'boosted-app');
+    const free = await createTestUser(env.db, 'free-owner');
+    const freeProject = await createTestProject(env.db, free.id, 'unboosted-app');
+    mockCfApi();
+
+    for (const [project, user] of [
+      [paidProject, paid],
+      [freeProject, free],
+    ] as const) {
+      const res = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt),
+        withScheduler,
+      );
+      expect(res.status).toBe(200);
+      requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+    }
+    // Free hosted plans have no boost.
+    expect(boosts).toEqual([
+      {
+        url: 'https://insights-scheduler/boost',
+        body: { projectId: paidProject.id, ownerId: paid.id },
+      },
+    ]);
+  });
+
   it('still deploys while every capped Cloudflare read is refused', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'drained-app');

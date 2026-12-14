@@ -91,7 +91,8 @@ function isShardBound(value: string): boolean {
   return true;
 }
 
-function shardPredicate(range: ShardRange): string {
+/** ` AND blob1 >= lo AND blob1 < hi` for a shard; open bounds are left out. */
+export function shardPredicate(range: ShardRange): string {
   const parts: Array<string> = [];
   for (const [bound, operator] of [
     [range.lo, '>='],
@@ -117,7 +118,8 @@ export type CoreQueryInput = Readonly<{
   shard: ShardRange;
 }>;
 
-function isDatasetName(name: string): boolean {
+/** A dataset name of letters, digits and `_` (it is written into SQL as is). */
+export function isDatasetName(name: string): boolean {
   if (name.length === 0 || name.length > 64) {
     return false;
   }
@@ -179,7 +181,7 @@ export type CoreRow = {
   bins: Array<number>;
 };
 
-function cellNumber(value: unknown): number {
+export function cellNumber(value: unknown): number {
   const number =
     typeof value === 'number' || typeof value === 'string' ? Number(value) : Number.NaN;
   return Number.isFinite(number) ? number : 0;

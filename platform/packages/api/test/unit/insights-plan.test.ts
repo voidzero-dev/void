@@ -111,8 +111,9 @@ describe('insights job plan', () => {
     expect(plannedCalls(HOUR, 1, hosted)).toBe(1 + BUNDLE_CALLS);
     expect(plannedCalls(HOUR + TICK_MS, 1, hosted)).toBe(1);
     expect(plannedPeak(HOUR, 1, hosted)).toBe(2 + BUNDLE_CALLS);
-    // s = 20: two bundles in each of two neighbouring ticks (plan: 2s + 2 × ceil(s/10) bundles).
-    expect(plannedPeak(HOUR, 20, hosted)).toBe(40 + 4 * BUNDLE_CALLS);
+    // s = 20: two bundles in each of two neighbouring ticks, plus the 30m D5
+    // provisional pass of 4 shards in each of :35 … :55.
+    expect(plannedPeak(HOUR, 20, hosted)).toBe(40 + 4 * BUNDLE_CALLS + 8);
     // Self-hosted CORE every 15 minutes: at most one CORE tick per window.
     const selfHosted = defaultInsightsCapacity(true);
     expect(plannedCalls(HOUR + TICK_MS, 1, selfHosted)).toBe(0);
