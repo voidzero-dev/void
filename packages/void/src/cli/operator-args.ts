@@ -429,6 +429,31 @@ export const operatorCommands: Array<OperatorCommand> = [
     method: 'POST',
   },
   {
+    group: 'custom-domains',
+    action: 'verified-zones',
+    description: 'Show the zones whose custom hostnames need a TXT record',
+    path: '/custom-domains/verified-zones',
+  },
+  {
+    group: 'custom-domains',
+    action: 'verified-zones-set',
+    description:
+      'Set the zones whose custom hostnames need a TXT record (comma-separated, or none)',
+    path: '/custom-domains/verified-zones',
+    positional: ['zones'],
+    usage: ['void platform custom-domains verified-zones-set <zones|none> [options]'],
+    method: 'POST',
+  },
+  {
+    group: 'custom-domains',
+    action: 'approve',
+    description: 'Let a project add a hostname in a verified zone without its TXT record',
+    path: '/projects/:id/custom-domains/approve',
+    positional: ['id', 'hostname'],
+    usage: ['void platform custom-domains approve <project-id> <hostname> [options]'],
+    method: 'POST',
+  },
+  {
     group: 'email',
     action: 'policy',
     description: 'Show the recipient policy for the shared sender',

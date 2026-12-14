@@ -90,6 +90,7 @@ export default defineConfig({
       'src/runtime/live/client.ts',
       'src/runtime/auth/index.ts',
       'src/runtime/auth/client.ts',
+      'src/runtime/auth/access-identity.ts',
       'src/runtime/auth/cloudflare-access.ts',
       'src/runtime/ws/index.ts',
       'src/runtime/ws/room.ts',

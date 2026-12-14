@@ -127,6 +127,42 @@ If a project must accept such requests:
 - make the project public with `void project zero-trust public` and check callers in your own code, or
 - move the endpoints that machines call into a separate project, and make only that project public.
 
+### What Your App Receives
+
+Void verifies the Access token before a protected project's code runs. It then passes the visitor's identity to your app in headers that only Void sets. Void deletes any copies a client sends, on every request to every project, public or protected. Clients that sign in with `cloudflared access` and its `Cf-Access-Token` header get the same identity.
+
+| Header                 | Value                                                               |
+| ---------------------- | ------------------------------------------------------------------- |
+| `Void-Access-Email`    | The email address from the visitor's token                          |
+| `Void-Access-Sub`      | The visitor's Access user ID (`sub` claim)                          |
+| `Void-Access-Name`     | The `name` from the token, percent-encoded. Absent when it has none |
+| `Void-Access-Project`  | The ID of the project Void verified the token for                   |
+| `Void-Access-Audience` | The AUD tag of the Void-managed application that verified it        |
+
+Read them with `getAccessIdentity()`. It returns the visitor's `email`, `sub` and `name`, without a further request:
+
+```ts [routes/me.ts]
+import { defineHandler } from 'void';
+import { getAccessIdentity } from 'void/auth/access-identity';
+
+export const GET = defineHandler((c) => {
+  const visitor = getAccessIdentity(c.req.raw);
+  if (!visitor) {
+    return c.text('Not signed in', 401);
+  }
+  return c.json({ email: visitor.email, name: visitor.name ?? visitor.email });
+});
+```
+
+- `name` is `null` when the token has no name. `sub` is `null` when it has no `sub`.
+- `getAccessIdentity()` returns `null` when the request isn't behind Access: on a public project, on a custom domain with an Access application you manage yourself, outside a Void platform, and in code deployed before the platform set these headers. Treat `null` as signed out, and redeploy projects after upgrading the platform.
+- The identity belongs to this project. `getAccessIdentity()` returns it only when `Void-Access-Project` matches the project the code is deployed to, so an identity verified on another project's hostname never counts.
+- On `void dev`, set `VOID_DEV_ACCESS_EMAIL` to the email `getAccessIdentity()` should return. `name` and `sub` are `null`. Production builds and the platform ignore it. It works in apps that use Void's routes; framework apps such as Astro don't get a dev identity yet.
+
+To create users and sessions from the identity, use [`cloudflareAccess()`](/guide/auth#cloudflare-access) instead.
+
+The request still carries the Access token in `Cf-Access-Jwt-Assertion` and the `CF_Authorization` cookie. All protected projects share one Access application, so a token Access issued for one project's hostname is accepted on the others. Until a future platform release stops passing the token on, an owner of another protected project who collects visitors' tokens could replay them to sign in to this project as those visitors. Only protect projects whose owners trust each other.
+
 ### Access Applications Void Creates
 
 Void creates and owns these self-hosted applications in your Zero Trust organization:
@@ -225,7 +261,7 @@ A new custom domain becomes reachable only after its project’s protection is r
 
 ### Caching
 
-Requests carrying an Access token bypass [ISR](/guide/edge/revalidation#cache-bypass) and the [static asset edge cache](/guide/edge/static-assets#non-hashed-assets). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches.
+Requests carrying an Access token or identity bypass [ISR](/guide/edge/revalidation#cache-bypass) and the [static asset edge cache](/guide/edge/static-assets#non-hashed-assets). Protected pages render on each request, which can increase latency and request usage. Public projects keep their shared caches.
 
 ## Recovery
 

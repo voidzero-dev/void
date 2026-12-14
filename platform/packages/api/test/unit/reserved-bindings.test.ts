@@ -82,6 +82,7 @@ describe('reserved binding names cover every platform-injected binding', () => {
         '__VOID_PROXY',
         '__PROJECT_ID',
         '__VOID_PROXY_TOKEN',
+        '__VOID_ACCESS_IDENTITY',
         '__VOID_PROJECT_SLUG',
         '__VOID_EMAIL_DOMAIN',
       ]),
