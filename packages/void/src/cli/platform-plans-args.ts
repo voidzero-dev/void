@@ -53,9 +53,10 @@ export function parsePlatformPlansArgs(args: ReadonlyArray<string>): PlatformPla
     );
   }
   for (const id of [target, values.get('copy'), values.get('replacement')]) {
-    if (id) {
-      parsePlatformPlanId(id);
+    if (!id) {
+      continue;
     }
+    parsePlatformPlanId(id);
   }
   if (flags.has('plan') && flags.has('yes')) {
     throw new Error('platform: --plan and --yes cannot be combined.');

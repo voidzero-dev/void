@@ -6287,14 +6287,16 @@ describe('build-agent shutdown handlers (PID-1 SIGTERM delivery)', () => {
       expect(addedInt).toHaveLength(1);
     } finally {
       for (const l of process.rawListeners('SIGTERM')) {
-        if (!beforeTerm.includes(l)) {
-          process.removeListener('SIGTERM', l);
+        if (beforeTerm.includes(l)) {
+          continue;
         }
+        process.removeListener('SIGTERM', l);
       }
       for (const l of process.rawListeners('SIGINT')) {
-        if (!beforeInt.includes(l)) {
-          process.removeListener('SIGINT', l);
+        if (beforeInt.includes(l)) {
+          continue;
         }
+        process.removeListener('SIGINT', l);
       }
     }
   });

@@ -157,12 +157,11 @@ export async function allowOperatorSignup(
     if (entry.type !== 'identity' || checked.has(entry.connectionId)) {
       continue;
     }
-    const { connectionId } = entry;
-    checked.add(connectionId);
-    if (!(await readLoginConnection(context.get('db'), connectionId))) {
+    checked.add(entry.connectionId);
+    if (!(await readLoginConnection(context.get('db'), entry.connectionId))) {
       throw new OperatorError(
         400,
-        `Login connection '${connectionId}' is not configured.`,
+        `Login connection '${entry.connectionId}' is not configured.`,
         'invalid_argument',
       );
     }
