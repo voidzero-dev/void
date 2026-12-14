@@ -22,6 +22,7 @@ export {
   GOOGLE_OIDC_ISSUER,
   PLATFORM_LOGIN_KINDS,
   PLATFORM_AUTH_SETUP_PROOF_PREFIX,
+  establishesCompanyMembership,
   parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
   parsePlatformAuthenticationSetup,

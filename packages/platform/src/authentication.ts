@@ -400,6 +400,23 @@ export function parsePlatformAdmissionPolicy(value: unknown): PlatformAdmissionP
   return { mode: 'company', connections, access: entry.access };
 }
 
+/**
+ * Whether a login method's own restriction limits it to company members, so company admission
+ * may trust it. Anyone can hold a GitHub or Google account, and an OIDC issuer can be public.
+ */
+export function establishesCompanyMembership(connection: PlatformLoginConfiguration): boolean {
+  switch (connection.kind) {
+    case 'github':
+      return false;
+    case 'google':
+      return connection.allowedDomains.length > 0;
+    case 'oidc':
+      return connection.requiredGroups.length > 0;
+    case 'cloudflare-access':
+      return true;
+  }
+}
+
 /** Run inside the settings mutation transaction, using the resulting enabled connections. */
 export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
@@ -417,16 +434,11 @@ export function validatePlatformAdmissionPolicy(
     if (!connection) {
       throw new Error(`Company admission requires enabled connection ${id}.`);
     }
-    if (
-      connection.kind === 'github' ||
-      (connection.kind === 'google' && connection.allowedDomains.length === 0)
-    ) {
-      throw new Error('Unrestricted social login does not establish company membership.');
-    }
-    // An OIDC issuer can be public, so only the connection's own restriction proves membership.
-    if (connection.kind === 'oidc' && connection.requiredGroups.length === 0) {
+    if (!establishesCompanyMembership(connection)) {
       throw new Error(
-        `Company admission through OIDC login ${id} requires a required group. Without one, any account at its issuer could join.`,
+        connection.kind === 'oidc'
+          ? `Company admission through OIDC login ${id} requires a required group. Without one, any account at its issuer could join.`
+          : 'Unrestricted social login does not establish company membership.',
       );
     }
   }

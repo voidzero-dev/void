@@ -1,7 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
-import { parsePlatformLoginConfiguration, parsePlatformAdmissionPolicy } from '@void/platform';
+import {
+  establishesCompanyMembership,
+  parsePlatformLoginConfiguration,
+  parsePlatformAdmissionPolicy,
+} from '@void/platform';
 import type {
   PlatformLoginConfiguration,
   PlatformLoginKind,
@@ -375,11 +379,7 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
             }),
           );
         const eligible = listing.methods.filter(
-          (method) =>
-            method.enabled &&
-            method.configuration.kind !== 'github' &&
-            (method.configuration.kind !== 'google' ||
-              method.configuration.allowedDomains.length > 0),
+          (method) => method.enabled && establishesCompanyMembership(method.configuration),
         );
         if (!access && eligible.length === 0) {
           throw new Error(

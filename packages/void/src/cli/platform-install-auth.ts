@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import {
   PLATFORM_LOGIN_KINDS,
+  establishesCompanyMembership,
   parsePlatformAccessProtection,
   parsePlatformAdmissionPolicy,
   parsePlatformAuthenticationSetup,
@@ -369,10 +370,8 @@ export async function collectInstallationAuthentication(
     selection.file?.admission ??
     (protection ? { mode: 'company', access: true, connections: [] } : { mode: 'restricted' });
   if (!selection.file && !protection && process.stdin.isTTY) {
-    const eligible = connections.filter(
-      (entry) =>
-        entry.configuration.kind !== 'github' &&
-        (entry.configuration.kind !== 'google' || entry.configuration.allowedDomains.length > 0),
+    const eligible = connections.filter((entry) =>
+      establishesCompanyMembership(entry.configuration),
     );
     const mode = platformPromptAnswer(
       await select<'restricted' | 'company' | 'public'>({
