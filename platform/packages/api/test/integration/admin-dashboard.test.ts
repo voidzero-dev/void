@@ -2599,7 +2599,10 @@ describe('GET /admin/projects/:id', () => {
       ['member_added', 'role_changed', 'member_removed'].includes(event.action),
     );
     expect(adminAccessEvents).toHaveLength(3);
-    expect(adminAccessEvents.every((event) => event.actor_user_id === admin.id)).toBe(true);
+    // Recorded as the installation administrator, not as an ordinary user.
+    expect(
+      adminAccessEvents.map((event) => [event.actor_kind, event.actor_user_id, event.actor_role]),
+    ).toEqual(Array.from({ length: 3 }, () => ['installation_admin', admin.id, null]));
     expect((await env.db.select().from(operatorEvents)).map((event) => event.action)).toEqual(
       expect.arrayContaining([
         `projects/${project.id}/team/add`,

@@ -306,7 +306,9 @@ describe('project team API', () => {
     expect(await env.db.select().from(projectInvitations)).toMatchObject([
       { id: invitation.id, status: 'pending' },
     ]);
-    expect(await env.db.select().from(projectAuditEvents)).toMatchObject([{ action: 'invited' }]);
+    expect(await env.db.select().from(projectAuditEvents)).toMatchObject([
+      { action: 'invited', actor_kind: 'user', actor_user_id: owner.id },
+    ]);
   });
 
   it('rechecks owner suspension under the project lock before a team mutation', async () => {

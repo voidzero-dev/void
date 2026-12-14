@@ -16,7 +16,7 @@ import {
 import { alias } from 'drizzle-orm/pg-core';
 import { generateId } from '../id.ts';
 import { roleLosesDeployCapability } from '../project-access.ts';
-import { recordProjectAuditEvent, userActor } from '../project-audit.ts';
+import { installationAdminActor, recordProjectAuditEvent, userActor } from '../project-audit.ts';
 import { requestProxyTokenRotation } from '../proxy-token-rotation-request.ts';
 import {
   users,
@@ -322,6 +322,8 @@ async function createProjectAccessEvent(
   args: {
     projectId: string;
     actorUserId: string;
+    /** Set when an installation administrator acts from the admin dashboard. */
+    platformAdmin?: boolean;
     action: ProjectAccessEventAction;
     subjectUserId?: string | null;
     invitationEmailSnapshot?: string | null;
@@ -331,7 +333,9 @@ async function createProjectAccessEvent(
 ): Promise<void> {
   await recordProjectAuditEvent(db, {
     projectId: args.projectId,
-    actor: userActor(args.actorUserId),
+    actor: args.platformAdmin
+      ? installationAdminActor(args.actorUserId)
+      : userActor(args.actorUserId),
     action: args.action,
     subjectUserId: args.subjectUserId,
     details: {
@@ -393,6 +397,7 @@ export async function addProjectMember(
       await createProjectAccessEvent(tx, {
         projectId: args.projectId,
         actorUserId: args.actorUserId,
+        platformAdmin: args.platformAdmin,
         subjectUserId: args.subjectUserId,
         invitationEmailSnapshot: pending.target_email_snapshot,
         action: 'invitation_revoked',
@@ -412,6 +417,7 @@ export async function addProjectMember(
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
       actorUserId: args.actorUserId,
+      platformAdmin: args.platformAdmin,
       subjectUserId: args.subjectUserId,
       action: 'member_added',
       newRole: args.role,
@@ -456,6 +462,7 @@ export async function setProjectMemberRole(
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
       actorUserId: args.actorUserId,
+      platformAdmin: args.platformAdmin,
       subjectUserId: args.subjectUserId,
       action: 'role_changed',
       previousRole: current.role,
@@ -510,6 +517,7 @@ export async function removeProjectMember(
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
       actorUserId: args.actorUserId,
+      platformAdmin: args.platformAdmin,
       subjectUserId: args.subjectUserId,
       action:
         !args.platformAdmin && args.actorUserId === args.subjectUserId ? 'left' : 'member_removed',
@@ -707,6 +715,7 @@ export async function createOrRefreshProjectInvitation(
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
       actorUserId: args.actorUserId,
+      platformAdmin: args.platformAdmin,
       subjectUserId: target.id,
       invitationEmailSnapshot: normalizedEmail,
       action: 'invited',
@@ -805,6 +814,7 @@ export async function revokeProjectInvitation(
     await createProjectAccessEvent(tx, {
       projectId: args.projectId,
       actorUserId: args.actorUserId,
+      platformAdmin: args.platformAdmin,
       subjectUserId: invitation.target_user_id,
       invitationEmailSnapshot: invitation.target_email_snapshot,
       action: 'invitation_revoked',
