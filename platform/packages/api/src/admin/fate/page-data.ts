@@ -319,23 +319,12 @@ export async function loadSignupPage(context: AdminContext, path: string) {
         .where(and(inArray(invitations.email, exactEmailGrants), ne(invitations.status, 'revoked')))
     : [];
   const invitedEmails = new Set(invitationGrants.map(({ email }) => email));
-  const invitationGrantIndexes = new Map(
-    signup.entries.flatMap((entry, index) =>
-      entry.type === 'email' &&
-      !entry.pattern.startsWith('*@') &&
-      invitedEmails.has(entry.pattern.toLowerCase())
-        ? [[entry.pattern.toLowerCase(), index] as const]
-        : [],
-    ),
+  const directEntries = signup.entries.filter(
+    (entry) =>
+      entry.type !== 'email' ||
+      entry.pattern.startsWith('*@') ||
+      !invitedEmails.has(entry.pattern.toLowerCase()),
   );
-  const directEntries = signup.entries
-    .map((entry, index) => ({ ...entry, index }))
-    .filter(
-      (entry) =>
-        entry.type !== 'email' ||
-        entry.pattern.startsWith('*@') ||
-        !invitedEmails.has(entry.pattern.toLowerCase()),
-    );
   const apiUrl = getPlatformApiUrl(context.env, context.req.url);
   return {
     id: path,
@@ -357,10 +346,9 @@ export async function loadSignupPage(context: AdminContext, path: string) {
     protection: Boolean(authentication.protection),
     invitations: invitationPage.invitations.map((invitation) => ({
       ...invitation,
-      grantIndex:
-        invitation.status === 'revoked'
-          ? null
-          : (invitationGrantIndexes.get(invitation.email.toLowerCase()) ?? null),
+      // Whether the allowlist still holds this invitation's exact-email grant.
+      hasSignupGrant:
+        invitation.status !== 'revoked' && invitedEmails.has(invitation.email.toLowerCase()),
     })),
     page: invitationPage.page,
     totalPages: invitationPage.totalPages,

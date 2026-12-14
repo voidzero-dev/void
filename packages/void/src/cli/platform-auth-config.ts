@@ -26,6 +26,8 @@ type Method = {
   enabled: boolean;
   revision: number;
   configuration: PlatformLoginConfiguration;
+  /** The enabled revision; `configuration` may be a pending edit. */
+  activeConfiguration?: PlatformLoginConfiguration;
 };
 type Listing = {
   initialized: boolean;
@@ -217,7 +219,10 @@ async function configurationInput(
     if (kind === 'oidc' || kind === 'cloudflare-access') {
       const groups = platformPromptAnswer(
         await text({
-          message: 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
+          message:
+            kind === 'oidc'
+              ? 'Allowed groups (comma-separated; company signup through this login requires one):'
+              : 'Allowed groups (comma-separated; blank uses the provider’s access policy):',
           initialValue: Array.isArray(input.requiredGroups) ? input.requiredGroups.join(', ') : '',
         }),
       );
@@ -379,7 +384,10 @@ export async function runPlatformAuthConfig(args: PlatformConfigArgs): Promise<v
             }),
           );
         const eligible = listing.methods.filter(
-          (method) => method.enabled && establishesCompanyMembership(method.configuration),
+          (method) =>
+            method.enabled &&
+            !!method.activeConfiguration &&
+            establishesCompanyMembership(method.activeConfiguration),
         );
         if (!access && eligible.length === 0) {
           throw new Error(

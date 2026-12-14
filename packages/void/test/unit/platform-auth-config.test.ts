@@ -274,12 +274,13 @@ describe('interactive company signup choice', () => {
               revision: 1,
               admission: { mode: 'restricted' },
               protection: false,
-              methods: configurations.map((entry) => ({
+              methods: configurations.map(({ active, ...entry }) => ({
                 id: entry.id,
                 label: entry.label,
                 enabled: true,
                 revision: 1,
                 configuration: entry,
+                activeConfiguration: active ?? entry,
               })),
             })
           : Response.json({ applied: true });
@@ -301,6 +302,18 @@ describe('interactive company signup choice', () => {
       revision: 1,
       admission: { mode: 'company', connections: ['google'], access: false },
     });
+  });
+
+  it('judges the enabled revision, not a pending edit', async () => {
+    listMethods([{ ...oidc, requiredGroups: ['employees'], active: oidc }, google]);
+    await runPlatformAuthConfig(parsePlatformConfigArgs(['auth', 'admission', '--yes']));
+    expect(
+      vi
+        .mocked(multiselect)
+        .mock.calls.map(([choice]) =>
+          (choice as { options: Array<{ value: string }> }).options.map((option) => option.value),
+        ),
+    ).toEqual([['google']]);
   });
 
   it('refuses company signup when the only login is OIDC without a required group', async () => {

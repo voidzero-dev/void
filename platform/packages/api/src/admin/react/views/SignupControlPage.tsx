@@ -489,7 +489,7 @@ export function SignupControlPage({ path, platformName, username }: AdminPagePro
                             <Button type="submit" label="Revoke" variant="destructive" size="sm" />
                           </form>
                         )}
-                        {invitation.status === 'accepted' && invitation.grantIndex !== null && (
+                        {invitation.status === 'accepted' && invitation.hasSignupGrant && (
                           <form method="post" action="/admin/signup-control/delete">
                             <GrantFields entry={{ type: 'email', pattern: invitation.email }} />
                             <Button
