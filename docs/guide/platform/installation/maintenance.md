@@ -255,7 +255,7 @@ void platform rollback [id] --runtime /path/to/earlier/runtime
 
 Use Void CLI 1.13 or later to manage an installation running a runtime with managed Workflows. Once an installation has Workflow resources or saves Workflow limits in its plan catalog, choose a rollback runtime that supports managed Workflows.
 
-Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. Choose a later runtime, or set the limit to 0 on your own plans and reset built-in plans with `void platform config plans reset <plan-id>` first.
+Likewise, once a plan sets a [project](../administration/plans.md#project-limit) or [resource limit](../administration/plans.md#resource-limit) other than its default, such as on a copy of `standard`, Void refuses a rollback runtime from before these limits, which cannot read the plan catalog. Choose a later runtime, or first set the limit to 0 with `void platform config plans set <plan-id> --file <file>`, or reset a built-in plan with `void platform config plans reset <plan-id>`.
 
 Keep the earlier runtime files if you need rollback. If the installed version is a custom build, also pass its files with `--from-runtime /path/to/current/runtime`. Void checks that the earlier version can run against your current database and refuses incompatible rollbacks. A later `upgrade` can move forward again. See [Platform Development](https://github.com/voidzero-dev/void/blob/main/platform/meta/development/runtime.md#deploying-your-runtime) for working with custom builds.
 

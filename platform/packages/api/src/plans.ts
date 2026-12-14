@@ -306,8 +306,9 @@ export async function resourceLimitError(
   if (added.size === 0 || existing.size + added.size <= limit) {
     return null;
   }
+  const adds = `This deployment adds ${resourceCount(added.size)} (${[...added.values()].join(', ')})`;
   return [
-    `This deployment adds ${resourceCount(added.size)} (${[...added.values()].join(', ')}) to the ${existing.size} the project has, and your plan allows ${resourceCount(limit)} per project.`,
+    `${existing.size === 0 ? adds : `${adds} to the ${existing.size} the project has`}, and your plan allows ${resourceCount(limit)} per project.`,
     "A project keeps its resources until it is deleted, so removing a binding doesn't free one.",
     'Ask a platform administrator for a plan with a higher limit.',
   ].join(' ');

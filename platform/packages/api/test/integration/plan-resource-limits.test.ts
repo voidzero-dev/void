@@ -102,6 +102,16 @@ describe('resourcesPerProject and the removed storage limits', () => {
     expect(team?.limits.resourcesPerProject).toBe(5);
   });
 
+  it('words the error for a project without resources', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'fresh-app');
+    const limits = { ...PLAN_LIMITS.standard, resourcesPerProject: 1 };
+    const manifest = { version: 3 as const, bindings: { d1: ['DB'], kv: ['CACHE'] } };
+    expect(await resourceLimitError(env.db, project.id, manifest, limits)).toBe(
+      "This deployment adds 2 resources (D1 DB, KV CACHE), and your plan allows 1 resource per project. A project keeps its resources until it is deleted, so removing a binding doesn't free one. Ask a platform administrator for a plan with a higher limit.",
+    );
+  });
+
   it('matches a queue by its queue name, as provisioning does', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'queue-app');
