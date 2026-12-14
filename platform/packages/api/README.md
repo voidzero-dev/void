@@ -242,7 +242,7 @@ A successful login signs a JWT and redirects back:
 
 The CLI entrypoint is `void auth login`, not `void login`.
 
-Dashboard auth uses the same JWT model, stored in the `void_token` cookie.
+Dashboard auth uses the same JWT model, stored in the dashboard's `__Host-void_token` cookie. The admin dashboard stores its session in `__Host-admin_token`.
 
 ## Deploy Flow
 

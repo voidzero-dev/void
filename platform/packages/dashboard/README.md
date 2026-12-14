@@ -7,8 +7,8 @@ mode app. The administrator UI is served by the API Worker.
 
 - **React Pages mode** - `voidPlugin()` + `voidReact()`, SSR with client hydration.
 - **Auth** - enabled platform login methods via the API's `/auth/login` flow. The JWT is
-  stored in an httpOnly cookie (`void_token`). Middleware validates the token with
-  `GET /me`.
+  stored in an httpOnly `__Host-void_token` cookie, which apps on a shared parent domain
+  can't set. Middleware validates the token with `GET /me`.
 - **Styling** - Dashboard-local CSS, fonts, assets, and React components in `ui/`,
   with Astryx's neutral theme for buttons, stacks, and the account menu.
 
@@ -118,7 +118,7 @@ ui/
   assets/                   # Void logos and bundled social icons
   fonts/                    # APK Protocol, KH Teka Mono, and Inter
 middleware/
-  01.auth.ts                # void_token validation through /me
+  01.auth.ts                # __Host-void_token validation through /me
 pages/
   layout.tsx                # Shared navigation progress
   _layouts/dashboard.tsx    # Authenticated shell with logout
