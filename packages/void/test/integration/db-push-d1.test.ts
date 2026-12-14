@@ -48,7 +48,9 @@ export const history = sqliteTable(prefix + 'migrations', { id: integer('id').pr
   push();
   writeFileSync(models, posts(", note: text('note')") + history);
   push();
-  expect(readFileSync(join(root, 'schema-loads.txt'), 'utf8')).toBe('xx');
+  // Each push loads the schema once in drizzle-kit, which reuses that load for its table
+  // filter, and once to read the schema's triggers.
+  expect(readFileSync(join(root, 'schema-loads.txt'), 'utf8')).toBe('xxxx');
 
   using db = new DatabaseSync(resolveLocalD1Target(root).databasePath);
   expect(
