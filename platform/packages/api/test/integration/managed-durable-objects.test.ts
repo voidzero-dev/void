@@ -46,7 +46,13 @@ import {
   advanceProxyTokenRotation,
   requestProxyTokenRotation,
 } from '../../src/proxy-token-rotation.ts';
-import { deploymentOperations, deployments, projects, users } from '../../src/schema.ts';
+import {
+  deploymentOperations,
+  deployments,
+  projects,
+  securityScans,
+  users,
+} from '../../src/schema.ts';
 import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import type { DeployManifest } from '../../src/types.ts';
 import {
@@ -1213,17 +1219,23 @@ describe('managed native Durable Objects', () => {
         expect(await snapshot?.text()).toBe(originalSources);
       },
     );
-    it('cancels a retained module body that holds its next bytes when the scan deadline passes', async () => {
+    it.each(['module', 'snapshot'])('propagates %s read timeouts', async (source) => {
       await saveSecurityPolicy(env, { mode: 'disabled' });
       const { id } = await deployFromStore('one', {});
       await saveSecurityPolicy(env, { mode: 'all' });
       await insertRunningScan(env, 'ss_held', project.id, id!, { trigger: 'rescan' });
       const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      const deadline = new AbortController();
+      const timeout = new Error('scan deadline passed');
       let held = 0;
       let cancelled = 0;
       vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(async (key, options) => {
         const object = await get(key, options);
-        if (!object || !key.startsWith(`worker-modules/${project.id}/`)) {
+        const target =
+          source === 'snapshot'
+            ? key === snapshotKeyOf(id!)
+            : key.startsWith(`worker-modules/${project.id}/`);
+        if (!object || !target) {
           return object;
         }
         held++;
@@ -1232,18 +1244,26 @@ describe('managed native Durable Objects', () => {
           start(controller) {
             controller.enqueue(new TextEncoder().encode('export'));
           },
+          async pull() {
+            await setImmediate();
+            deadline.abort(timeout);
+          },
           cancel() {
             cancelled++;
           },
         });
         return Object.assign(object, { body }) as R2ObjectBody;
       });
-      const signal = AbortSignal.timeout(100);
       await expect(
-        prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_held', 1, signal),
-      ).rejects.toThrow(signal.reason as Error);
+        prepareSecurityScanInputFiles(securityBindings(env), env.db, 'ss_held', 1, deadline.signal),
+      ).rejects.toBe(timeout);
       expect(held).toBeGreaterThan(0);
       expect(cancelled).toBe(held);
+      const [scan] = await env.db
+        .select()
+        .from(securityScans)
+        .where(eq(securityScans.id, 'ss_held'));
+      expect(scan).toMatchObject({ status: 'running', status_reason: null });
     });
     // Count R2 reads per key.
     const countKeyReads = () => {

@@ -511,6 +511,7 @@ async function loadHeadModules(
         originalSources = { key: workerModuleKey(scan.projectId, hash), size: null, sha256: hash };
       }
     } catch (error) {
+      signal?.throwIfAborted();
       throw new SecurityInputMissing(
         `the stored Worker bundle cannot be read: ${errorMessage(error)}`,
       );
