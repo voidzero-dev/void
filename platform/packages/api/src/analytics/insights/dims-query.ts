@@ -6,7 +6,7 @@
  *
  *   D1 pages     host · path · kind               views · visits         (human views)
  *   D2 sources   host · referrer · path           views · visits         (human views)
- *   D3 audience  host · country · device · browser · is_bot   requests · views
+ *   D3 audience  host · country · device · browser · is_bot   requests · views · nav views
  *   D4 bots      host · label · group · path · class · status class
  *                                                 requests · views · bytes · last seen
  *   D5 paths     path · type · status · is_bot    requests · 8 latency bins · last seen
@@ -73,6 +73,11 @@ const VIEWS: readonly [string, string] = [`SUM(${SI} * double5)`, 'm_views'];
 const VISITS: readonly [string, string] = [`SUM(${SI} * double9)`, 'm_visits'];
 const REQUESTS: readonly [string, string] = [`SUM(${SI})`, 'm_req'];
 const LAST_SEEN: readonly [string, string] = ['max(toUnixTimestamp(timestamp))', 'm_last'];
+/** Views of client navigations (blob7 kind 'nav'); the rest are document views. */
+const NAV_VIEWS: readonly [string, string] = [
+  `SUM(if(blob7 = 'nav', ${SI} * double5, 0))`,
+  'm_nav',
+];
 const IS_BOT: readonly [string, string] = ["if(blob15 != '', 1, 0)", 'c_bot'];
 const HOST: readonly [string, string] = ['blob18', 'c_host'];
 
@@ -91,7 +96,7 @@ const FAMILY_SQL: Readonly<Record<DimsFamily, FamilySql>> = {
   },
   d3: {
     keys: [HOST, ['blob11', 'c_country'], ['blob12', 'c_device'], ['blob13', 'c_browser'], IS_BOT],
-    measures: [REQUESTS, VIEWS],
+    measures: [REQUESTS, VIEWS, NAV_VIEWS],
     where: '',
     having: REQUESTS[0],
   },

@@ -116,11 +116,12 @@ async function seedDims(
   projectId: string,
   family: DimsFamily,
   rows: Array<Omit<DimsRow, 'projectId'>>,
+  minimal = false,
 ) {
   const records = buildDims(
     family,
     rows.map((row) => ({ ...row, projectId })),
-    { scale: 'hourly', minimal: false },
+    { scale: 'hourly', minimal },
   );
   await writeDimsRecords(
     env.db,
@@ -195,9 +196,10 @@ async function seededProject() {
     { key: ['shop.void.app', 'shop.example.com', '/docs'], measures: [3, 0] },
   ]);
   await seedDims(project.id, 'd3', [
-    { key: ['shop.void.app', 'DE', 'desktop', 'Chrome', 0], measures: [60, 30] },
-    { key: ['shop.example.com', 'US', 'mobile', 'Safari', 0], measures: [20, 5] },
-    { key: ['shop.void.app', 'US', 'desktop', 'Other', 1], measures: [30, 10] },
+    // requests · views · nav views
+    { key: ['shop.void.app', 'DE', 'desktop', 'Chrome', 0], measures: [60, 30, 0] },
+    { key: ['shop.example.com', 'US', 'mobile', 'Safari', 0], measures: [20, 5, 5] },
+    { key: ['shop.void.app', 'US', 'desktop', 'Other', 1], measures: [30, 10, 0] },
   ]);
   await seedDims(project.id, 'd4', [
     { key: ['shop.void.app', 'GPTBot', 'ai', '/llms.txt', 3, '2'], measures: [5, 0, 500, SEEN] },
@@ -574,6 +576,84 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
     );
     expect(errors.count404).toBe(4);
   });
+
+  /**
+   * More document paths than the hourly pages list keeps (100), client
+   * navigations of humans and bots on two hosts.
+   */
+  async function seedNavigations(minimal: boolean) {
+    const owner = await createTestUser(env.db, 'insights-nav-owner');
+    const project = await createTestProject(env.db, owner.id, 'nav');
+    await env.db.insert(domains).values({
+      id: 'dom_nav',
+      project_id: project.id,
+      hostname: 'nav.example.com',
+      cf_hostname_id: 'cf-nav',
+      status: 'active',
+    });
+    await seedCore(project.id, [
+      { grain: '1h', at: LAST_HOUR, requests: 500, views: 251, bot_requests: 13, bot_views: 13 },
+    ]);
+    await seedDims(
+      project.id,
+      'd1',
+      [
+        ...Array.from({ length: 101 }, (_, index) => ({
+          key: ['nav.void.app', `/doc/${index}`, 'document'],
+          measures: [2, 1],
+        })),
+        ...Array.from({ length: 30 }, (_, index) => ({
+          key: ['nav.void.app', `/nav/${index}`, 'nav'],
+          measures: [1, 0],
+        })),
+        { key: ['nav.example.com', '/blog', 'nav'], measures: [6, 1] },
+      ],
+      minimal,
+    );
+    await seedDims(
+      project.id,
+      'd3',
+      [
+        { key: ['nav.void.app', 'DE', 'desktop', 'Chrome', 0], measures: [400, 232, 30] },
+        { key: ['nav.void.app', 'US', 'desktop', 'Other', 1], measures: [10, 10, 4] },
+        { key: ['nav.example.com', 'US', 'mobile', 'Safari', 0], measures: [8, 6, 6] },
+        { key: ['nav.example.com', 'US', 'desktop', 'Other', 1], measures: [3, 3, 1] },
+      ],
+      minimal,
+    );
+    await seedDims(
+      project.id,
+      'd4',
+      [
+        { key: ['nav.void.app', 'GPTBot', 'ai', '/docs', 1, '2'], measures: [10, 10, 100, SEEN] },
+        {
+          key: ['nav.example.com', 'Googlebot', 'search', '/blog', 1, '2'],
+          measures: [3, 3, 30, SEEN],
+        },
+      ],
+      minimal,
+    );
+    return { owner, project };
+  }
+
+  it.each([false, true])(
+    'counts every client navigation of humans and bots (minimal logs: %s)',
+    async (minimal) => {
+      const { owner, project } = await seedNavigations(minimal);
+      const extraEnv = minimal ? { PLATFORM_RUNTIME_LOGS: 'minimal' } : {};
+
+      const body = await json<Bodies['overview']>(
+        await get(project.id, owner.jwt, '?range=24h', extraEnv),
+      );
+      // 30 + 6 human and 4 + 1 bot nav views; the pages list holds few of them.
+      expect(body.totals).toMatchObject({ views: 251, navViews: 41, documentViews: 210 });
+
+      const host = await json<Bodies['overview']>(
+        await get(project.id, owner.jwt, '?range=24h&host=nav.example.com&traffic=all', extraEnv),
+      );
+      expect(host.totals).toMatchObject({ views: 9, navViews: 7, documentViews: 2 });
+    },
+  );
 
   it.each([
     ['?report=visitors', 'invalid report parameter'],

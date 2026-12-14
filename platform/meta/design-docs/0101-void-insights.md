@@ -302,6 +302,10 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   entry; `complete` = nothing dropped. A merge adds the floors of incomplete buckets into
   `bound` (how short a listed entry can be) and reports `floor` = trim floor + bound.
 
+- `host_totals` hold each host's exact sums over every group, kept in minimal mode: pages and
+  sources views and visits, audience requests, views and nav views (humans and bots), bots
+  requests, views and bytes. The overview splits nav and document views from the audience
+  totals, not from the ranked pages set.
 - Referrers equal to the request host (www. ignored) are dropped when the list is built.
   `slow_paths` keeps the busiest dynamic paths (ssr, isr, api) with 8 coarse latency bins
   (50, 100, 250, 500, 1000, 2500, 5000 ms); Phase 5 ranks them by p95 from those bins (`coarseQuantile`).

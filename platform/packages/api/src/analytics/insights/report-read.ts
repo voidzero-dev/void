@@ -556,7 +556,6 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   const [rows, dimsRows, pages, files, referrers, audience] = await Promise.all([
     loadCore(loaded),
     readDimsBuckets(input.db, input.projectId, window, input.now),
-    // Pages are always read: the kind split comes from them.
     list(loaded, 'pages'),
     bots ? list(loaded, 'agent_files') : Promise.resolve(null),
     list(loaded, 'referrers'),
@@ -604,13 +603,22 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
 
   const totalViews = views.reduce((sum, value) => sum + value, 0);
   const totalBotViews = botViews.reduce((sum, value) => sum + value, 0);
-  let navViews = 0;
-  for (const row of pages.body.rows) {
-    if (text(row[2]) === 'nav') {
-      navViews += num(row[3]);
-    }
-  }
-  navViews = Math.min(navViews, totalViews);
+  // Nav views of humans and bots: D3 host totals, kept whole in minimal mode.
+  const navSeries = dimsSeries(
+    window,
+    dims.filter((row) => row.dim === 'audience'),
+    (row) => {
+      let nav = 0;
+      for (const [host, totals] of Object.entries(row.hostTotals)) {
+        if (input.host === null || host === input.host) {
+          nav += totals[2] ?? 0;
+        }
+      }
+      return [['v', nav]];
+    },
+    viewsWeights,
+  ).get('v');
+  const navViews = Math.min(navSeries?.reduce((sum, value) => sum + value, 0) ?? 0, totalViews);
   const pathsHidden = input.pathsHidden;
   const topPages = pathsHidden
     ? null

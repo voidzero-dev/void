@@ -161,7 +161,7 @@ export const LIST_SPECS: Readonly<Record<InsightListName, ListSpec>> = {
     hourly: { kind: 'whole', n: 2000 },
     daily: { kind: 'whole', n: 2000 },
     minimalHidden: false,
-    project: (row) => ({ key: row.key, measures: row.measures }),
+    project: (row) => ({ key: row.key, measures: row.measures.slice(0, 2) }),
   },
   crawlers: {
     name: 'crawlers',
@@ -240,11 +240,14 @@ export function familySets(family: DimsFamily): ReadonlyArray<ListSpec> {
   return LIST_NAMES.map((name) => LIST_SPECS[name]).filter((spec) => spec.family === family);
 }
 
-/** Measures summed into per-host totals: D1/D2 views and visits, D3 requests and views, D4 requests, views and bytes. */
+/**
+ * Measures summed into per-host totals: D1/D2 views and visits, D3 requests,
+ * views and nav views (humans and bots), D4 requests, views and bytes.
+ */
 const HOST_TOTAL_MEASURES: Readonly<Record<DimsFamily, number>> = {
   d1: 2,
   d2: 2,
-  d3: 2,
+  d3: 3,
   d4: 3,
   d5: 0,
 };

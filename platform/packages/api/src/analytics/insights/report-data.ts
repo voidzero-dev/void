@@ -214,7 +214,7 @@ export function addSpread(
 export type DimsBucketRow = {
   grain: '1h' | '1d';
   start: number;
-  dim: 'pages' | 'bots';
+  dim: 'pages' | 'bots' | 'audience';
   hostTotals: HostTotals;
   /** `entries.crawlers` of a bots row; `null` for pages rows. */
   crawlers: unknown;
@@ -236,7 +236,7 @@ function readHostTotals(value: unknown) {
   return totals;
 }
 
-/** Pages and bots dims rows of one project: host totals, and the crawlers set of bots rows. */
+/** Pages, bots and audience dims rows of one project: host totals, and the crawlers set of bots rows. */
 export async function readDimsBuckets(
   db: DbOrTx,
   projectId: string,
@@ -252,11 +252,11 @@ export async function readDimsBuckets(
     SELECT grain, ${epochMs('bucket_start')} AS t, dim, host_totals,
       CASE WHEN dim = 'bots' THEN entries -> 'crawlers' ELSE NULL END AS crawlers
     FROM insight_dims
-    WHERE project_id = ${projectId} AND dim IN ('pages', 'bots') AND (${spanFilter(spans)})`);
+    WHERE project_id = ${projectId} AND dim IN ('pages', 'bots', 'audience') AND (${spanFilter(spans)})`);
   return result.rows.map((row) => ({
     grain: row.grain === '1d' ? '1d' : '1h',
     start: finite(row.t),
-    dim: row.dim === 'bots' ? 'bots' : 'pages',
+    dim: row.dim === 'bots' || row.dim === 'audience' ? row.dim : 'pages',
     hostTotals: readHostTotals(row.host_totals),
     crawlers: row.crawlers ?? null,
   }));
