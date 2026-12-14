@@ -13,31 +13,17 @@ import {
 import type { AppConfig, Component, ComponentPublicInstance, PropType } from 'vue';
 
 /**
- * Whether a Vue failure came from a page that is already on screen: the failing component has
- * mounted, or it sits inside the page and the page has mounted. The page stays and the failure
- * keeps Vue's usual handling. Anything else failed before it could show, such as a page, layout
- * or error component that has not mounted yet, so it gets an error page. Keying on mount state
- * rather than on Vue's error `info` covers every hook, directive, handler and watcher without
- * listing them.
+ * Whether a Vue failure leaves a page on screen: the failing component has mounted, or the
+ * current page has. The page stays and the failure keeps Vue's usual handling, so a throw in any
+ * hook, directive, handler or watcher, or in a component that appears later, doesn't lose what
+ * the user typed. Anything else failed before the page could show, such as a new page during
+ * navigation, a layout created with it, or a broken error component, so it gets an error page.
  */
 export function isVuePageRendered(
   instance: ComponentPublicInstance | null,
-  page: Component | null,
+  pageOnScreen: boolean,
 ): boolean {
-  const failed = instance?.$;
-  if (!failed) {
-    return false;
-  }
-  if (failed.isMounted) {
-    return true;
-  }
-  // Each navigation renders the page as a new instance, so it mounts afresh.
-  for (let current = failed.parent; current; current = current.parent) {
-    if (current.type === page) {
-      return current.isMounted;
-    }
-  }
-  return false;
+  return !!instance?.$.isMounted || pageOnScreen;
 }
 
 export const PageErrorBoundary: Component = defineComponent({
@@ -51,7 +37,8 @@ export const PageErrorBoundary: Component = defineComponent({
     const error = shallowRef<PageError | null>(null);
     // The handler the app's setup installed, if any.
     const handleAppError = inject<AppConfig['errorHandler']>('__void_app_error_handler', undefined);
-    const currentPage = inject<() => Component | null>('__void_page_component', () => null);
+    // Whether the current page has mounted. The server never mounts one.
+    const pageOnScreen = inject<() => boolean>('__void_page_on_screen', () => false);
     const Fallback = computed(() =>
       defineAsyncComponent(props.boundary.load as () => Promise<{ default: Component }>),
     );
@@ -62,7 +49,7 @@ export const PageErrorBoundary: Component = defineComponent({
       },
     );
     onErrorCaptured((failure, instance, info) => {
-      if (error.value || isVuePageRendered(instance, currentPage())) {
+      if (error.value || isVuePageRendered(instance, pageOnScreen())) {
         return;
       }
       error.value = reportPageError(failure, props.dev);

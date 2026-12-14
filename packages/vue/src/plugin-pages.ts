@@ -386,24 +386,23 @@ function generateClientEntry(
   prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
-  // Reaches only failures no boundary caught. One on a page already on screen leaves it there
+  // Reaches only failures no boundary caught. One while a page is on screen leaves it there
   // with Vue's usual handling: the app's own errorHandler, or the console. One before the page
-  // first mounted shows the fallback screen, after the app's handler has seen it. A failure
-  // outside any component counts as on screen once the app has mounted.
+  // mounted shows the fallback screen, after the app's handler has seen it.
   const errorHandler = appSetup
     ? `{
     const handleAppError = app.config.errorHandler;
     // A boundary stops propagation so outer boundaries keep their content, then calls this.
     app.provide("__void_app_error_handler", handleAppError);
     app.config.errorHandler = (error, instance, info) => {
-      const rendered = instance ? isVuePageRendered(instance, currentComponent.value) : appMounted;
+      const rendered = isVuePageRendered(instance, pageOnScreen());
       if (handleAppError) handleAppError(error, instance, info);
       else if (rendered) console.error(error);
       if (!rendered) showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
     };
   }`
     : `app.config.errorHandler = (error, instance) => {
-  if (instance ? isVuePageRendered(instance, currentComponent.value) : appMounted) console.error(error);
+  if (isVuePageRendered(instance, pageOnScreen())) console.error(error);
   else showTerminalPageError(routeUrl.value, { error, dev: import.meta.env.DEV });
 };`;
   return `
@@ -426,7 +425,10 @@ const currentProps = shallowRef({});
 const currentPageKey = ref(0);
 const boundaryGeneration = ref(0);
 let currentPageId = "";
-let appMounted = false;
+// The current page's instance once it has mounted. A page whose setup failed still mounts
+// before its boundary replaces it, so check it is still there.
+let mountedPage = null;
+const pageOnScreen = () => !!mountedPage && !mountedPage.isUnmounted;
 const routeUrl = ref(window.location.pathname + window.location.search + window.location.hash);
 const navigation = reactive(idleNavigationState());
 
@@ -447,7 +449,11 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       applyUpdate(pageData, comp, layouts, options) {
         currentPageId = pageData.component;
         boundaryGeneration.value++;
-        if (!options?.preserveState) currentPageKey.value++;
+        if (!options?.preserveState) {
+          currentPageKey.value++;
+          // The next page renders as a new instance, which may wait in a Suspense before mounting.
+          mountedPage = null;
+        }
         replaceRecord(shared, pageData.shared || {});
         replaceRecord(params, pageData.params || {});
         queryState.value = { values: pageData.query || {} };
@@ -499,7 +505,7 @@ const app = createVoidApp({
     provide("__void_params", params);
     provide("__void_router", reactiveRouter);
     provide("__void_navigation", navigation);
-    provide("__void_page_component", () => currentComponent.value);
+    provide("__void_page_on_screen", pageOnScreen);
 
     return () => {
       const comp = currentComponent.value;
@@ -513,7 +519,12 @@ const app = createVoidApp({
       const wrap = (render, depth) => boundaries.filter(b => b.depth === depth).reduce((child, boundary) => () => h(PageErrorBoundary, { boundary, generation, dev: import.meta.env.DEV, onFailure: () => router.flush(routeUrl.value) }, { default: child }), render);
       let render = () => {
         patchProps(comp, props);
-        return h(comp, { ...props, key });
+        return h(comp, {
+          ...props,
+          key,
+          onVnodeMounted: (vnode) => { mountedPage = vnode.component; },
+          onVnodeBeforeUnmount: (vnode) => { if (mountedPage === vnode.component) mountedPage = null; },
+        });
       };
       for (let i = currentLayouts.value.length - 1; i >= 0; i--) {
         const layout = currentLayouts.value[i];
@@ -532,7 +543,6 @@ hydrateAppState(appHooks);`
 ${errorHandler}
 
 app.mount(appEl);
-appMounted = true;
 appEl.setAttribute("data-hydrated", "true");
 export { reactiveRouter as router };
 start();
