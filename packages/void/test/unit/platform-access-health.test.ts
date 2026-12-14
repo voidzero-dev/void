@@ -996,4 +996,38 @@ describe('platform hostnames under account Default-Deny', () => {
     );
     await expect(ensurePlatformAccessHealthChecks(input)).rejects.toBe(denied);
   });
+
+  it('gives a hostname that moves to another platform role its own application', async () => {
+    const { env, input, plan, manifest } = installed();
+    await ensurePlatformAccessHealthChecks(input);
+    const apiHost = new URL(plan.apiUrl).hostname;
+    const outgoing = [...env.apps.values()].find((app) => app.domain === apiHost)!;
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    const moved = { ...plan, apiUrl: 'https://platform.example.com', proxyUrl: plan.apiUrl };
+    await ensurePlatformAccessHealthChecks({ ...input, manifest, plan: moved });
+    const incoming = [...env.apps.values()].find((app) => app.domain === apiHost);
+    expect(incoming?.id).not.toBe(outgoing.id);
+    expect(domains(env)).toEqual(
+      [
+        apiHost,
+        'platform.example.com',
+        platformAccessHealthTargets(plan)[0].destination.split('/')[0],
+      ].sort((a, b) => a.localeCompare(b)),
+    );
+    const proxy = platformPublicAccessTargets(moved).find((target) => target.label === 'proxy')!;
+    expect(JSON.parse(input.checkpoint.accessHealthProvisioningJson).resources[proxy.key].id).toBe(
+      incoming?.id,
+    );
+  });
+
+  it('keeps the record of a retired application whose deletion failed', async () => {
+    const { env, moved, recorded, app } = await retiring();
+    env.failDelete(String(app.id), 500);
+    vi.stubEnv('VOID_PLATFORM_APP_ACCESS_TOKEN', 'app-management');
+    await expect(ensurePlatformAccessHealthChecks(moved)).rejects.toThrow(
+      'Cloudflare API error: delete failed',
+    );
+    expect(recorded()?.id).toBe(app.id);
+    expect(domains(env)).toContain('platform.example.com');
+  });
 });

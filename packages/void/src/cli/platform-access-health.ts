@@ -337,7 +337,28 @@ async function reconcilePlatformAccessHealthChecks(
   if (!healthChecks && !publicTargets.length && !retired.length) {
     return;
   }
-  const inventory = await access.list('apps');
+  const listed = await access.list('apps');
+  // Retire first: a current target may reuse a retired hostname, and must not
+  // mistake Void's outgoing application for one the operator manages.
+  const retirements = await Promise.allSettled(
+    retired.map(async ([key, recorded]) => {
+      const id = recorded.id ?? listed.find((app) => app.name === recorded.name)?.id;
+      // Removed only while it is still exactly what Void created.
+      if (
+        typeof id === 'string' &&
+        (await readRecordedPublicApplication(access, { ...recorded, id })) !== null
+      ) {
+        await access.delete(`apps/${encodeURIComponent(id)}`);
+      }
+      delete state.resources[key];
+      save();
+      return id;
+    }),
+  );
+  const removed = new Set(
+    retirements.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
+  );
+  const inventory = listed.filter((app) => !removed.has(app.id as string | undefined));
   // Hostname applications take precedence over Worker and account Access policies.
   const destinations = inventory.flatMap((app) =>
     Array.isArray(app.destinations) ? (app.destinations as Array<Record<string, unknown>>) : [],
@@ -570,20 +591,7 @@ async function reconcilePlatformAccessHealthChecks(
   // run at once: one dispatch health path plus the API, proxy and email gateway.
   // Wait for all of them, so no checkpoint write lands after the caller handles
   // the first failure.
-  // A retired application is removed only while it is still exactly what Void created.
-  const retire = async ([key, recorded]: (typeof retired)[number]) => {
-    const id = recorded.id ?? inventory.find((app) => app.name === recorded.name)?.id;
-    if (
-      typeof id === 'string' &&
-      (await readRecordedPublicApplication(access, { ...recorded, id })) !== null
-    ) {
-      await access.delete(`apps/${encodeURIComponent(id)}`);
-    }
-    delete state.resources[key];
-    save();
-  };
   const results = await Promise.allSettled([
-    ...retired.map(retire),
     ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) => {
       const hostname = destination.slice(0, -'/health'.length);
       const overrideKey = key + '-override';
@@ -637,7 +645,7 @@ async function reconcilePlatformAccessHealthChecks(
   // Identical failures, such as one rejected credential, say the same thing once.
   const failures = [
     ...new Map(
-      results.flatMap((result) =>
+      [...retirements, ...results].flatMap((result) =>
         result.status === 'rejected' ? [[errorMessage(result.reason), result.reason]] : [],
       ),
     ).values(),
