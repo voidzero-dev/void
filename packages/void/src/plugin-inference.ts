@@ -197,7 +197,7 @@ export function inferProjectBindings(
     return globSync(patterns, {
       cwd: dirPath,
       absolute: true,
-      ignore: [join(prefix, '**/node_modules/**'), DECLARATION_GLOB],
+      ignore: ['**/node_modules/**', DECLARATION_GLOB],
     });
   };
   const addFile = (file: string): void => {
