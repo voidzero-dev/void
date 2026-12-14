@@ -1,12 +1,21 @@
 import { hmacSignState } from '../auth/hmac.ts';
 import { getDispatchWorkerProxyToken } from '../provisioning/cloudflare-api.ts';
 import type { ProxyTokenLookup } from '../provisioning/cloudflare-api.ts';
+import type { computeDispatchLimits } from '../routing-limits.ts';
+import { serializeQueueRoute } from '../routing-records.ts';
+
+type DispatchLimits = ReturnType<typeof computeDispatchLimits>;
 
 export type BackfillQueueTokensOptions = Readonly<{
   accountId: string;
   apiToken: string;
   dispatchNamespace: string;
   jwtSecret: string;
+  /**
+   * The project's current plan limits, as `republishProjectOwnerState` computes
+   * them; `undefined` when the project or its owner no longer exists.
+   */
+  resolveLimits: (projectId: string) => Promise<DispatchLimits | undefined>;
   /** Validate every candidate without writing to KV. */
   dryRun?: boolean;
   /** Continue after the keys an earlier run returned `nextCursor` for. */
@@ -40,6 +49,8 @@ export type BackfillQueueTokensResult = Readonly<{
    * cannot masquerade as a successful migration.
    */
   errored: number;
+  /** Keys whose plan limits this run wrote, or would write with `dryRun`. */
+  limitUpdates: ReadonlyArray<string>;
   /** Whether every `queue:` key has been examined. */
   complete: boolean;
   /** Pass as `cursor` to continue when the run is not complete. */
@@ -58,13 +69,21 @@ type QueueRoutingEntry = Readonly<{
   projectId?: string;
   queueName?: string;
   proxyToken?: string;
+  limits?: Record<string, number>;
   [key: string]: unknown;
 }>;
 
+/** A limit set in key order; no key and `null` both mean no limit. */
+function canonicalLimits(limits: Record<string, number> | null | undefined): string {
+  return JSON.stringify(Object.entries(limits ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+}
+
 /**
- * Iterate `queue:*` KV entries and stamp `proxyToken` on any entry
- * written before the dispatch relay started forwarding
- * `x-void-internal`. The stamped token is read from the target worker's
+ * Iterate `queue:*` KV entries and repair the ones older platforms wrote:
+ * stamp the plan `limits` the relay applies on any entry that lacks them or
+ * carries a previous plan's, and stamp `proxyToken` on any entry written
+ * before the dispatch relay started forwarding `x-void-internal`.
+ * The stamped token is read from the target worker's
  * `__VOID_PROXY_TOKEN` binding so it survives `JWT_SECRET` rotation —
  * a freshly `hmacSignState(projectId, currentSecret)` value would 401
  * any worker deployed before the rotation.
@@ -95,6 +114,7 @@ export async function backfillQueueTokens(
   let skipped = 0;
   let raced = 0;
   let errored = 0;
+  const limitUpdates: Array<string> = [];
 
   // Each run examines a bounded number of keys and stops at a page boundary,
   // so the KV cursor it returns resumes exactly where it stopped.
@@ -120,21 +140,27 @@ export async function backfillQueueTokens(
         skipped++;
         continue;
       }
-      if (entry.proxyToken) {
+      if (!entry.workerName) {
+        // Without a workerName there is no Worker to relay to or read a token from.
         skipped++;
         continue;
       }
-      if (!entry.workerName) {
-        // Without a workerName there is no binding to read the token from.
+      // Older entries carry no project id; their limits come with the next deploy.
+      const limits = entry.projectId ? await opts.resolveLimits(entry.projectId) : undefined;
+      const limitsStale =
+        limits !== undefined && canonicalLimits(entry.limits) !== canonicalLimits(limits);
+      if (entry.proxyToken && !limitsStale) {
         skipped++;
         continue;
       }
 
-      const lookup = await fetchToken(entry.workerName);
       let proxyToken: string;
-      if (lookup.kind === 'found') {
+      const lookup = entry.proxyToken ? null : await fetchToken(entry.workerName);
+      if (entry.proxyToken) {
+        proxyToken = entry.proxyToken;
+      } else if (lookup?.kind === 'found') {
         proxyToken = lookup.token;
-      } else if (lookup.kind === 'error') {
+      } else if (lookup?.kind === 'error') {
         // Transient CF failure. Do NOT silently fall back — that would
         // stamp a potentially wrong token, report the row as `updated`,
         // and permanently mask a control-plane incident as migrated.
@@ -159,11 +185,23 @@ export async function backfillQueueTokens(
         continue;
       }
 
+      if (limitsStale) {
+        limitUpdates.push(name);
+      }
       if (opts.dryRun) {
         wouldUpdate++;
         continue;
       }
-      await routing.put(name, JSON.stringify({ ...entry, proxyToken }));
+      await routing.put(
+        name,
+        serializeQueueRoute({
+          ...entry,
+          workerName: entry.workerName,
+          queueName: entry.queueName ?? '',
+          proxyToken,
+          limits: limitsStale ? limits : (entry.limits ?? null),
+        }),
+      );
       updated++;
     }
     cursor = page.list_complete ? undefined : page.cursor;
@@ -175,6 +213,7 @@ export async function backfillQueueTokens(
     skipped,
     raced,
     errored,
+    limitUpdates,
     ...(opts.dryRun ? { wouldUpdate } : {}),
     complete: cursor === undefined,
     ...(cursor ? { nextCursor: cursor } : {}),

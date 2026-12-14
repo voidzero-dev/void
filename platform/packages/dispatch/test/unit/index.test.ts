@@ -5159,6 +5159,20 @@ describe('queue relay', () => {
     expect(batch.ackAll).toHaveBeenCalledOnce();
   });
 
+  it('relays an entry written before entries carried limits without any', async () => {
+    const routing = JSON.stringify({ workerName: 'user-app', queueName: 'emails' });
+    const batch = createMockBatch('test-queue', [{ id: 'm1', body: 'hello' }]);
+    const { env, dispatchGet } = createQueueEnv({
+      routingRaw: routing,
+      workerResponse: Response.json({ ok: true }),
+    });
+
+    await app.queue(batch, env);
+
+    expect(dispatchGet).toHaveBeenCalledWith('user-app');
+    expect(batch.ackAll).toHaveBeenCalledOnce();
+  });
+
   it('acks all on legacy protocol (ok: true, no decisions)', async () => {
     const routing = JSON.stringify({ workerName: 'user-app', queueName: 'emails' });
     const batch = createMockBatch('test-queue', [{ id: 'm1', body: 'hello' }]);
