@@ -693,6 +693,29 @@ const KEEP_RUNS = 30;
 const KEEP_PREVIEW_RESULTS = 3;
 const MAX_REPORT_BYTES = 5 * 1024 * 1024;
 const OWNER_EVENT_AGE_MS = 2 * 60 * 60 * 1000;
+/** Minimal mode: one batch of stored sensitive results to clear. */
+const CLEAR_SENSITIVE = sql`UPDATE custom_report_runs SET result = NULL WHERE id IN (
+  SELECT id FROM custom_report_runs WHERE sensitive AND result IS NOT NULL
+  LIMIT ${PRUNE_BATCH}) RETURNING id`;
+
+/**
+ * Minimal mode: clears stored sensitive results, up to 20 batches of 500.
+ * `more` says a backlog is left; the Insights scheduler runs this every
+ * alarm until it is gone, paused or not, since it needs no Analytics Engine call.
+ */
+export async function clearSensitiveCustomReportResults(
+  db: DbOrTx,
+): Promise<{ cleared: number; more: boolean }> {
+  let cleared = 0;
+  for (let round = 0; round < PRUNE_ROUNDS; round++) {
+    const count = (await db.execute(CLEAR_SENSITIVE)).rows.length;
+    cleared += count;
+    if (count < PRUNE_BATCH) {
+      return { cleared, more: false };
+    }
+  }
+  return { cleared, more: true };
+}
 
 /**
  * Tier 2 retention, in batches of 500:
@@ -738,13 +761,7 @@ export async function pruneCustomReports(
           row_number() OVER (PARTITION BY report_id ORDER BY started_at DESC, id DESC) AS position
         FROM custom_report_runs WHERE kind = 'preview'
       ) ranked WHERE stored AND position > ${KEEP_PREVIEW_RESULTS} LIMIT ${PRUNE_BATCH}) RETURNING id`,
-    ...(minimal
-      ? [
-          sql`UPDATE custom_report_runs SET result = NULL WHERE id IN (
-            SELECT id FROM custom_report_runs WHERE sensitive AND result IS NOT NULL
-            LIMIT ${PRUNE_BATCH}) RETURNING id`,
-        ]
-      : []),
+    ...(minimal ? [CLEAR_SENSITIVE] : []),
   ];
   let deleted = 0;
   let cleared = 0;

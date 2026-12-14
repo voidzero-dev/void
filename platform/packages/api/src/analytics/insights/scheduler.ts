@@ -11,7 +11,9 @@
  *     > fast provisional passes > new projects > deploy boost > catch-up/backfill
  *   each call: 1 `scheduled` unit ─▶ AE (25 s) ─▶ one Postgres transaction
  *   ─▶ watermark moves only after the commit
- *   then Postgres only: 30d/90d list rebuilds, daily prune, minimal strip
+ *   then Postgres only: 30d/90d list rebuilds, daily prune
+ *   minimal mode, every alarm until done (paused or not): strip stored path
+ *   data and Tier 2 sensitive results
  *
  * A shard with no rows opens no Postgres connection, and the capacity comes
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
@@ -27,6 +29,7 @@ import type { ApiEnv } from '../../env.ts';
 import { isProjectId } from '../../id.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from '../../routes/usage.ts';
 import {
+  clearSensitiveCustomReportResults,
   emptyTier2Counts,
   emptyTier2State,
   normalizeTier2State,
@@ -133,6 +136,8 @@ const TIER2_POKE_KEY = 'insights:tier2-poke';
  * reason: a boost admitted while a tick waits on Analytics Engine must survive that tick.
  */
 const BOOST_QUEUE_KEY = 'insights:boost-queue';
+/** `true` once minimal mode's cleanup finished; reset when minimal mode is off. */
+const MINIMAL_CLEANED_KEY = 'insights:minimal-cleaned';
 
 export type InsightsGap = Readonly<{
   family: 'core' | 'settle' | 'dims';
@@ -1312,9 +1317,6 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         ({ more } = await pruneInsights(openDb(), now, deps.capacity.coreDailyRetentionDays));
       }
       if (!more) {
-        if (minimal) {
-          await stripMinimalInsights(openDb());
-        }
         state.pruneDay = state.pruneFor;
       }
     }
@@ -1635,12 +1637,40 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     return new Response('not found', { status: 404 });
   }
 
+  /**
+   * Minimal mode: strips stored path and referrer data from the rollups and clears
+   * Tier 2 sensitive results. Postgres only, so it runs whether or not the scheduler
+   * is paused, held back by a 429 or without credentials, every alarm until no
+   * backlog is left; then no alarm opens Postgres for it.
+   */
+  private async cleanUpMinimal(): Promise<void> {
+    const minimal = this.env.PLATFORM_RUNTIME_LOGS === 'minimal';
+    const cleaned = (await this.ctx.storage.get<boolean>(MINIMAL_CLEANED_KEY)) === true;
+    if (!minimal || cleaned) {
+      if (!minimal && cleaned) {
+        await this.ctx.storage.put(MINIMAL_CLEANED_KEY, false);
+      }
+      return;
+    }
+    try {
+      const db = createDb(this.env.HYPERDRIVE.connectionString);
+      await stripMinimalInsights(db);
+      const { more } = await clearSensitiveCustomReportResults(db);
+      if (!more) {
+        await this.ctx.storage.put(MINIMAL_CLEANED_KEY, true);
+      }
+    } catch (error) {
+      console.error('[insights] minimal-mode cleanup failed', error);
+    }
+  }
+
   async alarm(): Promise<void> {
     const now = Date.now();
     if (await insightsWorkPaused(this.env)) {
       await this.ctx.storage.setAlarm(now + PAUSED_RECHECK_MS);
       return;
     }
+    await this.cleanUpMinimal();
     const capacity = await this.capacity();
     const state = await this.state();
     const lag = insightsAlarmLag(state);

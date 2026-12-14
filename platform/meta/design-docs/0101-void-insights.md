@@ -283,7 +283,8 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
       ─▶ daily (hour 0 UTC, slot = bundle slot + 2: 1h→1d core in Postgres, D1-D5 over the day)
       ─▶ fast provisional passes (D5 at 30m: :35 … :55; D1-D4 only if set below 1h)
       ─▶ low lanes, from what is left: new projects ─▶ boost ─▶ catch-up ─▶ backfill
-      ─▶ Postgres only: 30d/90d lists (100 projects per tick), daily prune, minimal strip
+      ─▶ Postgres only: 30d/90d lists (100 projects per tick), daily prune
+ alarm, before any pause check (minimal mode, until done) ─▶ strip path data + Tier 2 results
 ```
 
 - Sets per dim (`insight_dims.entries` is `{ <set>: { rows, floor, complete } }`; `other` is
@@ -329,9 +330,13 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   never degrades): 1 fast DIMS → 1h, 2 CORE 5m → 15m, 3 CORE 15m → 30m, 4 bundles over 11
   slots. The tick report carries the step and the tiers used.
 - Prune once a day after the daily pass, 5,000 rows per grain per round: core 5m 26 h, 1h 8 d,
-  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; lists whose data ends over 91 d ago. In
-  minimal mode it also empties pages, sources and paths dims, drops `agent_files` from bots
-  and deletes the path and referrer lists.
+  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; lists whose data ends over 91 d ago.
+- Minimal mode: each alarm empties pages, sources and paths dims, drops `agent_files` from
+  bots, deletes the path and referrer lists and clears up to 10,000 sensitive Tier 2 results,
+  until no backlog is left. It needs no AE call, so it also runs while the scheduler is
+  paused, blocked by a 429 or held back. Only a disabled or staged platform skips it.
+- SETTLE and D1-D5 trim missed spans at the hour the 24 h horizon falls in, so catch-up
+  always reads whole hours.
 - 30d/90d lists: rebuilt after each shard's daily pass and after the backfill finishes. An
   unchanged body (same SHA-256) is not written, so its `data_through` stays at the day it last
   changed.

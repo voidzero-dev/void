@@ -14,6 +14,8 @@ import { INSIGHT_LATENCY_BOUNDS_MS } from '../../src/analytics/insights/core-que
 import type { CoreRow } from '../../src/analytics/insights/core-query.ts';
 import type { ShardRange } from '../../src/analytics/insights/core-query.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
+import { writeDimsRecords } from '../../src/analytics/insights/dims-writer.ts';
+import { buildDims } from '../../src/analytics/insights/lists.ts';
 import {
   DAY_MS,
   HOUR_MS,
@@ -23,10 +25,11 @@ import {
 } from '../../src/analytics/insights/plan.ts';
 import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { customReportRevisions, customReports } from '../../src/analytics/schema.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import { scheduled } from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
-import { insightCore, projects } from '../../src/schema.ts';
+import { insightCore, insightDims, projects } from '../../src/schema.ts';
 import {
   captureQueries,
   clearTables,
@@ -574,6 +577,76 @@ describe('InsightsScheduler', () => {
       catchUp: { ok: 0, failed: 1 },
     });
     expect(h.state().shards[0].coreThrough).toBe(HOUR + 5 * MINUTE_MS);
+  });
+
+  it('clears stored path data in minimal mode while paused, and finishes a snapshot backlog', async () => {
+    const [projectId] = await twoProjects();
+    const fake = fakeAnalytics();
+    // Rollups and Tier 2 snapshots stored before the platform switched to minimal logs.
+    await writeDimsRecords(
+      env.db,
+      { grain: '1h', bucketStart: HOUR - HOUR_MS, provisional: false, source: 'hourly' },
+      buildDims('d1', [{ projectId, key: ['h', '/secret', 'document'], measures: [2, 1] }], {
+        scale: 'hourly',
+        minimal: false,
+      }).values(),
+    );
+    const reportId = 'crp_minimalbacklog0001';
+    const revisionId = 'crv_minimalbacklog0001';
+    await env.db.insert(customReports).values({
+      id: reportId,
+      project_id: projectId,
+      name: 'paths',
+      state: 'active',
+      tier: '1h',
+      window_seconds: 3600,
+    });
+    await env.db.insert(customReportRevisions).values({
+      id: revisionId,
+      project_id: projectId,
+      report_id: reportId,
+      void_sql: 'SELECT path',
+      compiled_sql: '(seeded)',
+      columns: [],
+      sensitive_columns: ['path'],
+      tier: '1h',
+      window_seconds: 3600,
+      decision: 'auto',
+    });
+    const backlog = 10_250;
+    await env.db.execute(sql`
+      INSERT INTO custom_report_runs (id, project_id, report_id, revision_id, kind, window_from,
+        window_to, status, sensitive, result)
+      SELECT 'crr_backlog' || n, ${projectId}, ${reportId}, ${revisionId}, 'scheduled',
+        now() - interval '2 hours', now() - interval '1 hour', 'ok', true,
+        '{"columns":[{"name":"path","type":"string"}],"rows":[["/private"]]}'::jsonb
+      FROM generate_series(1, ${backlog}) AS n`);
+    const storedResults = async () =>
+      Number(
+        (
+          await env.db.execute<{ count: string }>(
+            sql`SELECT count(*) AS count FROM custom_report_runs WHERE result IS NOT NULL`,
+          )
+        ).rows[0].count,
+      );
+
+    const h = harness({ PLATFORM_RUNTIME_LOGS: 'minimal' });
+    h.storage.set('insights:capacity', { paused: true });
+    await tickAt(h, HOUR + 2 * MINUTE_MS);
+
+    // Paused: no Analytics Engine call, but the stored path data is gone.
+    expect(fake.queries).toEqual([]);
+    const [pages] = await env.db.select().from(insightDims).where(eq(insightDims.dim, 'pages'));
+    expect(pages.entries).toEqual({});
+    // One pass clears at most 10,000 snapshots; the next alarm finishes the rest.
+    expect(await storedResults()).toBe(backlog - 10_000);
+    await tickAt(h, HOUR + 7 * MINUTE_MS);
+    expect(await storedResults()).toBe(0);
+    expect(fake.queries).toEqual([]);
+
+    // Done: a later alarm opens no Postgres connection for it.
+    const { queries } = await captureQueries(env.db, () => tickAt(h, HOUR + 12 * MINUTE_MS));
+    expect(queries).toEqual([]);
   });
 
   it('never makes more calls in a 310 s window than the plan says', async () => {
