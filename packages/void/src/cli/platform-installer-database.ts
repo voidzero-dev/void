@@ -540,9 +540,11 @@ export async function preparePlatformDatabaseConnection(
       );
     }
     // Pending migrations are always the unapplied suffix of the packaged list.
-    for (const { migration, sql } of verified.slice(
-      verified.length - rechecked.pendingMigrations.length,
-    )) {
+    const applied = verified.length - rechecked.pendingMigrations.length;
+    for (const [position, { migration, sql }] of verified.entries()) {
+      if (position < applied) {
+        continue;
+      }
       for (const statement of sql
         .split('--> statement-breakpoint')
         .map((value) => value.trim())
