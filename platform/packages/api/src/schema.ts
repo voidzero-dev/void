@@ -906,6 +906,24 @@ export const domains = pgTable(
   (table) => [index('idx_domains_project_id').on(table.project_id, table.created_at)],
 );
 
+// A project's claim on a custom hostname in a zone listed in the
+// `domains.verifiedZones` setting. Void creates the hostname only after the
+// project publishes `token` at `_void-challenge.<hostname>`, or a platform
+// administrator approves the claim. The claim stays valid for that project.
+export const domainChallenges = pgTable(
+  'domain_challenges',
+  {
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    hostname: text('hostname').notNull(),
+    token: text('token').notNull(),
+    approved_by: text('approved_by'),
+    created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.project_id, table.hostname] })],
+);
+
 // ---------------------------------------------------------------------------
 // email_destinations
 // Per-project recipient consent for shared-sender email. Cloudflare destination
