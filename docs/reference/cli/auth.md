@@ -53,7 +53,7 @@ This is optional if you already completed auth during `void connect` or the inte
 
 Commands that need your saved login, such as `void deploy`, `void account whoami`, and `void account login`, stop with a keychain error when the system keychain is locked or unavailable. They don't treat you as signed out. A token that an older CLI version saved in its config file still works. Unlock the keychain and run the command again. In a headless environment, set `VOID_TOKEN` and `VOID_API_URL` instead to skip the saved Void login. If the platform is behind Cloudflare Access, its Access login is still read from the keychain.
 
-`vite dev` and `vite build` print the same error as a warning and continue as if you were signed out. `void init` warns and finishes without linking the project; run `void project link` once the keychain is available. Database commands in a project that isn't linked don't read the keychain, and `void db status` in a linked project shows local status only.
+`vite dev` and `vite build` print the same error as a warning and continue as if you were signed out. `void init` warns and finishes without linking the project; run `void project link` once the keychain is available. Database commands in a project that isn't linked don't read the keychain, and `void db status` in a linked project warns and shows local status only.
 
 ### `void account link [connection-id]` {#void-account-link-connection-id}
 
