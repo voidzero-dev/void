@@ -65,9 +65,13 @@ function bindingsOf(entries: unknown, field: string): Array<Record<string, unkno
     : [];
 }
 
-/** A binding name Void writes: its default, or the name set in `inference.bindings`. */
-function voidBindingNames(name: boolean | string | undefined, fallback: string): Array<string> {
-  return typeof name === 'string' ? [fallback, name] : [fallback];
+/**
+ * The name dev binding sync writes for a kind, if any: its default, while `inference.bindings`
+ * leaves the kind inferred or enabled. A custom name forces the kind on, so the platform always
+ * binds it. With the kind turned off, sync writes nothing, so an entry is the app's own.
+ */
+function voidBindingName(override: boolean | string | undefined, name: string): Array<string> {
+  return override === undefined || override === true ? [name] : [];
 }
 
 export type ManagedCloudflareBindingCheck = {
@@ -93,12 +97,13 @@ export function checkManagedCloudflareBindings(
   const inferred = config.inference?.bindings ?? {};
   // Per key: the names the platform binds for this app, and the names Void writes.
   const kinds = new Map<string, [ReadonlyArray<string | undefined>, ReadonlyArray<string>]>([
-    ['d1_databases', [bindings.d1 ?? [], voidBindingNames(inferred.db, 'DB')]],
-    ['kv_namespaces', [bindings.kv ?? [], voidBindingNames(inferred.kv, 'KV')]],
-    ['r2_buckets', [bindings.r2 ?? [], voidBindingNames(inferred.storage, 'STORAGE')]],
-    ['hyperdrive', [bindings.hyperdrive ?? [], ['HYPERDRIVE']]],
-    ['browser', [[bindings.browser], voidBindingNames(inferred.browser, 'BROWSER')]],
-    ['images', [[bindings.images], ['IMAGES']]],
+    ['d1_databases', [bindings.d1 ?? [], voidBindingName(inferred.db, 'DB')]],
+    ['kv_namespaces', [bindings.kv ?? [], voidBindingName(inferred.kv, 'KV')]],
+    ['r2_buckets', [bindings.r2 ?? [], voidBindingName(inferred.storage, 'STORAGE')]],
+    // Dev sync never writes these, so every unbound entry is the app's own.
+    ['hyperdrive', [bindings.hyperdrive ?? [], []]],
+    ['browser', [[bindings.browser], []]],
+    ['images', [[bindings.images], []]],
   ]);
   const unprovided: Array<string> = [];
   const leftovers: Array<string> = [];
@@ -191,7 +196,9 @@ export function managedCloudflareRefusal(settings: ReadonlyArray<string>): Error
     );
   }
   if (settings.includes('cloudflare.vars')) {
-    lines.push('Move cloudflare.vars to worker.vars to use them on both.');
+    lines.push(
+      'Move your cloudflare.vars to worker.vars to use them on both. Leave any __VOID_* entries, which Void writes for local development.',
+    );
   }
   if (settings.includes('cloudflare.ai')) {
     lines.push('Use void/ai for Workers AI on a Void platform.');

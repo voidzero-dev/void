@@ -182,7 +182,9 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       "Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.services, cloudflare.vars in void.config.ts.",
     );
     expect(refusal).toContain('work with `void deploy --platform cloudflare`');
-    expect(refusal).toContain('Move cloudflare.vars to worker.vars');
+    expect(refusal).toContain(
+      'Move your cloudflare.vars to worker.vars to use them on both. Leave any __VOID_* entries',
+    );
     expect(refusal).not.toContain('cloudflare.name');
     expect(refusal).not.toContain('cloudflare.routes');
     expect(mockBuild).not.toHaveBeenCalled();
@@ -205,10 +207,12 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     });
     expect(refusal).toBe('');
     expect(mockInfo.mock.calls.flat()).toEqual([
+      'Skipping cloudflare.account_id, which applies only to `void deploy --platform cloudflare`. A Void platform deploys to its own account.',
       'Skipping cloudflare.routes, which applies only to `void deploy --platform cloudflare`. Add domains with `void domain add`.',
       'Skipping cloudflare.workers_dev, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       'Skipping cloudflare.preview_urls, which applies only to `void deploy --platform cloudflare`. The platform gives every project its own URL.',
       "Skipping cloudflare.observability, which applies only to `void deploy --platform cloudflare`. The platform keeps every project's logs. Read them with `void project logs`.",
+      "Skipping cloudflare.upload_source_maps, which applies only to `void deploy --platform cloudflare`. Void platforms don't upload source maps.",
       'Skipping cloudflare.assets, which applies only to `void deploy --platform cloudflare`. The platform serves assets itself. Configure serving with `routing` in void.config.ts.',
     ]);
   });
@@ -248,6 +252,28 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       cloudflare: { vars: { __VOID_AI_BINDING: 'MODELS', API_BASE: 'https://api.example.com' } },
     });
     expect(refusal).toContain("Void platforms don't support cloudflare.vars in void.config.ts.");
+  });
+
+  // Dev sync never writes HYPERDRIVE. A migrated Postgres Worker reads its own binding.
+  it('refuses an unbound HYPERDRIVE binding, which Void never writes', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: { hyperdrive: [{ binding: 'HYPERDRIVE', id: 'a1b2c3' }] },
+    });
+    expect(refusal).toContain(
+      "Void platforms don't support cloudflare.hyperdrive binding HYPERDRIVE in void.config.ts.",
+    );
+    expect(mockInfo.mock.calls.flat().join('\n')).not.toContain('Void wrote');
+  });
+
+  // With KV turned off, dev sync writes no KV binding, so this one is the app's own.
+  it('refuses a default-named binding when inference.bindings turns its kind off', async () => {
+    const refusal = await deployToManagedPlatform({
+      inference: { bindings: { kv: false } },
+      cloudflare: { kv_namespaces: [{ binding: 'KV', id: 'abc' }] },
+    });
+    expect(refusal).toContain(
+      "Void platforms don't support cloudflare.kv_namespaces binding KV in void.config.ts.",
+    );
   });
 
   it('still refuses unused bindings under names Void does not write', async () => {

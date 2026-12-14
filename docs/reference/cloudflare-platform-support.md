@@ -26,13 +26,13 @@ export default defineConfig({
 
 ```txt
 Void platforms don't support cloudflare.analytics_engine_datasets, cloudflare.vars in void.config.ts. These settings work with `void deploy --platform cloudflare`. Remove them to deploy to a Void platform.
-Move cloudflare.vars to worker.vars to use them on both.
+Move your cloudflare.vars to worker.vars to use them on both. Leave any __VOID_* entries, which Void writes for local development.
 See https://void.cloud/reference/cloudflare-platform-support for each key.
 ```
 
 Move `vars` to [`worker.vars`](./config.md#worker), which works on both. `analytics_engine_datasets` works only on direct Cloudflare deploys. Deploy with `--platform cloudflare`, remove it, or [set it only for direct deploys](#deploying-to-both).
 
-The deploy doesn't stop for entries Void wrote for local development that the app no longer uses. These are `DB`, `KV`, `STORAGE`, `HYPERDRIVE`, `BROWSER` and `IMAGES` bindings or the names in [`inference.bindings`](./config.md#inference-bindings), Durable Objects added by Void's WebSocket and live migrations, and `__VOID_*` variables. `void deploy` skips them and prints a note naming them.
+The deploy doesn't stop for entries Void wrote for local development that the app no longer uses. These are `DB`, `KV` and `STORAGE` bindings, unless [`inference.bindings`](./config.md#inference-bindings) turns that kind off, Durable Objects added by Void's WebSocket and live migrations, and `__VOID_*` variables. `void deploy` skips them and prints a note naming them.
 
 ## Deploying to Both
 
@@ -77,18 +77,18 @@ A key not listed here is refused.
 | ------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | `$schema`                      | Supported          | Editor tooling only.                                                                                               |
 | `access`                       | Refused            |                                                                                                                    |
-| `account_id`                   | Native only        |                                                                                                                    |
+| `account_id`                   | Native only        | A Void platform deploys to its own account.                                                                        |
 | `addresses`                    | Refused            |                                                                                                                    |
 | `agent_memory`                 | Refused            |                                                                                                                    |
 | `ai`                           | Refused            | Use [`void/ai`](../guide/ai.md). Its requests go through the platform proxy.                                       |
 | `ai_search`                    | Refused            |                                                                                                                    |
 | `ai_search_namespaces`         | Refused            |                                                                                                                    |
-| `alias`                        | Refused            |                                                                                                                    |
+| `alias`                        | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `analytics`                    | Refused            |                                                                                                                    |
 | `analytics_engine_datasets`    | Refused            |                                                                                                                    |
 | `artifacts`                    | Refused            |                                                                                                                    |
 | `assets`                       | Native only        | The platform serves assets itself. Configure serving with `routing` in void.config.ts.                             |
-| `base_dir`                     | Refused            |                                                                                                                    |
+| `base_dir`                     | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `browser`                      | Proxied            | Bound to the platform’s Browser Run proxy. See [Image generation](../guide/image-generation.md).                   |
 | `build`                        | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `cache`                        | Refused            |                                                                                                                    |
@@ -100,7 +100,7 @@ A key not listed here is refused.
 | `containers`                   | Per project        | Only the [sandbox](../guide/sandboxes.md) container. Other containers are refused.                                 |
 | `d1_databases`                 | Per project        | Only the D1 binding Void infers: `DB`, or the name in [`inference.bindings`](./config.md#inference-bindings).      |
 | `data_blobs`                   | Refused            |                                                                                                                    |
-| `define`                       | Refused            |                                                                                                                    |
+| `define`                       | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `dependencies_instrumentation` | Refused            |                                                                                                                    |
 | `dev`                          | Supported          | Local development only.                                                                                            |
 | `dispatch_namespaces`          | Refused            |                                                                                                                    |
@@ -108,7 +108,7 @@ A key not listed here is refused.
 | `env`                          | Refused            |                                                                                                                    |
 | `exports`                      | Supported          |                                                                                                                    |
 | `federated_credentials`        | Refused            |                                                                                                                    |
-| `find_additional_modules`      | Refused            |                                                                                                                    |
+| `find_additional_modules`      | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `first_party_worker`           | Refused            |                                                                                                                    |
 | `flagship`                     | Refused            | Use [`void/flags`](../guide/flags.md).                                                                             |
 | `hyperdrive`                   | Per project        | Only `HYPERDRIVE`, for [PostgreSQL and MySQL apps](../guide/database.md).                                          |
@@ -125,7 +125,7 @@ A key not listed here is refused.
 | `main`                         | Supported          |                                                                                                                    |
 | `media`                        | Refused            |                                                                                                                    |
 | `migrations`                   | Per project        | The platform writes migrations for the Durable Objects it provides.                                                |
-| `minify`                       | Refused            |                                                                                                                    |
+| `minify`                       | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `mtls_certificates`            | Refused            |                                                                                                                    |
 | `name`                         | Supported          |                                                                                                                    |
 | `no_bundle`                    | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
@@ -135,7 +135,7 @@ A key not listed here is refused.
 | `pages_build_output_dir`       | Refused            |                                                                                                                    |
 | `pipelines`                    | Refused            |                                                                                                                    |
 | `placement`                    | Refused            |                                                                                                                    |
-| `preserve_file_names`          | Refused            |                                                                                                                    |
+| `preserve_file_names`          | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `preview_urls`                 | Native only        | The platform gives every project its own URL.                                                                      |
 | `previews`                     | Refused            |                                                                                                                    |
 | `python_modules`               | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
@@ -151,16 +151,16 @@ A key not listed here is refused.
 | `send_email`                   | Refused            | Use [`void/email`](../guide/email.md).                                                                             |
 | `send_metrics`                 | Refused            |                                                                                                                    |
 | `services`                     | Refused            |                                                                                                                    |
-| `site`                         | Refused            |                                                                                                                    |
+| `site`                         | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `stream`                       | Refused            |                                                                                                                    |
 | `streaming_tail_consumers`     | Refused            |                                                                                                                    |
 | `tail_consumers`               | Refused            |                                                                                                                    |
 | `text_blobs`                   | Refused            |                                                                                                                    |
 | `triggers`                     | Refused            | Define schedules in [`crons/`](../guide/jobs.md).                                                                  |
-| `tsconfig`                     | Refused            |                                                                                                                    |
+| `tsconfig`                     | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                |
 | `unsafe`                       | Refused            |                                                                                                                    |
 | `unsafe_hello_world`           | Refused            |                                                                                                                    |
-| `upload_source_maps`           | Native only        |                                                                                                                    |
+| `upload_source_maps`           | Native only        | Void platforms don't upload source maps.                                                                           |
 | `vars`                         | Refused            | Use [`worker.vars`](./config.md#worker). Deploys skip the `__VOID_*` variables Void writes for local development.  |
 | `vectorize`                    | Refused            |                                                                                                                    |
 | `version_metadata`             | Refused            |                                                                                                                    |
