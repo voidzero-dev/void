@@ -130,6 +130,9 @@ describe('uploadPool', () => {
       new Error('caller gave up'),
     );
     expect(work.started).toEqual([]);
+    await expect(uploadPool([], 1, (item) => work.run(item), controller.signal)).rejects.toEqual(
+      new Error('caller gave up'),
+    );
   });
 
   it('resolves at once for no items', async () => {
