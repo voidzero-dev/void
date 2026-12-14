@@ -10,7 +10,7 @@ import {
   requireProjectCapability,
 } from '../project-access.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../project-secrets.ts';
-import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
+import { CloudflareApiError, isDefinitiveRefusalStatus } from '../provisioning/cloudflare-api.ts';
 import { projects } from '../schema.ts';
 import { emailUnresolvedAttempts } from './admission-schema.ts';
 import { disableEmailDomainRouteAndDrainTx, lockEmailPolicy } from './admission.ts';
@@ -2948,8 +2948,7 @@ export async function runEmailOperation(db: Db, env: Bindings, operationId: stri
       const blocked =
         error instanceof EmailOperationPreflightError ||
         ((error instanceof EmailOperationError || error instanceof CloudflareApiError) &&
-          error.status < 500 &&
-          error.status !== 408);
+          isDefinitiveRefusalStatus(error.status));
       const status = blocked ? 'blocked' : 'unknown';
       await db.transaction(async (tx) => {
         const current = (
@@ -3403,7 +3402,7 @@ async function executeEmailStep(
       }
       if (!onboarded) {
         const definitiveRefusal =
-          error instanceof CloudflareApiError && error.status < 500 && error.status !== 408;
+          error instanceof CloudflareApiError && isDefinitiveRefusalStatus(error.status);
         if (!definitiveRefusal) {
           throw error;
         }

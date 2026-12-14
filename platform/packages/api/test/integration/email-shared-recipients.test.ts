@@ -844,6 +844,21 @@ describe('managed shared subdomain recipients', () => {
     expect(await env.db.select().from(projects).where(eq(projects.id, project.id))).toHaveLength(1);
   });
 
+  it('keeps a rate-limited create unknown instead of rejecting it', async () => {
+    const { project } = await setup({
+      failOn: {
+        literalRuleCreate: {
+          status: 429,
+          message: 'rate limited',
+          response: () => new Response('rate limited', { status: 429 }),
+        },
+      },
+      failBeforeEffect: ['literalRuleCreate'],
+    });
+    await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
+    expect(await ledger()).toMatchObject({ status: 'unknown' });
+  });
+
   it('fails readback and cleanup closed when the exact recorded rule changes action', async () => {
     const { project, provider } = await setup();
     await reconcileSharedEmailRecipient(env.db, bindings(), project.id);
