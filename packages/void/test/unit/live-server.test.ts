@@ -1143,6 +1143,112 @@ describe('live topic parts, revoke and resume', () => {
     expect(await readFrame(revoked.reader)).toContain('event: revoked');
   });
 
+  it('answers REVOKED to a subscribe the revoke reached while it was registering', async () => {
+    const topicName = `live:app:topic:${await topicDigest('app', 'doc:7')}`;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held: (() => void) | undefined;
+    const reached = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const harness = createHarness({
+      fetch(name, request) {
+        if (held && name === topicName && new URL(request.url).pathname === '/register') {
+          const arrived = held;
+          held = undefined;
+          return harness
+            .stub(name)
+            .fetch(request)
+            .then(async (response) => {
+              arrived();
+              await hold;
+              return response;
+            });
+        }
+        return undefined;
+      },
+    });
+    const tab = await openConnection(harness, 'connection-racing', 'user:1');
+
+    const result = tab.control([subscribe('doc:7')], Date.now() - 5);
+    await reached;
+    await stream.withEnv(harness.env).revoke('doc:7', 'user:1');
+    release();
+
+    expect((await result)[0]).toMatchObject({ ok: false, error: { code: 'REVOKED' } });
+    expect(await harness.subscriberCount(topicName)).toBe(0);
+  });
+
+  it('reports missed when the topic published while a subscribe was being placed', async () => {
+    const topicKey = await topicDigest('app', 'post:12');
+    let publishFirst = false;
+    const harness = createHarness({
+      fetch(name, request) {
+        if (
+          publishFirst &&
+          name === `live:app:topic:${topicKey}:part:1` &&
+          new URL(request.url).pathname === '/register'
+        ) {
+          publishFirst = false;
+          return harness
+            .publish('app', 'post:12', { n: 1 }, PARTS_LIMITS)
+            .then(() => harness.stub(name).fetch(request));
+        }
+        return undefined;
+      },
+    });
+    const connections = await openConnections(harness, 256, PARTS_LIMITS, 'user:2');
+    const [last] = await connections[255].control([subscribe('post:12')]);
+    const cursor = last.ok ? last.cursor : undefined;
+    const late = await openConnection(harness, 'connection-late', 'user:1');
+
+    publishFirst = true;
+    expect((await late.control([subscribe('post:12', { resume: cursor })]))[0]).toMatchObject({
+      ok: true,
+      missed: true,
+    });
+  });
+
+  it('places subscribers in a part without checking every root connection', async () => {
+    let checks = 0;
+    const harness = createHarness({
+      fetch(_name, request) {
+        if (new URL(request.url).pathname === '/check') {
+          checks++;
+        }
+        return undefined;
+      },
+    });
+    await openConnections(harness, 260);
+    expect(checks).toBe(0);
+  });
+
+  it('refuses an event too large for any subscriber before delivering it to others', async () => {
+    const harness = createHarness();
+    const connections = await openConnections(harness, 256);
+    const long = await openConnection(harness, 'connection-long-id', 'user:3');
+    const id = 'x'.repeat(200);
+    expect((await long.control([subscribe('post:12', { id })]))[0].ok).toBe(true);
+
+    const data = 'y'.repeat(100);
+    const fits = JSON.stringify({
+      subscriptionId: 'card',
+      topic: 'post:12',
+      cursor: 'abcdef01:1',
+      data,
+    }).length;
+    const response = await harness.publish('app', 'post:12', data, {
+      ...PARTS_LIMITS,
+      maxEncodedEventSize: fits + 10,
+    });
+    expect(response.status).toBe(413);
+
+    await harness.publish('app', 'post:12', { n: 1 }, PARTS_LIMITS);
+    expect(parseData(await readFrame(connections[0].reader))).toMatchObject({ data: { n: 1 } });
+  });
+
   it('tells a resumed subscription whether the topic published since its cursor', async () => {
     const harness = createHarness();
     const connection = await openConnection(harness, 'connection-resume');

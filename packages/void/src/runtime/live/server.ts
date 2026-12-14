@@ -129,6 +129,11 @@ type TopicParts = {
    * or drops empty parts at the end.
    */
   count: number;
+  /**
+   * The longest JSON-encoded subscription id the root has sent to a part, in bytes. The root
+   * checks an event's size against it so a part never refuses an event others received.
+   */
+  idBytes: number;
 };
 
 type ActiveSubscription = {
@@ -155,6 +160,11 @@ type ActiveConnection = {
    * left by an earlier subscription with the same id can't match a newer one.
    */
   revision: number;
+  /**
+   * Subscribe revisions whose topic registration hasn't answered yet, and whether a revoke reached
+   * them meanwhile. The topic may already deliver to them, so they aren't stale.
+   */
+  registering: Map<number, { revoked: boolean }>;
   limits: LiveLimits;
 };
 
@@ -275,6 +285,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
             writeChain: Promise.resolve(),
             queued: 0,
             revision: 0,
+            registering: new Map(),
             limits: message.limits,
           };
           try {
@@ -346,18 +357,34 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           lastSeenAt: Date.now(),
           owner: connection.owner,
         };
-        const response = await this.topicStub(message.streamId, topicKey).fetch(
-          internalUrl('/register'),
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              ...row,
-              limits: message.limits,
-              authorizedAt: message.authorizedAt,
-              resume: operation.resume,
-            } satisfies RegisterRequest),
-          },
-        );
+        const registration = { revoked: false };
+        connection.registering.set(revision, registration);
+        let response: Response;
+        try {
+          response = await this.topicStub(message.streamId, topicKey).fetch(
+            internalUrl('/register'),
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                ...row,
+                limits: message.limits,
+                authorizedAt: message.authorizedAt,
+                resume: operation.resume,
+              } satisfies RegisterRequest),
+            },
+          );
+        } finally {
+          connection.registering.delete(revision);
+        }
+        if (registration.revoked) {
+          results.push({
+            ok: false,
+            kind: 'subscribe',
+            id: operation.id,
+            error: { code: 'REVOKED', message: 'live: access to this topic was revoked.' },
+          });
+          continue;
+        }
         if (!response.ok) {
           results.push({
             ok: false,
@@ -441,6 +468,15 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         return new Response('connection missing', { status: 410 });
       }
       for (const row of message.subscriptions) {
+        const registration =
+          row.generation === connection.generation
+            ? connection.registering.get(row.revision)
+            : undefined;
+        if (registration) {
+          // Its subscribe answers REVOKED instead of a revoked event.
+          registration.revoked = true;
+          continue;
+        }
         if (isStaleSubscriber(row, connection)) {
           continue;
         }
@@ -492,37 +528,51 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     /**
      * The root keeps the first subscriptions itself (part 0, the only part a small topic has) and
      * places the rest in the lowest part with room, opening a new part when every part is full.
-     * Each part's own count decides; the root's view of its parts only saves requests.
+     * Each part's own count decides; the root's view of its parts only saves requests. Looking for
+     * stale rows costs a request per connection, so the root does it only once every part is full.
      */
     private async register(request: RegisterRequest): Promise<Response> {
-      if (await this.isRevoked(request)) {
-        return new Response('revoked', { status: 403 });
-      }
       const max = request.limits.maxSubscriptionsPerTopic;
       if (request.part !== undefined) {
-        const count = await this.registerLocal(request, partCapacity(max, request.part));
-        return count === null
-          ? new Response('topic part full', { status: 409 })
-          : Response.json({ ok: true, part: request.part, count } satisfies RegisterResponse);
+        const result = await this.registerLocal(request, partCapacity(max, request.part), true);
+        return typeof result === 'number'
+          ? Response.json({
+              ok: true,
+              part: request.part,
+              count: result,
+            } satisfies RegisterResponse)
+          : registerRefusal(result);
       }
 
-      const cursor = this.currentCursor();
-      const accepted = (part: number, count: number): Response =>
-        Response.json({
+      // The cursor is read once the row is in place, so an event published before then counts as
+      // missed rather than being lost silently.
+      const accepted = (part: number, count: number): Response => {
+        const cursor = this.currentCursor();
+        return Response.json({
           ok: true,
           part,
           count,
           cursor,
           ...(request.resume !== undefined && { missed: request.resume !== cursor }),
         } satisfies RegisterResponse);
+      };
 
-      const count = await this.registerLocal(request, partCapacity(max, 0));
-      if (count !== null) {
-        return accepted(0, count);
-      }
       const parts = await this.loadParts(request.streamId, request.topicKey);
       const partLimit = Math.min(LIVE_TOPIC_MAX_PARTS, Math.ceil(max / LIVE_TOPIC_PART_SIZE));
+      let result = await this.registerLocal(request, partCapacity(max, 0), partLimit === 1);
+      if (typeof result === 'number') {
+        return accepted(0, result);
+      }
+      if (result === 'revoked') {
+        return registerRefusal(result);
+      }
+      const tried = new Set<number>();
       const tryPart = async (part: number): Promise<Response | null> => {
+        tried.add(part);
+        // A revoke that finished while this request waited must still hold.
+        if (await this.isRevoked(request)) {
+          return registerRefusal('revoked');
+        }
         const response = await this.forwardRegister(request, part);
         if (response.status === 409) {
           return null;
@@ -534,7 +584,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         return accepted(part, registered.count);
       };
 
-      for (let part = 1; part < parts.count; part++) {
+      for (let part = 1; part < Math.min(parts.count, partLimit); part++) {
         if (!this.partState(part).full) {
           const response = await tryPart(part);
           if (response) {
@@ -552,18 +602,30 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       }
       // The root hears about departures only when it publishes, so a part it thinks is full may
       // have room by now. Ask before refusing.
-      for (let part = 1; part < parts.count; part++) {
-        if (this.partState(part).full) {
+      for (let part = 1; part < Math.min(parts.count, partLimit); part++) {
+        if (!tried.has(part)) {
           const response = await tryPart(part);
           if (response) {
             return response;
           }
         }
       }
-      return new Response('topic full', { status: 409 });
+      if (partLimit > 1) {
+        result = await this.registerLocal(request, partCapacity(max, 0), true);
+        if (typeof result === 'number') {
+          return accepted(0, result);
+        }
+      }
+      return registerRefusal(result);
     }
 
     private async forwardRegister(request: RegisterRequest, part: number): Promise<Response> {
+      const parts = await this.loadParts(request.streamId, request.topicKey);
+      const idBytes = encodedIdBytes(request.subscriptionId);
+      if (idBytes > parts.idBytes) {
+        parts.idBytes = idBytes;
+        await this.state.storage.put(partIdBytesKey(request.streamId, request.topicKey), idBytes);
+      }
       const state = this.partState(part);
       state.inflight++;
       state.empty = false;
@@ -583,8 +645,15 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       }
     }
 
-    /** Stores the row unless this object already holds `capacity` live rows. Returns the new count. */
-    private async registerLocal(row: RegisterRequest, capacity: number): Promise<number | null> {
+    /**
+     * Stores the row unless this object already holds `capacity` live rows, looking for stale rows
+     * to make room when `reclaim` is set. Returns the new count.
+     */
+    private async registerLocal(
+      row: RegisterRequest,
+      capacity: number,
+      reclaim: boolean,
+    ): Promise<number | 'full' | 'revoked'> {
       const prefix = subscriberPrefix(row.streamId, row.topicKey);
       const current = await this.state.storage.list<SubscriberRow>({ prefix });
       const deletedKeys = new Set<string>();
@@ -602,7 +671,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       }
 
       let activeRows = [...current].filter(([key]) => !deletedKeys.has(key));
-      if (activeRows.length >= capacity) {
+      if (reclaim && capacity > 0 && activeRows.length >= capacity) {
         for (const key of await this.findStaleSubscriberKeys(activeRows, row.limits)) {
           deletedKeys.add(key);
         }
@@ -613,7 +682,11 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         await this.state.storage.delete([...deletedKeys]);
       }
       if (activeRows.length >= capacity) {
-        return null;
+        return 'full';
+      }
+      // Checked after every await above: a revoke that finished meanwhile must still hold.
+      if (await this.isRevoked(row)) {
+        return 'revoked';
       }
       await this.state.storage.put(subscriberKey(row), storedRow(row));
       await this.schedulePruneAlarm();
@@ -647,8 +720,22 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       if (message.part !== undefined) {
         return this.publishPart(message);
       }
-      const event = { ...message, cursor: this.nextCursor() };
       const parts = await this.loadParts(message.streamId, message.topicKey);
+      // Every subscriber gets the event or none does: check it against the longest subscription id
+      // in the topic before delivering anywhere.
+      const rows = await this.state.storage.list<SubscriberRow>({
+        prefix: subscriberPrefix(message.streamId, message.topicKey),
+      });
+      let idBytes = parts.count > 1 ? parts.idBytes : 0;
+      for (const row of rows.values()) {
+        idBytes = Math.max(idBytes, encodedIdBytes(row.subscriptionId));
+      }
+      const max = message.limits.maxEncodedEventSize;
+      const next = `${this.cursor.epoch}:${this.cursor.seq + 1}`;
+      if (encodedLiveEventSize(liveEvent('', { ...message, cursor: next })) + idBytes > max) {
+        return payloadTooLargeResponse(max);
+      }
+      const event = { ...message, cursor: this.nextCursor() };
       const targets: Array<number> = [];
       for (let part = 1; part < parts.count; part++) {
         if (!this.partState(part).empty) {
@@ -884,8 +971,9 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
     private async loadParts(streamId: string, topicKey: string): Promise<TopicParts> {
       if (!this.parts) {
-        const count = (await this.state.storage.get<number>(partsKey(streamId, topicKey))) ?? 1;
-        this.parts ??= { count };
+        const count = await this.state.storage.get<number>(partsKey(streamId, topicKey));
+        const idBytes = await this.state.storage.get<number>(partIdBytesKey(streamId, topicKey));
+        this.parts ??= { count: count ?? 1, idBytes: idBytes ?? 0 };
       }
       return this.parts;
     }
@@ -1033,11 +1121,26 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 }
 
 /** How many subscriptions part `part` may hold under the topic's limit. */
+function registerRefusal(reason: 'full' | 'revoked'): Response {
+  return reason === 'revoked'
+    ? new Response('revoked', { status: 403 })
+    : new Response('topic full', { status: 409 });
+}
+
 function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
   return Math.max(
     0,
     Math.min(LIVE_TOPIC_PART_SIZE, maxSubscriptionsPerTopic - part * LIVE_TOPIC_PART_SIZE),
   );
+}
+
+function partIdBytesKey(streamId: string, topicKey: string): string {
+  return `partids:${streamId}:${topicKey}`;
+}
+
+/** The bytes a subscription id adds to an encoded event. */
+function encodedIdBytes(subscriptionId: string): number {
+  return textEncoder.encode(JSON.stringify(subscriptionId)).byteLength - 2;
 }
 
 function partsKey(streamId: string, topicKey: string): string {
@@ -1066,6 +1169,9 @@ function activeSubscriptionCount(connection: ActiveConnection): number {
 function isStaleSubscriber(row: SubscriberRow, connection: ActiveConnection): boolean {
   if (row.generation !== connection.generation) {
     return true;
+  }
+  if (connection.registering.has(row.revision)) {
+    return false;
   }
   const subscription = connection.subscriptions.get(row.subscriptionId);
   return !subscription || !subscription.active || subscription.revision !== row.revision;
