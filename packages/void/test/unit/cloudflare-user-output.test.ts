@@ -1,7 +1,27 @@
-import { describe, expect, it } from 'vite-plus/test';
-import { formatCloudflareUserMessage } from '../../src/cli/cloudflare-user-output.ts';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import {
+  formatCloudflareUserMessage,
+  logCloudflareUserError,
+} from '../../src/cli/cloudflare-user-output.ts';
 
 describe('Cloudflare user output', () => {
+  it('styles an error after rewriting the commands it names', () => {
+    const chunks: Array<string> = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    const style = vi.fn((text: string) => text.toUpperCase());
+    try {
+      logCloudflareUserError('deploy: run `wrangler deploy` again.', style);
+    } finally {
+      write.mockRestore();
+    }
+    // The rewrite reads the backticks, so the style must see the rewritten text.
+    expect(style).toHaveBeenCalledWith('deploy: run `void deploy --platform cloudflare` again.');
+    expect(chunks.join('')).toContain('DEPLOY: RUN `VOID DEPLOY --PLATFORM CLOUDFLARE` AGAIN.');
+  });
+
   it('keeps real config names and environment variables recognizable', () => {
     expect(
       formatCloudflareUserMessage(

@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { SpinnerResult } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { DeployManifest } from '../../src/cli/types.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 // Spy on `readFileSync` to count asset reads. Mocked before any importer of
 // `node:fs` so `package.ts` binds to the spy.
@@ -26,6 +28,7 @@ const noopSpinner = {
   stop: vi.fn(),
   message: vi.fn(),
   clear: vi.fn(),
+  error: vi.fn(),
 };
 vi.mock('@voidzero-dev/vite-plus-prompts', async () => {
   const actual = await vi.importActual<typeof import('@voidzero-dev/vite-plus-prompts')>(
@@ -42,6 +45,7 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async () => {
       error: vi.fn(),
       step: vi.fn(),
       success: vi.fn(),
+      message: vi.fn(),
     },
     spinner: () => noopSpinner,
   };
@@ -66,6 +70,7 @@ const { streamDirectR2Deploy } = await import('../../src/cli/deploy-managed-even
 const { collectAndHashAssets } = await import('../../src/cli/package.ts');
 const { openDeployLog } = await import('../../src/cli/log-file.ts');
 const { PlatformClient } = await import('../../src/cli/client.ts');
+const { DeployProgress, withDeployEstimate } = await import('../../src/cli/deploy-progress.ts');
 
 const fetchMock = vi.fn();
 let originalFetch: typeof globalThis.fetch | undefined;
@@ -265,7 +270,7 @@ function deploy(
     appType?: 'spa' | 'static';
     routing?: Parameters<typeof runStaticDeploy>[10];
     cliLog?: Parameters<typeof runStaticDeploy>[11];
-    notFound?: Parameters<typeof runStaticDeploy>[12];
+    notFound?: Parameters<typeof runStaticDeploy>[13];
   } = {},
 ): Promise<void> {
   return runStaticDeploy(
@@ -281,9 +286,13 @@ function deploy(
     undefined,
     options.routing,
     options.cliLog,
+    undefined,
     options.notFound,
   );
 }
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 describe('direct-to-R2 deploy flow', () => {
   it.each([true, undefined, false])(
@@ -665,6 +674,20 @@ describe('Worker module uploads', () => {
     expect(enabled.finalizeCalls).toHaveLength(1);
   });
 
+  it('makes no Flagship check for a v9 Images app without flags', async () => {
+    const state = installPlatformMocks({ capabilities: { flagship: false } });
+    fetchMock.mockClear();
+    await deployWorker(directOrigin, workerFiles(), ['/index.html'], {
+      ...workerManifest,
+      version: 9,
+      bindings: { images: 'IMAGES' },
+    });
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain(
+      directOrigin + '/capabilities',
+    );
+    expect(state.finalizeCalls).toHaveLength(1);
+  });
+
   it('rejects a conflicting v8 binding before contacting the platform', async () => {
     const manifest: DeployManifest = {
       ...workerManifest,
@@ -711,6 +734,37 @@ describe('Worker module uploads', () => {
     expect(body).not.toHaveProperty('workerFiles');
     // Each buffer is released once R2 has it.
     expect(files.size).toBe(0);
+  });
+
+  it('shows each upload batch with its own bytes', async () => {
+    installPlatformMocks();
+    const messages: Array<string> = [];
+    const spinner = { ...noopSpinner, message: (msg: string) => messages.push(msg) };
+    const progress = new DeployProgress(['upload', 'platform'], []);
+    const { assetManifest, assetFiles } = await collectAndHashAssets(assetsDir);
+
+    await streamDirectR2Deploy({
+      client: new PlatformClient('test-token', { apiUrl: directOrigin }),
+      projectId: 'proj_t',
+      manifest: workerManifest,
+      assetManifest,
+      assetFiles,
+      needed: ['/index.html'],
+      preflightUsed: false,
+      workerFiles: workerFiles(),
+      spinner: withDeployEstimate(spinner as unknown as SpinnerResult, progress, true),
+      progress,
+    });
+
+    // The Worker modules are about 147 KB; the page is under 1 KB.
+    const shown = messages.map((message) => stripVTControlCharacters(message));
+    expect(shown).toContainEqual(
+      expect.stringMatching(/^1\/2 Uploading 2 worker modules to R2 · 0 KB of 147 KB · /),
+    );
+    expect(shown).toContainEqual(
+      expect.stringMatching(/^1\/2 Uploading 1 asset to R2 · 0 KB of 1 KB · /),
+    );
+    expect(Object.keys(progress.run().phases)).toEqual(['upload', 'platform']);
   });
 
   it('uploads nothing when the platform refuses the Worker size', async () => {

@@ -9,7 +9,8 @@ const source = (path) => fileURLToPath(new URL(path, `file://${repositoryRoot}/`
 await build({
   configFile: false,
   root: apiRoot,
-  publicDir: false,
+  // Copied beside client.js and style.css, so its files are served under /admin/.
+  publicDir: 'src/admin/public',
   plugins: [
     fate({
       module: './src/admin/fate/server.ts',

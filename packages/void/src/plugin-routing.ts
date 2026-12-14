@@ -37,7 +37,9 @@ import { writeFileIfChanged } from './codegen/write-if-changed.ts';
 import { getDatabaseAuthDateType, getDatabaseDialect, readConfig } from './config.ts';
 import type { VoidConfig } from './config.ts';
 import { collectPages, collectRevalidate, hasRevalidate } from './isr-config.ts';
+import { computePagesBuildId, endPagesBuild } from './pages/build-id-source.ts';
 import type { VoidMdPlugin } from './pages/islands-plugin.ts';
+import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
@@ -55,9 +57,11 @@ import type {
   PagesCompileOptions,
   WorkerEntryOptions,
 } from './router/compile.ts';
+import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
+import { writeFileAtomic } from './shared/atomic-write.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from './shared/convention-files.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV, loadLocalEnv } from './shared/env.ts';
 import { invalidateSourceAnalysis } from './shared/source-analysis-cache.ts';
@@ -249,6 +253,7 @@ export function routingPlugin(
     }
     const { dts } = generateRouteTypes(scan, routesDir, outDir, pagesDir, {
       typedRoutes: options.routing?.typedRoutes,
+      rewrites: options.routing?.rewrites,
     });
     writeFileIfChanged(join(outDir, 'routes.d.ts'), dts);
   }
@@ -469,6 +474,8 @@ export function routingPlugin(
   let isrRevalidate: number | Record<string, number> | undefined;
   let isrPages: Array<{ pattern: string; revalidate?: number }> | undefined;
   let isrPathRevalidate: Record<string, number> | undefined;
+  // A hash of the client sources, for the fallback ISR namespace.
+  let clientBuildId: (() => string) | undefined;
 
   function getClientAuthPath(id: string): string {
     const framework = VIRTUAL_CLIENT_RE.exec(id)?.[2] as AuthClientFramework | undefined;
@@ -724,6 +731,8 @@ export function routingPlugin(
         durableObjects: options.durableObjects,
         workflows: options.workflows,
       }),
+      // Replace the inode even if another process still has the initial entry open for writing.
+      writeFileAtomic,
     );
   }
 
@@ -734,25 +743,33 @@ export function routingPlugin(
   // so generated types (.void/routes.d.ts) are discovered automatically.
   const outDir = join(root, '.void');
   mkdirSync(outDir, { recursive: true });
-  // Write initial entry — will be re-written with hasQueues once scan completes
+  // Write an initial entry only when none exists; buildStart writes the complete one from the
+  // scan. Every dev server, editor integration and `void prepare` in the project creates a plugin
+  // and shares this file. Replacing a complete entry here would drop its WebSocket exports while
+  // another dev server reads the Worker's exports at startup.
+  const entryPath = join(outDir, 'entry.ts');
   if (options.target) {
     writeNodeEntries(options.target);
-  } else {
-    writeFileIfChanged(
-      join(outDir, 'entry.ts'),
-      compileWorkerEntry({
-        versionMetadataBinding: options.getVersionMetadataBinding?.(),
-        remote,
-        webSocketClasses: options.websocketTombstones,
-        runtimeEnvPath: compileOptions.runtimeEnvPath,
-        runtimeEmailPath,
-        envSchemaModule: getEnvSchemaModule(),
-        sandbox: sandboxEntry,
-        live: options.live,
-        durableObjects: options.durableObjects,
-        workflows: options.workflows,
-      }),
-    );
+  } else if (!existsSync(entryPath)) {
+    const initialEntry = compileWorkerEntry({
+      versionMetadataBinding: options.getVersionMetadataBinding?.(),
+      remote,
+      webSocketClasses: options.websocketTombstones,
+      runtimeEnvPath: compileOptions.runtimeEnvPath,
+      runtimeEmailPath,
+      envSchemaModule: getEnvSchemaModule(),
+      sandbox: sandboxEntry,
+      live: options.live,
+      durableObjects: options.durableObjects,
+      workflows: options.workflows,
+    });
+    try {
+      writeFileSync(entryPath, initialEntry, { flag: 'wx' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
   }
 
   return {
@@ -797,8 +814,21 @@ export function routingPlugin(
         reloadFileRules();
       }
     },
-    config(_, env) {
+    config(userConfig, env) {
       previewing = env.isPreview === true;
+      clientBuildId = () => {
+        const id = computePagesBuildId(
+          root,
+          buildIdExcludes(root, userConfig),
+          clientBuildInputs(root, userConfig, env.mode),
+        );
+        // Every environment has resolved its config by now. Ending the build keeps the
+        // id out of the next build in this process.
+        endPagesBuild(root);
+        // Pages may already have cached its source ID before other plugins configured the client.
+        const defines = resolvedConfig?.environments.client?.define ?? resolvedConfig?.define ?? {};
+        return `${id}\0${JSON.stringify(sortedEntries(defines))}`;
+      };
       routeEnvironment = env.command === 'serve' && !env.isPreview ? 'dev' : 'prod';
       // Dev only, so builds never see the environment.
       const authConfigEnvironmentConfig =
@@ -859,7 +889,7 @@ export function routingPlugin(
 
       return {
         build: {
-          manifest: entries ? true : (_.build?.manifest ?? true),
+          manifest: entries ? true : (userConfig.build?.manifest ?? true),
           ...(entries
             ? {
                 rollupOptions: {
@@ -875,6 +905,10 @@ export function routingPlugin(
       order: 'post',
       handler(_output, bundle) {
         const manifest = this.environment.config.build.manifest;
+        if (this.environment.name !== 'client') {
+          // Only a Worker that bakes ISR in reads the fallback id.
+          stampIsrBuildId(bundle, isrRevalidate === undefined ? '' : (clientBuildId?.() ?? ''));
+        }
         if (this.environment.name === 'client') {
           clientAssets = manifest
             ? stampClientAssetCachePolicy(

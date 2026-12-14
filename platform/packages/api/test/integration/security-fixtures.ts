@@ -14,6 +14,7 @@ import {
   deployments,
   platformSettings,
   projectMembers,
+  projectSecuritySettings,
   projectZeroTrust,
   securityFindings,
   securityScans,
@@ -75,6 +76,21 @@ export async function saveSecurityPolicy(
   };
   await setPlatformSetting(env.db, SECURITY_POLICY_SETTINGS_KEY, policy);
   return policy;
+}
+
+/** Sets the project's own scan rule (M34), as an installation admin would. */
+export async function setProjectRule(
+  env: Db,
+  projectId: string,
+  override: 'inherit' | 'always' | 'never',
+): Promise<void> {
+  await env.db
+    .insert(projectSecuritySettings)
+    .values({ project_id: projectId, policy_override: override })
+    .onConflictDoUpdate({
+      target: projectSecuritySettings.project_id,
+      set: { policy_override: override },
+    });
 }
 
 /** The stored policy row as it is, or undefined when none is saved. */

@@ -9,7 +9,6 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { parseTree } from 'jsonc-parser';
 import type { Node } from 'jsonc-parser';
 import { join } from 'pathslash';
@@ -30,7 +29,7 @@ import {
   planFrameworkConfigMigration,
 } from './framework-config-migrate.ts';
 import { parseJsoncObject } from './generated-wrangler-config.ts';
-import { printSuccess } from './output.ts';
+import { printSuccess, log } from './output.ts';
 
 const LEGACY_FILE = 'void.json';
 

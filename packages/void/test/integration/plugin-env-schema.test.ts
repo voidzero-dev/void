@@ -107,12 +107,14 @@ describe('envSchemaPlugin auto-discovery', () => {
         { root, configFile: false, plugins: [envSchemaPlugin(root), fold] },
         'build',
       );
-      const transform = fold.transform as unknown as (
-        this: { environment: { name: string } },
-        code: string,
-        id: string,
-      ) => Promise<{ code: string }>;
-      const result = await transform.call(
+      const { handler } = fold.transform as unknown as {
+        handler: (
+          this: { environment: { name: string } },
+          code: string,
+          id: string,
+        ) => Promise<{ code: string }>;
+      };
+      const result = await handler.call(
         { environment: { name: 'client' } },
         'import { env } from "void/env"; export const title = env.VITE_TITLE;',
         join(root, 'client.ts'),

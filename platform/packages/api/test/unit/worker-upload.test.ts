@@ -11,6 +11,8 @@ import {
   workerUploadBody,
   workerUploadDeadline,
   WorkerModuleIntegrityError,
+  DURABLE_SNAPSHOT_BUDGET_MS,
+  durableSnapshotDeadline,
 } from '../../src/worker-upload.ts';
 import type { UploadProgress, WorkerModule } from '../../src/worker-upload.ts';
 
@@ -486,6 +488,7 @@ function progressAt(lastProgressAt: number, doneAt?: number): UploadProgress {
     sourcesTotal: 0,
     sourceWaitMs: 0,
     pulling: false,
+    copying: false,
     lastProgressAt,
     done: doneAt !== undefined,
     doneAt,
@@ -543,6 +546,51 @@ describe('uploadWatchdog', () => {
     r2.release('in/1');
     await vi.advanceTimersByTimeAsync(0);
     expect(r2.canceled).toContain('in/1');
+    await expect(drained).rejects.toThrow();
+    watchdog.dispose();
+  });
+
+  it('reports a stall on the module copy when it takes no chunk', async () => {
+    vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const { modules } = storedModules([6, 6]);
+    let aborted = false;
+    const upload = workerUploadBody({}, modules, undefined, {
+      // Never takes the chunk until the body stops.
+      write: () =>
+        new Promise<void>((resolve) => {
+          const wait = setInterval(() => {
+            if (aborted) {
+              clearInterval(wait);
+              resolve();
+            }
+          }, 1);
+        }),
+      close() {},
+      abort() {
+        aborted = true;
+      },
+    });
+    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
+    const reader = upload.stream.getReader();
+    const drained = (async () => {
+      for (;;) {
+        if ((await reader.read()).done) {
+          return;
+        }
+      }
+    })();
+    drained.catch(() => {});
+    while (!upload.progress().copying) {
+      await new Promise((resolve) => {
+        setImmediate(resolve);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(watchdog.fired()).toBe('idle');
+    expect(watchdog.stalledOn()).toBe('copy');
+    upload.release(watchdog.signal.reason);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(aborted).toBe(true);
     await expect(drained).rejects.toThrow();
     watchdog.dispose();
   });
@@ -623,5 +671,30 @@ describe('workerUploadDeadline', () => {
     expect(workerUploadDeadline(1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS)).toBe(
       1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS,
     );
+  });
+});
+
+describe('durableSnapshotDeadline', () => {
+  it('gives its own budget outside a deployment run', () => {
+    vi.useFakeTimers({ now: 1000 });
+    expect(durableSnapshotDeadline(undefined)).toEqual({
+      deadline: 1000 + DURABLE_SNAPSHOT_BUDGET_MS,
+      timeout: new Error(
+        `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+      ),
+    });
+  });
+
+  it('leaves the Worker upload one attempt before the run deadline', () => {
+    vi.useFakeTimers({ now: 1000 });
+    const runDeadline = 1000 + 200_000;
+    const limit = durableSnapshotDeadline(runDeadline);
+    expect(limit.deadline).toBe(runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS);
+    expect(limit.timeout.message).toBe(
+      'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+    );
+    // A snapshot that ends at its deadline still lets the upload start.
+    vi.setSystemTime(limit.deadline);
+    expect(workerUploadDeadline(runDeadline)).toBe(runDeadline);
   });
 });

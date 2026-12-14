@@ -23,11 +23,15 @@ afterEach(() => vi.unstubAllEnvs());
 
 it('passes interactive cancellation through to the native spinner', () => {
   mocks.ci.mockReturnValue(false);
-  const native = { start: vi.fn() };
+  const native = { start: vi.fn(), stop: vi.fn() };
   mocks.spinner.mockReturnValue(native);
   const onCancel = vi.fn();
-  expect(createSpinner({ onCancel }, true)).toBe(native);
+  const progress = createSpinner({ onCancel }, true);
   expect(mocks.spinner).toHaveBeenCalledWith({ onCancel });
+  progress.start('Installing dependencies');
+  progress.stop('Installed dependencies');
+  expect(native.start).toHaveBeenCalledWith('Installing dependencies');
+  expect(native.stop).toHaveBeenCalledWith('Installed dependencies');
 });
 
 it('passes the elapsed-time indicator through to the native spinner', () => {

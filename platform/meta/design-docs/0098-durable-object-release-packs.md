@@ -1,0 +1,200 @@
+---
+title: Release module packs for Durable Object hosts
+status: proposed
+created: 2026-12-11
+---
+
+# Release module packs for Durable Object hosts
+
+A custom Durable Object class runs in its own host Worker, and every release replays the whole
+application onto it. At cutover, on rollback and when compensation moves a host back, the
+platform reads each module from the store again ([content-addressed Worker modules](./0097-content-addressed-worker-modules.md)).
+That costs one R2 read per module, per host. This design keeps one more copy of a release's
+modules, written as a single R2 object, so each host replay takes one read.
+
+## Where the time goes
+
+The platform logs each application upload (`worker_upload attempt_done`). Workers Logs of a
+test installation, 2026-12-11, five deploys of a 2,612-module app with a 10.2 MB body:
+
+| Field          |          Range |
+| -------------- | -------------: |
+| `sendMs`       | 41,549–127,977 |
+| `sourceWaitMs` | 41,548–127,905 |
+| `responseMs`   |    1,177–1,817 |
+
+Waiting for R2 reads accounted for 99.9% of the send. Three deploys of a 52-module app took
+1,305–2,169 ms. The 1,307-module app with two classes spent about 115 seconds in
+`worker_upload` on each of two deploys, by the CLI's event timestamps.
+
+The upload opens up to four modules ahead of the one it sends (`WORKER_UPLOAD_READ_AHEAD`). A
+local run of `workerUploadBody` with a 50 ms mocked read finished 200 modules in 2.55 seconds,
+against 10 seconds one at a time, with four reads in flight. So the live numbers mean
+41.5–128 s × 4 / 2,612 modules ≈ 64–196 ms per read. Workers count R2 calls toward
+[six connections waiting for response headers](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
+The PUT to Cloudflare holds one of those until its body ends, so at most five reads can be in
+flight: 5/4, or 25% more throughput at best.
+
+Bytes are not the cost, and neither are source maps. In the 1,307-module app's build output
+they make up 69% of 51.7 MB (650 maps, 35.5 MB, beside 681 JavaScript files, 16.2 MB), but dropping them from the host
+would remove only half of its reads and would lose source-mapped stack traces in Durable Object
+code. Cloudflare has no API that reuses modules across scripts or versions. The settings endpoint
+changes bindings and tags without code, but cannot attach assets, and a host's code changes
+whenever any application module does.
+
+## The pack
+
+While a deployment with custom Durable Objects uploads its application Worker, the platform also
+writes the module bytes, in upload order, to `worker-bundles/{projectId}/{deploymentId}/durable/modules.pack`.
+The pack has no header or index of its own. The release snapshot already lists every file with
+its size and SHA-256 in upload order, so module `i` starts at the sum of the sizes before it.
+The snapshot is encrypted and bound to the project and release, so it stays the only authority
+on which bytes belong to a release.
+
+The bytes are copied in step with the upload body as they stream from the store. The isolate
+holds about one chunk for the pack at a time. No module is read twice and no extra read is
+made. The copy holds one more connection while the upload runs, so the four reads ahead,
+the Cloudflare PUT and the pack PUT use all six. Other I/O in that window queues until a read
+gets its headers, which the measurements above put at 64–196 ms.
+
+The pack is an optimization, not a record. A write that fails drops the pack, and the upload
+goes on. The writer adds no timer. A write that hangs holds the body like a storage read that
+hangs, and the upload's existing idle limit (`WORKER_UPLOAD_IDLE_MS`) cuts the attempt. The
+watchdog then reports a stall on the copy, and later attempts go without a pack. After the body
+ends, the platform waits for the pack only as long as the existing response limit
+(`WORKER_UPLOAD_RESPONSE_MS`) and the deployment deadline allow. A pack that does not end at
+the expected length is not stored, because the write has a fixed length. A retried upload writes
+the pack again only if no earlier attempt stored it. An app without custom Durable Objects writes
+no pack and makes no extra call.
+
+A pack holds the module bytes of one upload body, which Cloudflare takes in one request. R2
+takes [up to 4.995 GiB in one PUT](https://developers.cloudflare.com/r2/platform/limits/). A
+larger pack would fail to store and be dropped like any failed write, so no size check is added.
+
+## Reading a pack
+
+A host replay of a release saved in the version 2 snapshot layout reads the pack once, on the
+first module it opens. The pack is used only if its size equals the sum of the snapshot sizes.
+Otherwise every module is read from the store, as before. Each module is a slice of the one
+stream, read only when the upload body reaches it, and checked against its size and SHA-256
+before it ends. A slice that fails the check stops the body before its closing boundary, as a
+store module that fails does. The platform then deletes the pack and replays the release once
+more from the store, within the same deadline. If R2 stalls while opening or reading the pack,
+the idle watchdog triggers the same fallback and leaves the pack in place. A store module that
+fails its check still fails the replay.
+
+Security scans and `materialize-durable-snapshots` read the store, not the pack.
+
+## Reusing the live release's pack in the next upload
+
+A redeploy usually keeps most modules. When a deployment with custom Durable Objects uploads its
+application Worker, it reads the modules it shares with the live release from that release's pack.
+The live release is the project's `active_deployment_id` as read at admission. It is only a cache
+key, so no lock is taken.
+
+The platform reads the live release's version 2 snapshot for the pack's modules: SHA-256 and size,
+in pack order. The upload body wrote the pack from the same module list, so the order matches. The
+new modules are matched to these entries by digest and size, the n-th copy of a module to the n-th
+copy in the base. Of those matches, the longest run whose base positions increase is kept (a
+longest increasing subsequence), so one pass over the pack serves them all. A module that moved
+costs one store read, not the rest.
+
+Matched modules are slices of one pack read, taken in order. The bytes of base modules the new
+release does not reuse are read and dropped, and the read is canceled after the last match. The
+isolate holds about one chunk at a time. Other modules keep their store reads, and the upload still
+opens them ahead. A redeploy that changes a few modules of a 1,290-module app thus takes one
+pack read and one store read per changed module, instead of 1,290 reads. The pack read holds a
+connection only until its headers arrive.
+
+Each slice is checked against its size and SHA-256, like a store module. The new upload still writes
+its own pack in step with the body, whichever source each module came from.
+
+| Case                                                                                    | Result                                                                     |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| No live release, no snapshot, a version 1 snapshot, or no module with a matching digest | The upload reads as before. Inline modules have no digest and never match. |
+| The snapshot read fails or outlasts its limit                                           | No base is used.                                                           |
+| The pack is missing or has another size than its snapshot lists                         | Matched modules read the store.                                            |
+| A slice differs from its digest                                                         | The attempt runs again without the base. The pack is deleted.              |
+| A pack read fails, or the idle watchdog fires on storage while the pack is read         | The attempt runs again without the base. The pack stays.                   |
+| The attempt reaches its base cutoff                                                     | The attempt runs again without the base. The pack stays.                   |
+
+In the slice and read cases the body stopped before its closing boundary, so Cloudflare saved
+nothing. The attempt runs again at once, does not count as a retry, and shares the upload's
+deadline. A base problem never fails the deployment and is never reported as a changed module. A
+slice that differs from the live release's own snapshot proves the pack wrong for every reader, so
+it is deleted, as a host replay would delete it. The upload does not wait for that delete. A stall
+or read error proves nothing about the bytes.
+
+An attempt that reads the base must end `WORKER_UPLOAD_MIN_ATTEMPT_MS` before the upload deadline,
+so one attempt from the store always fits. A pack that sends a byte now and then never trips the
+idle watchdog, and without this cutoff it could hold the attempt until the deadline. A body that
+ended before the cutoff may have been saved, and the next attempt checks for that as any retry
+does. No attempt reads the base once the cutoff has passed.
+
+The snapshot read's limit is `WORKER_UPLOAD_IDLE_MS`, cut to the base cutoff. With nothing left
+it is skipped, as it is when no module has a digest (inline modules). The read adds one R2 read
+and a decryption to each such deployment. Only apps with custom Durable Objects write packs, so
+only they get a base. Writing packs for other apps would store a copy of every release and is not
+part of this design.
+
+## Relation to the module store
+
+The pack duplicates bytes the store already holds. `modules.json` keeps listing store hashes,
+and the collector keeps the store objects of a release as long as the release keeps its
+`bundle_stored` mark. The pack never stands in for a store object, so losing it costs time and
+not correctness.
+
+A module served from the base pack is not read from the store at upload, so a store object with
+wrong bytes of the right size is not caught there. A current CLI's upload URL request catches it,
+because its ETag differs from the module's MD5 (design doc 0097). Otherwise the next read of the
+store object fails its digest check.
+
+Each pack is the size of its upload's modules. For the 1,307-module app that is 51.7 MB per
+retained release with custom Durable Objects. That is the same order as the per-release module copies
+snapshots kept before the store.
+
+## Cleanup and older platforms
+
+The pack lives under the deployment's `worker-bundles/` prefix, so it is deleted by every path
+that already deletes a release's bundle:
+
+- retention eviction, which deletes the deployment prefix;
+- project teardown, which deletes `worker-bundles/{projectId}/` (`deleteProjectAssets`);
+- the sweep of bundles left by failed and canceled deployments.
+
+Older platform code ignores the object, and it is deleted with the prefix. A rollback below
+this release keeps working. Releases saved before packs, and version 1 snapshots, replay from
+the store or the legacy prefix as before.
+
+## Limits
+
+The design adds no numeric constant. It relies on these:
+
+| Limit                                      | Value                                         | Source                                                                                                     |
+| ------------------------------------------ | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Connections waiting for headers            | 6 per invocation                              | [Workers limits](https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections) |
+| R2 single PUT                              | 4.995 GiB                                     | [R2 limits](https://developers.cloudflare.com/r2/platform/limits/)                                         |
+| Modules read ahead                         | `WORKER_UPLOAD_READ_AHEAD`, 4 modules / 8 MiB | Existing; leaves one connection beside the PUT                                                             |
+| Idle limit, bounds a hung pack write       | `WORKER_UPLOAD_IDLE_MS`, 60 s                 | Existing upload watchdog                                                                                   |
+| Response limit, bounds the final pack wait | `WORKER_UPLOAD_RESPONSE_MS`, 120 s            | Existing upload watchdog                                                                                   |
+
+## Not in this design
+
+- Packs for apps without custom Durable Objects, which would let their uploads use a base too.
+- Uploading hosts in parallel. They share the same six connections, so the reads would not get
+  faster.
+
+## Verification
+
+- Integration tests through the deploy and rollback routes: a deploy stores a pack of the
+  release modules, and a cutover and a rollback replay the host with one pack read and no
+  per-module store reads.
+- An app without custom Durable Objects writes no pack.
+- A missing pack falls back to the store. A corrupted pack is deleted, and the replay succeeds
+  from the store. A changed store module still fails closed when the pack is gone.
+- A failed pack write does not fail the deployment.
+- A pack write that hangs is cut by the idle limit and reported as a stall on the copy.
+- A redeploy that changes one module reads the live release's pack once and the store once,
+  stores a pack of its own modules, and both releases still replay from their packs.
+- A base slice that differs, and a base read that stalls, fall back to the store and the
+  deployment goes live. Only the differing pack is deleted.

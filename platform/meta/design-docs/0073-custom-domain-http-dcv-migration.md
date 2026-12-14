@@ -5,6 +5,16 @@ status: implemented
 
 # Custom domain HTTP certificate validation
 
-Custom domains use HTTP certificate validation and a separate DNS ownership check. The user publishes a traffic CNAME and a per-host _cf-custom-hostname TXT value. The platform activates routing only after Cloudflare reports the hostname and certificate active and no ownership challenge remains. The certificate method itself is not the ownership proof. Cloudflare also accepts the traffic CNAME as ownership proof, so a leftover or wildcard CNAME that points at the platform lets the first project that adds the hostname activate it. The platform accepts this, as other hosting platforms do, so setup needs only the CNAME.
+Custom domains use HTTP certificate validation so Cloudflare can issue and
+renew the certificate without a user-managed ACME record. Hostname ownership
+is checked separately. Publish the traffic CNAME and any ownership TXT record
+shown by the CLI. Cloudflare may accept the CNAME itself as proof, including
+an existing wildcard CNAME pointing at the platform.
 
-HTTP validation removes user-managed _acme-challenge records and lets Cloudflare renew certificates without new DNS tokens. Existing TXT-validated domains can still pass the method-independent activation gate. Pending registrations are cleaned up after seven days. The [domain routes](../../packages/api/src/routes/domains.ts), [Cloudflare API wrapper](../../packages/api/src/provisioning/cloudflare-api.ts), and [CLI reference](../../../docs/reference/cli.md) define the current flow.
+The [activation check](../../packages/api/src/provisioning/activate-domain.ts)
+requires an active hostname, an active certificate, and no outstanding DNS or
+HTTP ownership challenge. It also needs a deployed project to publish routing.
+The same check works for older certificates validated by TXT. After seven days the cleanup job
+rechecks pending registrations with Cloudflare before removing unverified domains.
+It preserves verified hostnames. See the
+[domain commands](../../../docs/reference/cli/domains.md).

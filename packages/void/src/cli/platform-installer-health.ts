@@ -41,6 +41,21 @@ export class PlatformAccessBlockedError extends Error {
   }
 }
 
+// Cloudflare applies a new Access application or public path override some
+// seconds after its API accepts it. Wait up to a minute for that.
+const ACCESS_PROPAGATION_RETRIES = 30;
+const ACCESS_PROPAGATION_DELAY_MS = 2000;
+
+function isAccessLoginRedirect(response: Response): boolean {
+  const location = response.headers.get('location');
+  return (
+    response.status === 302 &&
+    !!location &&
+    URL.canParse(location) &&
+    new URL(location).hostname.endsWith('.cloudflareaccess.com')
+  );
+}
+
 async function platformProbeFailure(
   label: string,
   url: string,
@@ -95,6 +110,18 @@ export async function verifyPlatformHealth(
       }
     }
   };
+  // Installation can add the dispatch `/health` Access exception moments before
+  // this check. Until it takes effect, Access still redirects the probe to login.
+  const requestDispatch = async (url: string): Promise<Response> => {
+    for (let attempt = 0; ; attempt++) {
+      const response = await request(url);
+      if (attempt === ACCESS_PROPAGATION_RETRIES || !isAccessLoginRedirect(response)) {
+        return response;
+      }
+      await response.body?.cancel();
+      await delay(ACCESS_PROPAGATION_DELAY_MS);
+    }
+  };
   // Project Zero Trust leaves only this application-domain hostname outside Access.
   const dispatchUrl =
     dispatchOrigin ?? `https://${PLATFORM_HEALTH_HOSTNAME_LABEL}.${applicationBaseDomain}`;
@@ -105,7 +132,7 @@ export async function verifyPlatformHealth(
     request(`${apiUrl}/health`),
     request(`${apiUrl}/.well-known/void-platform`),
     request(`${proxyUrl}/health`),
-    request(`${dispatchUrl}/health`),
+    requestDispatch(`${dispatchUrl}/health`),
     emailGatewayHealthUrl ? request(emailGatewayHealthUrl) : undefined,
   ]);
   if (!health.ok) {

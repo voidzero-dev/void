@@ -122,6 +122,30 @@ export function securityLabel(value: unknown, max = 80): string | null {
   return inCharset(value, max, '._:/ @-+') ? value : null;
 }
 
+export type SecurityContainerStart = Readonly<{ ms: number; starts: number }>;
+
+/**
+ * `container_start`, which the controller adds to each status it reports (#966): the ms
+ * from the first container start to its first command, and the starts it took. `null`
+ * from an older controller.
+ */
+export function securityContainerStart(status: unknown): SecurityContainerStart | null {
+  const start =
+    typeof status === 'object' && status !== null && !Array.isArray(status)
+      ? (status as { container_start?: unknown }).container_start
+      : undefined;
+  if (typeof start !== 'object' || start === null) {
+    return null;
+  }
+  const { ms, starts } = start as Record<string, unknown>;
+  return Number.isSafeInteger(ms) &&
+    (ms as number) >= 0 &&
+    Number.isSafeInteger(starts) &&
+    (starts as number) > 0
+    ? { ms: ms as number, starts: starts as number }
+    : null;
+}
+
 /** Reads `status.json`; another scan or attempt, or a wrong status/reason pair, is bad output. */
 export function parseRunnerStatus(
   value: unknown,
@@ -670,6 +694,8 @@ export async function ingestSecurityScanResult(
       scanId,
       attempt,
       errorClass: status.errorClass,
+      // Only this log keeps a retried attempt's container start (#966).
+      containerStart: securityContainerStart(report.status),
     });
     await afterAttempt(env, scanId, attempt);
     return { ok: true, kind: 'retried' };

@@ -44,17 +44,19 @@ export const head = defineHead<Props>((c, props) => {
 
 Set site-wide head defaults in `void.config.ts`:
 
-```json
-{
-  "head": {
-    "titleTemplate": "%s | My Site",
-    "htmlAttrs": { "lang": "en" },
-    "meta": [
-      { "charset": "utf-8" },
-      { "name": "viewport", "content": "width=device-width, initial-scale=1" }
-    ]
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  head: {
+    titleTemplate: '%s | My Site',
+    htmlAttrs: { lang: 'en' },
+    meta: [
+      { charset: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+    ],
+  },
+});
 ```
 
 `titleTemplate` wraps the page title. `%s` is replaced with whatever `head()` returns as `title`. A page returning `{ title: "About" }` with the template above produces `<title>About | My Site</title>`.
@@ -157,6 +159,59 @@ This works in config, middleware, and page head data, including client-side navi
 
 Absolute URLs and other tags keep the values you provide. For prerendered pages, provide an absolute URL such as `https://example.com/og-image.jpg`: the build does not know your site's origin and leaves relative paths as written.
 
+## Content Security Policy
+
+To block injected markup from running scripts or adding styles, send a nonce-based policy with Hono's `secureHeaders` middleware. List its `NONCE` in `scriptSrc` and `styleSrc`, and Void adds the request's nonce to the inline scripts and styles it renders per request: `head.script` entries, deferred props, the framework's streaming and hydration scripts, dev server styles, and error pages.
+
+```ts
+// middleware/01.csp.ts
+import { NONCE, secureHeaders } from 'hono/secure-headers';
+
+export default secureHeaders({
+  contentSecurityPolicy: {
+    defaultSrc: ["'self'"],
+    scriptSrc: ["'self'", NONCE],
+    styleSrc: ["'self'", NONCE],
+    // Page data, actions, prefetching, `void/ws` and the dev server's HMR socket.
+    connectSrc: ["'self'"],
+    // Markdown code blocks color tokens with `style` attributes and can embed `data:` images.
+    styleSrcAttr: ["'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    objectSrc: ["'none'"],
+    baseUri: ["'none'"],
+  },
+});
+```
+
+Void needs neither `'unsafe-eval'` nor `blob:`. Module scripts and preloads also carry the nonce, so you can add `'strict-dynamic'` to `scriptSrc`. Don't set `nonce` on `head.script` entries yourself: Void adds it, and leaves it out of the page data sent to the browser.
+
+The copy button on Markdown code blocks uses an inline script that is built into the page, so it can't carry the nonce. Add its hash to `scriptSrc`, or the button won't copy. Open a Markdown page with a code block in Chrome: the console error for the blocked script names the `'sha256-…'` source to add. The hash changes only when a Void update changes the script.
+
+```ts
+scriptSrc: ["'self'", NONCE, "'sha256-…'"],
+```
+
+If your middleware writes the header itself, generate a nonce for each request and set it as `secureHeadersNonce`, the key `secureHeaders` uses, before calling `next()`:
+
+```ts
+// middleware/01.csp.ts
+import { defineMiddleware } from 'void';
+
+export default defineMiddleware(async (c, next) => {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  c.set('secureHeadersNonce', nonce);
+  c.header(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'nonce-${nonce}'`,
+  );
+  await next();
+});
+```
+
+[ISR](../edge/revalidation.md) and [edge prerendering](../edge/prerendering.md) don't store a page whose policy uses a nonce, since every visitor would get the same one. Those pages, including Markdown pages, render on every request. To keep a page cached, send it a policy with hashes instead of a nonce.
+
+A missing path with a file extension, such as `/old.html`, gets the `404.html` the build writes. Void's default page gets the request's nonce, but one built from `pages/_not-found` or your own `public/404.html` has none, so its scripts don't run under the policy.
+
 ## HeadDescriptor
 
 Page `head()`, middleware `headDefaults` and the `head` config also accept `titleTemplate?: string` (the `HeadConfig` type).
@@ -197,3 +252,92 @@ This produces `<title>Getting Started</title>` and `<meta name="description" con
 Titles, meta tags, and links update automatically on client-side navigation.
 
 `script`, `htmlAttrs`, and `bodyAttrs` are SSR-only.
+
+### Setting the head from a component {#use-head}
+
+Some head content is only known once the page renders in the browser, such as a name read from a client-side cache. Call `useHead()` to set the title, meta tags, or links while the component is mounted. In Vue, Svelte, and Solid, pass a function so the head follows your reactive state:
+
+::: code-group
+
+```tsx [React]
+// pages/users/[id].tsx
+import { useHead } from '@void/react';
+
+export default function Profile() {
+  const user = useCachedUser(); // { handle, name, avatarUrl } once loaded
+
+  useHead({
+    title: user ? `~${user.handle} · ${user.name}` : undefined,
+    link: user ? [{ rel: 'icon', href: user.avatarUrl }] : [],
+  });
+
+  return <h1>{user?.name}</h1>;
+}
+```
+
+```vue [Vue]
+<!-- pages/users/[id].vue -->
+<script setup lang="ts">
+import { useHead } from '@void/vue';
+
+const user = useCachedUser(); // a ref to { handle, name, avatarUrl } once loaded
+
+useHead(() => ({
+  title: user.value ? `~${user.value.handle} · ${user.value.name}` : undefined,
+  link: user.value ? [{ rel: 'icon', href: user.value.avatarUrl }] : [],
+}));
+</script>
+
+<template>
+  <h1>{{ user?.name }}</h1>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/users/[id].svelte -->
+<script lang="ts">
+  import { useHead } from '@void/svelte';
+
+  const cache = useCachedUser(); // cache.user is { handle, name, avatarUrl } once loaded
+
+  useHead(() => ({
+    title: cache.user ? `~${cache.user.handle} · ${cache.user.name}` : undefined,
+    link: cache.user ? [{ rel: 'icon', href: cache.user.avatarUrl }] : [],
+  }));
+</script>
+
+<h1>{cache.user?.name}</h1>
+```
+
+```tsx [Solid]
+// pages/users/[id].tsx
+import { useHead } from '@void/solid';
+
+export default function Profile() {
+  const user = useCachedUser(); // an accessor for { handle, name, avatarUrl } once loaded
+
+  useHead(() => {
+    const current = user();
+    return {
+      title: current ? `~${current.handle} · ${current.name}` : undefined,
+      link: current ? [{ rel: 'icon', href: current.avatarUrl }] : [],
+    };
+  });
+
+  return <h1>{user()?.name}</h1>;
+}
+```
+
+:::
+
+A `useHead()` override lasts until its component unmounts. Put it in a shared layout to keep the override as you navigate between the layout’s pages.
+
+`useHead()` changes the page's head as follows:
+
+- `title` replaces the page title, wrapped by the same [`titleTemplate`](#page-title-templates) as the page's own. Pass `titleTemplate` to use another one, or `''` to use the title as written. A `titleTemplate` only applies to a `title` from `useHead()`. It does not rewrap the page's own title.
+- `meta` entries replace the ones with the same `name` or `property`.
+- An `icon` link replaces every icon from config, middleware, or `head()`, so the icon above replaces both a `.ico` and an `.svg`. It leaves `apple-touch-icon` alone. An `apple-touch-icon`, `mask-icon`, `canonical`, or `manifest` link replaces the one with the same `rel`, and an `alternate` link replaces the one with the same `hreflang`, `type`, and `media`. Any other link, such as a `stylesheet` or `preconnect`, is added alongside the page's links.
+
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
+
+Set titles and metadata that crawlers should see in `head()`. `useHead()` applies after hydration on pages with client-side navigation. Island pages use the server-rendered head.

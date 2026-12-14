@@ -5,7 +5,7 @@ import { matchLiteralPattern, matchSegmentPattern } from '@void/edge';
  * proven safe to share. Readers reject entries from earlier policies instead
  * of replaying opaque bodies whose private headers were stripped at write time.
  */
-export const SHARED_CACHE_POLICY_VERSION = 3 as const;
+export const SHARED_CACHE_POLICY_VERSION = 4 as const;
 export const SHARED_CACHE_POLICY_HEADER = 'x-void-shared-cache-policy';
 
 /** Stamp an internal edge-cache representation with the policy that admitted it. */
@@ -13,9 +13,42 @@ export function markSharedCachePolicy(headers: Headers): void {
   headers.set(SHARED_CACHE_POLICY_HEADER, String(SHARED_CACHE_POLICY_VERSION));
 }
 
-/** Reject opaque edge entries admitted before the current privacy policy. */
+/**
+ * Reject opaque edge entries admitted before the current privacy policy,
+ * including pages stored with a CSP nonce before such pages rendered live.
+ */
 export function hasCurrentSharedCachePolicy(response: Response): boolean {
-  return response.headers.get(SHARED_CACHE_POLICY_HEADER) === String(SHARED_CACHE_POLICY_VERSION);
+  return (
+    response.headers.get(SHARED_CACHE_POLICY_HEADER) === String(SHARED_CACHE_POLICY_VERSION) &&
+    !usesCspNonce(response.headers)
+  );
+}
+
+// Pages JSON entries carry no CSP header, so a reader can't tell whether the
+// page that filled one used a nonce. Bump the revision alone to drop JSON
+// entries while HTML entries stay warm. Revision 1: pages with a CSP nonce no
+// longer fill them.
+const PAGES_JSON_CACHE_REVISION = 1;
+const PAGES_JSON_CACHE_POLICY = `${SHARED_CACHE_POLICY_VERSION}.${PAGES_JSON_CACHE_REVISION}`;
+
+/** Stamp a Pages JSON edge entry with the policy that admitted it. */
+export function markPagesJsonCachePolicy(headers: Headers): void {
+  headers.set(SHARED_CACHE_POLICY_HEADER, PAGES_JSON_CACHE_POLICY);
+}
+
+/** Reject Pages JSON edge entries admitted before the current policy. */
+export function hasCurrentPagesJsonCachePolicy(response: Response): boolean {
+  return response.headers.get(SHARED_CACHE_POLICY_HEADER) === PAGES_JSON_CACHE_POLICY;
+}
+
+/**
+ * A CSP nonce must be new on every response, so a stored copy would hand every
+ * visitor the same one. Such responses render live instead of being shared.
+ */
+export function usesCspNonce(headers: Headers): boolean {
+  return ['content-security-policy', 'content-security-policy-report-only'].some((name) =>
+    /(?:^|[\s;,])'nonce-/i.test(headers.get(name) ?? ''),
+  );
 }
 
 /**
@@ -196,7 +229,9 @@ export function decodeIsrCacheEntry(
     return null;
   }
   try {
-    new Headers(unpacked.headers);
+    if (usesCspNonce(new Headers(unpacked.headers))) {
+      return null;
+    }
   } catch {
     return null;
   }
@@ -316,14 +351,22 @@ export function isFrameworkDocumentRequest(request: Request): boolean {
 /** Return whether a response explicitly forbids storage in a shared cache. */
 export function hasSharedCacheOptOut(response: Response): boolean {
   // Only the Pages protocol has a separate cache representation. Every other
-  // header-dependent response must render live, including Vary: *.
+  // header-dependent response must render live, including Vary: *. A Pages
+  // answer varies on Purpose when its loader tells prefetches from navigations;
+  // Pages answers are never stored, so that keeps the page's cached HTML.
+  const pagesAnswer = response.headers.get('X-VoidPages') === 'true';
   if (
     response.headers
       .get('Vary')
       ?.split(',')
       .some((name) => {
         const header = name.trim().toLowerCase();
-        return header !== '' && header !== 'x-voidpages' && header !== 'x-voidpages-version';
+        return (
+          header !== '' &&
+          header !== 'x-voidpages' &&
+          header !== 'x-voidpages-version' &&
+          !(pagesAnswer && header === 'purpose')
+        );
       })
   ) {
     return true;
@@ -343,7 +386,9 @@ export function hasSharedCacheOptOut(response: Response): boolean {
 
 /** Return whether a complete render may be persisted in the shared ISR cache. */
 export function isSharedCacheableResponse(response: Response): boolean {
-  return response.status === 200 && !hasSharedCacheOptOut(response);
+  return (
+    response.status === 200 && !hasSharedCacheOptOut(response) && !usesCspNonce(response.headers)
+  );
 }
 
 /** Resolve the first matching path TTL using Void route-pattern semantics. */
@@ -415,11 +460,14 @@ export function serializeHeaders(response: Response): SerializedHeaders {
 export function normalizePageDataForJsonCache(raw: string): string | null {
   try {
     const parsed: unknown = JSON.parse(raw);
+    // A page whose loader asked how it was requested embeds props for the
+    // document only, which must not answer a client navigation.
     if (
       parsed === null ||
       (typeof parsed === 'object' &&
         (('deferred' in parsed && parsed.deferred !== undefined) ||
-          ('deferredKeys' in parsed && parsed.deferredKeys !== undefined)))
+          ('deferredKeys' in parsed && parsed.deferredKeys !== undefined) ||
+          ('documentProps' in parsed && parsed.documentProps === true)))
     ) {
       return null;
     }

@@ -28,6 +28,21 @@ type NavElement = HTMLElement & { __STAMP?: number };
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/node-static';
 
+// Share the Chromium process. browser.newPage() owns a fresh context for each test.
+const browserTest = it
+  // Vitest requires destructuring even when a fixture has no dependencies.
+  // eslint-disable-next-line no-empty-pattern
+  .extend('browser', { scope: 'file' }, async ({}, { onCleanup }) => {
+    const browser = await chromium.launch();
+    onCleanup(() => browser.close());
+    return browser;
+  })
+  .extend('page', async ({ browser }, { onCleanup }) => {
+    const page = await browser.newPage();
+    onCleanup(() => page.close());
+    return page;
+  });
+
 // The dev test and both build groups share one copy, as they shared the source directory.
 let fixture: IsolatedPlayground;
 let DIST: string;
@@ -83,48 +98,49 @@ function resolveStaticFile(clientDir: string, requestUrl: string): string | null
   return null;
 }
 
-it('uses server page data for navigation and prefetch in static-output dev', async () => {
-  const browser = await chromium.launch();
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  try {
-    server = await startServer((port) => spawnFixtureServer(fixture.root, 'dev', port), 20_000);
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
-    await page.goto(server.base);
-    await page.waitForSelector('#app[data-hydrated="true"]');
-    await page.evaluate(() => {
-      window.__SPA_MARKER = true;
-    });
-    const requests: Array<string> = [];
-    page.on('request', (request) => {
-      if (request.resourceType() === 'fetch') {
-        requests.push(new URL(request.url()).pathname);
+browserTest(
+  'uses server page data for navigation and prefetch in static-output dev',
+  async ({ page }) => {
+    let server: Awaited<ReturnType<typeof startServer>> | undefined;
+    try {
+      server = await startServer((port) => spawnFixtureServer(fixture.root, 'dev', port), 20_000);
+      page.setDefaultTimeout(10_000);
+      await page.goto(server.base);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const requests: Array<string> = [];
+      page.on('request', (request) => {
+        if (request.resourceType() === 'fetch') {
+          requests.push(new URL(request.url()).pathname);
+        }
+      });
+
+      await page.locator('a[href="/legacy"]').click();
+      await page.waitForSelector('[data-testid="legacy-title"]');
+
+      await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            new URL(response.url()).pathname === '/about' &&
+            response.request().headers().purpose === 'prefetch',
+        ),
+        page.locator('a[href="/about"]').hover(),
+      ]);
+      await page.locator('a[href="/about"]').click();
+      await page.waitForSelector('[data-testid="about-title"]');
+
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+      expect(requests).toEqual(['/legacy', '/about']);
+    } finally {
+      if (server) {
+        await killChild(server.child);
       }
-    });
-
-    await page.locator('a[href="/legacy"]').click();
-    await page.waitForSelector('[data-testid="legacy-title"]');
-
-    await Promise.all([
-      page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === '/about' &&
-          response.request().headers().purpose === 'prefetch',
-      ),
-      page.locator('a[href="/about"]').hover(),
-    ]);
-    await page.locator('a[href="/about"]').click();
-    await page.waitForSelector('[data-testid="about-title"]');
-
-    expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
-    expect(requests).toEqual(['/legacy', '/about']);
-  } finally {
-    await browser.close();
-    if (server) {
-      await killChild(server.child);
     }
-  }
-}, 30_000);
+  },
+  30_000,
+);
 
 describe('playground/node-static build (target: node, output: static)', () => {
   beforeAll(async () => {
@@ -237,12 +253,31 @@ describe('playground/node-static build (target: node, output: static)', () => {
     expect(legacyData.url).toBe('/legacy');
   });
 
-  it('serves static output with SPA navigation between prerendered Link routes', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  it('keeps relative social preview URLs in prerendered head as written', () => {
+    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+    expect(html).toContain('<meta property="og:image" content="/og.jpg"');
+    expect(html).not.toContain('http://localhost/og.jpg');
+    const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
+      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+    );
+    expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
+  });
 
-    try {
+  it('prerenders the document and the page data a loader tells apart', () => {
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    expect(html).toContain('>document</p>');
+    // The file serves client navigations and prefetches alike.
+    const data = deserializePageData<{ props: { kind: string } }>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    expect(data.props.kind).toBe('navigation');
+  });
+
+  browserTest(
+    'serves static output with SPA navigation between prerendered Link routes',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
+
       await page.goto(`${staticBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -257,49 +292,38 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(page.url()).toBe(`${staticBase}/about`);
       expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
       expect(await page.evaluate(() => document.querySelector<NavElement>('nav')?.__STAMP)).toBe(1);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('loads static page data directly during SPA navigation', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
+  browserTest('loads static page data directly during SPA navigation', async ({ page }) => {
     page.setDefaultTimeout(10_000);
 
-    try {
-      await page.goto(`${staticBase}/`);
-      await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.goto(`${staticBase}/`);
+    await page.waitForSelector('#app[data-hydrated="true"]');
 
-      const requests: Array<string> = [];
-      page.on('request', (request) => {
-        const url = request.url();
-        if (url.startsWith(staticBase)) {
-          requests.push(`${request.resourceType()} ${url.slice(staticBase.length)}`);
-        }
-      });
+    const requests: Array<string> = [];
+    page.on('request', (request) => {
+      const url = request.url();
+      if (url.startsWith(staticBase)) {
+        requests.push(`${request.resourceType()} ${url.slice(staticBase.length)}`);
+      }
+    });
 
-      await page.evaluate(() => {
-        (document.querySelector('a[href="/about"]') as HTMLAnchorElement).click();
-      });
-      await page.waitForSelector('[data-testid="about-title"]');
+    await page.evaluate(() => {
+      (document.querySelector('a[href="/about"]') as HTMLAnchorElement).click();
+    });
+    await page.waitForSelector('[data-testid="about-title"]');
 
-      expect(requests).toContain('fetch /_void/pages/about.json');
-      expect(requests).not.toContain('fetch /about');
-      expect(requests).not.toContain('document /about');
-    } finally {
-      await page.close();
-      await browser.close();
-    }
+    expect(requests).toContain('fetch /_void/pages/about.json');
+    expect(requests).not.toContain('fetch /about');
+    expect(requests).not.toContain('document /about');
   });
 
-  it('reuses on-demand static page data for non-prefetched Link routes', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  browserTest(
+    'reuses on-demand static page data for non-prefetched Link routes',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
 
-    try {
       await page.goto(`${staticBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -329,16 +353,12 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(
         requests.filter((request) => request === 'fetch /_void/pages/legacy.json'),
       ).toHaveLength(1);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('keeps the query string in router.url on a prerendered React page', async () => {
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage();
+  browserTest(
+    'keeps the query string in router.url on a prerendered React page',
+    async ({ page }) => {
       page.setDefaultTimeout(10_000);
       const errors: Array<string> = [];
       page.on('console', (message) => {
@@ -409,10 +429,8 @@ describe('playground/node-static build (target: node, output: static)', () => {
       expect(await page.textContent('[data-testid="router-first-search"]')).toBe('?foo=bar');
 
       expect(errors).toEqual([]);
-    } finally {
-      await browser.close();
-    }
-  });
+    },
+  );
 
   it('collects prerender paths from the built node app endpoint', async () => {
     const paths = await collectPrerenderPathsNode({
@@ -430,7 +448,7 @@ describe('playground/node-static build (target: node, output: static)', () => {
   });
 });
 
-describe('playground/node-static redirects (target: node, output: static)', () => {
+describe('playground/node-static routing rules (target: node, output: static)', () => {
   let redirectedServer: Server | undefined;
   let externalServer: Server | undefined;
   let redirectedBase: string;
@@ -448,10 +466,35 @@ describe('playground/node-static redirects (target: node, output: static)', () =
             '/legacy': '/about',
             '/external-legacy': 'https://example.com/external',
           },
+          rewrites: { '/alias': '/about' },
         },
       }),
     );
 
+    writeFileSync(
+      join(fixture.root, 'pages/kind-start.tsx'),
+      `
+      import { Link } from '@void/react';
+      export default function Page() { return <Link href="/request-kind">Request kind</Link>; }
+    `,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/alias-start.tsx'),
+      `
+      import { Link } from '@void/react';
+      export default function Page() { return <Link href="/alias" prefetch>Alias</Link>; }
+    `,
+    );
+    writeFileSync(
+      join(fixture.root, 'pages/about.server.ts'),
+      `
+      import { defineHandler, defer } from 'void';
+      export const loader = defineHandler(() => ({
+        description: 'About this app',
+        details: defer(async () => 'Prerendered details'),
+      }));
+    `,
+    );
     // Clear the previous group's build.
     rmSync(join(fixture.root, 'dist'), { recursive: true, force: true });
     rmSync(join(fixture.root, '.void'), { recursive: true, force: true });
@@ -485,7 +528,10 @@ describe('playground/node-static redirects (target: node, output: static)', () =
         return;
       }
 
-      const filePath = resolveStaticFile(clientDir, req.url || '/');
+      const filePath = resolveStaticFile(
+        clientDir,
+        url.pathname === '/alias' ? '/about' : url.pathname,
+      );
       if (!filePath) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
@@ -520,12 +566,11 @@ describe('playground/node-static redirects (target: node, output: static)', () =
     }
   });
 
-  it('honors page redirects before loading static page data sidecars', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10_000);
+  browserTest(
+    'honors page redirects before loading static page data sidecars',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
 
-    try {
       await page.goto(`${redirectedBase}/`);
       await page.waitForSelector('#app[data-hydrated="true"]');
 
@@ -544,27 +589,66 @@ describe('playground/node-static redirects (target: node, output: static)', () =
       expect(requests).toContain('GET /legacy');
       expect(requests).not.toContain('GET /_void/pages/legacy.json');
       expect(await page.locator('[data-testid="legacy-title"]').count()).toBe(0);
-    } finally {
-      await page.close();
-      await browser.close();
-    }
-  });
+    },
+  );
 
-  it('falls back to document navigation for external page redirects', async () => {
-    const browser = await chromium.launch();
-    const page = await browser.newPage();
+  browserTest(
+    'navigates with the page data a loader returned for client navigations',
+    async ({ page }) => {
+      page.setDefaultTimeout(10_000);
+      await page.goto(`${redirectedBase}/kind-start`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const requests: Array<string> = [];
+      page.on('request', (request) => {
+        requests.push(new URL(request.url()).pathname);
+      });
+      // Redirects turn off the static page-data fast path, so the prerendered
+      // HTML answers first. Its props are the document's.
+      await page.getByRole('link', { name: 'Request kind', exact: true }).click();
+      await page.waitForURL(`${redirectedBase}/request-kind`);
+      await expect.poll(() => page.getByTestId('request-kind').textContent()).toBe('navigation');
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+      expect(requests).toEqual(
+        expect.arrayContaining(['/request-kind', '/_void/pages/request-kind.json']),
+      );
+    },
+  );
+
+  browserTest(
+    'prefetches rewritten deferred data and keeps the alias during navigation',
+    async ({ page }) => {
+      await page.goto(`${redirectedBase}/alias-start`);
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.evaluate(() => {
+        window.__SPA_MARKER = true;
+      });
+      const alias = page.getByRole('link', { name: 'Alias', exact: true });
+      const [sidecar] = await Promise.all([
+        page.waitForResponse((response) =>
+          new URL(response.url()).pathname.startsWith('/_void/pages/'),
+        ),
+        alias.hover(),
+      ]);
+      expect(new URL(sidecar.url()).pathname).toBe('/_void/pages/about.json');
+      expect(sidecar.ok()).toBe(true);
+      await alias.click();
+      await page.waitForSelector('[data-testid="about-title"]');
+      expect(page.url()).toBe(`${redirectedBase}/alias`);
+      expect(await page.evaluate(() => window.__SPA_MARKER)).toBe(true);
+    },
+  );
+
+  browserTest('falls back to document navigation for external page redirects', async ({ page }) => {
     page.setDefaultTimeout(10_000);
 
-    try {
-      await page.goto(`${redirectedBase}/`);
-      await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.goto(`${redirectedBase}/`);
+    await page.waitForSelector('#app[data-hydrated="true"]');
 
-      await page.click('a[href="/external-legacy"]');
-      await page.waitForURL(`${externalBase}/external-target`);
-      await page.waitForSelector('text=External Target');
-    } finally {
-      await page.close();
-      await browser.close();
-    }
+    await page.click('a[href="/external-legacy"]');
+    await page.waitForURL(`${externalBase}/external-target`);
+    await page.waitForSelector('text=External Target');
   });
 });

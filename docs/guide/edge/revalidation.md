@@ -13,12 +13,14 @@ Use revalidation with [Void SSR](../ssr.md), [Pages mode](../pages-routing/overv
 
 To keep a rendered page fresh for one minute, set `routing.revalidate` to `60` in `void.config.ts`. The value is in seconds.
 
-```json
-{
-  "routing": {
-    "revalidate": 60
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    revalidate: 60,
+  },
+});
 ```
 
 Set the TTL to `0` to render on each request. To turn off ISR and edge prerendering across the app, set `routing.isr: false`. You can still generate [static HTML at build time](../ssg.md).
@@ -27,17 +29,19 @@ Set the TTL to `0` to render on each request. To turn off ISR and edge prerender
 
 You can set different TTLs for different URL patterns using an object:
 
-```json
-{
-  "routing": {
-    "revalidate": {
-      "/": 60,
-      "/docs/*": 31536000,
-      "/user/*": 0,
-      "*": 30
-    }
-  }
-}
+```ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  routing: {
+    revalidate: {
+      '/': 60,
+      '/docs/*': 31536000,
+      '/user/*': 0,
+      '*': 30,
+    },
+  },
+});
 ```
 
 Rules are matched in order, and the first match wins. The `*` glob matches any characters including `/`.
@@ -94,7 +98,7 @@ Only complete `200` responses are cached. A response with `Cache-Control: privat
 `no-store`, or `no-cache`, or any `Set-Cookie` header, stays private to that request.
 If a public page starts returning one of those headers, Void removes its cached response.
 
-Responses that vary by request headers, such as `Vary: Accept-Language` or `Vary: Origin`, are rendered live. `Vary: *` also disables shared caching. Void's `X-VoidPages` header is supported because HTML and Pages JSON have separate cached responses.
+Responses that vary by request headers, such as `Vary: Accept-Language` or `Vary: Origin`, are rendered live. `Vary: *` also disables shared caching. Pages stay cacheable because a full page load and a client navigation have separate cached responses. A client navigation reads the page data cached with the HTML, unless the loader [checks how it was requested](../pages-routing/loaders.md#client-navigations-and-prefetches). Then client navigations run the loader each time and the HTML stays cached.
 
 ## Cache bypass
 

@@ -1,7 +1,7 @@
+import type { ClientManifest } from '@void/edge';
 import type { Rolldown } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
 import { stampClientAssetCachePolicy } from '../../src/client-asset-manifest.ts';
-import type { ClientManifest } from '../../src/shared/client-manifest.ts';
 
 const MANIFEST = '.vite/manifest.json';
 

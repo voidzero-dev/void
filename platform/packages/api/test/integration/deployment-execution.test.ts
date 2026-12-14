@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { eq, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
@@ -11,15 +12,23 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
+import { R2_CONCURRENCY } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
   failStaleDeployments,
+  getDeployment,
   getProject,
 } from '../../src/db.ts';
+import { DatabaseConnectionLostError } from '../../src/db/client.ts';
+import { MIGRATION_OUT_OF_TIME } from '../../src/deploy/migrations.ts';
+import { CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES } from '../../src/deploy/shared.ts';
 import {
+  DEPLOYMENT_COMPENSATION_RESERVE_MS,
+  DEPLOYMENT_INVOCATION_MS,
   dispatchPendingDeployments,
   getDeploymentOperation,
   processDeploymentBatch,
@@ -33,6 +42,8 @@ import app, { FAST_CRON } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as cleanup from '../../src/provisioning/cleanup.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
+import * as reconcile from '../../src/provisioning/reconcile.ts';
+// oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as deploy from '../../src/routes/deploy.ts';
 import {
   builds,
@@ -43,8 +54,15 @@ import {
   projectMembers,
   users,
   platformAuthSettings,
+  securityScans,
 } from '../../src/schema.ts';
+import { prepareSecurityScanInputFiles } from '../../src/security/input/prepare.ts';
 import type { DeployEvent } from '../../src/types.ts';
+import {
+  WORKER_MODULE_PROTECTION_MS,
+  collectWorkerModules,
+  writeWorkerModuleIndex,
+} from '../../src/worker-modules.ts';
 import { WORKER_UPLOAD_OUT_OF_TIME } from '../../src/worker-upload.ts';
 import { ZeroTrustUnavailableError } from '../../src/zero-trust/errors.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -61,14 +79,16 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { insertRunningScan, saveSecurityPolicy, securityBindings } from './security-fixtures.ts';
+import { appModules, withoutSourcesContent } from './security-input-fixtures.ts';
 
 let env: TestEnv;
 let send: ReturnType<typeof vi.fn>;
 let queuedEnv: ApiEnv['Bindings'];
 let user: Awaited<ReturnType<typeof createTestUser>>;
 let project: Awaited<ReturnType<typeof createTestProject>>;
-const hash = 'a'.repeat(32);
 const bytes = new TextEncoder().encode('<h1>durable</h1>');
+const hash = computeAssetHash(bytes.slice().buffer, '/index.html');
 
 beforeAll(async () => {
   env = await setupEnv();
@@ -604,6 +624,56 @@ describe('durable deployment admission and observation', () => {
     }
   });
 
+  it.each(['running', 'terminal'] as const)('reads a month-old %s receipt', async (status) => {
+    const id = await admit();
+    await env.db
+      .update(deploymentOperations)
+      .set({ status, progress_at: sql`LOCALTIMESTAMP - interval '30 days'` })
+      .where(eq(deploymentOperations.id, id));
+    const response = await getEvents(id, 0);
+    expect(response.status).toBe(200);
+    const page = await response.json<{ terminal: boolean; heartbeat?: { quietMs: number } }>();
+    expect(page.terminal).toBe(status === 'terminal');
+    if (status === 'running') {
+      expect(page.heartbeat?.quietMs).toBeGreaterThanOrEqual(30 * 86_400_000);
+    }
+  });
+
+  it('reports the executor step and how long it has been quiet without storing heartbeats', async () => {
+    const id = await admit();
+    const ownerId = crypto.randomUUID();
+    await env.db
+      .update(deploymentOperations)
+      .set({ owner_id: ownerId, status: 'running' })
+      .where(eq(deploymentOperations.id, id));
+    const heartbeat = async () =>
+      execution.deploymentEventPage(await getDeploymentOperation(env.db, id), 0);
+
+    await execution.appendDeploymentEvent(env.db, id, ownerId, {
+      event: 'heartbeat',
+      step: 'worker_upload',
+    });
+    const fresh = await heartbeat();
+    expect(fresh.events).toEqual([]);
+    expect(fresh.heartbeat).toMatchObject({ step: 'worker_upload', status: 'running' });
+    expect(fresh.heartbeat?.quietMs).toBeGreaterThanOrEqual(0);
+    expect(fresh.heartbeat?.quietMs).toBeLessThan(5000);
+
+    await env.db
+      .update(deploymentOperations)
+      .set({ progress_at: sql`LOCALTIMESTAMP - interval '2 minutes'` })
+      .where(eq(deploymentOperations.id, id));
+    // An executor that lost the lease cannot claim the run is alive.
+    await execution.appendDeploymentEvent(env.db, id, crypto.randomUUID(), {
+      event: 'heartbeat',
+      step: 'prerender',
+    });
+    const quiet = await heartbeat();
+    expect(quiet.heartbeat?.step).toBe('worker_upload');
+    expect(quiet.heartbeat?.quietMs).toBeGreaterThanOrEqual(120_000);
+    expect(quiet.heartbeat?.quietMs).toBeLessThan(130_000);
+  });
+
   it('protects observation with project authorization and rejects a receipt under another owned project', async () => {
     const id = await admit();
     const other = await createTestUser(env.db, 'other-observer');
@@ -727,6 +797,55 @@ describe('durable execution claim and revocation', () => {
     const operation = await getDeploymentOperation(env.db, id);
     expect(operation?.owner_id).toBe('replacement-owner');
     expect(Date.parse(operation.lease_expires_at!)).toBeGreaterThan(Date.now() + 4 * 60_000);
+  });
+
+  it('verifies many approved assets concurrently and still rejects a tampered one', async () => {
+    const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const tampered = 41;
+    for (let index = 0; index < 60; index++) {
+      const path = `/page-${index}.html`;
+      const content = new TextEncoder().encode(`<h1>page ${String(index).padStart(3, '0')}</h1>`);
+      const blake3 = computeAssetHash(content.buffer, path);
+      assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
+      const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
+      await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${blake3}`, stored);
+    }
+    const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
+    expect(response.status).toBe(200);
+    const id = response.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    await env.db
+      .update(deploymentOperations)
+      .set({ payload: { ...operation.payload, oauthApproval: 'approval_test' } })
+      .where(eq(deploymentOperations.id, id));
+    // Approval authority has its own coverage; this test is about asset verification.
+    vi.spyOn(execution, 'assertDeploymentExecutionAuthority').mockResolvedValue();
+    const get = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+    let reading = 0;
+    let mostReading = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'get').mockImplementation(
+      async (key: string, options?: R2GetOptions) => {
+        reading++;
+        mostReading = Math.max(mostReading, reading);
+        try {
+          await new Promise((resolve) => {
+            setTimeout(resolve, 1);
+          });
+          return await get(key, options);
+        } finally {
+          reading--;
+        }
+      },
+    );
+
+    await run(id);
+
+    expect(mostReading).toBeGreaterThan(1);
+    expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'Uploaded asset differs from the artifact approved on Void.',
+      step: 'asset_verify',
+    });
   });
 
   it('rejects admitted work from a collaborator suspended before queued execution', async () => {
@@ -893,6 +1012,83 @@ describe('durable execution claim and revocation', () => {
       expect(await countUserDeploymentsToday(env.db, user.id)).toBe(1);
     },
   );
+
+  it.each([
+    { leftMs: 120_000, outcome: 'live' },
+    { leftMs: 20_000, outcome: 'failed' },
+  ])('limits a migration to the $leftMs ms left in the run', async ({ leftMs, outcome }) => {
+    const migrations = {
+      dialect: 'sqlite',
+      pending: 1,
+      protocolVersion: 2,
+      classifierVersion: 1,
+      migrationListHash: `sha256:${'1'.repeat(64)}`,
+      stability: 'stable',
+    };
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    let appTimeoutMs: number | undefined;
+    queuedEnv.DISPATCH = {
+      get: () => ({
+        fetch: async (request: Request) => {
+          const pathname = new URL(request.url).pathname;
+          if (pathname === '/__void/ready') {
+            // A long Worker upload left this much of the run.
+            offset = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS - leftMs;
+            return Response.json({ ready: true });
+          }
+          if (pathname === '/__void/migrate/capabilities') {
+            return Response.json({
+              ...migrations,
+              destructiveValidation: 'passed',
+              endpoints: {
+                app: '/__void/migrate/app',
+                reconcile: '/__void/migrate/app/attempt/:attemptId',
+              },
+            });
+          }
+          if (pathname === '/__void/migrate/app') {
+            // The app request's signal was the last one created.
+            appTimeoutMs = timeouts.mock.calls.at(-1)?.[0];
+            return Response.json({
+              ok: true,
+              migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
+            });
+          }
+          return new Response('<h1>durable</h1>', { headers: { 'content-type': 'text/html' } });
+        },
+      }),
+    } as unknown as DispatchNamespace;
+    const response = await post(crypto.randomUUID(), {
+      ...payload(),
+      manifest: {
+        version: 3,
+        assetManifestVersion: 2,
+        bindings: { d1: ['DB'] },
+        type: 'void',
+        migrations,
+      },
+      workerFiles: { 'index.js': btoa('export default {};') },
+    });
+    const id = response.headers.get('x-void-deployment-id')!;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+
+    await run(id);
+
+    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: outcome }]);
+    if (outcome === 'live') {
+      expect(appTimeoutMs).toBeLessThanOrEqual(leftMs);
+      expect(appTimeoutMs).toBeGreaterThan(leftMs - 10_000);
+    } else {
+      expect(appTimeoutMs).toBeUndefined();
+      expect((await getDeploymentOperation(env.db, id))?.events.at(-1)?.event).toEqual({
+        event: 'error',
+        message: MIGRATION_OUT_OF_TIME,
+        step: 'migration',
+      });
+    }
+  });
 
   it.each(['snapshot', 'update'])(
     'bounds a stalled queue consumer %s and preserves the live deployment',
@@ -1228,6 +1424,28 @@ describe('durable execution claim and revocation', () => {
       step: 'authorization',
     });
   });
+
+  it('reports why the database connection closed during the cutover', async () => {
+    const id = await admit();
+    // createDb turns a transaction whose connection closed into this error
+    // instead of Drizzle's `Failed query: rollback`.
+    vi.spyOn(reconcile, 'reconcileManagedResources').mockRejectedValueOnce(
+      new DatabaseConnectionLostError(
+        new Error('Connection terminated unexpectedly'),
+        new Error('Failed query: select 1\nparams: secret'),
+      ),
+    );
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation).toMatchObject({ status: 'terminal' });
+    expect(operation?.events.at(-1)?.event).toEqual({
+      event: 'error',
+      message: 'The database connection closed during a transaction, so it was rolled back',
+      causes: ['Connection terminated unexpectedly'],
+      step: expect.any(String),
+    });
+  });
 });
 
 describe('durable execution of directly uploaded Worker modules', () => {
@@ -1443,5 +1661,779 @@ describe('durable execution of directly uploaded Worker modules', () => {
     expect((await run(id)).ack).toHaveBeenCalledOnce();
     expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
     expect(uploadedModules).toEqual([worker]);
+  });
+});
+
+describe('durable execution of modules in the content-addressed store', () => {
+  beforeEach(() => {
+    queuedEnv.DISPATCH = {
+      get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+    } as unknown as DispatchNamespace;
+  });
+
+  function describeModules(files: Record<string, string>) {
+    return Object.entries(files).map(([name, text]) => {
+      const bytes = new TextEncoder().encode(text);
+      return {
+        name,
+        size: bytes.byteLength,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        md5: createHash('md5').update(bytes).digest('hex'),
+      };
+    });
+  }
+
+  async function requestStoreUrls(modules: Array<Record<string, unknown>>) {
+    return app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ modules, store: true }),
+      }),
+      queuedEnv,
+    );
+  }
+
+  /** What a store-aware CLI does: request URLs, then PUT only what is missing. */
+  async function uploadToStore(files: Record<string, string>) {
+    const modules = describeModules(files);
+    const response = await requestStoreUrls(modules);
+    expect(response.status).toBe(200);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { url: string; headers: Record<string, string> }>;
+    }>();
+    for (const [index, text] of Object.values(files).entries()) {
+      if (uploads[modules[index].sha256]) {
+        await env.STATIC_ASSETS_R2.put(storeKey(modules[index].sha256), text);
+      }
+    }
+    return {
+      uploads,
+      workerInput: {
+        id,
+        modules: modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+        store: true as const,
+      },
+    };
+  }
+
+  function storeKey(sha256: string) {
+    return `worker-modules/${project.id}/${sha256}`;
+  }
+
+  function workerPayload(workerInput: unknown) {
+    return {
+      ...payload(),
+      manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'void' },
+      workerInput,
+    };
+  }
+
+  it('presigns only missing hashes, once each, with headers that keep stored modules immutable', async () => {
+    const files = { 'index.js': 'export default {};', 'a.js': 'same', 'b.js': 'same' };
+    const first = await uploadToStore(files);
+    const [index, shared] = describeModules(files);
+    expect(Object.keys(first.uploads).sort()).toEqual([index.sha256, shared.sha256].sort());
+    const url = first.uploads[index.sha256];
+    expect(url.url).toContain(`/worker-modules/${project.id}/${index.sha256}?`);
+    expect(url.headers).toEqual({
+      'Content-Type': 'application/octet-stream',
+      'Content-Md5': createHash('md5').update(files['index.js']).digest('base64'),
+      'If-None-Match': '*',
+      'Content-Length': String(index.size),
+    });
+
+    const next = await uploadToStore({ ...files, 'index.js': 'export default { changed: 1 };' });
+    expect(Object.keys(next.uploads)).toEqual([
+      describeModules({ 'index.js': 'export default { changed: 1 };' })[0].sha256,
+    ]);
+  });
+
+  it('rejects store requests without an md5 or with a different store value', async () => {
+    const [module] = describeModules({ 'index.js': 'export default {};' });
+    const { md5: _md5, ...withoutMd5 } = module;
+    expect((await requestStoreUrls([withoutMd5])).status).toBe(400);
+    const response = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ modules: [module], store: false }),
+      }),
+      queuedEnv,
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('runs a deploy from the store and keeps the modules for the next one', async () => {
+    const worker = 'export default { fetch() { return new Response("stored"); } }';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const sha256 = workerInput.modules[0].sha256;
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(response.status).toBe(200);
+    const id = response.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation?.payload.modules).toEqual([
+      {
+        name: 'index.js',
+        key: storeKey(sha256),
+        digest: sha256,
+        type: 'application/javascript+module',
+        size: workerInput.modules[0].size,
+      },
+    ]);
+    // Admission recorded the reference before anything else could collect it.
+    expect(
+      await (
+        await env.STATIC_ASSETS_R2.get(`worker-bundles/${project.id}/${id}/modules.json`)
+      )?.json(),
+    ).toEqual({ version: 1, modules: [sha256] });
+    // An admitted operation protects its modules even without the index.
+    await env.STATIC_ASSETS_R2.delete(`worker-bundles/${project.id}/${id}/modules.json`);
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    await writeWorkerModuleIndex(env.STATIC_ASSETS_R2, project.id, id, [sha256]);
+
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(await env.db.select().from(deployments)).toMatchObject([{ id, status: 'live' }]);
+    expect(uploadedModules).toEqual([worker]);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(sha256))).not.toBeNull();
+    // The live deployment's index keeps the module once the operation ends.
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    const again = await requestStoreUrls(describeModules({ 'index.js': worker }));
+    expect((await again.json<{ uploads: object }>()).uploads).toEqual({});
+  });
+
+  it('stores the original sources outside the Worker and keeps them referenced for scans', async () => {
+    const worker = 'export default { fetch() { return new Response("scanned"); } }';
+    const uploadedNames: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        uploadedNames.push(
+          ...[...(init!.body as FormData).keys()].filter((key) => key !== 'metadata'),
+        );
+        return cfSuccess({});
+      },
+    });
+    const [module] = describeModules({ 'index.js': worker });
+    const text = JSON.stringify({ version: 1, maps: {} });
+    const [scan] = describeModules({ scan: text });
+    const originalSources = { size: scan.size, sha256: scan.sha256, md5: scan.md5 };
+    const urls = async (body: Record<string, unknown>) =>
+      app.fetch(
+        new Request(`https://api.test/projects/${project.id}/deploy/worker-upload-urls`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        queuedEnv,
+      );
+    // Original sources do not count toward Cloudflare's Worker size limit.
+    const large = { ...originalSources, size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1 };
+    expect((await urls({ modules: [module], store: true, originalSources: large })).status).toBe(
+      200,
+    );
+    expect(
+      (await urls({ modules: [module], store: true, originalSources: { size: 1 } })).status,
+    ).toBe(400);
+    const response = await urls({ modules: [module], store: true, originalSources });
+    const { id: uploadId, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(Object.keys(uploads).sort()).toEqual([module.sha256, scan.sha256].sort());
+    expect(uploads[scan.sha256].headers['If-None-Match']).toBe('*');
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), worker);
+    const workerInput = {
+      id: uploadId,
+      modules: [{ name: 'index.js', size: module.size, sha256: module.sha256 }],
+      store: true as const,
+      originalSources: { size: scan.size, sha256: scan.sha256 },
+    };
+
+    const unstored = await post(crypto.randomUUID(), {
+      ...workerPayload({ ...workerInput, store: undefined }),
+    });
+    expect(unstored.status).toBe(400);
+    // Original sources not stored by admission are asked for like a module.
+    const missing = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${user.jwt}`,
+          'content-type': 'application/json',
+          'x-void-deploy-idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(workerPayload(workerInput)),
+      }),
+      queuedEnv,
+    );
+    expect(missing.status).toBe(409);
+    expect(await missing.json()).toMatchObject({
+      error: 'worker_modules_missing',
+      missing: [scan.sha256],
+    });
+    await env.STATIC_ASSETS_R2.put(storeKey(scan.sha256), text);
+
+    const admitted = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(admitted.status).toBe(200);
+    const id = admitted.headers.get('x-void-deployment-id')!;
+    const operation = await getDeploymentOperation(env.db, id);
+    expect(operation?.payload.originalSources).toEqual({
+      key: storeKey(scan.sha256),
+      digest: scan.sha256,
+      size: scan.size,
+    });
+    expect(operation?.payload.modules.map((entry) => entry.name)).toEqual(['index.js']);
+    expect(
+      await (
+        await env.STATIC_ASSETS_R2.get(`worker-bundles/${project.id}/${id}/modules.json`)
+      )?.json(),
+    ).toEqual({
+      version: 1,
+      modules: [module.sha256, scan.sha256].sort(),
+      originalSources: scan.sha256,
+    });
+
+    expect((await run(id)).ack).toHaveBeenCalledOnce();
+    expect(uploadedNames).toEqual(['index.js']);
+    const later = Date.now() + WORKER_MODULE_PROTECTION_MS + 1;
+    expect(await collectWorkerModules(env.db, env.STATIC_ASSETS_R2, project.id, later)).toBe(0);
+    expect(await env.STATIC_ASSETS_R2.head(storeKey(scan.sha256))).not.toBeNull();
+  });
+
+  it("keeps the original sources with a skipped scan's copy, so a later scan reads the files", async () => {
+    await saveSecurityPolicy(env, { mode: 'selected' });
+    const unscanned = queuedEnv;
+    const scanEnv = securityBindings(queuedEnv as unknown as TestEnv);
+    queuedEnv = scanEnv as unknown as ApiEnv['Bindings'];
+    try {
+      const { modules, originalSources } = withoutSourcesContent(appModules('export {}'));
+      const { workerInput } = await uploadToStore(modules);
+      const [kept] = describeModules({ 'original-sources.json': originalSources });
+      await env.STATIC_ASSETS_R2.put(storeKey(kept.sha256), originalSources);
+      const admitted = await post(
+        crypto.randomUUID(),
+        workerPayload({
+          ...workerInput,
+          originalSources: { size: kept.size, sha256: kept.sha256 },
+        }),
+      );
+      expect(admitted.status).toBe(200);
+      const id = admitted.headers.get('x-void-deployment-id')!;
+      expect((await run(id)).ack).toHaveBeenCalledOnce();
+      // The project is not selected: its scan is skipped and keeps a copy for a later scan.
+      const snapshot = `security-scans/${project.id}/${id}/`;
+      expect(
+        await env.db.select().from(securityScans).where(eq(securityScans.deployment_id, id)),
+      ).toMatchObject([{ status: 'skipped', input_r2_key: snapshot }]);
+
+      // A later gate or rescan reads that copy, after the store object is gone.
+      await env.STATIC_ASSETS_R2.delete(storeKey(kept.sha256));
+      await insertRunningScan(env, 'ss_later', project.id, id, { input_r2_key: snapshot });
+      const later = await prepareSecurityScanInputFiles(scanEnv, env.db, 'ss_later', 1);
+      expect(
+        [...later!.built.sourceIndex.keys()].filter((path) => !path.startsWith('_deploy/')).sort(),
+      ).toEqual(['src/routes/users.ts', 'src/server.ts']);
+      expect(later!.built.notes).not.toContain('no-source-maps');
+    } finally {
+      queuedEnv = unscanned;
+    }
+  });
+
+  it('asks for missing modules again when they disappear before admission', async () => {
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    await env.STATIC_ASSETS_R2.delete(storeKey(workerInput.modules[0].sha256));
+    const response = await app.fetch(
+      new Request(`https://api.test/projects/${project.id}/deploy`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${user.jwt}`,
+          'content-type': 'application/json',
+          'x-void-deploy-idempotency-key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(workerPayload(workerInput)),
+      }),
+      queuedEnv,
+    );
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      event: 'error',
+      error: 'worker_modules_missing',
+      message: '1 Worker module is no longer stored. Upload it again.',
+      missing: [workerInput.modules[0].sha256],
+    });
+    expect(await env.db.select().from(deploymentOperations)).toEqual([]);
+  });
+
+  /**
+   * A presigned PUT as R2 answers it: 412 when a signed condition fails, 400
+   * for a body whose MD5 differs, 403 for another length.
+   */
+  async function presignedPut(
+    sha256: string,
+    upload: { headers: Record<string, string> },
+    text: string,
+  ) {
+    const r2 = env.STATIC_ASSETS_R2;
+    const key = storeKey(sha256);
+    const existing = await r2.head(key);
+    const ifMatch = upload.headers['If-Match'];
+    if (upload.headers['If-None-Match'] === '*' && existing) {
+      return 412;
+    }
+    if (ifMatch !== undefined) {
+      const etag =
+        ifMatch.startsWith('"') && ifMatch.endsWith('"') ? ifMatch.slice(1, -1) : ifMatch;
+      if (existing?.etag !== etag) {
+        return 412;
+      }
+    }
+    if (upload.headers['Content-Md5'] !== createHash('md5').update(text).digest('base64')) {
+      return 400;
+    }
+    if (upload.headers['Content-Length'] !== String(new TextEncoder().encode(text).byteLength)) {
+      return 403;
+    }
+    await r2.put(key, text);
+    return 200;
+  }
+
+  it.each([
+    ['another size', 'export default { old: 1 };'],
+    ['the same size', 'export default [];'],
+  ])('replaces a stored module with wrong bytes of %s and deploys it', async (_label, wrong) => {
+    const worker = 'export default {};';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const [module] = describeModules({ 'index.js': worker });
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), wrong);
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    // A PUT may replace only the object that was checked, never by deleting it.
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(uploads[module.sha256].headers['If-None-Match']).toBeUndefined();
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(200);
+    const workerInput = {
+      id,
+      modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+      store: true as const,
+    };
+    const admitted = await post(crypto.randomUUID(), workerPayload(workerInput));
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    expect((await getDeployment(env.db, deploymentId))?.status).toBe('live');
+    expect(uploadedModules).toEqual([worker]);
+  });
+
+  it('keeps a stored module whose bytes are right when a request claims another md5', async () => {
+    const worker = 'export default {};';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const [module] = describeModules({ 'index.js': worker });
+    const response = await requestStoreUrls([{ ...module, md5: '0'.repeat(32) }]);
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(
+      await (await env.STATIC_ASSETS_R2.get(storeKey(workerInput.modules[0].sha256)))!.text(),
+    ).toBe(worker);
+  });
+
+  it('replaces a stored module larger than any Worker module without reading it', async () => {
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    const key = storeKey(module.sha256);
+    await env.STATIC_ASSETS_R2.put(key, 'export default { old: 1 };');
+    const r2 = env.STATIC_ASSETS_R2;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation(async (options) => {
+      const page = await list(options);
+      return {
+        ...page,
+        objects: page.objects.map((object) =>
+          object.key === key
+            ? ({
+                key,
+                size: CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES + 1,
+                etag: object.etag,
+                uploaded: object.uploaded,
+              } as R2Object)
+            : object,
+        ),
+      };
+    });
+    const get = r2.get.bind(r2);
+    let reads = 0;
+    vi.spyOn(r2, 'get').mockImplementation((name, options) => {
+      if (name === key) {
+        reads++;
+      }
+      return get(name, options);
+    });
+    const response = await requestStoreUrls([module]);
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update('export default { old: 1 };').digest('hex')}"`,
+    );
+    expect(reads).toBe(0);
+  });
+
+  it('issues no URL for a stored module whose read outlasts the check', async () => {
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    const key = storeKey(module.sha256);
+    await env.STATIC_ASSETS_R2.put(key, 'export default { old: 1 };');
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    let canceled = false;
+    let reading = false;
+    vi.spyOn(r2, 'get').mockImplementation(async (name, options) => {
+      const object = await get(name, options);
+      if (name !== key || !object) {
+        return object;
+      }
+      reading = true;
+      // The first bytes arrive, then nothing more.
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('export'));
+        },
+        cancel() {
+          canceled = true;
+        },
+      });
+      return Object.assign(object, { body });
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let response: Response;
+    try {
+      const pending = requestStoreUrls([module]);
+      await vi.waitFor(() => expect(reading).toBe(true));
+      await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
+      vi.useRealTimers();
+      response = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(response.status).toBe(200);
+    // Nothing proves these bytes wrong, so nothing may replace them.
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(canceled).toBe(true);
+    expect(await (await r2.get(key))!.text()).toBe('export default { old: 1 };');
+  });
+
+  /** `count` modules whose stored objects hold other bytes of another size. */
+  async function wrongStoredModules(count: number) {
+    const files = Object.fromEntries(
+      Array.from({ length: count }, (_, index) => [`m${index}.js`, `export default ${index};`]),
+    );
+    const modules = describeModules(files);
+    for (const module of modules) {
+      await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), `wrong ${module.name}`);
+    }
+    return modules;
+  }
+
+  /** Counts reads of store objects, and lets `hold` keep a read from answering. */
+  function countStoreReads(hold?: () => Promise<void>) {
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    const reads = { started: 0 };
+    vi.spyOn(r2, 'get').mockImplementation(async (name, options) => {
+      if (name.startsWith(`worker-modules/${project.id}/`)) {
+        reads.started++;
+        await hold?.();
+      }
+      return get(name, options);
+    });
+    return reads;
+  }
+
+  it('reads at most 32 suspect store objects per request', async () => {
+    const modules = await wrongStoredModules(40);
+    const reads = countStoreReads();
+    const response = await requestStoreUrls(modules);
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{ uploads: Record<string, unknown> }>();
+    expect(reads.started).toBe(32);
+    // The objects not read get no URL this time; the next request reads them.
+    expect(Object.keys(uploads)).toHaveLength(32);
+    vi.mocked(env.STATIC_ASSETS_R2.get).mockRestore();
+    for (const module of modules.filter((value) => uploads[value.sha256])) {
+      await env.STATIC_ASSETS_R2.put(
+        storeKey(module.sha256),
+        `export default ${module.name.slice(1, -3)};`,
+      );
+    }
+    const next = await requestStoreUrls(modules);
+    expect(Object.keys((await next.json<{ uploads: object }>()).uploads)).toHaveLength(8);
+  });
+
+  it('starts no store read once the check deadline has passed', async () => {
+    const modules = await wrongStoredModules(20);
+    let expired = false;
+    let afterDeadline = 0;
+    // Each read answers only once the deadline has passed.
+    const reads = countStoreReads(async () => {
+      if (expired) {
+        afterDeadline++;
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const wait = () => (expired ? resolve() : setTimeout(wait, 1000));
+        wait();
+      });
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let response: Response;
+    try {
+      const pending = requestStoreUrls(modules);
+      await vi.waitFor(() => expect(reads.started).toBe(R2_CONCURRENCY));
+      await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
+      expired = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      vi.useRealTimers();
+      response = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(response.status).toBe(200);
+    expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
+    expect(reads.started).toBe(R2_CONCURRENCY);
+    expect(afterDeadline).toBe(0);
+  });
+
+  it('admits a module another deploy repaired before its conditional PUT', async () => {
+    mockCfApi();
+    const worker = 'export default {};';
+    const [module] = describeModules({ 'index.js': worker });
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), 'export default { old: 1 };');
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    // Another deploy replaces the object first, so this PUT's condition fails.
+    await env.STATIC_ASSETS_R2.put(storeKey(module.sha256), worker);
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(412);
+    const admitted = await post(
+      crypto.randomUUID(),
+      workerPayload({
+        id,
+        modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+        store: true,
+      }),
+    );
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    expect((await getDeployment(env.db, deploymentId))?.status).toBe('live');
+  });
+
+  /** Store-key deletes the run issues, recorded while `body` runs. */
+  async function storeDeletes(body: () => Promise<void>): Promise<Array<string>> {
+    const r2 = env.STATIC_ASSETS_R2;
+    const remove = r2.delete.bind(r2);
+    const deleted: Array<string> = [];
+    const spy = vi.spyOn(r2, 'delete').mockImplementation(async (keys) => {
+      for (const key of Array.isArray(keys) ? keys : [keys]) {
+        if (key.startsWith('worker-modules/')) {
+          deleted.push(key);
+        }
+      }
+      return remove(keys);
+    });
+    try {
+      await body();
+    } finally {
+      spy.mockRestore();
+    }
+    return deleted;
+  }
+
+  /** A deploy through worker-upload-urls, its PUTs as R2 answers them, and a run. */
+  async function deployThroughStore(worker: string) {
+    const [module] = describeModules({ 'index.js': worker });
+    const response = await requestStoreUrls([module]);
+    const { id, uploads } = await response.json<{
+      id: string;
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    const upload = uploads[module.sha256];
+    const put = upload && (await presignedPut(module.sha256, upload, worker));
+    const admitted = await post(
+      crypto.randomUUID(),
+      workerPayload({
+        id,
+        modules: [{ name: module.name, size: module.size, sha256: module.sha256 }],
+        store: true,
+      }),
+    );
+    expect(admitted.status).toBe(200);
+    const deploymentId = admitted.headers.get('x-void-deployment-id')!;
+    await run(deploymentId);
+    return { upload, put, status: (await getDeployment(env.db, deploymentId))?.status };
+  }
+
+  it('fails a deploy whose stored module changed, keeps it, and repairs it on the next deploy', async () => {
+    const worker = 'export default {};';
+    const wrong = 'export default [];';
+    const uploadedModules: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async (_url, init) => {
+        const module = (init!.body as FormData).get('index.js') as File;
+        uploadedModules.push(await module.text());
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    // Same size, different bytes: only the streamed digest check can tell.
+    await env.STATIC_ASSETS_R2.put(key, wrong);
+    // R2 deletes take no condition: one could remove a repair that just landed.
+    const deleted = await storeDeletes(() => run(id).then(() => {}));
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
+    expect(deleted).toEqual([]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);
+
+    // The next deploy sees the ETag differ and replaces exactly that object.
+    const next = await deployThroughStore(worker);
+    expect(next.upload?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(next.put).toBe(200);
+    expect(next.status).toBe('live');
+    expect(uploadedModules).toEqual([worker]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(worker);
+  });
+
+  it('fails a deploy whose stored module has another size and keeps it for the next deploy to replace', async () => {
+    mockCfApi();
+    const worker = 'export default {};';
+    const wrong = 'export default { old: 1 };';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    await env.STATIC_ASSETS_R2.put(key, wrong);
+    let message: Awaited<ReturnType<typeof run>> | undefined;
+    const deleted = await storeDeletes(async () => {
+      message = await run(id);
+    });
+    // The streamed size check fails the upload; the object stays as it is.
+    expect(message!.ack).toHaveBeenCalledOnce();
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
+    expect(deleted).toEqual([]);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);
+    const [module] = describeModules({ 'index.js': worker });
+    const urls = await requestStoreUrls([module]);
+    const { uploads } = await urls.json<{
+      uploads: Record<string, { headers: Record<string, string> }>;
+    }>();
+    expect(uploads[module.sha256]?.headers['If-Match']).toBe(
+      `"${createHash('md5').update(wrong).digest('hex')}"`,
+    );
+    expect(await presignedPut(module.sha256, uploads[module.sha256], worker)).toBe(200);
+    expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(worker);
+  });
+
+  it('keeps a stored module whose read ended before its size', async () => {
+    mockCfApi();
+    const worker = 'export default { fetch() { return new Response("kept"); } };';
+    const { workerInput } = await uploadToStore({ 'index.js': worker });
+    const key = storeKey(workerInput.modules[0].sha256);
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    // The connection ends cleanly after part of the right bytes.
+    const r2 = env.STATIC_ASSETS_R2;
+    const get = r2.get.bind(r2);
+    vi.spyOn(r2, 'get').mockImplementation(async (name: string, options?: R2GetOptions) => {
+      const object = await get(name, options);
+      if (name !== key || !object) {
+        return object;
+      }
+      const bytes = new Uint8Array(await object.arrayBuffer()).slice(0, 10);
+      return {
+        ...object,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+      } as R2ObjectBody;
+    });
+    await run(id);
+    expect((await getDeployment(env.db, id))?.status).toBe('failed');
+    vi.mocked(r2.get).mockRestore();
+    expect(await (await r2.get(key))?.text()).toBe(worker);
+  });
+
+  it('runs a store deploy without listing the store again', async () => {
+    const events: Array<string> = [];
+    mockCfApi({
+      uploadWorker: async () => {
+        events.push('upload');
+        return cfSuccess({});
+      },
+    });
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    const r2 = env.STATIC_ASSETS_R2;
+    const list = r2.list.bind(r2);
+    vi.spyOn(r2, 'list').mockImplementation(async (options?: R2ListOptions) => {
+      if (options?.prefix === `worker-modules/${project.id}/`) {
+        events.push('store list');
+      }
+      return list(options);
+    });
+    const message = await run(id);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect((await getDeployment(env.db, id))?.status).toBe('live');
+    // Only the collector lists the store, once the deploy is done.
+    expect(events).toEqual(['upload', 'store list']);
+  });
+
+  it('fails a deploy whose stored module disappears after admission', async () => {
+    mockCfApi();
+    const { workerInput } = await uploadToStore({ 'index.js': 'export default {};' });
+    const response = await post(crypto.randomUUID(), workerPayload(workerInput));
+    const id = response.headers.get('x-void-deployment-id')!;
+    await env.STATIC_ASSETS_R2.delete(storeKey(workerInput.modules[0].sha256));
+    const message = await run(id);
+    // The upload reads the module and fails before cutover.
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(await getDeployment(env.db, id)).toMatchObject({
+      status: 'failed',
+      error_message: expect.stringContaining('Durable deployment input is missing'),
+    });
+    expect(await env.db.select().from(deployments)).not.toContainEqual(
+      expect.objectContaining({ status: 'live' }),
+    );
   });
 });

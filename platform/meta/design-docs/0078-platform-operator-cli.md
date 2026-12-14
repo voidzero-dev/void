@@ -9,7 +9,7 @@ created: 2026-09-15
 The terminal and browser administrator interfaces share server operations.
 Current commands and setup live in
 [Platform Administration](../../../docs/guide/platform-administration.md) and
-the [CLI reference](../../../docs/reference/cli.md#operator-commands).
+the [CLI reference](../../../docs/reference/cli/platform.md#operator-commands).
 
 ## Authentication and origin
 

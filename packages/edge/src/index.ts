@@ -1,3 +1,5 @@
+export { isClientManifest } from './client-manifest.ts';
+export type { ClientManifest } from './client-manifest.ts';
 export type { ProjectZeroTrustRouting } from './access.ts';
 export {
   buildHeaders,

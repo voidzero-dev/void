@@ -1,6 +1,5 @@
 // The Void CLI. cli.ts checks the runtime and then loads this module.
 
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { accountSubcommands, parseAccountArgs } from './account-args.ts';
 import { getOwnVersion } from './agents.ts';
@@ -9,6 +8,7 @@ import { authSubcommands, parseAuthArgs } from './auth-args.ts';
 import { buildSubcommands, parseBuildArgs } from './build-args.ts';
 import { cloudflareSubcommands, parseCloudflareArgs } from './cloudflare-args.ts';
 import { formatCloudflareUserMessage, logCloudflareUserError } from './cloudflare-user-output.ts';
+import { takeColorFlags } from './color-flags.ts';
 import { parseConnectArgs } from './connect-args.ts';
 import { dbSubcommands, parseDbArgs } from './db-args.ts';
 import { domainSubcommands, parseDomainArgs } from './domain-args.ts';
@@ -22,7 +22,7 @@ import { parseInfoArgs } from './info-args.ts';
 import { PromptInputClosedError } from './interactive-prompts.ts';
 import { operatorGroups } from './operator-args.ts';
 import { OperatorClientError } from './operator-client.ts';
-import { formatUrl, pc } from './output.ts';
+import { formatUrl, pc, log } from './output.ts';
 import { parsePlatformArgs, platformSubcommands } from './platform-args.ts';
 import { parsePrepareArgs } from './prepare-args.ts';
 import { projectSubcommands, parseProjectArgs } from './project-args.ts';
@@ -160,7 +160,7 @@ function isPartialResult(err: OperatorClientError): boolean {
   );
 }
 
-const args = process.argv.slice(2);
+const args = takeColorFlags(process.argv.slice(2));
 const command = args[0];
 const helpPath = getHelpPath(args);
 
@@ -262,8 +262,9 @@ if (helpPath) {
     await runJsonCommandProcess(root, args);
   } else {
     const { runDeploy } = await import('./deploy.ts');
-    await runDeploy(root, deployArgs).catch((err: unknown) => {
-      logCloudflareUserError(err instanceof Error ? err.message : String(err));
+    await runDeploy(root, deployArgs).catch(async (err: unknown) => {
+      const { styleDeployFailure } = await import('./deploy-errors.ts');
+      logCloudflareUserError(err instanceof Error ? err.message : String(err), styleDeployFailure);
       process.exit(1);
     });
   }

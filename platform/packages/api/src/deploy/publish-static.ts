@@ -31,6 +31,7 @@ import type {
   Project,
   DeploymentStatus,
 } from '../types.ts';
+import { collectWorkerModules } from '../worker-modules.ts';
 import { pinnedWorkflowDeployments } from '../workflow-retention.ts';
 import { resolveProjectZeroTrustRouting } from '../zero-trust/routing.ts';
 import { assertDeploymentCanProceed } from './guards.ts';
@@ -340,20 +341,44 @@ export async function publishStaticDeployment(input: {
       }
     }
 
+    // The cutover is committed and these rows are already unretained, so a
+    // failed step is logged and must not fail the deploy or skip other rows.
+    const warnStep = (msg: string, evictedDeploymentId: string) => (e: unknown) => {
+      input.logger.warn('retention_cleanup', msg, {
+        evictedDeploymentId,
+        err: e instanceof Error ? e.message : String(e),
+      });
+    };
     for (const old of evictable) {
-      await deleteDispatchScript(
-        context.env.CF_ACCOUNT_ID,
-        context.env.CF_API_TOKEN,
-        dispatchNamespace,
-        `user-${project.slug}-${old.id}`,
-      );
-      if (assetCleanupSafe && old.asset_hashes) {
-        const evictedManifest = JSON.parse(old.asset_hashes) as Record<string, { hash: string }>;
-        const evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
-        await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes);
-      }
-      await context.env.ROUTING.delete(`manifest:${old.id}`);
-      if (old.bundle_stored) {
+      try {
+        await deleteDispatchScript(
+          context.env.CF_ACCOUNT_ID,
+          context.env.CF_API_TOKEN,
+          dispatchNamespace,
+          `user-${project.slug}-${old.id}`,
+        ).catch(warnStep('evicted_dispatch_script_delete_failed', old.id));
+        if (assetCleanupSafe && old.asset_hashes) {
+          let evictedHashes: Array<string> | undefined;
+          try {
+            const evictedManifest = JSON.parse(old.asset_hashes) as Record<
+              string,
+              { hash: string }
+            >;
+            evictedHashes = Object.values(evictedManifest).map((e) => e.hash);
+          } catch (e) {
+            warnStep('evicted_asset_hashes_parse_failed', old.id)(e);
+          }
+          if (evictedHashes) {
+            await deleteAssetHashesWithProjectFence(retainedHashes, evictedHashes).catch(
+              warnStep('evicted_unreferenced_assets_delete_failed', old.id),
+            );
+          }
+        }
+        await context.env.ROUTING.delete(`manifest:${old.id}`).catch(
+          warnStep('evicted_routing_manifest_delete_failed', old.id),
+        );
+        // Every Worker deployment may hold a module index (design doc 0097), so
+        // remove the bundle prefix even when no release snapshot was stored.
         try {
           await evictStoredWorkerBundle(old.id);
         } catch (e) {
@@ -361,14 +386,17 @@ export async function publishStaticDeployment(input: {
             evictedDeploymentId: old.id,
           });
         }
+      } catch (e) {
+        warnStep('eviction_partial_failure', old.id)(e);
       }
     }
 
     // Presigned uploads without a finalized manifest become orphans.
     // Sweep after the terminal event so R2 history does not delay a
     // successful deploy. The project fence still protects live hashes.
-    if (assetCleanupSafe) {
-      input.orphanSweepAfterResponse = async () => {
+    // Shared Worker modules that no deployment references any more go too.
+    input.orphanSweepAfterResponse = async () => {
+      if (assetCleanupSafe) {
         try {
           const orphans = await sweepAssetOrphansWithProjectFence(retainedHashes);
           if (orphans > 0) {
@@ -379,8 +407,22 @@ export async function publishStaticDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         }
-      };
-    }
+      }
+      try {
+        const collected = await collectWorkerModules(
+          context.get('db'),
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+        );
+        if (collected > 0) {
+          input.logger.info('retention_cleanup', 'worker_modules_collected', { count: collected });
+        }
+      } catch (e) {
+        input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
+          err: e instanceof Error ? e.message : String(e),
+        });
+      }
+    };
   }
 
   const urls = projectPublicUrls(context.env, project, projectDomains);

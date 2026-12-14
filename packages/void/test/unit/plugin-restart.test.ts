@@ -351,3 +351,72 @@ describe('restartPlugin middlewares', () => {
     expect(dispatch('GET', '/__void/restart').status).toBe(405);
   });
 });
+
+describe('dev client module', () => {
+  /** Runs the module the browser loads, with a fake `import.meta.hot`. */
+  function runClientModule(terminalScreenShown: boolean) {
+    const listeners = new Map<string, Array<() => void>>();
+    const hot = {
+      on(event: string, listener: () => void) {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      },
+    };
+    const reload = vi.fn();
+    const querySelector = vi.fn((selector: string) =>
+      terminalScreenShown && selector === '[data-void-page-error]' ? {} : null,
+    );
+    const source = loadClientModule(restartPlugin()).replaceAll('import.meta.hot', 'hot');
+    const run = new Function('hot', 'document', 'location', source) as (
+      hot: unknown,
+      document: unknown,
+      location: unknown,
+    ) => void;
+    run(hot, { querySelector }, { reload });
+    const emit = (event: string) => {
+      for (const listener of listeners.get(event) ?? []) {
+        listener();
+      }
+    };
+    return { reload, emit };
+  }
+
+  it.each(['vite:beforeUpdate', 'void:file-change'])(
+    'reloads the Pages terminal error screen on %s',
+    (event) => {
+      const { reload, emit } = runClientModule(true);
+      expect(reload).not.toHaveBeenCalled();
+      emit(event);
+      expect(reload).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('leaves updates to HMR while the app is rendered', () => {
+    const { reload, emit } = runClientModule(false);
+    emit('vite:beforeUpdate');
+    emit('void:file-change');
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  /** Calls the plugin's hotUpdate as Vite does after invalidating a changed file. */
+  function hotUpdate(environment: string, modules: Array<unknown>) {
+    const send = vi.fn();
+    const handler = restartPlugin().hotUpdate as unknown as (
+      this: { environment: { name: string; hot: { send: typeof send } } },
+      options: { modules: Array<unknown> },
+    ) => void;
+    handler.call({ environment: { name: environment, hot: { send } } }, { modules });
+    return send;
+  }
+
+  it('forwards a client module change, which Vite may not report', () => {
+    expect(hotUpdate('client', [{}])).toHaveBeenCalledWith({
+      type: 'custom',
+      event: 'void:file-change',
+    });
+  });
+
+  it('ignores files outside the module graph and other environments', () => {
+    expect(hotUpdate('client', [])).not.toHaveBeenCalled();
+    expect(hotUpdate('ssr', [{}])).not.toHaveBeenCalled();
+  });
+});

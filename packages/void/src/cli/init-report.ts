@@ -1,5 +1,4 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
-import { printDone, printNextStep } from './output.ts';
+import { printDone, printNextStep, log } from './output.ts';
 
 /** A file that one `void init` run created or changed. */
 export type InitFileChange = {

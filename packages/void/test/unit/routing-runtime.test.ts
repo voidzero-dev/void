@@ -36,6 +36,7 @@ import {
   createSsrFallback,
   markRouteHandler,
 } from '../../src/runtime/routing/pages.ts';
+import { isPrerender } from '../../src/runtime/routing/prerender-context.ts';
 import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 import {
   applyAssetCachePolicy,
@@ -57,6 +58,47 @@ declare module 'void/routes' {
 }
 
 describe('typed HTTP execution', () => {
+  it("keeps a raw Response's headers over ones middleware set before the handler", async () => {
+    const app = new Hono();
+    app.use(async (c, next) => {
+      c.header('X-A', 'mw');
+      await next();
+    });
+    app.get(
+      '/raw',
+      createHttpRouteHandler(
+        async () => ({ GET: () => new Response('ok', { headers: { 'x-a': 'handler' } }) }),
+        'GET',
+      ),
+    );
+    const response = await app.request('/raw');
+    expect(response.headers.get('x-a')).toBe('handler');
+    await expect(response.text()).resolves.toBe('ok');
+  });
+
+  it('calls a wrapper around an exported composed handler', async () => {
+    const app = new Hono();
+    const composed = defineHandler(
+      async (_c, next) => {
+        await next();
+      },
+      (c) => c.text('traced'),
+    );
+    const traced = new Proxy(composed, {
+      apply(target, _thisArg, [c]: [CloudContext]) {
+        c.header('Server-Timing', 'app;dur=1');
+        return target(c);
+      },
+    });
+    app.get(
+      '/traced',
+      createHttpRouteHandler(async () => ({ GET: traced }), 'GET'),
+    );
+    const response = await app.request('/traced');
+    expect(response.headers.get('server-timing')).toBe('app;dur=1');
+    await expect(response.text()).resolves.toBe('traced');
+  });
+
   it('keeps directory denials out of the native asset fallback', async () => {
     const app = new Hono();
     const routing = createRoutingRuntime(app);
@@ -161,6 +203,20 @@ describe('typed HTTP execution', () => {
     );
     const response = await app.fetch(new Request('https://app.test/old'));
     expect(await response.json()).toEqual({ id: 'a/b', tab: 'activity', original: '/old' });
+  });
+
+  it('answers request-kind checks only in page loaders', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    app.get('/api/kind', (c) => c.json({ nav: c.isClientNavigation(), pre: c.isPrefetch() }));
+    const response = await app.fetch(
+      new Request('https://app.test/api/kind', {
+        headers: { 'X-VoidPages': 'true', Purpose: 'prefetch' },
+      }),
+    );
+    expect(await response.json()).toEqual({ nav: false, pre: false });
+    expect(response.headers.has('Vary')).toBe(false);
   });
 
   it('caches successful production loads, retries rejected loads and refreshes dev loads', async () => {
@@ -656,6 +712,17 @@ describe('typed Worker fetch execution', () => {
     expect(await runner.json()).toEqual({ paths: ['/page'] });
     expect(validateEnv).toHaveBeenCalledTimes(4);
   });
+  it('enters the prerender scope only for the runner binding, which c.env hides', async () => {
+    const app = new Hono<{ Bindings: RuntimeEnvironment }>();
+    app.get('/page', (c) => c.json({ prerender: isPrerender(), marker: c.env.__VOID_PRERENDER }));
+    const fetch = worker({ app });
+    const request = () => new Request('http://localhost/page');
+    expect(await (await fetch(request(), {}, context)).json()).toEqual({ prerender: false });
+    expect(await (await fetch(request(), { __VOID_PRERENDER: '1' }, context)).json()).toEqual({
+      prerender: true,
+    });
+    expect(isPrerender()).toBe(false);
+  });
   it('renders a build-only 404 only for the trusted prerender environment', async () => {
     const staticNotFound = vi.fn(
       async () =>
@@ -824,11 +891,12 @@ describe('typed Worker fetch execution', () => {
   it('stamps ISR deployment once, refreshes host and bypasses the cache for WebSocket upgrades', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const env: RuntimeEnvironment = { ISR_CACHE: {}, PUBLIC: 'yes' };
-    const fetch = worker({ isr: { deploymentId: 'deploy-one', handle } });
+    const fetch = worker({ isr: { deploymentId: () => 'deploy-one', handle } });
     expect(await (await fetch(new Request('https://one.test/app'), env, context)).text()).toBe(
       'cache',
     );
     expect(env.__VOID_ISR_HOST).toBe('one.test');
+    expect(env.__VOID_ISR_DEPLOYMENT_ID).toBe('deploy-one');
     env.__VOID_ISR_DEPLOYMENT_ID = 'existing';
     await fetch(
       new Request('https://two.test/app', { headers: { upgrade: 'websocket' } }),
@@ -1424,6 +1492,47 @@ describe('typed Pages and SSR execution', () => {
       expect(page).not.toHaveProperty('query');
     },
   );
+  it('answers request-kind checks in the page loader only, not around it', async () => {
+    const app = new Hono();
+    const runtime = createRoutingRuntime(app, { nodeTarget: true });
+    app.use(runtime.contextMiddleware);
+    const probes: Array<{ at: string; nav: boolean; pre: boolean }> = [];
+    const probe = (c: Context, at: string) => {
+      probes.push({ at, nav: c.isClientNavigation(), pre: c.isPrefetch() });
+    };
+    app.use(async (c, next) => {
+      probe(c, 'before');
+      await next();
+      probe(c, 'after');
+    });
+    app.get(
+      '/page',
+      createPageGetHandler({
+        ...pageOptions,
+        load: async () => ({
+          loader: defineHandler((c) => {
+            probe(c, 'loader');
+            return {};
+          }),
+        }),
+      }),
+    );
+    const response = await app.fetch(
+      new Request('https://app.test/page', {
+        headers: {
+          'x-voidpages': 'true',
+          'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+          Purpose: 'prefetch',
+        },
+      }),
+    );
+    expect(probes).toEqual([
+      { at: 'before', nav: false, pre: false },
+      { at: 'loader', nav: true, pre: true },
+      { at: 'after', nav: false, pre: false },
+    ]);
+    expect(response.headers.get('Vary')).toMatch(/purpose/i);
+  });
   it('executes the real page loader and protocol', async () => {
     const app = new Hono();
     app.get(
@@ -1540,6 +1649,29 @@ describe('typed Pages and SSR execution', () => {
     expect(await title('/reports')).toBe('Reports - Team');
     expect(await title('/admin/home')).toBe('My App | Q&A');
     expect(await title('/')).toBe('My App | Q&A');
+  });
+  it('sends the title template that applied with the page head, for client-side titles', async () => {
+    const app = new Hono();
+    const page = (head?: ReturnType<typeof defineHead>) =>
+      createPageGetHandler({
+        ...pageOptions,
+        headConfig: { titleTemplate: '%s | My App' },
+        load: async () => ({ loader: () => ({}), ...(head && { head }) }),
+      });
+    app.get('/reports', page(defineHead(() => ({ title: 'Reports', titleTemplate: '%s - Team' }))));
+    app.get('/home', page(defineHead(() => ({ title: 'My App', titleTemplate: '' }))));
+    app.get('/plain', page());
+    const head = async (path: string) => {
+      const response = await app.fetch(
+        new Request('https://app.test' + path, {
+          headers: { 'x-voidpages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        }),
+      );
+      return decodePageData<{ head?: Record<string, unknown> }>(await response.json()).head;
+    };
+    expect(await head('/reports')).toEqual({ title: 'Reports - Team', titleTemplate: '%s - Team' });
+    expect(await head('/home')).toEqual({ title: 'My App' });
+    expect(await head('/plain')).toEqual({ titleTemplate: '%s | My App' });
   });
   it('redirects extensionless Pages requests to trailing slashes without changing APIs or files', async () => {
     const app = new Hono();
@@ -1864,6 +1996,45 @@ describe('typed client asset tags', () => {
     expect(binding).toHaveBeenCalledTimes(1);
   });
 
+  it('preloads the active route chunks and their static imports with the entry graph', async () => {
+    const manifest = {
+      entry: { file: 'entry.js', imports: ['shared'], dynamicImports: ['layout', 'page', 'other'] },
+      shared: { file: 'shared.js' },
+      layout: { file: 'layout.js', imports: ['entry', 'shared', 'ui'] },
+      page: { file: 'page.js', imports: ['ui', 'chart'], dynamicImports: ['lazy'] },
+      ui: { file: 'ui.js' },
+      chart: { file: 'chart.js', css: ['chart.css'] },
+      lazy: { file: 'lazy.js' },
+      other: { file: 'other.js', imports: ['other-dep'] },
+      'other-dep': { file: 'other-dep.js' },
+    };
+    const loadManifest = async () => manifest;
+    const options = {
+      entryId: 'entry',
+      entryUrl: '/entry',
+      pageCssKeys: { example: ['layout', 'page'] },
+    };
+    const request = new Request('https://app.test/page');
+    const pages = await createClientAssetTags({ ...options, kind: 'pages' }, loadManifest)(
+      request,
+      {},
+      'example',
+    );
+    expect(pages.preloads).toBe(
+      ['layout.js', 'page.js', 'shared.js', 'ui.js', 'chart.js']
+        .map((file) => `<link rel="modulepreload" href="/${file}">`)
+        .join('\n'),
+    );
+    expect(pages.css).toBe('<link rel="stylesheet" href="/chart.css">');
+    // Island pages and layouts never run on the client.
+    const islands = await createClientAssetTags({ ...options, kind: 'islands' }, loadManifest)(
+      request,
+      {},
+      'example',
+    );
+    expect(islands.preloads).toBe('<link rel="modulepreload" href="/shared.js">');
+  });
+
   it('keeps a stalled manifest fetch from blocking later requests', async () => {
     const binding = vi
       .fn<() => Promise<Response>>()
@@ -2045,7 +2216,7 @@ describe('native HTTPS policy', () => {
   it('redirects HTTP before ISR and the app, keeping path, query and method', async () => {
     const handle = vi.fn(async () => new Response('cache'));
     const app = { fetch: vi.fn(async () => new Response('app')) };
-    const fetch = worker({ alwaysUseHttps: true, app, isr: { deploymentId: 'd', handle } });
+    const fetch = worker({ alwaysUseHttps: true, app, isr: { deploymentId: () => 'd', handle } });
     const response = await fetch(
       new Request('http://oxc.rs/docs?q=1', { method: 'POST' }),
       { ISR_CACHE: {} },
@@ -2074,7 +2245,7 @@ describe('native HTTPS policy', () => {
     },
   ])('serves the cached page for $name', async ({ url, alwaysUseHttps }) => {
     const handle = vi.fn(async () => new Response('cache'));
-    const fetch = worker({ alwaysUseHttps, isr: { deploymentId: 'd', handle } });
+    const fetch = worker({ alwaysUseHttps, isr: { deploymentId: () => 'd', handle } });
     const response = await fetch(new Request(url), { ISR_CACHE: {} }, context);
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('cache');

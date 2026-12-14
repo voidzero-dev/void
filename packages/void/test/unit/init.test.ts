@@ -11,6 +11,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
+import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -28,6 +29,7 @@ import {
   isScaffoldableEmptyProject,
   isVoidResolvableFrom,
   parseInitArgs,
+  resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -118,6 +120,38 @@ it('keeps an existing typed Astro adapter with dynamic options during targeted i
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe('init install command', () => {
+  it('ignores a Vite+ that only NODE_PATH reaches', () => {
+    const outside = mkdtempSync(join(tmpdir(), 'void-init-node-path-'));
+    const root = mkdtempSync(join(tmpdir(), 'void-init-node-path-app-'));
+    const nodePath = process.env.NODE_PATH;
+    try {
+      mkdirSync(join(outside, 'vite-plus', 'bin'), { recursive: true });
+      writeFileSync(join(outside, 'vite-plus', 'package.json'), '{"name":"vite-plus"}');
+      writeFileSync(join(outside, 'vite-plus', 'bin', 'vp'), '');
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ devDependencies: { 'vite-plus': '^0.1.0' } }),
+      );
+      process.env.NODE_PATH = outside;
+      (Module as unknown as { _initPaths(): void })._initPaths();
+      const install = resolveProjectInstall(root, 'pnpm');
+      expect(install.installer).toBe('vp');
+      expect(install.manualCommand).not.toContain('bin/vp');
+      expect(install.args.join(' ')).not.toContain(outside);
+    } finally {
+      if (nodePath === undefined) {
+        delete process.env.NODE_PATH;
+      } else {
+        process.env.NODE_PATH = nodePath;
+      }
+      (Module as unknown as { _initPaths(): void })._initPaths();
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('init Git arguments', () => {
@@ -1367,6 +1401,7 @@ vi.mock('../../src/cli/client', () => ({
 
 vi.mock('node:child_process', async () => {
   const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
   return {
     spawnSync: (...args: Parameters<typeof mockSpawnSync>) => mockSpawnSync(...args),
     // Init runs installs and drizzle-kit with `spawn`, behind a spinner. Answer
@@ -1377,16 +1412,31 @@ vi.mock('node:child_process', async () => {
         // No process has this id, so a signal to it reaches nothing.
         pid: result?.hang ? HANGING_COMMAND_PID : undefined,
       });
-      const { stdio } = args[2] as { stdio: ['ignore', number, number] };
-      if (result?.stdout) {
-        writeSync(stdio[1], result.stdout);
-      }
-      if (result?.stderr) {
-        writeSync(stdio[2], result.stderr);
+      const { stdio } = args[2] as { stdio?: ['ignore', number, number] | Array<'pipe'> };
+      // Cloudflare operations read their output from pipes; other commands write to a file.
+      const piped = stdio?.[1] === 'pipe';
+      const pipes = {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      };
+      if (piped) {
+        Object.assign(child, pipes);
+      } else {
+        if (result?.stdout) {
+          writeSync(stdio![1] as number, result.stdout);
+        }
+        if (result?.stderr) {
+          writeSync(stdio![2] as number, result.stderr);
+        }
       }
       const finish = (): void => {
         if (result?.error) {
           child.emit('error', result.error);
+        } else if (piped) {
+          pipes.stdout.end(result?.stdout);
+          pipes.stderr.end(result?.stderr);
+          setImmediate(() => child.emit('close', result?.status ?? null, null));
         } else {
           child.emit('exit', result?.status ?? null);
         }

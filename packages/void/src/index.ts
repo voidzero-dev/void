@@ -1327,6 +1327,7 @@ export {
   defineScheduled,
   defineRender,
   defineHead,
+  matchPage,
   defineQueue,
   VoidAssetRewriteError,
 } from './runtime/handler/index.ts';
@@ -1337,6 +1338,8 @@ export type {
   CloudBindings,
   CloudEnv,
   BasicAuthOptions,
+  MatchPageOptions,
+  PageMatch,
   RenderAssetTags,
   TypedHandler,
   TypedQueueHandler,

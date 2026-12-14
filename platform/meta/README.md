@@ -14,6 +14,4 @@ For work on the implementation:
 - [Runtime and Source Builds](development/runtime.md) explains how to build and deploy a fork.
 - [Design archive](./design-docs/README.md) preserves feature rationale and implementation history.
 
-Archived technical plans and their checkboxes do not define a release promise
-or the supported self-hosted feature set. The installation guide and source are
-authoritative for those questions.
+Use the installation guide for the supported feature set and the release acceptance checklist for live provider verification.

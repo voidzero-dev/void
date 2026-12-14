@@ -393,7 +393,14 @@ export default job;`,
         );
         writeFileSync(
           join(fixture, 'pages/next.server.ts'),
-          `import { defineHandler } from 'void';\nexport const loader = defineHandler(() => ({ message: 'Next ${label}' }));\n`,
+          `import { defineHandler, matchPage, type MatchPageOptions, type PageMatch } from 'void';
+export const loader = defineHandler(() => {
+  const options: MatchPageOptions = {};
+  const page: PageMatch | null = matchPage('/next', options);
+  if (page?.pattern !== '/next') throw new Error('Expected /next to match a packed page');
+  return { message: 'Next ${label}' };
+});
+`,
         );
         mkdirSync(join(fixture, 'routes/api'), { recursive: true });
         writeFileSync(
@@ -494,6 +501,7 @@ const workerd = manifest('workerd', miniflare);
 for (const name of ['cf', '@cloudflare/vite-plugin']) {
   const tool = manifest(name, voidEntry);
   const types = manifest('@cloudflare/runtime-types', tool);
+  assert.equal(types, manifest('@cloudflare/runtime-types', voidEntry), name + ' installs a second @cloudflare/runtime-types');
   assert.equal(manifest('miniflare', tool), miniflare, name + ' installs a second Miniflare');
   assert.equal(manifest('miniflare', types), miniflare, name + ' runtime types install a second Miniflare');
   assert.equal(manifest('workerd', types), workerd, name + ' runtime types install a second workerd');

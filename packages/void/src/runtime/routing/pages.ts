@@ -6,6 +6,7 @@ import {
   markActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { requestNonce } from '../../pages/nonce.ts';
 import {
   handlesPageLoaderNotFound,
   ownsLoaderNotFoundBoundary,
@@ -18,6 +19,7 @@ import {
 import { decodePagePath } from '../../pages/url.ts';
 import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { ClientAssetTags } from './assets.ts';
+import { markPageResponse } from './cache-policy-source.ts';
 import type { ErrorRenderer } from './errors.ts';
 import type { RoutingContext, RoutingRule, RoutingRuntime } from './index.ts';
 import { markStaticAsset } from './static-asset-marker.ts';
@@ -67,6 +69,7 @@ function withBoundaryHeads(
 // Register that route without the slash, then enforce the public URL and exclude
 // the final separator from the parameter before invoking application code.
 function preparePageRequest(c: Context, options: PageRouteOptions): boolean {
+  markPageResponse(c);
   if (!options.trailingSlash) {
     return true;
   }
@@ -316,7 +319,7 @@ export async function renderDirectoryNotFound(
     if (response.status === 404) {
       return response;
     }
-    return errors.createResponse(c.req.raw, 404, 'Not Found');
+    return errors.createResponse(c.req.raw, 404, 'Not Found', undefined, requestNonce(c));
   }
   return errors.serveCustomPage(c, 404, 'Not Found');
 }
@@ -438,7 +441,12 @@ export function createSsrFallback(options: {
   nodeTarget?: boolean;
   fallbackRules?: Array<RoutingRule>;
   load: () => Promise<SsrModule>;
-  assets: (request: Request, env: Context['env']) => Promise<ClientAssetTags>;
+  assets: (
+    request: Request,
+    env: Context['env'],
+    componentId: undefined,
+    nonce: string | undefined,
+  ) => Promise<ClientAssetTags>;
   assetsDir?: string;
 }): (c: Context) => Promise<Response> {
   const cachePolicy = createAssetCachePolicy(options.assetsDir);
@@ -482,7 +490,7 @@ export function createSsrFallback(options: {
       throw new Error('ssr: Invalid entry. Export render(c, assetTags).');
     }
     return options.routing.preserveNotFound(
-      await render(c, await options.assets(c.req.raw, c.env)),
+      await render(c, await options.assets(c.req.raw, c.env, undefined, requestNonce(c))),
     );
   };
 }

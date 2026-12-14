@@ -20,16 +20,17 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   },
   {
     action: 'policy',
-    description: 'Set the scan mode (disabled, public or all), or one project’s own scan rule',
+    description:
+      'Set the scan mode (disabled, public, all or selected), or one project’s own scan rule',
     path: '/security/policy',
     positional: ['mode'],
     usage: [
-      'void platform security policy <disabled|public|all> [options]',
+      'void platform security policy <disabled|public|all|selected> [options]',
       'void platform security policy --project <project-id> <inherit|always|never> [options]',
     ],
     values: {
       project:
-        'Project id whose own rule to set: inherit follows the mode, always scans it, never skips it',
+        'Project id whose own rule to set: inherit follows the mode, always scans it (and selects it under selected), never skips it',
     },
     method: 'POST',
   },
@@ -59,13 +60,14 @@ const commands: Array<Omit<OperatorCommand, 'group'>> = [
   {
     action: 'limits',
     description:
-      'Set scan limits: concurrent scans, the time one scan may run, its input tokens, its model calls and its spend limit',
+      'Set scan limits: concurrent scans, the time one scan may run, its input and output tokens, its model calls and its spend limit',
     path: '/security/policy',
     values: {
       concurrency: 'Scans that run at once (1 to 10)',
       'scan-timeout': 'Minutes one scan may run (5 to 60)',
       'scan-input-tokens':
         'Input tokens one scan may send, cached ones included (50000 to 20000000)',
+      'scan-output-tokens': 'Output tokens one scan may receive (5000 to 200000)',
       'scan-calls': 'Model calls one scan may make (10 to 500)',
       'scan-usd':
         'Spend limit of one scan in USD (0.01 to 12), or auto to price it from the token limits',
@@ -268,7 +270,7 @@ export const securityOperatorCommands: Array<OperatorCommand> = commands.map((co
   ...command,
 }));
 
-const MODES = new Set(['disabled', 'public', 'all']);
+const MODES = new Set(['disabled', 'public', 'all', 'selected']);
 /** One project's own scan rule (M34). */
 const OVERRIDES = new Set(['inherit', 'always', 'never']);
 const SEVERITIES = ['critical', 'high', 'medium', 'low', 'informational'];
@@ -431,7 +433,9 @@ export function applySecurityArgs(
         );
       }
       if (!MODES.has(mode)) {
-        throw new Error('platform: Usage: void platform security policy <disabled|public|all>.');
+        throw new Error(
+          'platform: Usage: void platform security policy <disabled|public|all|selected>.',
+        );
       }
       parsed.body = { mode };
       return;
@@ -521,6 +525,9 @@ export function applySecurityArgs(
         ...(values['scan-input-tokens']
           ? { maxInputTokens: wholeNumber(values['scan-input-tokens'], 'scan-input-tokens') }
           : {}),
+        ...(values['scan-output-tokens']
+          ? { maxOutputTokens: wholeNumber(values['scan-output-tokens'], 'scan-output-tokens') }
+          : {}),
         ...(values['scan-calls']
           ? { modelCallsPerScan: wholeNumber(values['scan-calls'], 'scan-calls') }
           : {}),
@@ -533,7 +540,7 @@ export function applySecurityArgs(
       };
       if (Object.keys(limits).length === 0) {
         throw new Error(
-          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>].',
+          'platform: Usage: void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-output-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>].',
         );
       }
       parsed.body = { limits };

@@ -3,6 +3,7 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { VoidAuthEnv, VoidAuthRuntimeOptions } from '../auth/better-auth-shared.ts';
 import { authContext } from '../auth/index.ts';
 import type { AuthState, AuthUser } from '../auth/index.ts';
+import { FORWARDED_SESSION_HEADER, requestSessionCookies } from '../auth/response.ts';
 import { withRuntimeEnv } from '../env/runtime.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import type {
@@ -54,11 +55,21 @@ export type WebSocketDurableObjectClass = {
   new (state: DurableObjectState, env: Record<string, unknown>): WebSocketDurableObjectInstance;
 };
 
+// `void/testing` resolves a user apart from the session, as `t.run()` accepts them. A symbol
+// marks the pair, so it takes no property name from an app's custom session.
+const SEPARATE_USER: unique symbol = Symbol('void.ws.separateUser');
+type SeparateUser = { [SEPARATE_USER]: AuthUser | null; state: AuthState | null };
+
+/** @internal */
+export function __separateUser(user: AuthUser | null, state: AuthState | null): SeparateUser {
+  return { [SEPARATE_USER]: user, state };
+}
+
 type ResolveVoidAuthState = (
   request: Request,
   env: VoidAuthEnv,
   runtime: VoidAuthRuntimeOptions,
-) => Promise<AuthState | null>;
+) => Promise<AuthState | SeparateUser | null>;
 
 type StoredConnection = {
   id: string;
@@ -207,8 +218,10 @@ function parseIncomingMessage(message: string | ArrayBuffer | ArrayBufferView): 
   );
 }
 
-function withAuthState<T>(state: AuthState | null, fn: () => Promise<T> | T): Promise<T> {
-  return Promise.resolve(authContext.run({ user: state?.user ?? null, state }, fn));
+function withAuthState<T>(stored: StoredConnection, fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve(
+    authContext.run({ user: stored.user, state: stored.authState ?? null }, fn),
+  );
 }
 
 function getStoredConnection(webSocket: WebSocket): StoredConnection {
@@ -393,11 +406,21 @@ export function createWebSocketDurableObject(
     async #handleFetch(request: Request): Promise<Response> {
       const params = getRouteMatch(request, route) ?? {};
       const roomId = buildWebSocketInstanceId(instanceRoute, params);
-      const authState =
+      // Only forwardWebSocketRequest sets this header, after stripping any copy a client sent.
+      // Hooks see the request as the client sent it.
+      const forwarded = request.headers.get(FORWARDED_SESSION_HEADER);
+      request = withSessionHeader(request, undefined);
+      if (forwarded) {
+        requestSessionCookies.set(request, forwarded);
+      }
+      const resolved =
         authRuntime && resolveAuthState
           ? await resolveAuthState(request, this.env, authRuntime)
           : null;
-      const user = authState?.user ?? null;
+      const { user, state: authState } =
+        resolved && SEPARATE_USER in resolved
+          ? { user: resolved[SEPARATE_USER], state: resolved.state }
+          : { user: resolved?.user ?? null, state: resolved };
       const upgrade = request.headers.get('upgrade');
 
       if (upgrade?.toLowerCase() === 'websocket') {
@@ -414,7 +437,7 @@ export function createWebSocketDurableObject(
         setStoredConnection(server, stored);
 
         const beforeConnectCtx = this.#context(request, server, stored);
-        const decision = await withAuthState(authState, () =>
+        const decision = await withAuthState(stored, () =>
           definition.onBeforeConnect?.(beforeConnectCtx as never),
         );
         if (decision instanceof Response) {
@@ -424,7 +447,7 @@ export function createWebSocketDurableObject(
         this.state.acceptWebSocket(server);
 
         const connectCtx = this.#context(request, server, stored);
-        await withAuthState(authState, () => definition.onConnect?.(connectCtx as never));
+        await withAuthState(stored, () => definition.onConnect?.(connectCtx as never));
 
         return new Response(null, { status: 101, webSocket: client });
       }
@@ -442,7 +465,7 @@ export function createWebSocketDurableObject(
         authState,
       };
       const ctx = this.#context(request, new WebSocketPair()[1], stored);
-      return withAuthState(authState, () => onRequest.call(definition, ctx as never));
+      return withAuthState(stored, () => onRequest.call(definition, ctx as never));
     }
 
     webSocketMessage(
@@ -475,7 +498,7 @@ export function createWebSocketDurableObject(
 
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored.authState ?? null, () =>
+      await withAuthState(stored, () =>
         definition.onMessage?.(ctx as never, result.value as never),
       );
     }
@@ -501,7 +524,7 @@ export function createWebSocketDurableObject(
       const stored = getStoredConnection(webSocket);
       const request = new Request(`https://void.local${route.pattern}`);
       const ctx = this.#context(request, webSocket, stored);
-      await withAuthState(stored.authState ?? null, () =>
+      await withAuthState(stored, () =>
         definition.onClose?.(ctx as never, { code, reason, wasClean }),
       );
     }
@@ -557,5 +580,18 @@ export async function forwardWebSocketRequest(
   if (!stub) {
     return new Response(`Missing Durable Object binding "${route.bindingName}"`, { status: 503 });
   }
-  return stub.fetch(request);
+  return stub.fetch(withSessionHeader(request, requestSessionCookies.get(request)));
+}
+
+/** `request` carrying only the session cookie the Worker's own lookup set, if any. */
+function withSessionHeader(request: Request, cookie: string | undefined): Request {
+  if (cookie === undefined && !request.headers.has(FORWARDED_SESSION_HEADER)) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete(FORWARDED_SESSION_HEADER);
+  if (cookie !== undefined) {
+    headers.set(FORWARDED_SESSION_HEADER, cookie);
+  }
+  return new Request(request, { headers });
 }

@@ -89,6 +89,30 @@ describe('Engine B on the fake model', () => {
     }
   });
 
+  test('warns on the last turn with a new message and leaves the earlier messages as sent', async () => {
+    await writeFile(join(root, 'task.json'), JSON.stringify({ ...TASK, limits: { max_turns: 3 } }));
+    model = await startFakeModel([
+      chatToolCall('read_file', { path: '/scan/input/src/users.ts' }),
+      chatToolCall('list_files', { path: '/scan/input' }),
+      chatToolCall('submit_findings', report([])),
+    ]);
+    expect(await runScan({ root, baseUrl: model.url, retryDelayMs: 0 })).toMatchObject({
+      status: 'succeeded',
+      model_calls: 3,
+    });
+    type Body = { messages: Array<{ role: string; content: string | null }> };
+    const [, second, last] = model.requests.map((request) => (request.body as Body).messages);
+    // Turn two's answer and tool reply, then the note: the prefix stays byte for byte.
+    expect(last).toHaveLength(second.length + 3);
+    expect(JSON.stringify(last.slice(0, second.length))).toBe(JSON.stringify(second));
+    expect(last.at(-1)).toEqual({
+      role: 'user',
+      content:
+        'This is your last turn. Call submit_findings now with every candidate so far and set run_status as the system prompt says.',
+    });
+    expect(second.some((message) => message.content?.includes('last turn'))).toBe(false);
+  });
+
   test('path tricks, unknown tools and reads of memory, lists or searches read nothing', async () => {
     let sent = '';
     for (const calls of [

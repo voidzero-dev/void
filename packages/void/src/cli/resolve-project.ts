@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { join } from 'pathslash';
 import type { PlatformClient, ProjectResponse } from './client.ts';
+import { log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 

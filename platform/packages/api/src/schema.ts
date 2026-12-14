@@ -732,7 +732,7 @@ export const deploymentOperations = pgTable(
     status: text('status')
       .notNull()
       .default('queued')
-      .$type<'queued' | 'running' | 'recovering' | 'terminal'>(),
+      .$type<import('./deployment-operation-types.ts').DeploymentOperation['status']>(),
     owner_id: text('owner_id'),
     lease_expires_at: timestamp('lease_expires_at', { mode: 'string' }),
     next_dispatch_at: timestamp('next_dispatch_at', { mode: 'string' }).notNull().defaultNow(),
@@ -741,6 +741,11 @@ export const deploymentOperations = pgTable(
       .default(sql`'[]'::jsonb`)
       .$type<Array<import('./deployment-operation-types.ts').DeploymentProgress>>(),
     last_seq: integer('last_seq').notNull().default(0),
+    // The executor's heartbeats are not events. They record the step it is on
+    // and when it last reported, so an observer can tell a busy executor from a
+    // stopped one. Null until the executor first reports.
+    progress_step: text('progress_step'),
+    progress_at: timestamp('progress_at', { mode: 'string' }),
     inputs_deleted: boolean('inputs_deleted').notNull().default(false),
     created_at: timestamp('created_at', { mode: 'string' }).notNull().defaultNow(),
   },

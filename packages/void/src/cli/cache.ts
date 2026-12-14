@@ -1,7 +1,6 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import { createSpinner, formatCount, printSuccess } from './output.ts';
+import { createSpinner, formatCount, printSuccess, log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 import { getRequestedProjectSlug, resolveProjectBySlug } from './resolve-project.ts';
 

@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
 import { Buffer } from './node-buffer.ts';
+import { log } from './output.ts';
 
 const CHILD_COMMAND = '__void-json-command__';
 const RESULT_FD = 3;

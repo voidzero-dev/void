@@ -1,26 +1,14 @@
 import { relative } from 'pathslash';
+import { parseHostPrefixedSource } from '../config.ts';
 import type { PageDefinition } from '../pages/types.ts';
 import type { RouteDefinition } from '../router/parse-filename.ts';
 import type { ScanResult } from '../router/scan.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
+import { parseRouteSegment, publicRoutePattern } from '../shared/route-segment.ts';
 
 export type RouteTypesResult = {
   dts: string;
 };
-
-/** Present bracket parameters without changing the router's compiled patterns. */
-function publicRoutePattern(pattern: string): string {
-  return pattern
-    .split('/')
-    .map((segment) => {
-      if (segment === '*') {
-        return '[...]';
-      }
-      const param = segment.match(/^:([^/{}]+)(\{\.\+\})?$/);
-      return param ? `[${param[2] ? '...' : ''}${param[1]}]` : segment;
-    })
-    .join('/');
-}
 
 /** Legacy keys stay indexable and carry the exact same contract as the public key. */
 function legacyRouteAlias(lines: Array<string>, map: string, pattern: string): void {
@@ -35,19 +23,59 @@ function legacyRouteAlias(lines: Array<string>, map: string, pattern: string): v
   }
 }
 
-/** Percent-encode a pattern's fixed segments the way `routeUrl()` serializes its pathname. */
+function encodePathText(text: string): string {
+  const url = new URL('https://void.invalid');
+  url.pathname = `/${text}`;
+  return url.pathname.slice(1);
+}
+
+/** Percent-encode a pattern's fixed text the way `routeUrl()` serializes its pathname. */
 function encodeRoutePattern(pattern: string): string {
   return pattern
     .split('/')
     .map((segment) => {
-      if (segment.startsWith(':') || segment === '*' || /^\[.*\]$/.test(segment)) {
-        return segment;
+      const parsed = parseRouteSegment(segment);
+      if (parsed.kind === 'static') {
+        return encodePathText(segment);
       }
-      const url = new URL('https://void.invalid');
-      url.pathname = `/${segment}`;
-      return url.pathname.slice(1);
+      return parsed.kind === 'mixed'
+        ? `${encodePathText(parsed.prefix)}[${parsed.name}]${encodePathText(parsed.suffix)}`
+        : segment;
     })
     .join('/');
+}
+
+/** A template literal type: the fixed texts, escaped, with `${string}` between them. */
+function templateLiteralType(texts: Array<string>): string {
+  const escaped = texts.map((text) =>
+    text
+      .replaceAll('\\', String.raw`\\`)
+      .replaceAll('`', '\\`')
+      .replaceAll('${', '\\${'),
+  );
+  return `\`${escaped.join('${string}')}\``;
+}
+
+/**
+ * The URLs a `routing.rewrites` source matches, as a template literal type. Its
+ * `:name`, `:name*` and `*` captures become `${string}`, and its fixed text is
+ * accepted as written or percent-encoded. A source that matches every path, such
+ * as `/:slug`, is left out, like a root dynamic route.
+ */
+function rewriteSourceUrl(source: string): string | undefined {
+  const parsed = parseHostPrefixedSource(source);
+  if ('error' in parsed) {
+    return undefined;
+  }
+  // The same tokens as `compilePattern` in @void/edge.
+  const parts = parsed.path.split(/(:[A-Za-z0-9_]+\*?|\*)/);
+  const fixed = parts.filter((_, index) => index % 2 === 0);
+  if (fixed.join('') === '/' && parts.length > 1) {
+    return undefined;
+  }
+  const written = templateLiteralType(fixed);
+  const encoded = templateLiteralType(fixed.map(encodePathText));
+  return written === encoded ? written : `${written} | ${encoded}`;
 }
 
 /**
@@ -62,11 +90,11 @@ function encodeRoutePattern(pattern: string): string {
  * A `.dev` + `.prod` pair accepts inputs valid in both environments and can
  * return either environment's output.
  */
-function pageQueryEntry(importPath: string) {
+function pageQueryEntry(importPath: string, clientProps = false) {
   const module = `typeof import(${JSON.stringify(importPath)})`;
   return {
     input: `PageQueryInputOf<PageQuerySchema<${module}>>`,
-    output: `PageQueryOutputForPage<${module}>`,
+    output: `PageQueryOutputForPage<${module}>${clientProps ? ' | Partial<RawPageQuery>' : ''}`,
   };
 }
 
@@ -95,7 +123,7 @@ function pageQueryLines(
     // A side of a `.dev` + `.prod` pair without a loader validates nothing.
     const entry =
       page.serverPath !== null && page.methods.includes('loader')
-        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`))
+        ? pageQueryEntry(relative(outDir, `${pagesDir}/${page.serverPath}`), page.clientProps)
         : { input: 'unknown', output: 'RawPageQuery' };
     const entries = entriesByPattern.get(page.pattern);
     if (entries) {
@@ -123,6 +151,49 @@ function pageQueryLines(
 }
 
 /**
+ * `PagePropsMap`: each page pattern's loader props, which `PageClientProps<P>` must
+ * return. Every page is listed, so the type holds before a scan sees a new
+ * `clientProps` export. A pattern served by a `.dev` + `.prod` pair takes either
+ * page's props.
+ */
+function pagePropsLines(
+  pages: Array<PageDefinition>,
+  pagesDir: string | undefined,
+  outDir: string,
+): Array<string> {
+  if (!pagesDir || pages.length === 0) {
+    return [];
+  }
+  const propsByPattern = new Map<string, Array<string>>();
+  for (const page of pages) {
+    const props =
+      page.serverPath !== null && page.methods.includes('loader')
+        ? `PageLoaderProps<typeof import(${JSON.stringify(relative(outDir, `${pagesDir}/${page.serverPath}`))})>`
+        : 'Record<string, never>';
+    const entries = propsByPattern.get(page.pattern);
+    if (entries) {
+      entries.push(props);
+    } else {
+      propsByPattern.set(page.pattern, [props]);
+    }
+  }
+  const lines: Array<string> = [
+    // A loader that isn't wrapped in defineHandler() renders with what it returns.
+    '  type PageLoaderProps<M> = M extends { loader: infer L }',
+    '    ? L extends { __output: infer R } ? R',
+    '      : L extends (...args: never) => infer R ? Exclude<Awaited<R>, Response> : Record<string, never>',
+    '    : Record<string, never>;',
+    '  export interface PagePropsMap {',
+  ];
+  for (const [pattern, entries] of propsByPattern) {
+    lines.push(`    ${JSON.stringify(publicRoutePattern(pattern))}: ${entries.join(' | ')};`);
+    legacyRouteAlias(lines, 'PagePropsMap', pattern);
+  }
+  lines.push('  }');
+  return lines;
+}
+
+/**
  * Generate .void/routes.d.ts content.
  *
  * Uses `typeof import(...)` so TypeScript resolves all types.
@@ -133,7 +204,7 @@ export function generateRouteTypes(
   routesDir: string,
   outDir: string,
   pagesDir?: string,
-  options: { typedRoutes?: boolean } = {},
+  options: { typedRoutes?: boolean; rewrites?: Record<string, unknown> } = {},
 ): RouteTypesResult {
   const lines: Array<string> = [];
 
@@ -294,7 +365,9 @@ export function generateRouteTypes(
     '  export type RouteDestination<P extends RoutePath = RoutePath> = P extends RoutePath',
     '    ? { pathname: P } & RouteOptions<P>',
     '    : never;',
-    '  type RouteUrlSegment<S extends string> = S extends `:${string}` | `[${string}]` | "*" ? string : S;',
+    '  type RouteUrlSegment<S extends string> = S extends `:${string}` | "*"',
+    '    ? string',
+    '    : S extends `${infer Prefix}[${string}]${infer Suffix}` ? `${Prefix}${string}${Suffix}` : S;',
     '  type CheckedRoutePath<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
     '    ? Rest extends ""',
     '      ? string extends RouteUrlSegment<Segment> ? never : P',
@@ -313,7 +386,8 @@ export function generateRouteTypes(
     '  type EncodedRoutePath = EncodedRoutePathMap[keyof EncodedRoutePathMap] & string;',
     '  type RoutePathUrl = RoutePatternUrl<CheckedRoutePath<RoutePath | EncodedRoutePath>>;',
     '  type BuiltRouteUrl = string & { readonly __voidRouteUrl: true };',
-    '  type RouteUrlBase = BuiltRouteUrl | RoutePathUrl;',
+    '  type RewriteSourceUrl = RewriteSourceUrlMap[keyof RewriteSourceUrlMap] & string;',
+    '  type RouteUrlBase = BuiltRouteUrl | RoutePathUrl | RewriteSourceUrl;',
     '  type TypedRoutes = RouteTypesConfig extends { typedRoutes: true } ? true : false;',
     '  export type RouteUrl = TypedRoutes extends true',
     '    ? RouteUrlBase | `${RouteUrlBase}${"?" | "#"}${string}`',
@@ -375,6 +449,40 @@ export function generateRouteTypes(
     '    ? { [K in Exclude<PagePathMap[P], "*"> & string]: string }',
     '    : never;',
     '',
+    // Apps augment this with the default export of their `prefetch.context` module.
+    '  export interface PagePrefetchContext {}',
+    '  export type PagePrefetchArgs<Params = Record<string, string>> = {',
+    '    params: Params;',
+    '    query: Record<string, string | Array<string>>;',
+    '    url: URL;',
+    '    context: PagePrefetchContext;',
+    '  };',
+    '  export type PagePrefetch<P extends PagePath | void = void> = (',
+    '    args: PagePrefetchArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
+    '  ) => void | Promise<unknown>;',
+    '',
+    '  export type PageClientPropsArgs<Params = Record<string, string>> = {',
+    '    params: Params;',
+    '    query: Record<string, string | Array<string>>;',
+    '    url: URL;',
+    '  };',
+    '  export interface PagePropsMap {}',
+    // A deferred prop must be a promise of its value. It is typed as a promise (`void`,
+    // `@void/react`) or as the `Deferred` state of `@void/vue`, `@void/svelte` and
+    // `@void/solid`, recognized by its type-only `~deferred` brand (not its shape). Each
+    // union member maps on its own. `any` and index signatures, whose keys include the
+    // brand's, keep their type.
+    '  export type PageClientProp<T> = 0 extends 1 & T ? T',
+    '    : T extends unknown',
+    "      ? '~deferred' extends keyof T",
+    "        ? string extends keyof T ? T : PromiseLike<T extends { readonly '~deferred'?: readonly [infer V] } ? V : never>",
+    '        : T extends PromiseLike<infer V> ? PromiseLike<V> : T',
+    '      : never;',
+    '  export type PageClientPropsResult<Props> = { [K in keyof Props]: PageClientProp<Props[K]> };',
+    '  export type PageClientProps<P extends PagePath | void = void> = (',
+    '    args: PageClientPropsArgs<[P] extends [PagePath] ? PageParams<P> : Record<string, string>>,',
+    '  ) => ([P] extends [keyof PagePropsMap] ? PageClientPropsResult<PagePropsMap[P & keyof PagePropsMap]> : Record<string, unknown>) | undefined;',
+    '',
     '  export interface PageQueryMap {}',
     '  export type PageQueryInput<P> = P extends keyof PageQueryMap',
     "    ? PageQueryMap[P]['input']",
@@ -386,6 +494,7 @@ export function generateRouteTypes(
     '    : Record<string, string | Array<string>>;',
     '',
     ...pageQueryLines(scan.pages.pages, pagesDir, outDir),
+    ...pagePropsLines(scan.pages.pages, pagesDir, outDir),
     '',
     // `routeUrl()` returns `/caf%C3%A9%20menu` for `/café menu`, so accept that spelling too.
     '  export interface EncodedRoutePathMap {',
@@ -401,6 +510,13 @@ export function generateRouteTypes(
           `    ${JSON.stringify(pattern)}: ${JSON.stringify(encodeRoutePattern(pattern))};`,
         );
       }
+    }
+  }
+  lines.push('  }', '', '  export interface RewriteSourceUrlMap {');
+  for (const source of Object.keys(options.rewrites ?? {})) {
+    const url = rewriteSourceUrl(source);
+    if (url) {
+      lines.push(`    ${JSON.stringify(source)}: ${url};`);
     }
   }
   lines.push(

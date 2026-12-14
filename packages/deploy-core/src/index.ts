@@ -12,6 +12,7 @@ export {
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
+  IMAGES_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
@@ -296,6 +297,8 @@ export type DeployManifest = {
     hyperdrive?: Array<string>;
     /** Browser Run binding name. Requires manifest version 6 or later. */
     browser?: string;
+    /** Cloudflare Images binding name. Requires manifest version 9 or later. */
+    images?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
   };
@@ -321,6 +324,8 @@ export type DeployManifest = {
   prerender?: Array<string>;
   assetConfig?: AssetConfig;
   vars?: Record<string, string>;
+  /** The packaged Worker answers GET /__void/ready. Older platforms ignore this hint. */
+  workerReadiness?: true;
   workerMain?: string;
   compatibilityDate?: string;
   compatibilityFlags?: Array<string>;
@@ -346,6 +351,11 @@ export type DeployEvent =
       step: string;
       status?: 'queued' | 'running' | 'recovering';
       recoveryAt?: string;
+      /**
+       * How long the executor has not reported, measured by the platform.
+       * Older platforms omit it.
+       */
+      quietMs?: number;
     }
   | { event: 'asset_upload'; total: number; new: number; cached: number }
   | { event: 'asset_upload_done' }
@@ -356,10 +366,17 @@ export type DeployEvent =
   | { event: 'migration'; name: string; durationMs: number; stability?: 'stable' | 'legacy' }
   | { event: 'migration_warning'; message: string }
   | { event: 'worker_upload'; modules: number }
+  /**
+   * Saving the release snapshot of a Worker with custom Durable Objects, before
+   * its upload. Older CLIs ignore it.
+   */
+  | { event: 'snapshot'; modules: number }
+  | { event: 'snapshot_done' }
   | { event: 'worker_upload_done' }
   | { event: 'queue_setup'; queues: Array<string> }
   | { event: 'queue_consumer_conflict'; queue: string; ownerScript: string }
-  | { event: 'prerender'; pages: number }
+  | { event: 'prerender'; pages: number; completed?: number }
+  | { event: 'prerender_warning'; message: string }
   | { event: 'prerender_done' }
   | {
       event: 'done';
@@ -371,7 +388,13 @@ export type DeployEvent =
       migrations?: number;
       published?: boolean;
     }
-  | { event: 'error'; message: string; step: string };
+  | {
+      event: 'error';
+      message: string;
+      step: string;
+      /** Why it failed, outermost to root: one sanitized line per entry. */
+      causes?: Array<string>;
+    };
 
 export {
   MANIFEST_REDIRECT_RULE_STATUSES,
@@ -389,12 +412,16 @@ export type {
   DeployArtifact,
   DeployAssetManifestEntry,
   DeployAssetUploadRequest,
+  DeployOriginalSources,
   DeploySourceMetadata,
   DeployUploadPayload,
   DeployWorkerInput,
   DeployWorkerModule,
+  DeployWorkerStoreModule,
+  DeployWorkerStoreUploadResponse,
   DeployWorkerUploadRequest,
   DeployWorkerUploadResponse,
+  DeployWorkerUploadUrl,
 } from './artifact.ts';
 export {
   DEPLOY_ARTIFACT_VERSION,

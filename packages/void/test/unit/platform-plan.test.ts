@@ -543,6 +543,26 @@ describe('platform installation planning', () => {
     );
   });
 
+  it('turns Images on for an existing installation and keeps it on', async () => {
+    const existing = manifestFor(
+      await createPlatformInstallPlan(client(), input, null),
+      '2026-09-17T00:00:00.000Z',
+    );
+    expect(existing.deployment.capabilities.images).toBe(false);
+
+    const enabled = await createPlatformInstallPlan(client(), { ...input, images: true }, existing);
+    expect(enabled.deployment.capabilities.images).toBe(true);
+    expect(enabled.deployment.schemaVersion).toBe(9);
+
+    const later = await createPlatformInstallPlan(
+      client(),
+      input,
+      manifestFor(enabled, '2026-09-18T00:00:00.000Z'),
+    );
+    expect(later.deployment.capabilities.images).toBe(true);
+    expect(later.deployment.schemaVersion).toBe(9);
+  });
+
   it('canonicalizes a trailing-dot sender domain before fresh-install resume checks', async () => {
     const configuredInput = {
       ...input,
@@ -1242,6 +1262,62 @@ describe('platform installation planning', () => {
         null,
       ),
     ).rejects.toThrow('already has a DNS record');
+  });
+
+  it('adopts the first API hostname on upgrade only when it already serves the installed API Worker', async () => {
+    const existing = defaultManifest();
+    const hostname = 'example.app';
+    const next = { ...input, controlPlaneDomain: hostname };
+    const apiWorker = existing.deployment.resources.apiWorker;
+    const bound = client({
+      findZoneForHostname: async () => activeZone,
+      listWorkerDomains: async () => [{ hostname, service: apiWorker, id: 'domain' }],
+    });
+    const owned = recordInstallationResource(
+      existing,
+      {
+        key: 'api-worker',
+        kind: 'worker',
+        name: apiWorker,
+        id: apiWorker,
+        state: 'ready',
+        ownership: 'created',
+        configHash: 'hash',
+      },
+      existing.updatedAt,
+    );
+    const options = { allowFirstApiHostname: true, repairMissing: true };
+    await expect(createPlatformInstallPlan(bound, next, owned)).rejects.toThrow(
+      'inputs do not match',
+    );
+    await expect(createPlatformInstallPlan(client(), next, owned, options)).rejects.toThrow(
+      'attach',
+    );
+    await expect(
+      createPlatformInstallPlan(
+        {
+          ...bound,
+          listWorkerRoutes: async () => [
+            { id: 'route', pattern: 'example.app/auth/*', script: 'other' },
+          ],
+        },
+        next,
+        owned,
+        options,
+      ),
+    ).rejects.toThrow('can intercept requests');
+    const plan = await createPlatformInstallPlan(bound, next, owned, options);
+    expect(plan.apiUrl).toBe('https://example.app');
+    expect(plan.installationId).toBe(owned.id);
+    expect(plan.deployment.controlPlane.apiHostname).toBe(hostname);
+    await expect(
+      createPlatformInstallPlan(
+        bound,
+        { ...next, controlPlaneDomain: 'other.example.app' },
+        { ...owned, deployment: plan.deployment },
+        options,
+      ),
+    ).rejects.toThrow('inputs do not match');
   });
 
   it('refuses to take over an existing application Worker route', async () => {

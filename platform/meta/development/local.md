@@ -32,7 +32,7 @@ Use the Node.js version recorded in `.node-version`.
 
 The `@voidcloud/*` names identify workspace implementation packages. Their `private: true` flags prevent publishing those packages to npm. Deployable core Workers are bundled into the public `@void/platform` package.
 
-The core installer creates the API, dispatch, proxy, tail, and email gateway Workers. The dashboard and managed GitHub build services are available in the source tree but are not included in that installation. Adding an optional service requires its infrastructure, bindings, authentication, and capability configuration together.
+The core installer creates the API, dispatch, proxy, tail, and email gateway Workers. The API serves the administrator dashboard at `/admin/`. The separate user dashboard and managed GitHub build services are available for custom installations. Adding an optional service requires its infrastructure, bindings, authentication, and capability configuration together.
 
 ## Running the API Locally
 
@@ -53,9 +53,9 @@ The API's development bypass lets you work on the browser admin UI without setti
 
 `dev:admin` watches source files and automatically reloads the browser after edits. Keep it running while working on the admin dashboard's React components and styles; no platform deployment is needed. The setup includes sample users, projects, and deployments for trying each view locally.
 
-## Running the Dashboard Locally
+## Running the User Dashboard Locally
 
-The dashboard is a separate source app. After API setup, start it in another terminal:
+The user dashboard is a separate source app. After API setup, start it in another terminal:
 
 ```sh
 vp run --filter @voidcloud/dashboard dev

@@ -27,6 +27,10 @@ function makeKv(keys: Array<string>) {
   return { kv, deleted, listedPrefixes, store };
 }
 
+const emptyBucket = {
+  list: async () => ({ objects: [], truncated: false }),
+} as unknown as R2Bucket;
+
 describe('clearIsrCache', () => {
   it('clears R2 and legacy KV for an evicted deployment while retaining its neighbor', async () => {
     const current = `${isrCachePrefix('p', 'old')}host/page`;
@@ -38,13 +42,45 @@ describe('clearIsrCache', () => {
         objects: [...objects].flatMap((key) => (key.startsWith(prefix) ? [{ key }] : [])),
         truncated: false,
       }),
-      delete: async (key: string) => {
-        objects.delete(key);
+      delete: async (keys: string | Array<string>) => {
+        for (const key of [keys].flat()) {
+          objects.delete(key);
+        }
       },
     } as unknown as R2Bucket;
     await clearIsrCache(createIsrStore(bucket, kv), 'p', 'old');
     expect([...objects]).toEqual([`isr-cache/${retained}`]);
     expect([...legacy]).toEqual([retained]);
+  });
+
+  it('deletes each listed R2 page in one bulk call and legacy keys only from KV', async () => {
+    const prefix = isrCachePrefix('p', 'old');
+    const objects = Array.from({ length: 2500 }, (_, index) => `isr-cache/${prefix}host/${index}`);
+    const bulkDeletes: Array<number> = [];
+    const bucket = {
+      list: async ({ prefix: listed, cursor }: { prefix: string; cursor?: string }) => {
+        const matching = objects.filter((key) => key.startsWith(listed));
+        const start = Number(cursor ?? 0);
+        const page = matching.slice(start, start + 1000);
+        const next = start + page.length;
+        return {
+          objects: page.map((key) => ({ key })),
+          truncated: next < matching.length,
+          cursor: String(next),
+        };
+      },
+      delete: async (keys: string | Array<string>) => {
+        bulkDeletes.push(Array.isArray(keys) ? keys.length : 1);
+      },
+    } as unknown as R2Bucket;
+    const legacyKey = `${prefix}host/legacy`;
+    const { kv, deleted } = makeKv([legacyKey]);
+
+    await clearIsrCache(createIsrStore(bucket, kv), 'p', 'old');
+
+    // One call per listed page instead of one R2 and one KV call per key.
+    expect(bulkDeletes).toEqual([1000, 1000, 500]);
+    expect(deleted).toEqual([legacyKey]);
   });
 
   it('sweeps BOTH the v3 host-scoped and the legacy v2 hostless namespace for the deployment', async () => {
@@ -59,7 +95,7 @@ describe('clearIsrCache', () => {
     const otherV2 = `${legacyIsrCachePrefix(proj, 'dep2')}y`;
 
     const { kv, deleted, store } = makeKv([v3a, v3b, v2a, v2b, otherV3, otherV2]);
-    await clearIsrCache(kv, proj, dep);
+    await clearIsrCache(createIsrStore(emptyBucket, kv), proj, dep);
 
     // Both namespaces for dep1 are reaped: v2 keys have no expirationTtl and are
     // never re-scanned, so skipping the v2 sweep would leak them forever.
@@ -73,7 +109,7 @@ describe('clearIsrCache', () => {
 
   it('lists both the v3 and the legacy v2 deployment prefixes', async () => {
     const { kv, listedPrefixes } = makeKv([]);
-    await clearIsrCache(kv, 'p', 'd');
+    await clearIsrCache(createIsrStore(emptyBucket, kv), 'p', 'd');
     expect(listedPrefixes).toContain(isrCachePrefix('p', 'd')); // p/isr/v3/d/
     expect(listedPrefixes).toContain(legacyIsrCachePrefix('p', 'd')); // p/isr/v2/d/
   });

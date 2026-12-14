@@ -23,6 +23,7 @@ import { readSecurityPlanCapCell, securityPlanCapSql } from './plan-caps.ts';
 import { installationZeroTrustProtects, readSecurityPolicyLenient } from './policy.ts';
 import {
   readSecurityProjectPolicyOverride,
+  SECURITY_NOT_SELECTED_SKIP_REASON,
   SECURITY_PROJECT_POLICY_SKIP_REASON,
 } from './project-policy.ts';
 import { projectSecuritySettings, securityScans } from './schema.ts';
@@ -150,7 +151,7 @@ export async function readSecurityScanQueue(
 
 export type SecurityClaimOutcome =
   | Readonly<{ kind: 'claimed'; attempt: number; times: ReturnType<typeof securityScanTimes> }>
-  /** Ended at claim: `skipped:protected`, `skipped:project_policy`, `skipped:backlog` or `canceled`. */
+  /** Ended at claim: `skipped:protected`, `skipped:project_policy`, `skipped:not_selected`, `skipped:backlog` or `canceled`. */
   | Readonly<{ kind: 'ended'; status: 'skipped' | 'canceled'; reason: string }>
   /** Another scan of the project is running; the row stays queued. */
   | Readonly<{ kind: 'busy' }>
@@ -267,8 +268,9 @@ function ended(status: 'skipped' | 'canceled', reason: string) {
 
 /**
  * A deleting project or a suspended owner cancels; a 24 h wait skips (`backlog`). A
- * non-gate scan is skipped by the project rule `never` (M34), or under `public` when the
- * project is now protected and its rule is not `always` (spec §5.4). Gate scans run (§5.5).
+ * non-gate scan is skipped by the project rule `never` (M34), under `selected` when its
+ * rule is not `always` (`not_selected`), or under `public` when the project is now
+ * protected and its rule is not `always` (spec §5.4). Gate scans run (§5.5).
  */
 async function claimRefusal(
   tx: DbOrTx,
@@ -300,6 +302,10 @@ async function claimRefusal(
   const override = await readSecurityProjectPolicyOverride(tx, projectId);
   if (override === 'never') {
     return ended('skipped', SECURITY_PROJECT_POLICY_SKIP_REASON);
+  }
+  // Queued before a switch to Selected projects only, or before the rule changed.
+  if (mode === 'selected' && override !== 'always') {
+    return ended('skipped', SECURITY_NOT_SELECTED_SKIP_REASON);
   }
   if (mode === 'public' && override !== 'always' && (await projectIsProtected(tx, projectId))) {
     return ended('skipped', 'protected');

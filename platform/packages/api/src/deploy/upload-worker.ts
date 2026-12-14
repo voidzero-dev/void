@@ -1,15 +1,17 @@
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { revokedAssetsPrefix } from '../asset-inventory.ts';
 import {
+  AssetDigestError,
+  assetReadTimer,
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
   buildAssetMetadata,
-  resolveAssetContentTypes,
+  resolveAssetTypes,
 } from '../assets.ts';
-import type { AssetManifestEntry } from '../assets.ts';
+import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
-import { uploadPool } from '../concurrency.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -22,10 +24,20 @@ import {
 import {
   prepareManagedDurableObjects,
   managedDurableObjectBindings,
+  releasePackEntries,
   storeDurableObjectSnapshot,
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
+import { untilAborted } from '../provisioning/durable-snapshot.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
+import {
+  ReleasePackError,
+  basePackModules,
+  releasePackKey,
+  storeReading,
+  writeReleasePack,
+} from '../provisioning/release-pack.ts';
+import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
   provisionSandboxController,
   sandboxControllerWorkerName,
@@ -37,8 +49,10 @@ import { ensureProjectUsagePolicy } from '../routing.ts';
 import { deployments } from '../schema.ts';
 import type { DeployManifest, DeployEvent, Deployment, Project } from '../types.ts';
 import {
+  WORKER_UPLOAD_READ_AHEAD,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
+  durableSnapshotDeadline,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
@@ -53,6 +67,7 @@ import type {
   UploadWatchdog,
   WorkerModule,
 } from '../worker-upload.ts';
+import { ASSET_PACK_MAX_BYTES, assetPackKey, readAssetPack, writeAssetPack } from './asset-pack.ts';
 import {
   buildWebSocketUploadBindings,
   buildSandboxUploadBindings,
@@ -63,7 +78,6 @@ import { assertDeploymentCanProceed } from './guards.ts';
 import { isCfAssetPlainText } from './migrations.ts';
 import { StaticAssetDisappearedError, attachServingStoreMetadata } from './serving-assets.ts';
 import {
-  R2_HEAD_VERIFY_CONCURRENCY,
   DEFAULT_TAIL_SERVICE_NAME,
   CF_RETRY,
   DEFAULT_WORKER_MAIN_MODULE,
@@ -80,9 +94,14 @@ function uploadTimeoutMessage(
 ): string {
   switch (kind) {
     case 'idle':
-      return watchdog.stalledOn() === 'storage'
-        ? `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`
-        : `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+      switch (watchdog.stalledOn()) {
+        case 'storage':
+          return `The Worker upload stalled: no module bytes were read from storage for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+        case 'copy':
+          return `The Worker upload stalled: the release pack accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+        default:
+          return `The Worker upload stalled: Cloudflare accepted no bytes for ${WORKER_UPLOAD_IDLE_MS / 1000} seconds. Deploy again.`;
+      }
     case 'response':
       return `Cloudflare did not answer the Worker upload within ${WORKER_UPLOAD_RESPONSE_MS / 1000} seconds after receiving it. Deploy again.`;
     case 'deadline':
@@ -116,6 +135,61 @@ function uploadFields(
     sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
     budgetRemainingMs: budgetEndsAt - Date.now(),
   };
+}
+
+/** The pack of the live release, and its modules in pack order. */
+type LiveReleasePack = Readonly<{
+  deploymentId: string;
+  key: string;
+  entries: ReadonlyArray<ReleasePackEntry>;
+}>;
+
+/**
+ * The live release's pack, as a base for this upload (design doc 0098). The
+ * project row read at admission names the live release; a release that
+ * changed since, or has no version 2 snapshot, only costs the base. Its
+ * snapshot read gets at most `limitMs`, so the first attempt keeps its time.
+ */
+async function liveReleasePack(
+  env: ApiEnv['Bindings'],
+  projectId: string,
+  project: Project,
+  deploymentId: string,
+  modules: ReadonlyArray<WorkerModule>,
+  limitMs: number,
+  logger: DeployLogger,
+): Promise<LiveReleasePack | undefined> {
+  const live = project.active_deployment_id;
+  // Inline modules from older CLIs have no digest, so none can match the base.
+  if (!live || live === deploymentId || !modules.some((module) => module.sha256 !== undefined)) {
+    return undefined;
+  }
+  if (limitMs <= 0) {
+    logger.warn('worker_upload', 'base_pack_skipped', {
+      baseDeploymentId: live,
+      err: 'No time is left to read the live release snapshot.',
+    });
+    return undefined;
+  }
+  // A timer, not AbortSignal.timeout, so tests can drive it with fake timers.
+  const timeout = new AbortController();
+  const timer = setTimeout(
+    () =>
+      timeout.abort(new DOMException('The live release snapshot read timed out.', 'TimeoutError')),
+    limitMs,
+  );
+  try {
+    const entries = await untilAborted(releasePackEntries(env, projectId, live), timeout.signal);
+    return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
+  } catch (error) {
+    logger.warn('worker_upload', 'base_pack_skipped', {
+      baseDeploymentId: live,
+      err: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The Cloudflare error code of a rejected replay of a saved upload, if the body has one. */
@@ -176,7 +250,7 @@ export async function uploadDeploymentWorker(input: {
   readonly workerName: string;
   readonly assetManifest: Record<string, AssetManifestEntry>;
   readonly logger: DeployLogger;
-  readonly assetsByHash: Map<string, Readonly<{ bytes: Uint8Array; contentType: string }>>;
+  readonly assetsByHash: Map<string, AssetEntry>;
   readonly incomingAssetManifest: Record<string, AssetManifestEntry>;
   wfpMirroredManifestDeploymentId: string | null;
   readonly workerFiles: ReadonlyArray<WorkerModule>;
@@ -317,27 +391,63 @@ export async function uploadDeploymentWorker(input: {
     );
     logger.info('asset_upload', 'session_created', {
       manifestEntries: Object.keys(assetManifest).length,
+      manifestBytes: Object.values(assetManifest).reduce((sum, entry) => sum + entry.size, 0),
+      requestedHashes: session.buckets.flat().length,
       buckets: session.buckets.length,
       blobsAvailable: assetsByHash.size,
     });
 
     // Every declared asset was verified in scoped R2 before provisioning.
-    // Hydrate only the bytes Cloudflare actually requests; the cachebuster
-    // already has its deploy-local bytes in assetsByHash.
+    // Read only the bytes Cloudflare actually requests, as the upload reaches
+    // each bucket; the cachebuster already has its deploy-local bytes in
+    // assetsByHash.
     const hashesNeedingBytes = Array.from(new Set(session.buckets.flat())).filter(
       (hash) => !assetsByHash.has(hash),
     );
-    const contentTypes = resolveAssetContentTypes(incomingAssetManifest, hashesNeedingBytes);
-    await uploadPool(hashesNeedingBytes, R2_HEAD_VERIFY_CONCURRENCY, async (hash) => {
+    const typeOf = resolveAssetTypes(incomingAssetManifest, hashesNeedingBytes);
+    // Keep the requested bytes in one object, and read those the live
+    // release kept from its own (design doc 0099).
+    const sizes = new Map(
+      Object.values(incomingAssetManifest).map((entry) => [entry.hash, entry.size]),
+    );
+    const packKey = assetPackKey(projectId, deployment.id);
+    const pack = writeAssetPack(
+      context.env.STATIC_ASSETS_R2,
+      packKey,
+      hashesNeedingBytes.map((hash) => [hash, sizes.get(hash) ?? 0]),
+    );
+    const baseId = project.active_deployment_id;
+    const baseKey =
+      baseId && baseId !== deployment.id ? assetPackKey(projectId, baseId) : undefined;
+    let base: ReturnType<typeof readAssetPack> | undefined;
+    const fromPack = new Set<string>();
+    const readTimer = assetReadTimer();
+    const readStoredAsset = async (hash: string): Promise<Uint8Array> => {
       const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
       if (!object) {
         throw new StaticAssetDisappearedError([hash]);
       }
-      assetsByHash.set(hash, {
-        bytes: new Uint8Array(await object.arrayBuffer()),
-        contentType: contentTypes.get(hash) ?? 'application/octet-stream',
-      });
-    });
+      return new Uint8Array(await object.arrayBuffer());
+    };
+    const loadAsset = async (hash: string) => {
+      const local = assetsByHash.get(hash);
+      if (local) {
+        return local;
+      }
+      base ??= baseKey
+        ? readAssetPack(context.env.STATIC_ASSETS_R2, baseKey)
+        : Promise.resolve({ fallback: 'missing' as const });
+      const read = await base;
+      const basePack = 'slices' in read ? read : undefined;
+      const slice = basePack?.slices.get(hash);
+      if (slice) {
+        fromPack.add(hash);
+      }
+      const bytes = slice ?? (await readTimer.time(readStoredAsset(hash)));
+      // The base pack and the copies the new pack holds share one budget.
+      pack?.add(hash, bytes, !fromPack.has(hash), ASSET_PACK_MAX_BYTES - (basePack?.size ?? 0));
+      return { bytes, ...typeOf(hash) };
+    };
     // Every byte was pre-uploaded direct-to-R2 by the CLI, so none are new
     // to this request.
     emit({
@@ -347,12 +457,51 @@ export async function uploadDeploymentWorker(input: {
       cached: deployedAssetCount,
     });
 
-    completionJwt = await uploadAssetBuckets(
-      context.env.CF_ACCOUNT_ID,
-      session.jwt,
-      session.buckets,
-      assetsByHash,
-    );
+    try {
+      completionJwt = await uploadAssetBuckets(
+        context.env.CF_ACCOUNT_ID,
+        session.jwt,
+        session.buckets,
+        loadAsset,
+        { readTimer },
+      );
+    } catch (error) {
+      if (error instanceof AssetDigestError) {
+        // Remove the bad copy, so the next deploy reads or uploads it again.
+        // A store object is marked first: the live deployment may still list
+        // it, and preflight must ask for it again.
+        const bad = (fromPack.has(error.hash) && baseKey) || `assets/${projectId}/${error.hash}`;
+        try {
+          if (bad !== baseKey) {
+            await context.env.STATIC_ASSETS_R2.put(
+              `${revokedAssetsPrefix(projectId)}${error.hash}`,
+              '',
+            );
+          }
+          await context.env.STATIC_ASSETS_R2.delete(bad);
+        } catch (removal) {
+          // The next deploy finds the same bytes and removes them again.
+          throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {
+            cause: removal,
+          });
+        }
+        throw new Error(`${error.message} It was removed from storage. Deploy again.`, {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      pack?.end();
+      const read = await base;
+      logger.info('asset_upload', 'asset_pack', {
+        baseDeploymentId: baseKey ? baseId : null,
+        packHits: fromPack.size,
+        packFallback: read && 'fallback' in read ? read.fallback : null,
+        packWritten: pack !== undefined,
+      });
+      // Drop the base pack before the Worker upload.
+      base = undefined;
+    }
     // Cloudflare holds the requested asset bytes now. Keep only the
     // deploy-local cache buster, which a Durable Object snapshot stores, so
     // asset bytes are not held through the Worker upload.
@@ -527,6 +676,10 @@ export async function uploadDeploymentWorker(input: {
         throw new Error('Custom Durable Object binding collides with another application binding.');
       }
     }
+    // The snapshot copies every module before the upload starts. Without its
+    // own limit, a bundle of many modules held the step for longer than the run.
+    const snapshotLimit = durableSnapshotDeadline(input.deadline);
+    emit({ event: 'snapshot', modules: workerFiles.length });
     await storeDurableObjectSnapshot(
       context.env,
       context.get('db'),
@@ -547,7 +700,9 @@ export async function uploadDeploymentWorker(input: {
       },
       workerFiles,
       assetsByHash,
+      snapshotLimit,
     );
+    emit({ event: 'snapshot_done' });
   }
 
   const workerUploadUrl = `https://api.cloudflare.com/client/v4/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;
@@ -580,141 +735,265 @@ export async function uploadDeploymentWorker(input: {
   // when at least WORKER_UPLOAD_MIN_ATTEMPT_MS is left after its backoff.
   const budgetEndsAt = workerUploadDeadline(input.deadline);
   const runLimited = budgetEndsAt === input.deadline;
-  await retryWithBackoff(
-    async (attempt) => {
-      const attemptStart = Date.now();
-      // A streamed body is sent once, so each attempt reopens the modules.
-      const upload = workerUploadBody(metadata, workerFiles);
-      const watchdog = uploadWatchdog(upload.progress, {
-        idleMs: WORKER_UPLOAD_IDLE_MS,
-        responseMs: WORKER_UPLOAD_RESPONSE_MS,
-        deadline: budgetEndsAt,
+  // When an attempt that reads the live release pack must end, so that one
+  // attempt from the store still fits.
+  const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  // A release with custom Durable Objects also keeps its modules in one pack,
+  // so each host replay takes one read (design doc 0098). Attempts write it
+  // until one stores it, unless an attempt stalled on it: the pack is only a
+  // cache, so a retry goes without it.
+  const writesPack = !!manifest.durableObjects?.bindings.length;
+  const packLength = workerFiles.reduce((sum, module) => sum + module.size, 0);
+  let packStored = false;
+  let packStalled = false;
+  // A redeploy reads the modules it shares with the live release from that
+  // release's pack, in one read. The pack is a cache: when it differs or
+  // stalls, the attempt runs again without it.
+  // Its snapshot read must leave the first attempt WORKER_UPLOAD_MIN_ATTEMPT_MS.
+  let liveBase = writesPack
+    ? await liveReleasePack(
+        context.env,
+        projectId,
+        project,
+        deployment.id,
+        workerFiles,
+        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff - Date.now()),
+        logger,
+      )
+    : undefined;
+  const uploadAttempt = async (attempt: number, base: LiveReleasePack | undefined) => {
+    const attemptStart = Date.now();
+    // A streamed body is sent once, so each attempt reopens the modules.
+    const pack: ReleasePackWriter | undefined =
+      writesPack && !packStored && !packStalled
+        ? writeReleasePack(
+            context.env.STATIC_ASSETS_R2,
+            releasePackKey(projectId, deployment.id),
+            packLength,
+          )
+        : undefined;
+    const baseProgress = { reading: false };
+    const reading = base
+      ? basePackModules(
+          context.env.STATIC_ASSETS_R2,
+          base.key,
+          base.entries,
+          workerFiles,
+          baseProgress,
+        )
+      : storeReading(workerFiles);
+    const upload = workerUploadBody(metadata, reading.modules, WORKER_UPLOAD_READ_AHEAD, pack);
+    // An attempt that reads the base ends early enough to leave one attempt
+    // from the store: a pack that dribbles keeps the idle timer quiet. Once
+    // the body has ended the pack is fully read, so the attempt may wait for
+    // Cloudflare's answer until the budget ends.
+    const usesBase = base !== undefined && reading.reused > 0;
+    const sendingBase = () => usesBase && !upload.progress().done;
+    const watchdog = uploadWatchdog(upload.progress, {
+      idleMs: WORKER_UPLOAD_IDLE_MS,
+      responseMs: WORKER_UPLOAD_RESPONSE_MS,
+      deadline: usesBase ? () => (sendingBase() ? baseCutoff : budgetEndsAt) : budgetEndsAt,
+    });
+    // No retry once the attempts so far leave too little budget for another.
+    const isFinal = () =>
+      attempt === CF_RETRY.maxRetries ||
+      watchdog.fired() === 'deadline' ||
+      budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
+    let cfResponse: Response | undefined;
+    let cfBody: string;
+    // The request and its response body are retried together: a connection
+    // that drops while the body is read fails like one that drops earlier.
+    try {
+      cfResponse = await fetch(workerUploadUrl, {
+        method: 'PUT',
+        headers: { ...cfHeaders, 'Content-Type': upload.contentType },
+        body: withKnownLength(upload.stream, upload.length),
+        signal: watchdog.signal,
       });
-      // No retry once the attempts so far leave too little budget for another.
-      const isFinal = () =>
-        attempt === CF_RETRY.maxRetries ||
-        watchdog.fired() === 'deadline' ||
-        budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
-      let cfResponse: Response | undefined;
-      let cfBody: string;
-      // The request and its response body are retried together: a connection
-      // that drops while the body is read fails like one that drops earlier.
-      try {
-        cfResponse = await fetch(workerUploadUrl, {
-          method: 'PUT',
-          headers: { ...cfHeaders, 'Content-Type': upload.contentType },
-          body: withKnownLength(upload.stream, upload.length),
-          signal: watchdog.signal,
-        });
-        cfBody = await cfResponse.text();
-      } catch (error) {
-        // A module that fails its size or digest check stops the body before
-        // its closing boundary. Report that, not the transport error it causes,
-        // and never retry it: the same bytes fail every attempt.
-        const failure = upload.failure();
-        if (failure instanceof WorkerModuleIntegrityError) {
-          throw failure;
-        }
-        const timeout = watchdog.fired();
-        const timedOut =
-          timeout !== undefined || (error as { name?: unknown } | null)?.name === 'TimeoutError';
-        const cause = failure ?? error;
-        const fields = {
+      cfBody = await cfResponse.text();
+    } catch (error) {
+      const failure = upload.failure();
+      // A base pack slice that fails, or a stall while the base is read, stops
+      // the body before its closing boundary, so Cloudflare saved nothing. It
+      // is not the release's problem: the caller runs the attempt again without it.
+      // The base cutoff ends the attempt the same way, wherever it was.
+      if (
+        usesBase &&
+        (failure instanceof ReleasePackError ||
+          (watchdog.fired() === 'deadline' && sendingBase()) ||
+          (watchdog.fired() === 'idle' &&
+            watchdog.stalledOn() === 'storage' &&
+            baseProgress.reading))
+      ) {
+        const packFailure =
+          failure instanceof ReleasePackError
+            ? failure
+            : new ReleasePackError(
+                watchdog.fired() === 'deadline'
+                  ? 'The upload from the live release pack reached its cutoff.'
+                  : 'The live release pack stopped providing bytes.',
+                false,
+                { cause: error },
+              );
+        logger.warn('worker_upload', 'base_pack_failed', {
           attempt,
-          maxAttempts,
-          latencyMs: Date.now() - attemptStart,
-          code: timedOut ? 'timeout' : 'transport',
-          status: cfResponse?.status,
-          err: cause instanceof Error ? cause.message : String(cause),
+          baseDeploymentId: base.deploymentId,
+          corrupt: packFailure.corrupt,
+          err: packFailure.message,
           ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
-        };
-        // A 4xx stays final even when its body drops, unless it replays an
-        // upload that was saved. Any other failure is retried.
-        if (cfResponse && !cfResponse.ok && cfResponse.status < 500) {
-          if (maybeSaved && (await savedDespiteFailure(fields))) {
-            return true;
-          }
-          throw new Error(`worker upload failed (HTTP ${cfResponse.status})`, { cause: error });
+        });
+        throw packFailure;
+      }
+      // A module that fails its size or digest check stops the body before
+      // its closing boundary. Report that, not the transport error it causes,
+      // and never retry it: the same bytes fail every attempt.
+      if (failure instanceof WorkerModuleIntegrityError) {
+        throw failure;
+      }
+      const timeout = watchdog.fired();
+      const timedOut =
+        timeout !== undefined || (error as { name?: unknown } | null)?.name === 'TimeoutError';
+      const cause = failure ?? error;
+      const fields = {
+        attempt,
+        maxAttempts,
+        latencyMs: Date.now() - attemptStart,
+        code: timedOut ? 'timeout' : 'transport',
+        status: cfResponse?.status,
+        err: cause instanceof Error ? cause.message : String(cause),
+        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+      };
+      // A 4xx stays final even when its body drops, unless it replays an
+      // upload that was saved. Any other failure is retried.
+      if (cfResponse && !cfResponse.ok && cfResponse.status < 500) {
+        if (maybeSaved && (await savedDespiteFailure(fields))) {
+          return true;
         }
-        if (isFinal()) {
-          // This attempt or an earlier one may have been saved.
-          if (await savedDespiteFailure(fields)) {
-            return true;
-          }
-          // The watchdog also covers the module reads that feed the body.
-          throw (
-            failure ??
-            (timedOut
-              ? new Error(uploadTimeoutMessage(timeout, watchdog, runLimited), { cause: error })
-              : error)
-          );
+        throw new Error(`worker upload failed (HTTP ${cfResponse.status})`, { cause: error });
+      }
+      if (isFinal()) {
+        // This attempt or an earlier one may have been saved.
+        if (await savedDespiteFailure(fields)) {
+          return true;
         }
+        // The watchdog also covers the module reads that feed the body.
+        throw (
+          failure ??
+          (timedOut
+            ? new Error(uploadTimeoutMessage(timeout, watchdog, runLimited), { cause: error })
+            : error)
+        );
+      }
+      maybeSaved = true;
+      logger.warn('worker_upload', 'attempt_failed', fields);
+      return undefined;
+    } finally {
+      // Frees the storage reads of a failed attempt before the backoff.
+      upload.release();
+      const fallback = reading.fallback();
+      if (base && fallback) {
+        // The matched modules read the store: the base pack is gone, has
+        // another size than its snapshot lists, or could not be opened.
+        logger.warn('worker_upload', 'base_pack_unused', {
+          attempt,
+          baseDeploymentId: base.deploymentId,
+          reason: fallback,
+        });
+      }
+      // A body that ended stored the pack, whatever Cloudflare answered.
+      // The watchdog still bounds the wait: WORKER_UPLOAD_RESPONSE_MS after
+      // the body ended, or the deadline.
+      if (pack) {
+        packStored = await pack.stored(watchdog.signal);
+        packStalled ||= watchdog.stalledOn() === 'copy';
+      }
+      watchdog.dispose();
+    }
+
+    if (!cfResponse.ok) {
+      const fields = {
+        attempt,
+        maxAttempts,
+        latencyMs: Date.now() - attemptStart,
+        status: cfResponse.status,
+        bodyPreview: cfBody.slice(0, 500),
+        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+      };
+      // Only 5xx is retried. A 429 stays final: the install shares one API
+      // token, and Cloudflare blocks it for minutes once it hits the limit.
+      if (cfResponse.status >= 500 && !isFinal()) {
         maybeSaved = true;
         logger.warn('worker_upload', 'attempt_failed', fields);
         return undefined;
-      } finally {
-        // Frees the storage reads of a failed attempt before the backoff.
-        watchdog.dispose();
-        upload.release();
       }
+      // A replay of a saved upload fails: the assets completion token is
+      // single-use and the migration tag has already moved. A 5xx here ends
+      // the last attempt, which may itself have been saved.
+      const code = maybeSaved ? savedUploadReplayCode(cfBody) : undefined;
+      if (
+        (cfResponse.status >= 500 || code !== undefined) &&
+        (await savedDespiteFailure({ ...fields, cfCode: code }))
+      ) {
+        return true;
+      }
+      logger.error('worker_upload', 'attempt_failed', new Error(cfBody), fields);
+      throw new Error(`worker upload failed: ${cfBody}`);
+    }
 
-      if (!cfResponse.ok) {
-        const fields = {
-          attempt,
-          maxAttempts,
-          latencyMs: Date.now() - attemptStart,
-          status: cfResponse.status,
-          bodyPreview: cfBody.slice(0, 500),
-          ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
-        };
-        // Only 5xx is retried. A 429 stays final: the install shares one API
-        // token, and Cloudflare blocks it for minutes once it hits the limit.
-        if (cfResponse.status >= 500 && !isFinal()) {
-          maybeSaved = true;
-          logger.warn('worker_upload', 'attempt_failed', fields);
-          return undefined;
-        }
-        // A replay of a saved upload fails: the assets completion token is
-        // single-use and the migration tag has already moved. A 5xx here ends
-        // the last attempt, which may itself have been saved.
-        const code = maybeSaved ? savedUploadReplayCode(cfBody) : undefined;
-        if (
-          (cfResponse.status >= 500 || code !== undefined) &&
-          (await savedDespiteFailure({ ...fields, cfCode: code }))
-        ) {
-          return true;
-        }
-        logger.error('worker_upload', 'attempt_failed', new Error(cfBody), fields);
-        throw new Error(`worker upload failed: ${cfBody}`);
-      }
-
-      if (isCfAssetPlainText(cfBody)) {
-        // Cloudflare accepted the request, so it may have saved the script.
-        maybeSaved = true;
-        logger.warn('worker_upload', 'attempt_failed', {
-          attempt,
-          maxAttempts,
-          latencyMs: Date.now() - attemptStart,
-          code: 'cf_plain_text',
-          bodyPreview: cfBody.slice(0, 100),
-          ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
-        });
-        if (isFinal()) {
-          throw new Error(UNEXPECTED_UPLOAD_RESPONSE);
-        }
-        return undefined;
-      }
-      const progress = upload.progress();
-      logger.info('worker_upload', 'attempt_done', {
+    if (isCfAssetPlainText(cfBody)) {
+      // Cloudflare accepted the request, so it may have saved the script.
+      maybeSaved = true;
+      logger.warn('worker_upload', 'attempt_failed', {
         attempt,
+        maxAttempts,
         latencyMs: Date.now() - attemptStart,
-        bodyBytes: upload.length,
-        modules: progress.sourcesTotal,
-        sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
-        sourceWaitMs: progress.sourceWaitMs,
-        responseMs: progress.doneAt === undefined ? null : Date.now() - progress.doneAt,
+        code: 'cf_plain_text',
+        bodyPreview: cfBody.slice(0, 100),
+        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
       });
-      return true;
+      if (isFinal()) {
+        throw new Error(UNEXPECTED_UPLOAD_RESPONSE);
+      }
+      return undefined;
+    }
+    const progress = upload.progress();
+    logger.info('worker_upload', 'attempt_done', {
+      attempt,
+      latencyMs: Date.now() - attemptStart,
+      bodyBytes: upload.length,
+      modules: progress.sourcesTotal,
+      sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
+      sourceWaitMs: progress.sourceWaitMs,
+      responseMs: progress.doneAt === undefined ? null : Date.now() - progress.doneAt,
+      ...(writesPack ? { packStored } : {}),
+      // Modules the base pack gave; the others read the store.
+      ...(base ? { baseModules: reading.served() } : {}),
+    });
+    return true;
+  };
+  await retryWithBackoff(
+    async (attempt) => {
+      // A base attempt needs time before its cutoff.
+      if (liveBase && Date.now() >= baseCutoff) {
+        liveBase = undefined;
+      }
+      if (liveBase) {
+        try {
+          return await uploadAttempt(attempt, liveBase);
+        } catch (error) {
+          if (!(error instanceof ReleasePackError)) {
+            throw error;
+          }
+          // Bytes that differ from the live release's own snapshot prove the
+          // pack wrong for every reader; a stall or read error proves nothing.
+          // The delete is not awaited: the attempt from the store needs the time.
+          if (error.corrupt) {
+            void context.env.STATIC_ASSETS_R2.delete(liveBase.key).catch(() => {});
+          }
+          liveBase = undefined;
+        }
+      }
+      return uploadAttempt(attempt, undefined);
     },
     {
       ...CF_RETRY,

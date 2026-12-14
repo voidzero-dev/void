@@ -19,6 +19,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
+import { computeAssetHash } from '../../src/assets.ts';
 import { cancelDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -31,9 +32,12 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestDeployment,
   mockCfApi,
   cfSuccess,
   readAllEvents,
+  retryAssetUploadsAtOnce,
+  trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -53,6 +57,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
@@ -70,6 +75,9 @@ function mockSetTimeout() {
 // bytes into our R2 mock at that exact key — no real BLAKE3 needed.
 const HASH = (n: number): string => n.toString(16).padStart(32, '0');
 const MD5 = HASH;
+/** Cloudflare's asset hash, which the upload checks every asset against. */
+const ASSET_HASH = (bytes: Uint8Array, path: string): string =>
+  computeAssetHash(bytes.slice().buffer, path);
 
 /**
  * Pre-stage asset bytes in R2 under the direct-to-R2 storage key. Mirrors
@@ -413,14 +421,15 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         [`assets/${project.id}/${reusedHash}`],
         [`assets/${project.id}/${missingHash}`],
       ]);
-      expect(list).not.toHaveBeenCalled();
+      // Only the removed-asset markers are listed, never the asset prefix.
+      expect(list.mock.calls).toEqual([[{ prefix: `revoked-assets/${project.id}/` }]]);
     },
   );
 
   it('finalizes an unchanged Worker asset without scanning the R2 prefix', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-finalize-reuse');
-    const hash = HASH(0x43);
+    const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
     const liveId = 'dpl_worker_finalize_reuse';
     await env.db.insert(deployments).values({
@@ -498,7 +507,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
   it('protects reused Worker assets from GC before verifying their presence', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-reuse-protected');
-    const hash = HASH(8);
+    const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
     mockCfApi();
     const head = env.STATIC_ASSETS_R2.head.bind(env.STATIC_ASSETS_R2);
@@ -588,6 +597,19 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
   it('static deploy with all assets pre-uploaded reaches live', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'jm-static-ok');
+    // An upgraded platform already serves this deployment, but has no R2 history yet.
+    const previous = await createTestDeployment(env.db, project.id);
+    await env.db
+      .update(deployments)
+      .set({
+        retained: true,
+        asset_hashes: JSON.stringify({ '/old.css': { hash: HASH(17), size: 4 } }),
+      })
+      .where(eq(deployments.id, previous.id));
+    await env.db
+      .update(projects)
+      .set({ active_deployment_id: previous.id })
+      .where(eq(projects.id, project.id));
     mockCfApi();
 
     const indexBytes = new TextEncoder().encode('<h1>hi</h1>');
@@ -633,15 +655,19 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     expect(start).toBeDefined();
     expect(done).toBeDefined();
     // assets count + url
-    const doneEvt = done as unknown as { url: string; assets: number };
+    const doneEvt = done as unknown as { url: string; assets: number; deployment: string };
     expect(doneEvt.assets).toBe(2);
     expect(doneEvt.url).toBe('https://jm-static-ok.void.app');
+    const history = await env.STATIC_ASSETS_R2.get(`recent-deployments/${project.id}.json`);
+    expect(history && JSON.parse(await history.text())).toEqual({
+      deployments: [doneEvt.deployment, previous.id],
+    });
 
     // DB row reaches `live`
     const [dpl] = await env.db
       .select({ cli_version: deployments.cli_version, status: deployments.status })
       .from(deployments)
-      .where(eq(deployments.project_id, project.id));
+      .where(eq(deployments.id, doneEvt.deployment));
     expect(dpl?.status).toBe('live');
     expect(dpl?.cli_version).toBe('0.8.3');
 
@@ -782,17 +808,31 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
             })),
           );
         }
+        // A Worker deploy keeps the deployment it replaces, so make a newer
+        // one live and leave the stored history as the eviction candidate.
+        const activeId = mode === 'void' ? 'dpl_newer_live' : storedId;
+        if (mode === 'void') {
+          await env.db.insert(deployments).values({
+            id: activeId,
+            project_id: project.id,
+            status: 'live',
+            retained: true,
+            manifest: JSON.stringify(v2Manifest({ type: 'void' })),
+            created_at: sql`now() - interval '1 hour'`,
+            deployed_at: sql`now() - interval '1 hour'`,
+          });
+        }
         await env.db
           .update(projects)
-          .set({ active_deployment_id: storedId })
+          .set({ active_deployment_id: activeId })
           .where(eq(projects.id, project.id));
         await env.ROUTING.put(
           project.slug,
           JSON.stringify({
             projectId: project.id,
             userId: user.id,
-            deploymentId: storedId,
-            workerName: `user-${project.slug}-${storedId}`,
+            deploymentId: activeId,
+            workerName: `user-${project.slug}-${activeId}`,
             type: 'void',
           }),
         );
@@ -806,8 +846,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
           await remove(keys);
         });
       }
-      const newHash = HASH(0x4a_51);
       const bytes = new TextEncoder().encode('current asset');
+      const newHash = ASSET_HASH(bytes, '/index.html');
       await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, newHash, bytes);
       const originalDispatch = env.DISPATCH;
       env.DISPATCH = {
@@ -965,7 +1005,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     mockCfApi();
 
     const assetBytes = new TextEncoder().encode('export const helper = 1;');
-    const assetHash = HASH(0xb1_b1);
+    const assetHash = ASSET_HASH(assetBytes, '/static/helper.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
     await env.STATIC_ASSETS_R2.put(`assets/${assetHash}`, new TextEncoder().encode('legacy bytes'));
     const r2Get = vi.spyOn(env.STATIC_ASSETS_R2, 'get');
@@ -1096,6 +1136,63 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         (await env.db.select().from(projects).where(eq(projects.id, project.id)))[0]
           ?.active_deployment_id,
       ).toBe(liveId);
+    },
+  );
+
+  it.each([false, true])(
+    'holds only the asset buckets being sent to Cloudflare, with failed first uploads=%s',
+    async (failFirstUpload) => {
+      const user = await createTestUser(env.db);
+      const project = await createTestProject(env.db, user.id, 'bounded-assets');
+      mockCfApi();
+      const assetSize = 16 * 1024;
+      // Three buckets upload at once, each holding one asset.
+      const budget = 3 * assetSize;
+      const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+      for (let index = 0; index < 10; index++) {
+        const bytes = new Uint8Array(assetSize).fill(index);
+        const hash = ASSET_HASH(bytes, `/static/asset-${index}.js`);
+        await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, bytes);
+        assetManifest[`/static/asset-${index}.js`] = {
+          blake3: hash,
+          md5: MD5(index),
+          size: assetSize,
+        };
+      }
+      retryAssetUploadsAtOnce();
+      const held = trackHeldAssetBytes(env.STATIC_ASSETS_R2, project.id, { failFirstUpload });
+      const originalDispatch = env.DISPATCH;
+      env.DISPATCH = {
+        get: () => ({ fetch: async () => Response.json({ ready: true }) }),
+      } as unknown as DispatchNamespace;
+      try {
+        const res = await app.fetch(
+          new Request(`http://localhost/projects/${project.id}/deploy`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              manifest: v2Manifest({ type: 'void' }),
+              assetManifest,
+              source: null,
+              commit: null,
+              preflight: null,
+              workerFiles: {
+                'index.js': btoa("export default { fetch() { return new Response('ok'); } }"),
+              },
+            }),
+          }),
+          env,
+        );
+        expect(res.status).toBe(200);
+        const events = await readAllEvents(res);
+        expect(events.find((e) => isEvent(e, 'done'))).toBeDefined();
+      } finally {
+        env.DISPATCH = originalDispatch;
+      }
+      expect(held.peak).toBeLessThanOrEqual(budget);
+      expect(held.held).toBe(0);
+      // A retry reads its bucket again.
+      expect(held.read).toBe((failFirstUpload ? 2 : 1) * 10 * assetSize);
     },
   );
 
@@ -1245,6 +1342,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     } finally {
       (env.ROUTING.put as unknown) = originalPut;
     }
+
+    expect(await env.STATIC_ASSETS_R2.get(`recent-deployments/${project.id}.json`)).toBeNull();
 
     // Deployment row should be either canceled or failed (not pending,
     // not live). The exact terminal status depends on whether the cancel
@@ -1802,7 +1901,7 @@ describe('CF asset-upload-session body never carries v2 manifest extras', () => 
     const fetchMock = mockCfApi();
 
     const assetBytes = new TextEncoder().encode('export const x = 1;');
-    const assetHash = HASH(0xfe_ed);
+    const assetHash = ASSET_HASH(assetBytes, '/static/x.js');
     await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
 
     const originalDispatch = env.DISPATCH;

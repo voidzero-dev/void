@@ -83,6 +83,8 @@ type PlatformInstallPlanInput = Readonly<{
   customDomains?: boolean;
   /** Turns the security audits capability on; omitted keeps the recorded value. */
   securityAudits?: boolean;
+  /** Turns Cloudflare Images on; omitted keeps the recorded value. */
+  images?: boolean;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -161,6 +163,7 @@ export async function createPlatformInstallPlan(
     allowRuntimeLogsChange?: boolean;
     /** upgrade only: a changed storage default is not drift. */
     allowStorageLocationChange?: boolean;
+    allowFirstApiHostname?: boolean;
   },
 ): Promise<PlatformInstallPlan> {
   // Validate before even the first provider read; omission retains recorded intent.
@@ -250,6 +253,7 @@ export async function createPlatformInstallPlan(
     ...(enableEmail ? { email: true } : {}),
     ...(input.customDomains ? { customDomains: true } : {}),
     ...(input.securityAudits ? { securityAudits: true } : {}),
+    ...(input.images ? { images: true } : {}),
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -330,12 +334,18 @@ export async function createPlatformInstallPlan(
           capabilities: { ...existingWithoutEmailZone.capabilities, sandbox: true },
         }
       : existingWithoutEmailZone;
+  const addingApiHostname =
+    options?.allowFirstApiHostname &&
+    existing &&
+    !existing.deployment.controlPlane.apiHostname &&
+    !!deployment.controlPlane.apiHostname;
   const existingWithDashboard = {
     ...existingWithSandbox,
     // The dashboard is separately deployed. Only the explicit option or the
     // normalized recorded origin can update this configuration during maintenance.
     controlPlane: {
       ...existingWithSandbox.controlPlane,
+      ...(addingApiHostname ? { apiHostname: deployment.controlPlane.apiHostname } : {}),
       dashboardHostname: deployment.controlPlane.dashboardHostname,
       ...(deployment.controlPlane.dashboardUrl
         ? { dashboardUrl: deployment.controlPlane.dashboardUrl }
@@ -370,6 +380,15 @@ export async function createPlatformInstallPlan(
           schemaVersion: deployment.schemaVersion,
         }
       : existingWithEmail;
+  // Images moves the schema version to 9 the same way.
+  const existingWithImages =
+    existing && deployment.capabilities.images && !existing.deployment.capabilities.images
+      ? {
+          ...existingWithSecurityAudits,
+          capabilities: { ...existingWithSecurityAudits.capabilities, images: true },
+          schemaVersion: deployment.schemaVersion,
+        }
+      : existingWithSecurityAudits;
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -390,7 +409,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithSecurityAudits) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithImages) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {
@@ -647,6 +666,25 @@ export async function createPlatformInstallPlan(
           resource.name === expectedWorker &&
           resource.state === 'ready',
       );
+    if (addingApiHostname) {
+      if (!controlPlaneZone || !matchingDomain || !ownedApiWorker) {
+        throw new Error(
+          `platform: First attach ${apiHostname} as a Custom Domain on the installation's ${expectedWorker} Worker and verify HTTPS. Then rerun the upgrade.`,
+        );
+      }
+      const routes = await client.listWorkerRoutes(controlPlaneZone.id);
+      const conflict = routes.find(
+        (route) =>
+          route.script &&
+          route.script !== expectedWorker &&
+          workerRouteHostMatches(parseWorkerRoutePattern(route.pattern).host, apiHostname),
+      );
+      if (conflict) {
+        throw new Error(
+          `platform: Worker route ${conflict.pattern} can intercept requests to the API hostname ${apiHostname}.`,
+        );
+      }
+    }
     if (records.length > 0 && (!matchingDomain || !ownedApiWorker)) {
       throw new Error(
         `platform: Custom API hostname ${JSON.stringify(apiHostname)} already has a DNS record that installation would replace. Choose another hostname or remove the record explicitly.`,

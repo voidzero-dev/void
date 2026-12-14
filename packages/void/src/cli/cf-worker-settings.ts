@@ -1,5 +1,6 @@
 import { isRecord } from '@void/deploy-core';
 import { getVoidUserAgent } from './cf-user-agent.ts';
+import { remainingCloudflareTimeMs } from './cloudflare-operation-timeout.ts';
 
 /** Version uploads leave Worker-wide settings untouched; publish only explicit configuration. */
 export async function publishCloudflareWorkerSettings(options: {
@@ -33,7 +34,7 @@ export async function publishCloudflareWorkerSettings(options: {
     },
     body: JSON.stringify(settings),
     redirect: 'error',
-    signal: AbortSignal.timeout(30_000),
+    signal: AbortSignal.timeout(remainingCloudflareTimeMs(30_000)),
   });
   const body: unknown = await response.json();
   if (!response.ok || !isRecord(body) || body.success !== true) {

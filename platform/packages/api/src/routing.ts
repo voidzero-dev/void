@@ -8,6 +8,7 @@ import type { ApiEnv } from './env.ts';
 import type { RoutingEntry } from './routing-records.ts';
 import { getCurrentBillingPeriodStart } from './tiers.ts';
 import type { AssetConfig, DeployManifest, Project, User } from './types.ts';
+import type { MeteredUsageKind } from './usage-metered.ts';
 import {
   assertRouteBelongsToProject,
   resolveProjectZeroTrustRoutingForPublication,
@@ -54,7 +55,7 @@ export async function verifyActiveProjectOwner(
 }
 
 /** Per-project monthly-quota blocks the proxy checks before calling a metered service. */
-export type ProjectUsageBlock = 'ai' | 'browser';
+export type ProjectUsageBlock = 'ai' | MeteredUsageKind;
 
 export function projectUsageBlockKey(kind: ProjectUsageBlock, projectId: string): string {
   return `${kind}-block:${projectId}`;
@@ -109,6 +110,39 @@ export async function setProjectBrowserRate(
     }
     rate = (await readProjectBrowserRateOverride(tx, projectId)) ?? planRate;
     await routing.put(browserRateKey(projectId), String(rate));
+  });
+  return rate;
+}
+
+/**
+ * Make a project's usage-policy keys match its counter: the AI and metered usage
+ * blocks and its Quick Action rate (its own override, else `planRate`). Unlike
+ * the setters above it reads each key and writes only those that differ, so the
+ * counter's periodic refresh leaves converged keys alone. Returns the published
+ * rate, or `null` when the project no longer belongs to the expected owner.
+ */
+export async function syncProjectUsageKeys(
+  routing: KVNamespace,
+  db: Db,
+  projectId: string,
+  expectedOwnerUserId: string,
+  desired: Readonly<{ blocked: Readonly<Record<ProjectUsageBlock, boolean>>; planRate: number }>,
+): Promise<number | null> {
+  let rate: number | null = null;
+  await withLockedProjectOwner(db, projectId, expectedOwnerUserId, async (tx) => {
+    for (const [kind, blocked] of Object.entries(desired.blocked) as Array<
+      [ProjectUsageBlock, boolean]
+    >) {
+      const key = projectUsageBlockKey(kind, projectId);
+      if (((await routing.get(key)) !== null) !== blocked) {
+        await (blocked ? routing.put(key, '1') : routing.delete(key));
+      }
+    }
+    const published = (await readProjectBrowserRateOverride(tx, projectId)) ?? desired.planRate;
+    if ((await routing.get(browserRateKey(projectId))) !== String(published)) {
+      await routing.put(browserRateKey(projectId), String(published));
+    }
+    rate = published;
   });
   return rate;
 }
@@ -184,6 +218,13 @@ export type RoutingSuspensionUpdate =
   | { op: 'suspend'; reason: string; force: boolean }
   | { op: 'unsuspend'; matchReason: string | null };
 
+/** The routing reads and writes the suspension helpers make; `KVNamespace` satisfies it. */
+export type RoutingTextStore = Readonly<{
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  delete(key: string): Promise<void>;
+}>;
+
 type RoutingUndo = { restore: boolean; value: string | null };
 
 /**
@@ -256,7 +297,7 @@ export function resolveRoutingUndo(
  * first rejection is thrown afterwards so the caller retries.
  */
 export async function applyRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   keys: ReadonlyArray<string>,
   update: RoutingSuspensionUpdate,
   project?: Readonly<{ id: string; protection: ProjectZeroTrustRouting | null }>,
@@ -330,7 +371,7 @@ export async function applyRoutingSuspension(
  * project was attempted. No-ops for an empty project list.
  */
 export async function setProjectsRoutingSuspension(
-  routing: KVNamespace,
+  routing: RoutingTextStore,
   db: Db,
   projects: ReadonlyArray<{
     id: string;

@@ -38,21 +38,63 @@ export type DeployWorkerModule = {
   sha256: string;
 };
 
-/** Request body of `POST /projects/:id/deploy/worker-upload-urls`. */
-export type DeployWorkerUploadRequest = {
-  modules: Array<DeployWorkerModule>;
+/** A Worker module declared to the module store, which signs its MD5 into the upload. */
+export type DeployWorkerStoreModule = DeployWorkerModule & {
+  /** MD5 of the module bytes as 32 lowercase hex characters. */
+  md5: string;
 };
+
+/**
+ * The deployment's original sources: the files its Worker source maps list, with their text.
+ * The platform keeps them in the module store for security scans and later checks such as
+ * build verification. They are never part of the Worker.
+ */
+export type DeployOriginalSources = { size: number; sha256: string };
+
+/**
+ * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With
+ * `store: true`, sent only to platforms that advertise `workerModuleStore`,
+ * every module carries its MD5 and the platform answers with a
+ * `DeployWorkerStoreUploadResponse`.
+ */
+export type DeployWorkerUploadRequest =
+  | { modules: Array<DeployWorkerModule>; store?: undefined }
+  | {
+      modules: Array<DeployWorkerStoreModule>;
+      store: true;
+      originalSources?: DeployOriginalSources & { md5: string };
+    };
+
+/** One presigned R2 PUT and the headers it must be sent with. */
+export type DeployWorkerUploadUrl = { url: string; headers: Record<string, string> };
 
 /** Upload URLs for each requested module, in request order. */
 export type DeployWorkerUploadResponse = {
   id: string;
-  urls: Array<{ url: string; headers: Record<string, string> }>;
+  urls: Array<DeployWorkerUploadUrl>;
 };
 
-/** Worker modules already uploaded through `worker-upload-urls`, named by its upload `id`. */
+/**
+ * Answer to a `store: true` upload request. `uploads` is keyed by SHA-256 and
+ * holds one PUT for each distinct module the store does not hold yet; modules
+ * that share bytes share an entry, and stored modules have none. Each PUT is
+ * conditional (`If-None-Match: *`), so R2 answers 412 when the module is
+ * already stored.
+ */
+export type DeployWorkerStoreUploadResponse = {
+  id: string;
+  uploads: Record<string, DeployWorkerUploadUrl>;
+};
+
+/**
+ * Worker modules already uploaded through `worker-upload-urls`, named by its
+ * upload `id`. `store: true` says the modules went to the module store.
+ */
 export type DeployWorkerInput = {
   id: string;
   modules: Array<DeployWorkerModule>;
+  store?: true;
+  originalSources?: DeployOriginalSources;
 };
 
 /**
@@ -114,7 +156,14 @@ export function createDeployUploadPayload(
       ? {
           workerInput: {
             id: workerInput.id,
-            modules: workerInput.modules.map((module) => ({ ...module })),
+            modules: workerInput.modules.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+            ...(workerInput.store && { store: true as const }),
+            ...(workerInput.originalSources && {
+              originalSources: {
+                size: workerInput.originalSources.size,
+                sha256: workerInput.originalSources.sha256,
+              },
+            }),
           },
         }
       : {}),

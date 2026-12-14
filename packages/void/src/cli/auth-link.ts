@@ -1,8 +1,7 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { getApiUrl, getToken, openBrowser, runPlatformLogin, savePlatformToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import { selectPlatformLoginMethod } from './login.ts';
-import { formatUrl } from './output.ts';
+import { formatUrl, log } from './output.ts';
 import { discoverPlatform } from './platform-cmd.ts';
 
 export async function runAuthLink(root: string, connectionId?: string): Promise<void> {

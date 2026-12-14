@@ -7,6 +7,8 @@ import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { getPackageDir } from './agents.ts';
 import type {
   ProjectAnalyticsBody,
+  ProjectAnalyticsBreakdownBody,
+  ProjectAnalyticsBreakdownQuery,
   ProjectAnalyticsQuery,
   ProjectAnalyticsSettingsBody,
 } from './analytics-api-types.ts';
@@ -42,8 +44,11 @@ import type {
 import type {
   DeployAssetUploadRequest,
   DeployEvent,
+  DeployOriginalSources,
   DeployUploadPayload,
   DeployWorkerModule,
+  DeployWorkerStoreModule,
+  DeployWorkerStoreUploadResponse,
   DeployWorkerUploadRequest,
   DeployWorkerUploadResponse,
 } from './types.ts';
@@ -76,13 +81,13 @@ const platformVersionProbes = new Map<string, Promise<PlatformVersionProbe>>();
 /**
  * What public discovery says about the platform version:
  * - `version`: the reported `platformVersion`, and whether the platform
- *   accepts Worker modules uploaded straight to R2
+ *   keeps Worker modules in its content-addressed module store
  * - `missing`: discovery answered 404, so the platform predates discovery
  * - `unknown`: no usable answer (network error, timeout, disabled platform,
  *   Access login page, or an invalid document)
  */
 type PlatformVersionProbe =
-  | { kind: 'version'; version: string }
+  | { kind: 'version'; version: string; workerModuleStore: boolean }
   | { kind: 'missing' }
   | { kind: 'unknown' };
 
@@ -155,6 +160,19 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
 }
 
+/**
+ * A finalize was refused because another deployment or rollback of the project
+ * is running. `deploymentId` names it.
+ */
+export class DeployConflictError extends Error {
+  readonly deploymentId: string;
+  constructor(deploymentId: string, message: string) {
+    super(message);
+    this.name = 'DeployConflictError';
+    this.deploymentId = deploymentId;
+  }
+}
+
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
@@ -168,6 +186,50 @@ export class PlatformApiError extends Error {
     this.body = body;
     this.code = parsed?.error ?? parsed?.message;
   }
+}
+
+/**
+ * Admission refused a `store: true` Worker input because the module store
+ * lost some of its modules after the upload URLs were issued. `missing` holds
+ * their SHA-256 hashes, so the caller can upload them again and resubmit.
+ */
+export class WorkerModulesMissingError extends PlatformApiError {
+  readonly missing: ReadonlyArray<string>;
+
+  constructor(body: string, missing: ReadonlyArray<string>, permission?: ProjectPermission) {
+    super('Deploy failed', 409, body, permission);
+    this.name = 'WorkerModulesMissingError';
+    this.missing = missing;
+  }
+}
+
+/** A SHA-256 digest as the platform names Worker modules: 64 lowercase hex characters. */
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * Reads the hashes from a `409 { error: 'worker_modules_missing', missing }`
+ * answer to a deploy, or null for any other body.
+ */
+function readWorkerModulesMissing(body: string): Array<string> | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    return null;
+  }
+  const { error, missing } = json as Record<string, unknown>;
+  if (
+    error !== 'worker_modules_missing' ||
+    !Array.isArray(missing) ||
+    missing.length === 0 ||
+    !missing.every((hash): hash is string => typeof hash === 'string' && SHA256_HEX.test(hash))
+  ) {
+    return null;
+  }
+  return missing;
 }
 
 async function throwPlatformApiError(
@@ -506,6 +568,19 @@ export type RequestEntry = {
   status: string;
   bytes: number;
   durationMs: number;
+  /**
+   * Host, path (no query string) and raw user agent of the visitor request. '' when not
+   * recorded: an older row, minimal runtime logs, or no header. Older platforms leave them out.
+   */
+  host?: string;
+  path?: string;
+  userAgent?: string;
+};
+
+export type RequestsResult = {
+  entries: Array<RequestEntry>;
+  /** Set when the platform keeps paths and user agents out of request rows. */
+  runtimeLogs?: 'minimal';
 };
 
 export type BuildSummary = {
@@ -741,7 +816,8 @@ const DEPLOY_EVENT_MAX_BYTES = 1024 * 1024;
 
 // Heartbeats carry no `seq`. Pipeline streams can omit `status`; observation
 // pages omit `heartbeat` when paging through a completed operation's events.
-// `recoveryAt` is sent only while an execution lease exists.
+// `recoveryAt` is sent only while an execution lease exists, and `quietMs` only
+// by platforms that record the executor's heartbeats.
 type SequencedDeployEvent = DeployEvent & { seq?: number };
 class DeploymentProtocolError extends Error {}
 class DeploymentObservationTimeoutError extends Error {
@@ -771,7 +847,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
           !['queued', 'running', 'recovering'].includes(event.status)) ||
         (event.recoveryAt !== undefined &&
           (typeof event.recoveryAt !== 'string' ||
-            !Number.isFinite(Date.parse(event.recoveryAt)))))) ||
+            !Number.isFinite(Date.parse(event.recoveryAt)))) ||
+        (event.quietMs !== undefined &&
+          (typeof event.quietMs !== 'number' ||
+            !Number.isFinite(event.quietMs) ||
+            event.quietMs < 0)))) ||
     (event.event === 'done' &&
       (typeof event.deployment !== 'string' ||
         typeof event.url !== 'string' ||
@@ -783,7 +863,11 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
         event.workers < 0 ||
         (event.published !== undefined && typeof event.published !== 'boolean'))) ||
     (event.event === 'error' &&
-      (typeof event.message !== 'string' || typeof event.step !== 'string'))
+      (typeof event.message !== 'string' ||
+        typeof event.step !== 'string' ||
+        (event.causes !== undefined &&
+          (!Array.isArray(event.causes) ||
+            !event.causes.every((cause) => typeof cause === 'string')))))
   ) {
     throw new DeploymentProtocolError('Invalid deployment result from platform.');
   }
@@ -796,6 +880,7 @@ function parseDeployEvent(value: unknown): SequencedDeployEvent {
 type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> };
 
 export class PlatformClient {
+  private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -856,16 +941,40 @@ export class PlatformClient {
     return probe;
   }
 
+  /**
+   * Whether discovery says the platform keeps Worker modules in its module
+   * store. False when discovery omits the field or gave no usable answer:
+   * every platform this CLI supports accepts the per-module upload.
+   */
+  async supportsWorkerModuleStore(): Promise<boolean> {
+    const probe = await this.platformProbe();
+    return probe.kind === 'version' && probe.workerModuleStore;
+  }
+
+  /**
+   * The platform's `/capabilities`, fetched once per client so a deploy's checks share one
+   * request; `null` from a platform that predates the route.
+   */
+  private capabilities(): Promise<Record<string, unknown> | null> {
+    this.capabilitiesRequest ??= (async () => {
+      const response = await this.request(`${this.baseUrl}/capabilities`, {
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 404) {
+        await response.body?.cancel();
+        return null;
+      }
+      if (!response.ok) {
+        await throwPlatformApiError('Failed to check platform capabilities', response, 'deploy');
+      }
+      return await response.json<Record<string, unknown> | null>();
+    })();
+    return this.capabilitiesRequest;
+  }
+
   /** Older servers otherwise ignore the execution mode and apply SQL anyway. */
   async requireMigrationSkipSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check migration capabilities', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ skipMigrations?: unknown }>() : null;
-    if (capabilities?.skipMigrations !== true) {
+    if ((await this.capabilities())?.skipMigrations !== true) {
       throw new Error(
         'deploy: This Void platform does not support --skip-migrations. Ask its administrator to upgrade with `void platform upgrade`.',
       );
@@ -874,20 +983,7 @@ export class PlatformClient {
 
   /** Platforms that predate the flag ignore the setting and keep replication on. */
   async requireD1ReadReplicationSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError(
-        'Failed to check D1 read replication support',
-        response,
-        'deploy',
-      );
-    }
-    const capabilities = response.ok
-      ? await response.json<{ d1ReadReplication?: unknown }>()
-      : null;
-    if (capabilities?.d1ReadReplication !== true) {
+    if ((await this.capabilities())?.d1ReadReplication !== true) {
       throw new Error(
         'deploy: This Void platform cannot apply `database.readReplication` from void.config.ts. Ask its administrator to upgrade with `void platform upgrade`.',
       );
@@ -896,31 +992,41 @@ export class PlatformClient {
 
   /** Older platforms reject the manifest of an app with a Browser Run binding after the upload starts. */
   async requireBrowserRunSupport(): Promise<void> {
-    const response = await this.request(`${this.baseUrl}/capabilities`, {
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check Browser Run support', response, 'deploy');
-    }
-    const capabilities = response.ok ? await response.json<{ browserRun?: unknown }>() : null;
-    if (capabilities?.browserRun !== true) {
+    if ((await this.capabilities())?.browserRun !== true) {
       throw new Error(
         'deploy: This Void platform does not support Browser Run, which void/image renders with. Ask its administrator to upgrade with `void platform upgrade`, or set `inference.bindings.browser: false` in void.config.ts if the app renders only with a third-party renderer.',
       );
     }
   }
 
+  /** Older platforms accept a deploy and drop its original sources, which its maps no longer hold. */
+  async requireOriginalSourcesSupport(): Promise<void> {
+    if ((await this.capabilities())?.originalSources !== true) {
+      throw new Error(
+        "deploy: This Void platform cannot keep the deployment's original sources, which Worker source maps no longer carry. Ask its administrator to upgrade with `void platform upgrade`.",
+      );
+    }
+  }
+
   async requireFlagsSupport(): Promise<void> {
+    if ((await this.capabilities())?.flagship !== true) {
+      throw new Error(
+        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+      );
+    }
+  }
+
+  async requireImagesSupport(): Promise<void> {
     const response = await this.request(`${this.baseUrl}/capabilities`, {
       signal: AbortSignal.timeout(15_000),
     });
     if (!response.ok && response.status !== 404) {
-      await throwPlatformApiError('Failed to check feature flag support', response, 'deploy');
+      await throwPlatformApiError('Failed to check Cloudflare Images support', response, 'deploy');
     }
-    const capabilities = response.ok ? await response.json<{ flagship?: unknown }>() : null;
-    if (capabilities?.flagship !== true) {
+    const capabilities = response.ok ? await response.json<{ images?: unknown }>() : null;
+    if (capabilities?.images !== true) {
       throw new Error(
-        'deploy: Feature flags are unavailable on this Void platform. Choose a platform with feature flags enabled or configure flags for a direct Cloudflare deployment. See https://void.cloud/guide/flags.',
+        'deploy: This Void platform does not enable Cloudflare Images, which `cloudflare.images` in void.config.ts binds. Ask its administrator to enable Images, or deploy with `void deploy --platform cloudflare`.',
       );
     }
   }
@@ -944,7 +1050,11 @@ export class PlatformClient {
     }
     try {
       const discovery = await readPlatformDiscoveryResponse(this.baseUrl, response);
-      return { kind: 'version', version: discovery.platformVersion };
+      return {
+        kind: 'version',
+        version: discovery.platformVersion,
+        workerModuleStore: discovery.workerModuleStore === true,
+      };
     } catch {
       return { kind: 'unknown' };
     }
@@ -1641,26 +1751,7 @@ export class PlatformClient {
     projectId: string,
     modules: Array<DeployWorkerModule>,
   ): Promise<DeployWorkerUploadResponse> {
-    const url = `${this.baseUrl}/projects/${projectId}/deploy/worker-upload-urls`;
-    this.cliLog?.info('worker_upload_urls_post', { url, moduleCount: modules.length });
-
-    const request: DeployWorkerUploadRequest = { modules };
-    const res = await this.request(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...this.authHeaders,
-      },
-      body: JSON.stringify(request),
-    });
-    this.cliLog?.info('worker_upload_urls_response', {
-      status: res.status,
-      cfRay: res.headers.get('cf-ray'),
-    });
-
-    if (!res.ok) {
-      await throwPlatformApiError('Failed to request worker upload URLs', res, 'deploy');
-    }
+    const res = await this.postWorkerUploadRequest(projectId, { modules });
 
     // Module i uploads to urls[i], so a short or malformed list must not start.
     const json = await res.json<Partial<DeployWorkerUploadResponse> | null>();
@@ -1677,6 +1768,82 @@ export class PlatformClient {
       throw new Error('Invalid worker upload URLs from platform.');
     }
     return { id: json.id, urls: json.urls };
+  }
+
+  /**
+   * Requests presigned R2 PUTs into the project's Worker module store. Only
+   * platforms that advertise `workerModuleStore` accept this. The answer holds
+   * one PUT per distinct SHA-256 the store does not hold yet, and none for
+   * modules it already has. The platform refuses a Worker over Cloudflare's
+   * size limit here too.
+   */
+  async requestWorkerStoreUploadUrls(
+    projectId: string,
+    modules: Array<DeployWorkerStoreModule>,
+    originalSources?: DeployOriginalSources & { md5: string },
+  ): Promise<DeployWorkerStoreUploadResponse> {
+    const res = await this.postWorkerUploadRequest(projectId, {
+      modules,
+      store: true,
+      ...(originalSources && { originalSources }),
+    });
+
+    // Each URL is signed for one hash, so an entry for a hash the CLI did not
+    // ask for, or one without a URL, must not start.
+    const json = await res.json<Partial<DeployWorkerStoreUploadResponse> | null>();
+    const requested = new Set(
+      [...modules, ...(originalSources ? [originalSources] : [])].map((module) => module.sha256),
+    );
+    const uploads = json?.uploads;
+    if (
+      typeof json?.id !== 'string' ||
+      !json.id ||
+      typeof uploads !== 'object' ||
+      uploads === null ||
+      Array.isArray(uploads) ||
+      !Object.entries(uploads).every(
+        ([sha256, entry]) =>
+          requested.has(sha256) &&
+          typeof entry?.url === 'string' &&
+          typeof entry.headers === 'object' &&
+          entry.headers !== null &&
+          !Array.isArray(entry.headers) &&
+          Object.values(entry.headers).every((value) => typeof value === 'string'),
+      )
+    ) {
+      throw new Error('Invalid worker upload URLs from platform.');
+    }
+    return { id: json.id, uploads };
+  }
+
+  private async postWorkerUploadRequest(
+    projectId: string,
+    request: DeployWorkerUploadRequest,
+  ): Promise<Response> {
+    const url = `${this.baseUrl}/projects/${projectId}/deploy/worker-upload-urls`;
+    this.cliLog?.info('worker_upload_urls_post', {
+      url,
+      moduleCount: request.modules.length,
+      store: request.store === true,
+    });
+
+    const res = await this.request(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...this.authHeaders,
+      },
+      body: JSON.stringify(request),
+    });
+    this.cliLog?.info('worker_upload_urls_response', {
+      status: res.status,
+      cfRay: res.headers.get('cf-ray'),
+    });
+
+    if (!res.ok) {
+      await throwPlatformApiError('Failed to request worker upload URLs', res, 'deploy');
+    }
+    return res;
   }
 
   async *finalizeDeploy(
@@ -1745,15 +1912,22 @@ export class PlatformClient {
             deploymentId: parsed.deployment,
             error: parsed.error,
           });
-          yield {
-            event: 'error',
-            step: 'finalize',
-            message:
-              `${platformErrorMessage(parsed) ?? platformErrorMessage({ message: parsed.error }) ?? 'deploy in progress'}: deployment ${parsed.deployment} — ` +
-              'it may be an earlier attempt of this deploy or a concurrent one; ' +
-              'inspect with `void project status` before redeploying',
-          };
-          return;
+          throw new DeployConflictError(
+            parsed.deployment,
+            platformErrorMessage(parsed) ??
+              platformErrorMessage({ message: parsed.error }) ??
+              'deploy in progress',
+          );
+        }
+        // The module store lost uploaded modules before admission.
+        const missing = readWorkerModulesMissing(body);
+        if (missing) {
+          cliLog?.warn('deploy_worker_modules_missing', { url, missingCount: missing.length });
+          throw new WorkerModulesMissingError(
+            body,
+            missing,
+            isCloudflareAccessChallenge(res) ? undefined : 'deploy',
+          );
         }
       }
       throw new PlatformApiError(
@@ -2230,7 +2404,7 @@ export class PlatformClient {
     since: string,
     limit = 200,
     status?: string,
-  ): Promise<Array<RequestEntry>> {
+  ): Promise<RequestsResult> {
     const params = new URLSearchParams({
       since,
       limit: String(limit),
@@ -2238,16 +2412,20 @@ export class PlatformClient {
     if (status && status !== 'all') {
       params.set('status', status);
     }
+    let json: { data: Array<RequestEntry>; runtimeLogs?: unknown };
     try {
-      const json = await this.json<{ data: Array<RequestEntry> }>(
+      json = await this.json(
         `${this.baseUrl}/projects/${projectId}/requests?${params}`,
         'Failed to fetch requests',
         { permission: 'read' },
       );
-      return json.data;
     } catch (error) {
       throwReadError(error, 'requests');
     }
+    return {
+      entries: json.data,
+      ...(json.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
+    };
   }
 
   /** Page views of a project; any member with read access may call it. */
@@ -2265,6 +2443,45 @@ export class PlatformClient {
     return this.analytics(`${projectId}/analytics?${params}`, 'Failed to read analytics', {
       permission: 'read',
     });
+  }
+
+  /** Page views grouped by path, user agent, or both; any member with read access may call it. */
+  async getProjectAnalyticsBreakdown(
+    projectId: string,
+    query: ProjectAnalyticsBreakdownQuery,
+  ): Promise<ProjectAnalyticsBreakdownBody> {
+    const params = new URLSearchParams({
+      by: query.by.join(','),
+      range: query.range,
+      traffic: query.traffic,
+      limit: String(query.limit),
+    });
+    if (query.host) {
+      params.set('host', query.host);
+    }
+    if (query.path) {
+      params.set('path', query.path);
+    }
+    try {
+      return await this.json<ProjectAnalyticsBreakdownBody>(
+        `${this.baseUrl}/projects/${projectId}/analytics/breakdown?${params}`,
+        'Failed to read analytics',
+        { permission: 'read' },
+      );
+    } catch (error) {
+      // A platform from before the breakdown answers a plain 404, even when it has analytics.
+      if (
+        error instanceof PlatformApiError &&
+        error.status === 404 &&
+        parsePlatformErrorBody(error.body) === null
+      ) {
+        throw new Error(
+          'project: This Void platform does not support --by yet. Ask its administrator to upgrade with `void platform upgrade`.',
+          { cause: error },
+        );
+      }
+      throw error instanceof PlatformApiError ? analyticsApiError(error) : error;
+    }
   }
 
   /** Turn page-view collection on or off; owners and project administrators may call it. */

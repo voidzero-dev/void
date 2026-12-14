@@ -48,6 +48,7 @@ import {
 } from '../zero-trust/configuration.ts';
 import { lockZeroTrustConfiguration } from '../zero-trust/lock.ts';
 import { SecurityApiError, SecurityPolicyUnreadableError } from './errors.ts';
+import { SECURITY_BATCH_MAX_FILES } from './input/backlog.ts';
 import { readSecurityPlanCaps } from './plan-caps.ts';
 import type { SecurityProbeReport } from './probe.ts';
 import { securityProjectHasOverrideSql, securityProjectInScopeSql } from './project-policy.ts';
@@ -230,7 +231,7 @@ function parseSecurityPolicyChangeRequest(
   }
   if (body.mode !== undefined) {
     if (!isSecurityMode(body.mode)) {
-      throw SecurityApiError.invalid('mode must be disabled, public or all.');
+      throw SecurityApiError.invalid('mode must be disabled, public, all or selected.');
     }
     request.mode = body.mode;
   }
@@ -423,7 +424,7 @@ function assertPublicGateTurnsOn(
   if (mode === 'disabled') {
     throw SecurityApiError.of(
       'publicGateNeedsPolicy',
-      'Set the policy to Public projects only or All projects first: void platform security policy public',
+      'Set the policy to Public projects only, All projects or Selected projects only first: void platform security policy public',
     );
   }
   if (!probeRunsOnApply && !isSecurityEntitlementFresh(next.entitlement, context.now)) {
@@ -607,6 +608,13 @@ function openRequestLines(counts: SecurityPolicyPreviewCounts): Array<string> {
   ];
 }
 
+/** Under `selected`, the gate still scans a project of any rule before it goes public (D46). */
+function selectedGateLines(next: SecurityPolicy): Array<string> {
+  return next.mode === 'selected' && next.publicGate
+    ? ['  The scan before going public still runs for any project.']
+    : [];
+}
+
 function modeLines(
   current: SecurityPolicy,
   next: SecurityPolicy,
@@ -619,11 +627,11 @@ function modeLines(
     lines.push(`  ${projectsText(counts.scannedProjects)} will be scanned at their next deploy.`);
     if (counts.scannedProjects > 0 && counts.firstFullScan === counts.scannedProjects) {
       lines.push(
-        '  The first scan of each project reviews the whole app (no earlier scan to compare to).',
+        `  The first scan of each project reviews the whole app, in parts of up to ${SECURITY_BATCH_MAX_FILES} files if it is large (no earlier scan to compare to).`,
       );
     } else if (counts.firstFullScan > 0) {
       lines.push(
-        `  ${counts.firstFullScan} of them ${counts.firstFullScan === 1 ? 'has' : 'have'} no earlier scan: their first scan reviews the whole app.`,
+        `  ${counts.firstFullScan} of them ${counts.firstFullScan === 1 ? 'has' : 'have'} no earlier scan: their first scan reviews the whole app, in parts of up to ${SECURITY_BATCH_MAX_FILES} files if it is large.`,
       );
     }
     if (counts.urgentProjects > 0) {
@@ -637,6 +645,7 @@ function modeLines(
         `  There is no default monthly scan limit. Limits set for ${scopes} still apply. Set monthly budgets with void platform security budget.`,
       );
     }
+    lines.push(...selectedGateLines(next));
     return lines;
   }
   if (to === 'disabled') {
@@ -660,6 +669,20 @@ function modeLines(
         ...openRequestLines(counts),
       );
     }
+    return lines;
+  }
+  if (to === 'selected') {
+    const count = counts.unselectedProjects;
+    lines.push(
+      `  ${projectsText(count)} without the Always rule ${count === 1 ? 'is' : 'are'} no longer scanned at deploy; ${count === 1 ? 'its' : 'their'} queued scans end when they would start.`,
+      ...selectedGateLines(next),
+    );
+    return lines;
+  }
+  if (from === 'selected') {
+    lines.push(
+      `  ${projectsText(counts.unselectedProjects, 'more')} will be scanned at their next deploy.`,
+    );
     return lines;
   }
   if (to === 'public') {
@@ -808,6 +831,10 @@ function securityPolicyPreviewLines(
         '  New projects start public, so they are not gated. Turn on "protect new projects" in Zero Trust to cover them.',
       );
     }
+    if (!changes.mode) {
+      // A mode change to Selected projects only says this in its own lines.
+      lines.push(...selectedGateLines(next));
+    }
     lines.push(
       '  While it is on, installation Zero Trust cannot be turned off or switched to public-only mode.',
     );
@@ -909,8 +936,10 @@ async function securityPolicyPreviewCounts(
 ) {
   const protects = await installationZeroTrustProtects(db);
   const turningOn = changes.mode?.from === 'disabled';
-  // The project rules (M34) count too: `never` is left out, `always` is in under `public`.
-  const inScope = securityProjectInScopeSql(next.mode === 'public' ? 'public' : 'all', protects);
+  // The project rules (M34) count too: `never` is left out, `always` is in under `public`,
+  // and only `always` is in under `selected`.
+  const inScope =
+    next.mode === 'disabled' ? sql`false` : securityProjectInScopeSql(next.mode, protects);
   const [scannedProjects, firstFullScan, urgentProjects] = turningOn
     ? await Promise.all([
         countProjects(db, 'all', protects, inScope),
@@ -919,15 +948,29 @@ async function securityPolicyPreviewCounts(
       ])
     : [0, 0, 0];
   const betweenOnModes = !!changes.mode && !turningOn && next.mode !== 'disabled';
+  // A switch to or from Selected projects only moves the projects without `always` that the
+  // other mode scans.
+  const otherMode =
+    next.mode === 'selected' ? current.mode : current.mode === 'selected' ? next.mode : null;
+  const unselectedProjects =
+    betweenOnModes && (otherMode === 'public' || otherMode === 'all')
+      ? await countProjects(
+          db,
+          'all',
+          protects,
+          sql`NOT ${securityProjectHasOverrideSql(projects.id, 'always')} AND ${securityProjectInScopeSql(otherMode, protects)}`,
+        )
+      : 0;
   // A switch between Public and All moves only protected projects that follow the mode.
-  const protectedProjects = betweenOnModes
-    ? await countProjects(
-        db,
-        'protected',
-        protects,
-        sql`NOT ${securityProjectHasOverrideSql(projects.id, 'never')} AND NOT ${securityProjectHasOverrideSql(projects.id, 'always')}`,
-      )
-    : 0;
+  const protectedProjects =
+    betweenOnModes && otherMode === null
+      ? await countProjects(
+          db,
+          'protected',
+          protects,
+          sql`NOT ${securityProjectHasOverrideSql(projects.id, 'never')} AND NOT ${securityProjectHasOverrideSql(projects.id, 'always')}`,
+        )
+      : 0;
   const turningOff = changes.mode?.to === 'disabled' && current.mode !== 'disabled';
   const [queuedScans, runningScans] = turningOff
     ? await Promise.all([countScans(db, QUEUED_STATUSES), countScans(db, ['running'])])
@@ -967,6 +1010,7 @@ async function securityPolicyPreviewCounts(
     firstFullScan,
     urgentProjects,
     protectedProjects,
+    unselectedProjects,
     queuedScans,
     runningScans,
     noOwnModel,

@@ -31,7 +31,7 @@ export function PageErrorBoundary(props: Props): JSX.Element {
       }
       if (props.terminal) {
         props.onFailure();
-        showTerminalPageError(props.url);
+        showTerminalPageError(props.url, { error, dev: props.dev });
         return null;
       }
       const [boundary, ...outer] = props.boundaries ?? [];

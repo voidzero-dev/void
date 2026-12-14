@@ -95,6 +95,37 @@ describe('repeated wrapper generation', () => {
     ).toEqual({ ready: true });
   });
 
+  it('rejects a non-callable framework queue handler for native and relayed batches', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-wrapper-queue-'));
+    roots.push(root);
+    writeFileSync(
+      join(root, 'index.mjs'),
+      'export default { fetch() { return new Response(); } };',
+    );
+    mkdirSync(join(root, 'queues'));
+    writeFileSync(join(root, 'queues', 'mail.ts'), 'export default {};');
+    await generateWrapper(root, 'index.mjs', root, {
+      ...base,
+      queues: [{ name: 'mail', filePath: 'mail.ts', bindingName: 'QUEUE_MAIL' }],
+    });
+    const worker = await loadWrappedWorker(root);
+    const batch = {
+      queue: 'mail',
+      messages: [{ id: 'one', timestamp: new Date().toISOString(), body: {}, attempts: 1 }],
+    };
+    await expect(worker.queue(batch, {}, {})).rejects.toThrow('queues/mail.ts');
+    const response = await worker.fetch(
+      new Request('https://worker/__void/queue', {
+        method: 'POST',
+        headers: { 'x-void-internal': 'token' },
+        body: JSON.stringify(batch),
+      }),
+      { __VOID_PROXY_TOKEN: 'token' },
+      {},
+    );
+    expect(await response.json()).toEqual({ ok: false });
+  });
+
   it('preserves the real application across repeated skip-build preparation', async () => {
     const root = mkdtempSync(join(tmpdir(), 'void-repeat-wrapper-'));
     roots.push(root);
@@ -218,9 +249,55 @@ describe('repeated wrapper generation', () => {
       );
       expect(await data.json()).toEqual({ live: 2 });
       expect(env.renders).toBe(2);
+
+      const nextRoot = mkdtempSync(join(tmpdir(), 'void-framework-isr-'));
+      roots.push(nextRoot);
+      writeFileSync(join(nextRoot, 'index.mjs'), readFileSync(join(root, '__original.mjs')));
+      await generateWrapper(nextRoot, 'index.mjs', nextRoot, { ...base, isr: { revalidate: 1 } });
+      const nextWorker = await loadWrappedWorker(nextRoot);
+      const nextEnv = { ISR_CACHE: env.ISR_CACHE, renders: 0 };
+      const updated = await nextWorker.fetch(document, nextEnv, ctx);
+      expect(updated.headers.get('x-isr-cache')).toBe('MISS');
+      expect(nextEnv.renders).toBe(1);
+      await Promise.all(tasks);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('writes the same ISR wrapper for the same build and keys a native deploy by version', async () => {
+    const features: WrapperFeatures = {
+      ...base,
+      isr: { revalidate: 60 },
+      versionMetadataBinding: '__VOID_VERSION_METADATA',
+    };
+    const wrap = async (source: string, chunk = 'export const page = "a";') => {
+      const root = mkdtempSync(join(tmpdir(), 'void-framework-isr-id-'));
+      roots.push(root);
+      writeFileSync(join(root, 'index.mjs'), source);
+      mkdirSync(join(root, 'chunks'));
+      writeFileSync(join(root, 'chunks', 'page.mjs'), chunk);
+      await generateWrapper(root, 'index.mjs', root, features);
+      return root;
+    };
+    const app = 'export default { fetch() { return new Response("<html>a</html>"); } };';
+    const first = await wrap(app);
+    const wrapper = readFileSync(join(first, 'index.mjs'), 'utf8');
+    expect(readFileSync(join(await wrap(app), 'index.mjs'), 'utf8')).toBe(wrapper);
+    expect(
+      readFileSync(join(await wrap(app.replace('a</html>', 'b</html>')), 'index.mjs'), 'utf8'),
+    ).not.toBe(wrapper);
+    expect(
+      readFileSync(join(await wrap(app, 'export const page = "b";'), 'index.mjs'), 'utf8'),
+    ).not.toBe(wrapper);
+
+    const worker = await loadWrappedWorker(first);
+    const native: Record<string, unknown> = { __VOID_VERSION_METADATA: { id: 'version-1' } };
+    await worker.fetch(new Request('https://app.test/'), native, {});
+    expect(native.__VOID_ISR_DEPLOYMENT_ID).toBe('version-1');
+    const preview: Record<string, unknown> = {};
+    await worker.fetch(new Request('https://app.test/'), preview, {});
+    expect(preview.__VOID_ISR_DEPLOYMENT_ID).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it('keeps the entry intact when compiling handlers fails', async () => {

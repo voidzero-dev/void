@@ -178,6 +178,8 @@ export type SecurityFindingsEmailData = Readonly<{
   baseDeploymentId: string | null;
   filesScanned: number | null;
   coverage: 'complete' | 'partial' | null;
+  /** The headline scan has the `in-parts` note: it reviewed one batch of files. */
+  inParts: boolean;
   model: string | null;
   /** `Anthropic` for a third-party model, else `null`. */
   provider: string | null;
@@ -224,7 +226,9 @@ export function composeSecurityFindingsEmail(
     scanned.push(
       data.baseDeploymentId && data.tier !== 'full'
         ? `changes since ${data.baseDeploymentId}`
-        : 'whole project',
+        : data.inParts
+          ? 'part of the project'
+          : 'whole project',
       SECURITY_SCAN_TIER_LABELS[data.tier],
     );
   }

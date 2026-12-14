@@ -35,6 +35,8 @@ function defineDurableState<TState, TEnv, TMethods>(definition: {
 
 Imported from `"void/ws"`. `defineRoom()` adds shared-room helpers to hook contexts; `defineWebSocket()` supplies a connection's socket helpers. Both require `messages.client` and `messages.server` Standard Schema validators and support the hooks described in the [WebSocket guide](../../guide/websockets.md).
 
+`WebSocketParams<P>` is the params type of WebSocket route pattern `P`, such as `{ host: string }` for `/hosts/[host]`. Cast `ctx.params` to it to [read params by name](../../guide/websockets.md#hooks).
+
 Both helpers accept these optional resource settings:
 
 ```ts

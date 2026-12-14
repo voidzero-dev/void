@@ -34,7 +34,11 @@ limited to `/health` and the paths under it on the reserved dispatch health
 hostname. Void still requires its private probe token on that endpoint; requests
 without it cannot reach an application. This lets installation check routing while employee protection and
 account-wide Default-Deny remain enabled. It does not bypass Access for an entire
-Worker or for deployed apps.
+Worker or for deployed apps. When the installer also sets up app access,
+[project Zero Trust](../administration/zero-trust.md#access-applications-void-creates)
+usually opens `/health` on its shared application. When account Default-Deny
+covers dispatch, the installer puts that exact public path override on a
+dedicated application instead. It stays in place when project Zero Trust is disabled.
 
 For externally supplied credentials, set `VOID_ACCESS_CREDENTIALS` from your
 secret manager to an object keyed by each exact API/proxy origin, with
@@ -42,6 +46,95 @@ secret manager to an object keyed by each exact API/proxy origin, with
 `void platform install --resume --name <id>`. Void retains the saved resources
 and stops if the gate still rejects its checks. Account-wide Default-Deny and
 deployed-application policies remain your responsibility.
+
+### Accounts with Default-Deny {#default-deny}
+
+When the account's Zero Trust organization uses Default-Deny, Cloudflare blocks
+every hostname that has no Access application with error 1050, including
+`workers.dev` hostnames. Hostnames in zones exempted from Default-Deny are not
+affected.
+
+For a platform without Cloudflare Access protection, `void platform install`
+creates one public Access application for each blocked platform hostname: the
+API, the proxy, and the email gateway when email is enabled. Each application
+covers only that hostname and has a single Bypass policy for Everyone. Void's own
+sign-in and tokens still protect these hostnames. Void skips a hostname that
+already has an Access application, and `void platform uninstall` removes the
+applications it created.
+
+Void creates these applications with the app-access token. The token needs
+**Access: Apps and Policies Edit** and **Access: Organizations, Identity
+Providers, and Groups Read** in the hosting account. The installer asks for it
+interactively. In scripts, set `VOID_PLATFORM_APP_ACCESS_TOKEN`; without it,
+installation stops before it provisions resources and names the blocked
+hostnames.
+
+An upgrade that adds a platform hostname, such as moving the API to a domain,
+stops before making changes when Default-Deny would block that hostname. Set
+`VOID_PLATFORM_APP_ACCESS_TOKEN` and rerun the upgrade so Void creates the
+application. Or create a self-hosted Access application for the hostname with an
+**Action → Bypass**, **Include → Everyone** policy, then rerun.
+
+Platforms with Access protection use the company Access application instead, so
+Void adds no Bypass applications for them. Cloudflare allows one Access
+application per hostname, so when `void platform config auth protection enable`
+creates the protection application, it first removes the Bypass applications
+Void created for the API and proxy. If Cloudflare rejects the new application,
+Void restores the public applications for hostnames that are still uncovered.
+Enabling protection with an existing application stops while those Bypass
+applications remain.
+
+#### Resume interrupted protection setup
+
+If Cloudflare rejected the create request and Void restored the public applications,
+correct the reported error and rerun the original enable command.
+
+If the create request was interrupted and its outcome is uncertain, check Cloudflare
+Zero Trust for the protection application. When exactly one application has the
+recorded name, verify its destinations and policies, then rerun the original enable
+command. Void resumes using that application. If no application matches, finish
+with a company-managed application as described below.
+
+The command's `replacedPublicAccessHostnames` output lists the hostnames it
+replaced during that run. An empty list on a retry can mean an earlier attempt
+already replaced the public applications.
+
+Before running Void against a protected API, sign in through company Access on
+the installing workstation. Set `VOID_ACCESS_ORIGIN` to the API origin and
+`CF_ACCESS_TOKEN` to the human JWT from `cloudflared access token --app=<api-origin>`.
+The protection change also requires your Void operator session.
+
+To restore service temporarily, create a self-hosted Bypass application for
+each previously public hostname that is now uncovered. These manual replacements
+have new IDs. Void leaves them in place on a create-mode retry.
+
+To finish with a company-managed application:
+
+1. In Cloudflare, configure one self-hosted application for all the origins from
+   the protection plan, including the API, proxy, and any configured dashboard.
+   Release each hostname from its temporary Bypass application immediately
+   before assigning it to the company application. Plan for a brief interruption
+   while the hostname is unassigned.
+2. Select the company identity providers and policies. Add a **Service Auth**
+   policy that admits the specific service token for Void's checks. Supply its
+   client ID and secret in the separate environment variables named below.
+3. Save the following as `access-existing.json`, replace the example IDs, and run
+   `void platform config auth protection enable --installation <id> --file access-existing.json`.
+   The file selects the existing application even when a previous create is pending.
+
+```json
+{
+  "mode": "existing",
+  "identityProviderIds": ["your-company-identity-provider-id"],
+  "policyIds": ["your-company-allow-policy-id"],
+  "protectionApplicationId": "your-protection-application-id",
+  "serviceToken": {
+    "id": "your-service-token-id",
+    "clientIdEnv": "VOID_PROBE_CLIENT_ID",
+    "clientSecretEnv": "VOID_PROBE_CLIENT_SECRET"
+  }
+}
+```
 
 ### Expired administrator setup code
 
@@ -227,7 +320,15 @@ void platform discover --account <account-id> --installation <id-or-name>
 
 Discovery restores local installation records after verifying the resources belong to your platform. It also works for interrupted or disabled installations. If infrastructure is missing, run `void platform repair [id]` after discovery. If ownership cannot be verified, the command stops without changing resources.
 
-After discovery, provide `VOID_PLATFORM_DATABASE_URL` for migrations and to coordinate administrator commands. You don't need to re-enter the other secrets for an upgrade that preserves every deployed Worker. For an email-enabled installation without its encrypted recovery file, restore `VOID_PLATFORM_EMAIL_SIGNING_SECRET`; recreating only the email gateway needs that key and no Cloudflare runtime token or JWT signing key. Recreating the API or proxy also requires the email key when email is enabled, in addition to their normal secrets. Recreating the API requires its original runtime token (`VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`), R2, JWT, and project-encryption values through the `VOID_PLATFORM_*` variables; a GitHub-only installation also needs its original GitHub OAuth values. Recreating the proxy requires the runtime token and JWT signing key. Cloudflare can't return these values, so keep them in your organization's secret manager.
+After discovery, set `VOID_PLATFORM_DATABASE_URL` for migrations and administrator commands. An upgrade that preserves all deployed Workers can use their existing secrets. If you need to recreate a missing Worker, restore its original credentials from your secret manager:
+
+| Missing Worker | Credentials to restore                                                                                                                                                                          |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API            | Runtime token (`VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN`), R2 credentials, JWT signing key and project-encryption keys. For GitHub-only installations, include the GitHub OAuth credentials. |
+| Proxy          | Runtime token and JWT signing key.                                                                                                                                                              |
+| Email gateway  | Email signing key (`VOID_PLATFORM_EMAIL_SIGNING_SECRET`).                                                                                                                                       |
+
+For an email-enabled installation without the encrypted recovery file, also supply the email signing key when recreating the API or proxy. Cloudflare cannot recover these secrets for you.
 
 If you have not rotated the project-encryption key, restore it with `VOID_PLATFORM_PROJECT_SECRET_KEY`. After rotation, supply `VOID_PLATFORM_PROJECT_SECRET_KEYS_JSON` with all retained keys and `VOID_PLATFORM_PROJECT_SECRET_ACTIVE_KEY_VERSION` with the active key's name. Keep older keys needed to decrypt existing project secrets. These values are used to recreate a missing API Worker; they do not replace the live keys during an ordinary upgrade. Supply them from your secret manager.
 

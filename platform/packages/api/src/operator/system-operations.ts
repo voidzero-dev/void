@@ -15,6 +15,7 @@ import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { getRequestsDataset, queryTopProjectTraffic } from '../routes/usage.ts';
+import { OperatorError } from './common.ts';
 
 /** Derive the base cloud domain from the API request hostname.
  *  api.void.cloud → void.cloud, api.staging.void.cloud → staging.void.cloud */
@@ -254,12 +255,20 @@ export async function cliVersionStats(db: Db) {
   return { last30Days, allTime };
 }
 
-export async function backfillPlatformQueueTokens(env: ApiEnv['Bindings'], dryRun = false) {
+export async function backfillPlatformQueueTokens(
+  env: ApiEnv['Bindings'],
+  dryRun = false,
+  cursor?: unknown,
+) {
+  if (cursor !== undefined && typeof cursor !== 'string') {
+    throw new OperatorError(400, 'cursor must be a string.', 'invalid_argument');
+  }
   return backfillQueueTokens(env.ROUTING, {
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
     dispatchNamespace: env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
     jwtSecret: env.JWT_SECRET,
     dryRun,
+    cursor,
   });
 }

@@ -9,6 +9,7 @@ import {
   PAGES_PROTOCOL_VERSION,
 } from '@void/edge';
 import { parse } from 'devalue';
+import type { PageClientPropsArgs, PagePrefetchArgs, PagePrefetchContext } from 'void/routes';
 import {
   pageActionTargetId,
   PRESERVED_QUERY_HEADER,
@@ -20,14 +21,18 @@ import type { BoundaryManifest } from './boundary-plans.ts';
 import { pagesBuildId } from './build-id.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
+import { matchRouterPage } from './match.ts';
 import { PrefetchCache, parseCacheFor } from './prefetch.ts';
 import type { CacheForInput, CacheForResult, LinkPrefetchValue } from './prefetch.ts';
 import type { PageObject } from './protocol.ts';
 import { fetchPages } from './redirect.ts';
 import type { PagesFetchOptions, PagesFetchResult } from './redirect.ts';
+import { resolveRoutingRules } from './routing-rules.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
 import { createScrollRestoration } from './scroll-restoration.ts';
 import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
+import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
 import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
 
 /**
@@ -49,7 +54,14 @@ function withoutActionKey(fetchUrl: string, pageUrl: string): string {
 
 export type PageComponentModule<Component = unknown> = {
   default: Component;
+  /** A page's client-side prefetch, called when Void prefetches the page or starts a visit to it. */
+  prefetch?: unknown;
+  /** Props for a client navigation to the page, which then skips its loader. */
+  clientProps?: unknown;
 };
+
+/** A page and the params its URL pattern captured. */
+export type PageRouteMatch = { id: string; params: Record<string, string> };
 
 export type PageData = PageObject;
 
@@ -63,7 +75,13 @@ type PageFetchOptions = PagesFetchOptions;
 
 type StaticPageDataResult = { pageData: PageData; resolvedDeferred: boolean };
 
-type NavigationCommitTarget = { fetchUrl: string; hash: string; method: string };
+type NavigationCommitTarget = {
+  fetchUrl: string;
+  hash: string;
+  method: string;
+  /** Session whose page data this visit uses. */
+  session: number;
+};
 
 export type VisitOptions = {
   method?: string;
@@ -86,6 +104,8 @@ export type VisitOptions = {
   _preservedQuery?: string;
   /** @internal Receives an action result without changing the visit return value. */
   _onActionResult?: (result: unknown) => void;
+  /** @internal The clicked Link's `cacheFor`, for the page prefetch the visit starts. */
+  _prefetchCacheFor?: CacheForInput;
 };
 
 export type PrefetchOptions = {
@@ -104,12 +124,27 @@ export type VoidRouterAdapter = {
 export type PageNavigationEngineConfig<Component = unknown> = {
   boundaryManifest?: BoundaryManifest;
   dev?: boolean;
+  /**
+   * Dev only: the newest version of a page module after a hot update. Client entries pass it
+   * only under `import.meta.env.DEV`, so builds leave it out.
+   */
+  hotPageModule?: (id: string) => PageComponentModule<Component> | undefined;
   adapter: VoidRouterAdapter;
   components: Record<string, () => Promise<PageComponentModule<Component>>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean; boundary?: boolean }>;
+  routeMeta: Record<
+    string,
+    { island?: boolean; prerender?: boolean; boundary?: boolean; clientProps?: boolean }
+  >;
   /** Page id for a decoded pathname (see `decodePagePath`). */
   matchRoute(path: string): string | null;
+  /**
+   * Loads the prefetch context modules, integrations first and the app's last. Each default
+   * export is a factory; their results merge, in order, into the `context` a page's `prefetch` receives.
+   */
+  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
+  /** Static `routing` rules the server applies before it routes, in its order. */
+  routingRules?: ReadonlyArray<ClientRoutingRule>;
   staticPageData?: boolean;
   staticPageDataFastPath?: boolean;
   viewTransitions: boolean;
@@ -156,6 +191,7 @@ export type PageNavigationEngine<Component = unknown> = {
   prefetch(url: string, options?: PrefetchOptions): Promise<unknown>;
   flush(url: string, method?: string): void;
   flushAll(): void;
+  isPrefetched(url: string): boolean;
   setPopStateHandler(handler: (url: string, options: VisitOptions) => void): void;
   start(this: void): void;
   /** Called after the adapter commits the initial page DOM. */
@@ -338,10 +374,11 @@ async function fetchPageResponse(
   }
 }
 
-function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement | null {
-  // Markdown headings can use the encoded fragment as their literal ID.
+function findHashTarget(fragment: string): HTMLElement | null {
+  // Markdown headings can use the encoded fragment as their literal ID. Otherwise the
+  // target uses the decoded ID, which a URL percent-encodes, as in `#caf%C3%A9`.
   const target = document.getElementById(fragment);
-  if (target || !decodeFragment || !fragment.includes('%')) {
+  if (target || !fragment.includes('%')) {
     return target;
   }
   try {
@@ -352,23 +389,75 @@ function findHashTarget(fragment: string, decodeFragment: boolean): HTMLElement 
   }
 }
 
+/**
+ * How long a navigation keeps looking for a #hash target that is not rendered yet,
+ * such as one inside Suspense or data fetched on the client.
+ */
+const HASH_TARGET_WAIT_MS = 10_000;
+/** Input that shows the reader has moved on, so a late target must not move the page. */
+const HASH_TARGET_WAIT_CANCEL_EVENTS = ['wheel', 'keydown', 'pointerdown'];
+let stopHashTargetWait: (() => void) | null = null;
+
+function cancelHashTargetWait(): void {
+  stopHashTargetWait?.();
+}
+
+function waitForHashTarget(fragment: string): void {
+  if (typeof MutationObserver === 'undefined' || !document.body) {
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    const target = findHashTarget(fragment);
+    if (target) {
+      stop();
+      target.scrollIntoView();
+    }
+  });
+  const listeners = new AbortController();
+  const timeout = setTimeout(stop, HASH_TARGET_WAIT_MS);
+  function stop(): void {
+    if (stopHashTargetWait !== stop) {
+      return;
+    }
+    stopHashTargetWait = null;
+    observer.disconnect();
+    clearTimeout(timeout);
+    listeners.abort();
+  }
+  stopHashTargetWait = stop;
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['id'],
+  });
+  for (const type of HASH_TARGET_WAIT_CANCEL_EVENTS) {
+    window.addEventListener(type, stop, { capture: true, passive: true, signal: listeners.signal });
+  }
+}
+
 function restoreScroll(
   scrollPosition: VisitOptions['_scrollPosition'],
   hash: string,
-  decodeFragment = false,
+  waitForTarget = true,
 ): void {
+  cancelHashTargetWait();
   if (scrollPosition) {
     window.scrollTo(scrollPosition.x, scrollPosition.y);
     return;
   }
   if (hash) {
-    const el = findHashTarget(hash.slice(1), decodeFragment);
+    const el = findHashTarget(hash.slice(1));
     if (el) {
       el.scrollIntoView();
       return;
     }
   }
   window.scrollTo(0, 0);
+  if (hash && waitForTarget) {
+    // The target may render after the page commits. Scroll to it once it appears.
+    waitForHashTarget(hash.slice(1));
+  }
 }
 
 /** Why a page-data request was made. Only a prefetch is marked; a visit sends no `Purpose`. */
@@ -380,10 +469,47 @@ type FetchPurpose = 'prefetch';
  */
 const PAGE_DATA_FOLLOWUP_HEADER = 'X-VoidPages-Followup';
 
-function getStaticPageDataUrl(url: string): string {
-  const { pathname } = new URL(url || '/', window.location.origin);
+function variesOnPurpose(headers: Headers): boolean {
+  return (
+    headers
+      .get('Vary')
+      ?.split(',')
+      .some((name) => ['*', 'purpose'].includes(name.trim().toLowerCase())) ?? false
+  );
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function getStaticPageDataUrl(pathname: string): string {
   const filePath = pathname === '/' ? 'index' : pathname.replace(/^\/+/, '');
   return `${STATIC_PAGE_DATA_PREFIX}/${filePath}${pathname !== '/' && pathname.endsWith('/') ? 'index' : ''}.json`;
+}
+
+/**
+ * One key per destination however its URL is spelled: the matched page, its params and
+ * the query. A rewritten URL and the page path it rewrites to share a key.
+ */
+type PagePrefetchEntry = {
+  /** True while the page module or its context is loading. */
+  loading: boolean;
+  staleAt: number;
+  /** Made with a `cacheFor` of zero: it counts until a visit uses it. */
+  singleUse: boolean;
+  /** Dev only: the hot-updated page module the call used. A newer one makes the entry stale. */
+  hotModule: unknown;
+  /** Settles once `prefetch` has been called, so `clientProps` sees what it started. */
+  called: Promise<void>;
+};
+
+function pagePrefetchKey(match: PageRouteMatch, url: string): string {
+  const params = Object.entries(match.params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify([match.id, params, new URL(url, window.location.origin).search]);
 }
 
 export async function createPageNavigationEngine<Component>(
@@ -394,6 +520,7 @@ export async function createPageNavigationEngine<Component>(
     components,
     layoutTree,
     routeMeta,
+    routingRules = [],
     staticPageData: STATIC_PAGE_DATA_ENABLED = false,
     staticPageDataFastPath: STATIC_PAGE_DATA_FAST_PATH = STATIC_PAGE_DATA_ENABLED,
     prefetchHoverDelay: PREFETCH_HOVER_DELAY,
@@ -403,12 +530,76 @@ export async function createPageNavigationEngine<Component>(
     scrollRestoration: SCROLL_RESTORATION = true,
   } = config;
 
-  const matchRoute = (url: string) =>
-    config.matchRoute(decodePagePath(new URL(url, 'http://x').pathname));
+  const resolvePathname = (url: string) =>
+    resolveRoutingRules(new URL(url, window.location.origin), routingRules);
+  const matchPathname = (pathname: string | null) =>
+    pathname === null ? null : config.matchRoute(decodePagePath(pathname));
+  const matchRoute = (url: string) => matchPathname(resolvePathname(url));
+  // The registered page matcher decodes params as the server does. Without one, as in
+  // tests that build an engine directly, a page still matches, with no params.
+  const matchRouteParams = (url: string): PageRouteMatch | null => {
+    const page = matchRouterPage(new URL(url, window.location.origin));
+    if (page) {
+      return { id: page.id, params: page.params };
+    }
+    const id = matchRoute(url);
+    return id === null ? null : { id, params: {} };
+  };
+
+  // `Link` passes `cacheFor={0}` through, which has always meant the app default.
+  const prefetchTtl = (cacheFor: CacheForInput | undefined): CacheForResult =>
+    cacheFor ? parseCacheFor(cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
 
   const hasBoundaries = Object.keys(config.boundaryManifest?.plans ?? {}).length > 0;
   const _prefetchCache = new PrefetchCache();
-  const uncachedPayloads = new WeakSet<object>();
+  // Destinations whose page `prefetch` was called recently, keyed by `pagePrefetchKey()`. An entry holds until `staleAt`,
+  // even if the call never settles; a rejected call removes it so the next intent retries. Like the loader cache, a
+  // `cacheFor` of zero keeps the entry for the next visit only.
+  const _pagePrefetches = new Map<string, PagePrefetchEntry>();
+  // Destinations whose last response rendered another page or params than the browser matched, such as after
+  // a middleware rewrite. Their page `prefetch` warmed the wrong data, so `router.isPrefetched()` reports false.
+  // Only a rendered response changes a mark: clearing one would report data the page never used as prefetched.
+  const _reroutedPagePrefetches = new Set<string>();
+  let initialRender: { url: string; page: PageData } | null = null;
+  function noteInitialRender(): void {
+    if (initialRender) {
+      const { url, page } = initialRender;
+      initialRender = null;
+      notePageRendered(url, page);
+    }
+  }
+  function notePageRendered(url: string, { component, params }: PageData): void {
+    noteInitialRender();
+    const match = matchRouteParams(url);
+    if (!match) {
+      return;
+    }
+    const key = pagePrefetchKey(match, url);
+    const rendered = { id: component, params: params ?? {} };
+    if (pagePrefetchKey(rendered, url) === key) {
+      _reroutedPagePrefetches.delete(key);
+    } else {
+      _reroutedPagePrefetches.add(key);
+    }
+  }
+  let _pagePrefetchContext: Promise<PagePrefetchContext> | null = null;
+  let _pagePrefetchContextReady = false;
+  // Page data belongs to the session that loaded it. Signing in or out in this tab
+  // must not show the previous session's pages from memory.
+  // Sign-ins and sign-outs in this tab, and how many the page on screen came after.
+  // Until a page from the new session commits, its shared data and head are the old
+  // session's, so `clientProps` pages ask the server.
+  let _sessionChanges = 0;
+  let _committedSession = 0;
+  window.addEventListener?.(PAGES_SESSION_CHANGE_EVENT, () => {
+    _prefetchCache.flushAll();
+    _pagePrefetches.clear();
+    _sessionChanges++;
+  });
+  // A loader that told a prefetch from a navigation answered for the prefetch
+  // alone. Its entry still answers later prefetches of the URL, but the navigation
+  // requests the page again.
+  const prefetchOnlyResponses = new WeakSet<Promise<unknown>>();
   // Prefetched URLs that another deployment answered, with that build. The visit
   // that consumes one spends the same single reload as an ordinary navigation.
   const stalePrefetches = new Map<string, string>();
@@ -416,6 +607,8 @@ export async function createPageNavigationEngine<Component>(
   // The newest visit whose URL is in the address bar: the last commit, or a back/forward
   // visit, which the browser has already moved to. An older visit must not commit over it.
   let _urlNavigationId = 0;
+  // Same-page hash visits also own scroll once they commit, even though they render no page.
+  let _scrollNavigationId = 0;
   let _pendingResource: PageNavigationResource<Component> | null = null;
   let _committedResource: PageNavigationResource<Component> | null = null;
   let _committedDeferredRegistry: DeferredRegistry | null = null;
@@ -424,7 +617,22 @@ export async function createPageNavigationEngine<Component>(
   let popStateHandler: ((url: string, options: VisitOptions) => void) | null = null;
   let initialScroll: RestoredScroll = null;
   const initialUrl = window.location.pathname + window.location.search + window.location.hash;
+  // What a page rendered from `clientProps` gets without a request: the shared data and
+  // default head of the last page the server answered.
+  let _committedShared: PageData['shared'] = {};
+  let _defaultHead: PageData['head'];
   const scrollRestoration = createScrollRestoration(SCROLL_RESTORATION);
+
+  /**
+   * The module whose exports in `PAGE_HOT_EXPORTS` the router reads. In dev, a hot update
+   * delivers them in a newer module than the one `components` imports.
+   */
+  function newestPageModule(
+    id: string,
+    loaded: PageComponentModule<Component>,
+  ): PageComponentModule<Component> {
+    return config.hotPageModule?.(id) ?? loaded;
+  }
 
   async function resolveComponent(id: string): Promise<Component> {
     const loader = components[id];
@@ -437,6 +645,139 @@ export async function createPageNavigationEngine<Component>(
   async function resolveLayouts(componentId: string): Promise<Array<Component>> {
     const ids = layoutTree[componentId] || [];
     return Promise.all(ids.map(async (id: string) => (await components[id]()).default));
+  }
+
+  function loadPagePrefetchContext(): Promise<PagePrefetchContext> {
+    if (!config.prefetchContext) {
+      return Promise.resolve({});
+    }
+    const load = config.prefetchContext;
+    // A failed import or factory isn't kept: the next prefetch tries again.
+    _pagePrefetchContext ??= (async () => {
+      const context = {};
+      for (const module of await load()) {
+        const factory = module.default;
+        if (typeof factory !== 'function') {
+          throw new TypeError(
+            'pages: A prefetch context module must default-export a function that returns the context.',
+          );
+        }
+        Object.assign(context, await (factory as () => unknown)());
+      }
+      _pagePrefetchContextReady = true;
+      return context;
+    })().catch((error: unknown) => {
+      _pagePrefetchContext = null;
+      throw error;
+    });
+    return _pagePrefetchContext;
+  }
+
+  /** Whether the page `prefetch` for `key` was called within its `cacheFor`. `router.isPrefetched()` reads the same answer. */
+  function isPagePrefetchCurrent(match: PageRouteMatch, key: string): boolean {
+    const entry = _pagePrefetches.get(key);
+    return (
+      entry !== undefined &&
+      entry.hotModule === config.hotPageModule?.(match.id) &&
+      ((!entry.loading && entry.singleUse) || Date.now() < entry.staleAt)
+    );
+  }
+
+  function removePagePrefetch(key: string, entry: PagePrefetchEntry): void {
+    if (_pagePrefetches.get(key) === entry) {
+      _pagePrefetches.delete(key);
+    }
+  }
+
+  /**
+   * Calls the page's `prefetch` export for `url` (without its hash), unless it was called
+   * for that destination within `ttl.stale`. A visit uses up a prefetch made with a
+   * `cacheFor` of zero, and a refresh always calls it, as it always reruns the loader.
+   * Errors are ignored: the page fetches for itself when it renders.
+   */
+  function runPagePrefetch(
+    match: PageRouteMatch,
+    url: string,
+    ttl: CacheForResult,
+    pageModule: Promise<PageComponentModule<Component>>,
+    intent: 'prefetch' | 'visit' | 'refresh' = 'prefetch',
+  ): Promise<void> {
+    const key = pagePrefetchKey(match, url);
+    const hotModule = config.hotPageModule?.(match.id);
+    const cached = _pagePrefetches.get(key);
+    const current = cached?.hotModule === hotModule ? cached : undefined;
+    if (intent === 'visit' && current?.singleUse) {
+      if (current.loading) {
+        // The click consumes the pending hover. Run its hook once when ready.
+        current.singleUse = false;
+      } else {
+        _pagePrefetches.delete(key);
+      }
+      return current.called;
+    }
+    if (current && intent !== 'refresh' && (current.loading || isPagePrefetchCurrent(match, key))) {
+      return current.called;
+    }
+    let markCalled!: () => void;
+    const called = new Promise<void>((resolve) => {
+      markCalled = resolve;
+    });
+    // Claim the destination before either import. A flush invalidates the pending call too.
+    const entry: PagePrefetchEntry = {
+      loading: true,
+      // An earlier call remains fresh through the start of its refresh.
+      staleAt: intent === 'refresh' ? (current?.staleAt ?? 0) : 0,
+      singleUse: intent === 'prefetch' && ttl.stale === 0 && ttl.expires === 0,
+      hotModule,
+      called,
+    };
+    _pagePrefetches.set(key, entry);
+    const call = async () => {
+      const loaded = await pageModule;
+      if (_pagePrefetches.get(key) !== entry) {
+        return;
+      }
+      // A context that is still loading may never settle, so nothing waits for this call.
+      if (config.prefetchContext && !_pagePrefetchContextReady) {
+        markCalled();
+      }
+      const context =
+        typeof newestPageModule(match.id, loaded).prefetch === 'function'
+          ? await loadPagePrefetchContext()
+          : undefined;
+      if (_pagePrefetches.get(key) !== entry) {
+        return;
+      }
+      // An edit can replace or remove the hook while its context is loading.
+      const latest = config.hotPageModule?.(match.id);
+      const { prefetch } = latest ?? loaded;
+      if (!context || typeof prefetch !== 'function') {
+        removePagePrefetch(key, entry);
+        return;
+      }
+      entry.hotModule = latest;
+      const now = Date.now();
+      for (const [staleKey, staleEntry] of _pagePrefetches) {
+        if (!staleEntry.singleUse && !staleEntry.loading && now >= staleEntry.staleAt) {
+          _pagePrefetches.delete(staleKey);
+        }
+      }
+      entry.loading = false;
+      entry.staleAt = now + ttl.stale;
+      const args: PagePrefetchArgs = {
+        params: match.params,
+        query: pageUrlQuery(url),
+        url: new URL(url, window.location.origin),
+        context,
+      };
+      const result = (prefetch as (args: PagePrefetchArgs) => unknown)(args);
+      markCalled();
+      await result;
+    };
+    call()
+      .catch(() => removePagePrefetch(key, entry))
+      .finally(markCalled);
+    return called;
   }
 
   async function recoverImportFailure(
@@ -483,11 +824,35 @@ export async function createPageNavigationEngine<Component>(
 
   class DeferredRegistry {
     private active = true;
+    // An update before the page commits would re-render the page being left with
+    // these props. It waits, and the commit delivers it.
+    private committed = false;
+    private notifyOnCommit = false;
     private keyRefs: Record<string, unknown> = {};
     private props: Record<string, unknown> = {};
     private groups: Record<string, Array<string>> = {};
     private preservedSource: DeferredRegistry | null = null;
     private preservedKeys: Set<string> | null = null;
+
+    private notify(): void {
+      if (this.committed) {
+        adapter.onDeferredUpdate?.(this.props);
+      } else {
+        this.notifyOnCommit = true;
+      }
+    }
+
+    /** The page these props belong to is on screen: deliver updates from now on. */
+    markCommitted(): void {
+      if (!this.active || this.committed) {
+        return;
+      }
+      this.committed = true;
+      if (this.notifyOnCommit) {
+        this.notifyOnCommit = false;
+        adapter.onDeferredUpdate?.(this.props);
+      }
+    }
 
     /** Create a deferred ref per key; `resolved` payloads already carry the values inline. */
     setup(pageData: PageData, resolved = false): void {
@@ -547,18 +912,17 @@ export async function createPageNavigationEngine<Component>(
       return keys;
     }
 
-    resolve(group: string, data: unknown, error: unknown): void {
+    /** Settle one group with a value, even `undefined`, or an error. */
+    resolve(group: string, outcome: { value: unknown } | { error: unknown }): void {
       if (!this.active) {
         return;
       }
-
-      if (data !== undefined) {
-        this.resolveGroup(group, data);
-      } else if (error !== undefined) {
-        this.rejectGroup(group, typeof error === 'string' ? error : String(error));
+      if ('value' in outcome) {
+        this.resolveGroup(group, outcome.value);
+      } else {
+        this.rejectGroup(group, String(outcome.error));
       }
-
-      adapter.onDeferredUpdate?.(this.props);
+      this.notify();
     }
 
     rejectPending(error: string, notify = true): void {
@@ -574,7 +938,7 @@ export async function createPageNavigationEngine<Component>(
         }
       }
       if (notify) {
-        adapter.onDeferredUpdate?.(this.props);
+        this.notify();
       }
     }
 
@@ -600,7 +964,7 @@ export async function createPageNavigationEngine<Component>(
       // Keys dropped from keyRefs are skipped when the group settles.
       this.props = props;
       this.keyRefs = keyRefs;
-      adapter.onDeferredUpdate?.(this.props);
+      this.notify();
     }
 
     /** A one-key group takes the raw value; a larger group takes each key from the object. */
@@ -650,8 +1014,8 @@ export async function createPageNavigationEngine<Component>(
   >();
 
   /** Route id for a non-island page that static page data can serve, or null. */
-  function matchStaticPageId(fetchUrl: string): string | null {
-    const matchedId = matchRoute(fetchUrl || window.location.pathname + window.location.search);
+  function matchStaticPageId(pathname: string | null): string | null {
+    const matchedId = matchPathname(pathname);
     return matchedId &&
       !routeMeta[matchedId]?.island &&
       routeMeta[matchedId]?.prerender !== false &&
@@ -666,8 +1030,9 @@ export async function createPageNavigationEngine<Component>(
     purpose?: FetchPurpose,
     followup = false,
   ): Promise<StaticPageDataResult | null> {
-    const matchedId = matchStaticPageId(fetchUrl);
-    if (!matchedId) {
+    const pathname = resolvePathname(fetchUrl || window.location.pathname);
+    const matchedId = matchStaticPageId(pathname);
+    if (pathname === null || !matchedId) {
       return null;
     }
 
@@ -680,7 +1045,7 @@ export async function createPageNavigationEngine<Component>(
       ...(followup ? { [PAGE_DATA_FOLLOWUP_HEADER]: 'true' } : {}),
     };
     try {
-      const pageDataResponse = await fetch(getStaticPageDataUrl(fetchUrl), { headers, signal });
+      const pageDataResponse = await fetch(getStaticPageDataUrl(pathname), { headers, signal });
       if (pageDataResponse.ok) {
         const pageData = decodePageData<PageData>(await pageDataResponse.json());
         if (isUsablePageData(pageData, matchedId)) {
@@ -707,7 +1072,7 @@ export async function createPageNavigationEngine<Component>(
       return null;
     }
 
-    const matchedId = matchStaticPageId(fetchUrl);
+    const matchedId = matchStaticPageId(resolvePathname(fetchUrl || window.location.pathname));
     if (!matchedId) {
       return null;
     }
@@ -723,7 +1088,9 @@ export async function createPageNavigationEngine<Component>(
       if (!isUsablePageData(pageData, matchedId)) {
         return null;
       }
-      if (!pageData.deferredKeys) {
+      // Props the loader returned for the document belong to it alone; the
+      // page-data file holds the client navigation's.
+      if (!pageData.deferredKeys && !pageData.documentProps) {
         return { pageData, resolvedDeferred: false };
       }
       return loadStaticPageDataFile(fetchUrl, signal, purpose, true);
@@ -736,61 +1103,70 @@ export async function createPageNavigationEngine<Component>(
 
     const pageData = parsePageDataFromHtml(await response.text());
     // oxlint-disable-next-line quality/no-known-value-widening -- Cached data needs the same validation as a new response.
-    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys) {
+    if (!isUsablePageData(pageData, matchedId) || pageData.deferredKeys || pageData.documentProps) {
       return null;
     }
     return { pageData, resolvedDeferred: false };
   }
 
-  /** Fetch page data for the prefetch cache; null means "fall back to a full page load". */
-  function fetchPrefetchPageData(url: string): Promise<unknown> {
-    const headers = {
-      'X-VoidPages': 'true',
-      'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
-      ...buildHeaders(pagesBuildId()),
-      Accept: 'application/json',
-      Purpose: 'prefetch',
-    };
-    return (
-      STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH
-        ? loadStaticPageDataFile(url, undefined, 'prefetch').then((result) => result?.pageData)
-        : Promise.resolve(undefined)
-    ).then((pageData) => {
-      if (pageData !== undefined) {
-        return pageData;
+  /** A null payload requests a document load only if the response can be reused for a visit. */
+  async function fetchPrefetchPageData(url: string): Promise<{
+    data: PageData | null;
+    reuse: 'visit' | 'prefetch' | 'none';
+  }> {
+    if (STATIC_PAGE_DATA_ENABLED && STATIC_PAGE_DATA_FAST_PATH) {
+      const file = await loadStaticPageDataFile(url, undefined, 'prefetch');
+      if (file) {
+        return { data: file.pageData, reuse: 'visit' };
       }
-      return fetchPageResponse(url, { method: 'GET', headers }).then(async (result) => {
-        const r = result?.response;
-        if (!r || result?.redirectedTo) {
-          return null;
-        }
-        // Another deployment answered: cache nothing, so the visit that follows a
-        // hover reloads instead of rendering props this build's chunks cannot show.
-        const servedBy = r.headers.get(PAGES_BUILD_HEADER);
-        if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
-          stalePrefetches.set(url, servedBy);
-          return null;
-        }
-        if (!r.headers.get('X-VoidPages')) {
-          return (
-            (await loadStaticPageData(url, r, undefined, !STATIC_PAGE_DATA_FAST_PATH, 'prefetch'))
-              ?.pageData ?? null
-          );
-        }
-        const data = decodePageData<PageData>(await r.json());
-        if (!r.ok || /no-store/i.test(r.headers.get('Cache-Control') ?? '')) {
-          uncachedPayloads.add(data);
-        }
-        return data;
-      });
+    }
+
+    const result = await fetchPageResponse(url, {
+      method: 'GET',
+      headers: {
+        'X-VoidPages': 'true',
+        'X-VoidPages-Version': PAGES_PROTOCOL_VERSION,
+        ...buildHeaders(pagesBuildId()),
+        Accept: 'application/json',
+        Purpose: 'prefetch',
+      },
     });
+    const response = result?.response;
+    if (!response) {
+      return { data: null, reuse: 'visit' };
+    }
+    // A visit against a different deployment must take the guarded document reload path.
+    const servedBy = response.headers.get(PAGES_BUILD_HEADER);
+    if (servedBy !== null && isStaleBuild(pagesBuildId(), servedBy)) {
+      stalePrefetches.set(url, servedBy);
+      return { data: null, reuse: 'visit' };
+    }
+
+    const reuse = variesOnPurpose(response.headers) ? 'prefetch' : 'visit';
+    if (result.redirectedTo || response.status === 204) {
+      return { data: null, reuse };
+    }
+    if (!response.headers.get('X-VoidPages')) {
+      const file = await loadStaticPageData(
+        url,
+        response,
+        undefined,
+        !STATIC_PAGE_DATA_FAST_PATH,
+        'prefetch',
+      );
+      return { data: file?.pageData ?? null, reuse };
+    }
+    const data = decodePageData<PageData>(await response.json());
+    // Cache-Control governs HTTP caches. This in-memory cache follows cacheFor, so
+    // signed-in pages, which the server marks no-store, can still be reused.
+    return { data, reuse: !response.ok || data.deferredErrors ? 'none' : reuse };
   }
 
   const deferredWindow = window as DeferredWindow;
   deferredWindow.__resolveDeferred = (group: string, data: unknown, serialized?: boolean) =>
-    _htmlDeferredRegistry?.resolve(group, serialized ? decodePageData(data) : data, undefined);
+    _htmlDeferredRegistry?.resolve(group, { value: serialized ? decodePageData(data) : data });
   deferredWindow.__rejectDeferred = (group: string, error: unknown) =>
-    _htmlDeferredRegistry?.resolve(group, undefined, error);
+    _htmlDeferredRegistry?.resolve(group, { error });
 
   function commitHashNavigation(
     effectiveFetchUrl: string,
@@ -803,7 +1179,169 @@ export async function createPageNavigationEngine<Component>(
     }
     _currentFetchUrl = effectiveFetchUrl;
     scrollRestoration.commit();
-    restoreScroll(options._scrollPosition, hash, !SCROLL_RESTORATION && options._popstate === true);
+    restoreScroll(options._scrollPosition, hash);
+  }
+
+  /**
+   * Calls the newest `clientProps` of a page for a URL. Returns null when the page has
+   * none or it leaves the URL to the loader, and throws when it returns something other
+   * than a props object.
+   */
+  function clientPropsFor(
+    loaded: PageComponentModule<Component>,
+    match: PageRouteMatch,
+    url: string,
+  ): object | null {
+    const { clientProps } = newestPageModule(match.id, loaded);
+    if (typeof clientProps !== 'function') {
+      return null;
+    }
+    const args: PageClientPropsArgs = {
+      params: match.params,
+      query: pageUrlQuery(url),
+      url: new URL(url, window.location.origin),
+    };
+    const props = (clientProps as (args: PageClientPropsArgs) => unknown)(args);
+    if (props === undefined || props === null) {
+      return null;
+    }
+    if (typeof props !== 'object' || isThenable(props)) {
+      throw new TypeError(
+        `pages: clientProps in '${match.id}' must return the page's props object, or undefined to run the loader.`,
+      );
+    }
+    return props;
+  }
+
+  /**
+   * Whether a client navigation to this URL would render from `clientProps` right now.
+   * Deferred props it returns are discarded: the navigation calls it again.
+   */
+  function rendersFromClientProps(
+    loaded: PageComponentModule<Component>,
+    match: PageRouteMatch,
+    url: string,
+  ): boolean {
+    if (_committedSession !== _sessionChanges) {
+      return false;
+    }
+    let props: object | null;
+    try {
+      props = clientPropsFor(loaded, match, url);
+    } catch {
+      // The navigation reports the error.
+      return true;
+    }
+    if (props === null) {
+      return false;
+    }
+    for (const value of Object.values(props)) {
+      if (isThenable(value)) {
+        Promise.resolve(value).catch(() => {});
+      }
+    }
+    return true;
+  }
+
+  function prefetchPageData(
+    prefetchUrl: string,
+    method: string,
+    ttl: CacheForResult,
+  ): Promise<unknown> {
+    const existing = _prefetchCache.get(prefetchUrl, method);
+    if (existing) {
+      return existing.response;
+    }
+    const fetchPromise: Promise<unknown> = fetchPrefetchPageData(prefetchUrl).then(
+      ({ data, reuse }) => {
+        if (reuse === 'prefetch') {
+          prefetchOnlyResponses.add(fetchPromise);
+        }
+        if (
+          reuse === 'none' &&
+          _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise
+        ) {
+          _prefetchCache.flush(prefetchUrl, method);
+        }
+        return data;
+      },
+    );
+    _prefetchCache.set(prefetchUrl, method, fetchPromise, ttl);
+    return fetchPromise;
+  }
+
+  /**
+   * Renders a page from its `clientProps` export without requesting page data. Returns
+   * null to request it as usual: the page's code failed to load (often a newer
+   * deployment, which the page-data request detects and recovers from), the module
+   * has no `clientProps`, or it returned nothing for this URL.
+   */
+  async function loadClientPropsShell(
+    match: PageRouteMatch,
+    fetchUrl: string,
+    pageModule: Promise<PageComponentModule<Component>>,
+    componentPromise: Promise<[Component, Array<Component>]>,
+    signal: AbortSignal,
+    deferredRegistry: DeferredRegistry,
+  ): Promise<PageNavigationResult<Component> | null> {
+    let module: PageComponentModule<Component>;
+    let component: Component;
+    let layouts: Array<Component>;
+    try {
+      [module, [component, layouts]] = await Promise.race([
+        Promise.all([pageModule, componentPromise]),
+        abortSignalPromise(signal),
+      ]);
+    } catch (error) {
+      if (signal.aborted || isAbortError(error)) {
+        throw abortError();
+      }
+      return null;
+    }
+    // The session can change while the page or its layouts are downloading.
+    if (_committedSession !== _sessionChanges) {
+      return null;
+    }
+    const pageData: PageData = {
+      component: match.id,
+      props: {},
+      params: match.params,
+      query: pageUrlQuery(fetchUrl),
+      shared: _committedShared,
+      url: fetchUrl,
+      errors: null,
+      ...(_defaultHead && { head: _defaultHead }),
+    };
+    let props: object | null;
+    try {
+      props = clientPropsFor(module, match, fetchUrl);
+      if (props === null) {
+        return null;
+      }
+    } catch (error) {
+      if (!hasBoundaries) {
+        throw error;
+      }
+      return recoverImportFailure(pageData, error);
+    }
+    // A promise stands for a deferred prop: the page renders now and receives the value
+    // when it settles, as with `defer()` in the loader.
+    pageData.props = { ...(props as Record<string, unknown>) };
+    const pending = Object.entries(pageData.props).filter(
+      (entry): entry is [string, PromiseLike<unknown>] => isThenable(entry[1]),
+    );
+    if (pending.length > 0) {
+      pageData.deferredKeys = Object.fromEntries(pending.map(([key]) => [key, key]));
+    }
+    deferredRegistry.setup(pageData);
+    for (const [key, value] of pending) {
+      Promise.resolve(value).then(
+        (resolved) => deferredRegistry.resolve(key, { value: resolved }),
+        (error: unknown) =>
+          deferredRegistry.resolve(key, { error: error instanceof Error ? error.message : error }),
+      );
+    }
+    return { pageData, component, layouts };
   }
 
   async function loadNavigationShell(
@@ -838,19 +1376,68 @@ export async function createPageNavigationEngine<Component>(
 
     if (method !== 'GET') {
       _prefetchCache.flushAll();
+      _pagePrefetches.clear();
     }
 
     // Start known GET route imports alongside data. The response still selects
     // the rendered component, since middleware may rewrite or redirect the URL.
-    const matchedComponentId = method === 'GET' ? matchRoute(fetchUrl) : null;
-    const preloadComponentPromise =
+    const matchedPage = method === 'GET' ? matchRouteParams(fetchUrl) : null;
+    const matchedComponentId = matchedPage?.id ?? null;
+    const preloadModule =
       matchedComponentId && !routeMeta[matchedComponentId]?.island && components[matchedComponentId]
-        ? Promise.all([resolveComponent(matchedComponentId), resolveLayouts(matchedComponentId)])
+        ? components[matchedComponentId]()
+        : null;
+    const preloadComponentPromise =
+      matchedComponentId && preloadModule
+        ? Promise.all([
+            preloadModule.then((module) => module.default),
+            resolveLayouts(matchedComponentId),
+          ])
         : null;
     // A speculative failure only belongs to this visit if the response selects
     // that component. Handle it while data is pending, even if the visit aborts.
     preloadComponentPromise?.catch(() => {});
+    // Start the page's own requests with the visit, unless a recent prefetch already did.
+    // A refresh reloads them, as it does the page data. `clientProps` runs once the layouts
+    // load too, after this has called `prefetch`.
+    if (matchedPage && preloadModule) {
+      void runPagePrefetch(
+        matchedPage,
+        fetchUrl,
+        prefetchTtl(options._prefetchCacheFor),
+        preloadModule,
+        options._refresh ? 'refresh' : 'visit',
+      );
+    }
+    // A page with `clientProps` renders as soon as its code loads. `router.refresh()`
+    // still asks the server, so middleware and the loader run again.
+    if (
+      matchedPage &&
+      preloadModule &&
+      preloadComponentPromise &&
+      routeMeta[matchedPage.id]?.clientProps &&
+      !options._refresh &&
+      _committedSession === _sessionChanges
+    ) {
+      const instant = await loadClientPropsShell(
+        matchedPage,
+        fetchUrl,
+        preloadModule,
+        preloadComponentPromise,
+        signal,
+        deferredRegistry,
+      );
+      if (instant) {
+        if (id !== _nextNavigationId && signal.aborted) {
+          throw abortError();
+        }
+        notePageRendered(commitTarget.fetchUrl, instant.pageData);
+        return instant;
+      }
+    }
 
+    // A visit that fell back after the imports now requests data for the current session.
+    commitTarget.session = _sessionChanges;
     const headers: Record<'X-VoidPages' | 'X-VoidPages-Version' | 'Accept', string> &
       Partial<
         Record<
@@ -886,7 +1473,11 @@ export async function createPageNavigationEngine<Component>(
     if (options._refresh) {
       _prefetchCache.flush(fetchUrl, method);
     }
-    const cacheEntry = method === 'GET' ? _prefetchCache.get(fetchUrl, method) : null;
+    let cacheEntry = method === 'GET' ? _prefetchCache.get(fetchUrl, method) : null;
+    if (cacheEntry && !cacheEntry.pending && prefetchOnlyResponses.has(cacheEntry.response)) {
+      _prefetchCache.flush(fetchUrl, method);
+      cacheEntry = null;
+    }
 
     // Prefetch JSON waits for every deferred prop. An unfinished prefetch must
     // not hold up the streamed shell from an ordinary navigation request.
@@ -912,13 +1503,8 @@ export async function createPageNavigationEngine<Component>(
       deferredRegistry.setup(pageData, true);
       if (!_prefetchCache.isFresh(cacheEntry)) {
         void fetchPrefetchPageData(fetchUrl)
-          .then((data) => {
-            if (
-              data &&
-              typeof data === 'object' &&
-              !uncachedPayloads.has(data) &&
-              _prefetchCache.get(fetchUrl, method) === cacheEntry
-            ) {
+          .then(({ data, reuse }) => {
+            if (data && reuse === 'visit' && _prefetchCache.get(fetchUrl, method) === cacheEntry) {
               _prefetchCache.flush(fetchUrl, method);
               _prefetchCache.set(
                 fetchUrl,
@@ -1092,7 +1678,10 @@ export async function createPageNavigationEngine<Component>(
                 error?: unknown;
               }>(line);
               if (msg.__deferred) {
-                deferredRegistry.resolve(msg.__deferred, msg.data, msg.error);
+                deferredRegistry.resolve(
+                  msg.__deferred,
+                  msg.error === undefined ? { value: msg.data } : { error: msg.error },
+                );
               }
             }
           }
@@ -1132,7 +1721,6 @@ export async function createPageNavigationEngine<Component>(
         CACHE_VISITED_PAGE_DATA &&
         method === 'GET' &&
         response?.ok &&
-        !/no-store/i.test(response.headers.get('Cache-Control') ?? '') &&
         response.headers.get('X-VoidPages') &&
         pageData?.component === matchRoute(fetchUrl) &&
         !pageData.deferredKeys
@@ -1155,6 +1743,9 @@ export async function createPageNavigationEngine<Component>(
       deferredRegistry.preserveValuesFrom(_committedDeferredRegistry, pageData);
       commitTarget.fetchUrl = withoutActionKey(fetchUrl, pageData.url);
     }
+
+    // After a redirect or an action, this is the URL of the page that renders.
+    notePageRendered(commitTarget.fetchUrl, pageData);
 
     // Reuse the preload only if the response selects the matched page; redirects
     // or rewrites may select another. Cancellation stops waiting for the imports.
@@ -1185,7 +1776,7 @@ export async function createPageNavigationEngine<Component>(
         deferredRegistry.setup(pageData);
       } catch (failure) {
         if (!signal.aborted && !isAbortError(failure)) {
-          showTerminalPageError(url);
+          showTerminalPageError(url, { error: failure, dev: config.dev });
         }
         throw failure;
       }
@@ -1274,6 +1865,7 @@ export async function createPageNavigationEngine<Component>(
         _preservedDeferredResources.set(preservedDeferredRegistry, previousResource);
       }
       _committedDeferredRegistry = preservedDeferredRegistry ?? deferredRegistry;
+      _committedDeferredRegistry.markCommitted();
       const preservedDeferredResource = previousDeferredRegistry
         ? _preservedDeferredResources.get(previousDeferredRegistry)
         : undefined;
@@ -1292,15 +1884,20 @@ export async function createPageNavigationEngine<Component>(
         deferredRegistry.dispose();
       }
       applyClientHead(result.pageData.head);
+      _committedShared = result.pageData.shared;
+      _committedSession = commitTarget.session;
+      _defaultHead = result.pageData.defaultHead ?? result.pageData.head;
       _currentFetchUrl = commitTarget.fetchUrl;
       scrollRestoration.commit();
+      _scrollNavigationId = resourceId;
 
       requestAnimationFrame(() => {
-        if (!preserveScroll) {
+        if (!preserveScroll && _scrollNavigationId === resourceId) {
           restoreScroll(
             options._scrollPosition,
             commitTarget.hash,
-            !SCROLL_RESTORATION && options._popstate === true,
+            // A newer visit started before this frame. Its page must not take this target.
+            resourceId === _nextNavigationId,
           );
         }
       });
@@ -1309,6 +1906,8 @@ export async function createPageNavigationEngine<Component>(
   }
 
   let initialPageData = withPageQuery(readInitialPageData(), _currentFetchUrl);
+  // Matched on first use: start-up doesn't run the route matcher.
+  initialRender = { url: _currentFetchUrl, page: initialPageData };
   let initialComponent: Component;
   let initialLayouts: Array<Component>;
   try {
@@ -1334,7 +1933,8 @@ export async function createPageNavigationEngine<Component>(
     initialPageData.url === _currentFetchUrl &&
     initialPageData.component === matchRoute(_currentFetchUrl) &&
     initialPageData.errors === null &&
-    !initialPageData.deferredKeys
+    !initialPageData.deferredKeys &&
+    !initialPageData.documentProps
   ) {
     _prefetchCache.set(
       _currentFetchUrl,
@@ -1344,7 +1944,11 @@ export async function createPageNavigationEngine<Component>(
     );
   }
 
+  _committedShared = initialPageData.shared;
+  _defaultHead = initialPageData.defaultHead ?? initialPageData.head;
+
   const initialDeferredRegistry = new DeferredRegistry();
+  initialDeferredRegistry.markCommitted();
   initialDeferredRegistry.setup(initialPageData);
   _committedDeferredRegistry = initialDeferredRegistry;
   _htmlDeferredRegistry = initialDeferredRegistry;
@@ -1357,6 +1961,8 @@ export async function createPageNavigationEngine<Component>(
     initialLayouts,
 
     prepareVisit(url, options = {}) {
+      // A late hash target of the page being left must not scroll the next one.
+      cancelHashTargetWait();
       if (!options._popstate) {
         // Capture the departing page before an adapter replaces or shrinks its DOM.
         scrollRestoration.save();
@@ -1385,6 +1991,7 @@ export async function createPageNavigationEngine<Component>(
         let shell: Promise<undefined> = Promise.resolve(undefined);
         try {
           commitHashNavigation(effectiveFetchUrl, hash, options, !options._popstate);
+          _scrollNavigationId = id;
         } catch (error) {
           shell = Promise.reject(error);
         }
@@ -1415,7 +2022,7 @@ export async function createPageNavigationEngine<Component>(
 
       const controller = new AbortController();
       const deferredRegistry = new DeferredRegistry();
-      const commitTarget = { fetchUrl: effectiveFetchUrl, hash, method };
+      const commitTarget = { fetchUrl: effectiveFetchUrl, hash, method, session: _sessionChanges };
       const shell = loadNavigationShell(
         id,
         url,
@@ -1469,10 +2076,15 @@ export async function createPageNavigationEngine<Component>(
         throw new Error('Void Router: prefetch() only supports GET requests.');
       }
 
-      const id = matchRoute(url);
-      if (!id) {
+      // Void matches only the path, which on another site names a different page.
+      if (!isSameOrigin(new URL(url, window.location.origin), window.location.origin)) {
         return Promise.resolve(undefined);
       }
+      const match = matchRouteParams(url);
+      if (!match) {
+        return Promise.resolve(undefined);
+      }
+      const { id } = match;
 
       if (routeMeta[id]?.island) {
         if (!document.querySelector('link[rel="prefetch"][href="' + url + '"]')) {
@@ -1486,9 +2098,8 @@ export async function createPageNavigationEngine<Component>(
         return Promise.resolve(undefined);
       }
 
-      if (components[id]) {
-        void components[id]();
-      }
+      const pageModule = components[id]?.();
+      pageModule?.catch(() => {});
       const layoutIds = layoutTree[id] || [];
       for (const lid of layoutIds) {
         if (components[lid]) {
@@ -1498,33 +2109,51 @@ export async function createPageNavigationEngine<Component>(
 
       const hashIdx = url.indexOf('#');
       const prefetchUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
-      const existing = _prefetchCache.get(prefetchUrl, method);
-      if (existing) {
-        return existing.response;
+      const ttl = prefetchTtl(options.cacheFor);
+      const prefetchCalled =
+        pageModule === undefined ? undefined : runPagePrefetch(match, prefetchUrl, ttl, pageModule);
+      // A client navigation renders from `clientProps` when it returns props for this
+      // URL, so only the URLs it leaves to the loader need page data.
+      if (routeMeta[id]?.clientProps && pageModule !== undefined) {
+        return Promise.all([pageModule, prefetchCalled]).then(
+          ([module]) =>
+            rendersFromClientProps(module, match, prefetchUrl)
+              ? undefined
+              : prefetchPageData(prefetchUrl, method, ttl),
+          () => undefined,
+        );
       }
-      const ttl = options.cacheFor ? parseCacheFor(options.cacheFor) : PREFETCH_DEFAULT_CACHE_FOR;
-      const fetchPromise = fetchPrefetchPageData(prefetchUrl).then((data) => {
-        if (
-          data &&
-          typeof data === 'object' &&
-          uncachedPayloads.has(data) &&
-          _prefetchCache.get(prefetchUrl, method)?.response === fetchPromise
-        ) {
-          _prefetchCache.flush(prefetchUrl, method);
-        }
-        return data;
-      });
-      _prefetchCache.set(prefetchUrl, method, fetchPromise, ttl);
-      return fetchPromise;
+      return prefetchPageData(prefetchUrl, method, ttl);
     },
 
     flush(url, method = 'GET') {
       const hashIdx = url.indexOf('#');
-      _prefetchCache.flush(hashIdx !== -1 ? url.slice(0, hashIdx) : url, method);
+      const flushUrl = hashIdx !== -1 ? url.slice(0, hashIdx) : url;
+      _prefetchCache.flush(flushUrl, method);
+      const match = matchRouteParams(flushUrl);
+      if (match) {
+        _pagePrefetches.delete(pagePrefetchKey(match, flushUrl));
+      }
     },
 
     flushAll() {
       _prefetchCache.flushAll();
+      _pagePrefetches.clear();
+    },
+
+    isPrefetched(url) {
+      noteInitialRender();
+      const target = new URL(url, window.location.origin);
+      if (!isSameOrigin(target, window.location.origin)) {
+        return false;
+      }
+      const path = target.pathname + target.search;
+      const match = matchRouteParams(path);
+      if (match === null) {
+        return false;
+      }
+      const key = pagePrefetchKey(match, path);
+      return !_reroutedPagePrefetches.has(key) && isPagePrefetchCurrent(match, key);
     },
 
     setPopStateHandler(handler) {
@@ -1537,7 +2166,7 @@ export async function createPageNavigationEngine<Component>(
       scrollRestoration.commit();
       if (saved && _nextNavigationId === 0) {
         // A reset runs after the render, once a client-rendered page has its hash target.
-        restoreScroll(saved === 'reset' ? null : saved, window.location.hash, saved === 'reset');
+        restoreScroll(saved === 'reset' ? null : saved, window.location.hash);
       }
     },
 
@@ -1549,13 +2178,11 @@ export async function createPageNavigationEngine<Component>(
       if (deferredWindow.__deferredQueue) {
         for (const entry of deferredWindow.__deferredQueue) {
           if (entry.length === 3) {
-            _htmlDeferredRegistry?.resolve(entry[0], undefined, entry[2]);
+            _htmlDeferredRegistry?.resolve(entry[0], { error: entry[2] });
           } else {
-            _htmlDeferredRegistry?.resolve(
-              entry[0],
-              entry.length === 4 ? decodePageData(entry[1]) : entry[1],
-              undefined,
-            );
+            _htmlDeferredRegistry?.resolve(entry[0], {
+              value: entry.length === 4 ? decodePageData(entry[1]) : entry[1],
+            });
           }
         }
         delete deferredWindow.__deferredQueue;
@@ -1569,7 +2196,7 @@ export async function createPageNavigationEngine<Component>(
             return;
           }
           if (scrollRestoration.ready) {
-            restoreScroll(null, window.location.hash, true);
+            restoreScroll(null, window.location.hash);
           } else {
             // The initial render has not committed, so its hash target may not exist yet.
             initialScroll = 'reset';

@@ -7,7 +7,7 @@ import type { FindingRecord } from './report.ts';
 import { REPORT_LIMITS, SEVERITIES } from './report.ts';
 import type { ScanTask } from './task.ts';
 
-/** Changed paths listed in the hunt prompt; the rest are found with list_files. */
+/** Paths listed in the hunt prompt; the rest are found with list_files. */
 const PROMPT_CHANGED_FILES = 400;
 
 const TRUST_RULE =
@@ -49,7 +49,8 @@ export function systemPrompt(): string {
     [
       'Report fields: fingerprint is a short stable id for the issue with no line numbers (for example "sqli:listUsers:orderBy"); file, sink_path and trace files are paths relative to /scan/input; cwe is like "CWE-89" or null.',
       `Limits: title ${REPORT_LIMITS.title} chars, evidence ${REPORT_LIMITS.evidence}, fix ${REPORT_LIMITS.fix}, trace ${REPORT_LIMITS.traceSteps} steps. Severity is one of ${SEVERITIES.join(', ')}.`,
-      'Coverage is partial by design: set run_status to "incomplete" only if you could not review the changed files.',
+      'When the hunt prompt lists files to review, set run_status to "complete" only if you reviewed each listed file (at least far enough to rule it in or out) and submitted every candidate; otherwise set "incomplete". Reading other files to follow a trace is expected.',
+      'When it lists none, coverage is partial by design: set "complete" once you reviewed what you could and submitted every candidate, and "incomplete" only if you could not submit a real review.',
     ].join('\n'),
     `Cloudflare Workers checks:\n- ${WORKERS_COMPANION}`,
   ].join('\n\n');
@@ -66,30 +67,35 @@ export function huntPrompt(task: ScanTask, hasMemory: boolean, focus?: string): 
   const scope =
     focus !== undefined
       ? `Scheduled full review: review the whole of /scan/input, not only recent changes. Focus on this area and leave the others to their own sessions:\n${focus}`
-      : task.tier === 'full' || task.changedFiles.length === 0
+      : task.changedFiles.length === 0
         ? 'There is no earlier scanned deployment: review the whole of /scan/input.'
-        : changedFilesText(task.changedFiles);
+        : task.batch
+          ? `This scan reviews the deployment in parts, because it is too large for one session. Review the files below; later scans review the rest. Read other files in /scan/input only to follow a trace.\n${fileListText('Files to review in this scan', task.changedFiles)}`
+          : fileListText(
+              'Files to review in this scan (changed since the last scanned deployment, or left by an earlier scan)',
+              task.changedFiles,
+            );
   return [
     'Hunt phase. Find candidate security issues in this deployment.',
     scope,
-    'Follow data from request input, bindings and environment into sinks. Read the files a changed file calls when the trace needs them, and set outside_diff to true for a finding whose sink is outside the changed files.',
+    'Follow data from request input, bindings and environment into sinks. Read the files a listed file calls when the trace needs them, and set outside_diff to true for a finding whose sink is outside the listed files.',
     hasMemory
-      ? 'Read /scan/memory/index.json first. It lists past findings: re-check those marked for re-check, do not report again an issue a human rejected unless its sink code changed, and keep the same fingerprint for an issue you see again.'
+      ? 'Read /scan/memory/index.json first. It lists past findings: re-check those marked for re-check, do not report again an issue a human rejected unless its sink code changed, and keep the same fingerprint for an issue you see again. Its backlog lists files left for later scans; you do not need to review them.'
       : 'This project has no past findings.',
     'Submit every candidate with submit_findings: confirmed when you have the full trace, needs_validation otherwise. Each confirmed or needs_validation candidate is checked again in a separate session.',
   ].join('\n\n');
 }
 
-function changedFilesText(files: ReadonlyArray<string>): string {
+function fileListText(header: string, files: ReadonlyArray<string>): string {
   // Quoted, so a file name reads as data and never as part of the instructions.
   const listed = files
     .slice(0, PROMPT_CHANGED_FILES)
     .map((file) => `- ${JSON.stringify(`/scan/input/${file}`)}`);
   const more =
     files.length > PROMPT_CHANGED_FILES
-      ? `\n(${files.length - PROMPT_CHANGED_FILES} more changed files; use list_files.)`
+      ? `\n(${files.length - PROMPT_CHANGED_FILES} more files to review; use list_files.)`
       : '';
-  return `These files changed since the last scanned deployment:\n${listed.join('\n')}${more}`;
+  return `${header}:\n${listed.join('\n')}${more}`;
 }
 
 /** M30: the verify text when the session has the copy_request tool. */

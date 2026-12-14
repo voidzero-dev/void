@@ -122,7 +122,8 @@ jobs:
 
   security-audits:
     # Runs on dispatch, and daily after the kitchen-sink smoke whether it passed or not:
-    # its deploy would take the scan model's only slot. Not a release gate.
+    # its deploy is scanned when staging's policy is already Public or All, and that scan
+    # would take the scan model's only slot. Not a release gate.
     if: ${{ !cancelled() && needs.check-ref.result == 'success' && vars.VOID_PLATFORM_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && ((github.event_name == 'workflow_dispatch' && inputs.security_audits) || github.event_name == 'schedule') }}
     needs: [check-ref, smoke-test]
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -145,7 +146,7 @@ jobs:
           cache: true
           node-version-file: .node-version
       # A staging deploy during the scan replaces the platform under it, and its
-      # kitchen-sink deploy gets a scan that takes the scan model's only slot.
+      # kitchen-sink deploy may get a scan (see the script) that takes the model's only slot.
       - name: Wait for staging deploys to finish
         run: node .github/scripts/wait-for-staging-deploys.ts
         env:

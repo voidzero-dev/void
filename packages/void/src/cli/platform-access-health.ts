@@ -1,14 +1,24 @@
 import { createHash } from 'node:crypto';
-import { PLATFORM_HEALTH_HOSTNAME_LABEL, parsePlatformAppAccessSetup } from '@void/platform';
-import type { PlatformInstallationManifest } from '@void/platform';
 import {
+  PLATFORM_HEALTH_HOSTNAME_LABEL,
+  parsePlatformAppAccessSetup,
+  platformAccessDefaultDenyApplies,
+  platformAccessHasHealthOverride,
+  platformAccessHostnameMatches,
+} from '@void/platform';
+import type { PlatformAppAccessSetup, PlatformInstallationManifest } from '@void/platform';
+import {
+  PLATFORM_PUBLIC_ACCESS_POLICY,
   PlatformAccessClient,
+  platformAccessPublicApplication,
   platformAccessCreateRejected,
+  platformAccessFingerprint,
   platformAccessPublicDestinations,
+  verifyPublicApplication,
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';
 import { parsePlatformAccessSetupSpec } from './platform-access-setup.ts';
-import { PlatformCloudflareClient } from './platform-cloudflare.ts';
+import { PlatformCloudflareApiError, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 
 /** These reserved endpoints require Void's probe token and cannot serve application traffic. */
@@ -27,45 +37,101 @@ export function platformAccessHealthTargets(
   ];
 }
 
-async function verifyHealthException(
+export type PlatformPublicAccessTarget = Readonly<{
+  key: string;
+  label: string;
+  hostname: string;
+  workerName: string;
+  workerKey: 'api-worker' | 'proxy-worker' | 'email-gateway-worker';
+}>;
+
+/**
+ * Hostnames that must stay reachable without Cloudflare Access when the
+ * platform is not Access-protected. Each enforces Void's own authentication.
+ */
+export function platformPublicAccessTargets(
+  plan: PlatformInstallPlan,
+): ReadonlyArray<PlatformPublicAccessTarget> {
+  const targets: Array<Omit<PlatformPublicAccessTarget, 'key'>> = [
+    {
+      label: 'API',
+      hostname: new URL(plan.apiUrl).hostname,
+      workerName: plan.deployment.resources.apiWorker,
+      workerKey: 'api-worker',
+    },
+    {
+      label: 'proxy',
+      hostname: new URL(plan.proxyUrl).hostname,
+      workerName: plan.deployment.resources.proxyWorker,
+      workerKey: 'proxy-worker',
+    },
+  ];
+  if (
+    plan.deployment.capabilities.email &&
+    plan.actions.some((action) => action.kind === 'worker' && action.key === 'email-gateway-worker')
+  ) {
+    targets.push({
+      label: 'email gateway',
+      workerName: plan.deployment.resources.emailGatewayWorker,
+      hostname: `${plan.deployment.resources.emailGatewayWorker}.${plan.workersSubdomain}.workers.dev`,
+      workerKey: 'email-gateway-worker',
+    });
+  }
+  return targets.map((target) => ({
+    ...target,
+    hostname: target.hostname.toLowerCase(),
+    key: `public-${target.workerKey.replace(/-worker$/, '')}-${createHash('sha256').update(target.hostname.toLowerCase()).digest('hex').slice(0, 12)}`,
+  }));
+}
+
+/** An application on the whole hostname (not only a path under it) already decides its traffic. */
+function coversHostname(app: Record<string, unknown>, hostname: string): boolean {
+  return platformAccessPublicDestinations(app).some(
+    (destination) =>
+      !destination.replace(/\/\*?$/, '').includes('/') &&
+      platformAccessHostnameMatches(destination.replace(/\/\*?$/, ''), hostname),
+  );
+}
+
+export function platformDefaultDenyInstructions(input: {
+  accountName: string;
+  hostnames: ReadonlyArray<Pick<PlatformPublicAccessTarget, 'label' | 'hostname'>>;
+  /** Only installation reads `appAccess.tokenEnv` from --auth-config. */
+  authConfig?: boolean;
+}): string {
+  return [
+    `Cloudflare Access Default-Deny in account ${JSON.stringify(input.accountName)} blocks hostnames without an Access application, including:`,
+    ...input.hostnames.map((target) => `  ${target.hostname} (platform ${target.label})`),
+    `Set VOID_PLATFORM_APP_ACCESS_TOKEN${input.authConfig ? ' (or appAccess.tokenEnv in --auth-config)' : ''} to an API token for that account with Access: Apps and Policies Edit and Access: Organizations, Identity Providers, and Groups Read.`,
+    'Void then creates one public Access application per hostname, with a single Bypass policy for Everyone. Void’s own sign-in and tokens still protect them; keep Default-Deny on.',
+    'To manage them yourself instead, create a self-hosted Access application for each hostname with an Action → Bypass, Include → Everyone policy.',
+    'https://void.cloud/guide/platform/installation/maintenance#default-deny',
+  ].join('\n');
+}
+
+/** Find the Access application that lets `/health` on this exact hostname skip Access. */
+async function findPublicHealthOverride(
   access: PlatformAccessClient,
-  app: Record<string, unknown>,
-  destination: string,
-): Promise<void> {
-  const destinations = platformAccessPublicDestinations(app);
-  if (
-    typeof app.id !== 'string' ||
-    !app.id ||
-    app.type !== 'self_hosted' ||
-    app.domain !== destination ||
-    !destinations.length ||
-    destinations.some((value) => value !== destination) ||
-    (app.destinations !== undefined &&
-      (!Array.isArray(app.destinations) ||
-        app.destinations.some(
-          (value: { type?: unknown; uri?: unknown }) =>
-            !value || value.type !== 'public' || value.uri !== destination,
-        ))) ||
-    (app.target_criteria !== null &&
-      app.target_criteria !== undefined &&
-      (!Array.isArray(app.target_criteria) || app.target_criteria.length > 0))
-  ) {
-    throw new Error(`platform: The Access health exception must cover only ${destination}.`);
+  inventory: ReadonlyArray<Record<string, unknown>>,
+  hostname: string,
+): Promise<string | null> {
+  for (const candidate of inventory) {
+    if (
+      typeof candidate.id !== 'string' ||
+      !platformAccessPublicDestinations(candidate).includes(hostname)
+    ) {
+      continue;
+    }
+    // Inventory entries may omit destination details, so read the application.
+    const app = (await access.get(`apps/${encodeURIComponent(candidate.id)}`)) as Record<
+      string,
+      unknown
+    > | null;
+    if (app?.id === candidate.id && platformAccessHasHealthOverride(app, hostname)) {
+      return candidate.id;
+    }
   }
-  const policies = await access.list(`apps/${encodeURIComponent(app.id)}/policies`);
-  const policy = policies[0];
-  if (
-    policies.length !== 1 ||
-    policy?.decision !== 'bypass' ||
-    JSON.stringify(policy.include) !== '[{"everyone":{}}]' ||
-    (policy.require !== undefined &&
-      (!Array.isArray(policy.require) || policy.require.length > 0)) ||
-    (policy.exclude !== undefined && (!Array.isArray(policy.exclude) || policy.exclude.length > 0))
-  ) {
-    throw new Error(
-      `platform: The Access policy for ${destination} does not match the reserved health-check exception.`,
-    );
-  }
+  return null;
 }
 
 type AccessHealthInput = {
@@ -73,46 +139,122 @@ type AccessHealthInput = {
   manifest: PlatformInstallationManifest;
   client: Partial<Pick<PlatformCloudflareClient, 'request' | 'apiBaseUrl'>>;
   checkpoint: Readonly<Record<string, string>>;
+  /** Shown before Void creates public Access applications for platform hostnames. */
+  notify?: (message: string) => void;
 };
 
 export function verifyPlatformAccessHealthChecks(input: AccessHealthInput): Promise<void> {
   return reconcilePlatformAccessHealthChecks(input);
 }
 
-/** Keep the same path-only exception used by project Zero Trust available during bootstrap. */
+/** Keep a `/health`-only Access exception available during bootstrap. */
 export function ensurePlatformAccessHealthChecks(
   input: AccessHealthInput & { save: (encoded: string) => void },
 ): Promise<void> {
   return reconcilePlatformAccessHealthChecks(input, input.save);
 }
 
+function savedAppAccess(
+  input: Pick<AccessHealthInput, 'manifest' | 'checkpoint'>,
+): PlatformAppAccessSetup | null {
+  // The server owns ongoing app access after setup. Its token may have been
+  // rotated or its settings changed by an administrator since installation.
+  return !input.manifest.steps.some((step) => step.key === 'app-access-initialized:v1') &&
+    input.checkpoint.appAccessSetupJson
+    ? parsePlatformAppAccessSetup(JSON.parse(input.checkpoint.appAccessSetupJson))
+    : null;
+}
+
+/**
+ * Platform hostnames that may need a public Access application. Installation
+ * considers all of them; later maintenance only hostnames it adds.
+ */
+export type PlatformPublicAccessCandidates = Readonly<{
+  /** Installation may create applications with its app-access token. */
+  installing: boolean;
+  targets: ReadonlyArray<PlatformPublicAccessTarget>;
+}>;
+
+export function platformPublicAccessCandidates(
+  input: Pick<AccessHealthInput, 'plan' | 'manifest' | 'checkpoint'>,
+): PlatformPublicAccessCandidates {
+  if (input.plan.deployment.authentication.accessProtection) {
+    return { installing: false, targets: [] };
+  }
+  if (savedAppAccess(input)?.managed) {
+    return { installing: true, targets: platformPublicAccessTargets(input.plan) };
+  }
+  const ready = (key: string) =>
+    input.manifest.resources.some((resource) => resource.key === key && resource.state === 'ready');
+  if (!ready('api-worker')) {
+    return { installing: false, targets: [] };
+  }
+  const recorded: Partial<Record<PlatformPublicAccessTarget['workerKey'], string | null>> = {
+    'api-worker': input.manifest.endpoints.apiUrl,
+    'proxy-worker': input.manifest.endpoints.proxyUrl,
+  };
+  return {
+    installing: false,
+    targets: platformPublicAccessTargets(input.plan).filter((target) => {
+      if (target.workerKey === 'email-gateway-worker') {
+        return !ready(target.workerKey);
+      }
+      const previous = recorded[target.workerKey];
+      return !!previous && new URL(previous).hostname.toLowerCase() !== target.hostname;
+    }),
+  };
+}
+
+async function readAccessOrganization(
+  access: PlatformAccessClient,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return (await access.get('organizations')) as Record<string, unknown>;
+  } catch (error) {
+    if (
+      error instanceof PlatformCloudflareApiError &&
+      (error.status === 404 ||
+        (error.status === 403 &&
+          error.message.startsWith('Cloudflare API error: access.api.error.not_enabled:')))
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function reconcilePlatformAccessHealthChecks(
   input: AccessHealthInput,
   writeCheckpoint?: (encoded: string) => void,
 ): Promise<void> {
-  // The server owns ongoing app access after setup. Its token may have been
-  // rotated or its settings changed by an administrator since installation.
-  const appAccess =
-    !input.manifest.steps.some((step) => step.key === 'app-access-initialized:v1') &&
-    input.checkpoint.appAccessSetupJson
-      ? parsePlatformAppAccessSetup(JSON.parse(input.checkpoint.appAccessSetupJson))
-      : null;
+  const appAccess = savedAppAccess(input);
   if (appAccess && appAccess.accountId !== input.plan.account.id) {
     throw new Error('platform: App access recovery belongs to another Cloudflare account.');
   }
-  if (!input.plan.deployment.authentication.accessProtection && !appAccess?.managed) {
+  const candidates = platformPublicAccessCandidates(input);
+  const healthChecks =
+    !!input.plan.deployment.authentication.accessProtection || !!appAccess?.managed;
+  if (!healthChecks && !candidates.targets.length) {
     return;
   }
-  const spec = appAccess?.managed
-    ? { mode: 'create' as const, accountId: input.plan.account.id }
-    : parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson || 'null'));
   const accountId = input.plan.account.id;
+  // Maintenance holds no app-management credential; only an explicit one may write.
+  const maintenanceToken = !healthChecks
+    ? process.env.VOID_PLATFORM_APP_ACCESS_TOKEN || undefined
+    : undefined;
+  const spec = !healthChecks
+    ? { mode: 'create' as const, accountId }
+    : appAccess?.managed
+      ? { mode: 'create' as const, accountId }
+      : parsePlatformAccessSetupSpec(JSON.parse(input.checkpoint.accessSetupSpecJson || 'null'));
   const identityAccountId = spec.accountId ?? accountId;
-  const token = appAccess?.managed
-    ? appAccess.apiToken
-    : identityAccountId === accountId
-      ? process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken
-      : undefined;
+  const token = !healthChecks
+    ? maintenanceToken
+    : appAccess?.managed
+      ? appAccess.apiToken
+      : identityAccountId === accountId
+        ? process.env.VOID_PLATFORM_ACCESS_SETUP_TOKEN || input.checkpoint.accessManagementToken
+        : undefined;
   const accessClient = token
     ? new PlatformCloudflareClient(token, { apiBase: input.client.apiBaseUrl })
     : input.client.request
@@ -124,6 +266,31 @@ async function reconcilePlatformAccessHealthChecks(
     );
   }
   const access = new PlatformAccessClient(accessClient, accountId);
+  let publicTargets: ReadonlyArray<PlatformPublicAccessTarget> = [];
+  let organization: Record<string, unknown> | null | undefined;
+  if (candidates.targets.length || appAccess?.managed) {
+    try {
+      organization = await readAccessOrganization(access);
+    } catch (error) {
+      // Without an Access read, maintenance cannot tell; the health check still reports a block.
+      if (
+        appAccess?.managed ||
+        candidates.installing ||
+        maintenanceToken ||
+        !(error instanceof PlatformCloudflareApiError) ||
+        ![401, 403].includes(error.status)
+      ) {
+        throw error;
+      }
+      organization = null;
+    }
+    publicTargets = candidates.targets.filter((target) =>
+      platformAccessDefaultDenyApplies(organization ?? null, target.hostname),
+    );
+  }
+  if (!healthChecks && !publicTargets.length) {
+    return;
+  }
   const nonce = createHash('sha256')
     .update(`void-access-health:${input.manifest.ownershipNonce}`)
     .digest('hex')
@@ -147,28 +314,142 @@ async function reconcilePlatformAccessHealthChecks(
   }
   const save = () => writeCheckpoint?.(JSON.stringify(state));
   const inventory = await access.list('apps');
-  for (const { key, destination } of platformAccessHealthTargets(input.plan)) {
-    const expected = {
-      type: 'self_hosted',
-      domain: destination,
-      destinations: [{ type: 'public', uri: destination }],
-      policies: [
-        {
-          name: 'Void platform health check',
-          decision: 'bypass',
-          precedence: 1,
-          include: [{ everyone: {} }],
-        },
-      ],
-    };
-    const fingerprint = createHash('sha256').update(JSON.stringify(expected)).digest('hex');
+  // Hostname applications take precedence over Worker and account Access policies.
+  const destinations = inventory.flatMap((app) =>
+    Array.isArray(app.destinations) ? (app.destinations as Array<Record<string, unknown>>) : [],
+  );
+  const allWorkers = destinations.some((destination) => destination?.type === 'all_workers');
+  const workerIds = destinations.flatMap((destination) =>
+    destination?.type === 'worker' ? [destination.worker_id] : [],
+  );
+  if (allWorkers || workerIds.length) {
+    const allowed = [];
+    for (const target of publicTargets) {
+      if (!inventory.some((app) => coversHostname(app, target.hostname))) {
+        if (allWorkers) {
+          continue;
+        }
+        const path = `/accounts/${encodeURIComponent(accountId)}/workers/workers/${encodeURIComponent(target.workerName)}`;
+        try {
+          const worker = await input.client.request?.<{ id: string }>(path);
+          if (!worker?.id || workerIds.some((id) => typeof id !== 'string' || !id)) {
+            throw new Error('Missing Worker ID.');
+          }
+          if (workerIds.includes(worker.id)) {
+            continue;
+          }
+        } catch (cause) {
+          const creating = input.plan.actions.some(
+            (action) => action.key === target.workerKey && action.action === 'create',
+          );
+          if (!(creating && cause instanceof PlatformCloudflareApiError && cause.status === 404)) {
+            throw new Error(
+              `platform: Could not verify Worker-level Access for ${target.hostname}. Grant the operator token Workers Scripts Read or configure Access for this hostname yourself, then resume.`,
+              { cause },
+            );
+          }
+        }
+      }
+      allowed.push(target);
+    }
+    publicTargets = allowed;
+  }
+  const ensureApplication = async (target: {
+    key: string;
+    destination: string;
+    policyName: string;
+    label: string;
+    policyLabel: string;
+    /** An unrecorded application elsewhere already decides this traffic. */
+    covered: (app: Record<string, unknown>) => boolean;
+    kind: 'health' | 'health-override' | 'platform';
+    missing?: () => Error | undefined;
+  }) => {
+    const { key, destination, label } = target;
+    const healthOverride = target.kind === 'health-override';
+    const expected = platformAccessPublicApplication(
+      destination,
+      target.policyName,
+      healthOverride,
+    );
+    const fingerprint = platformAccessFingerprint(expected);
     let recorded = state.resources[key];
     const name = `void-${input.manifest.id}-${key}`.slice(0, 90) + '-' + nonce.slice(0, 16);
     if (
       recorded &&
       (recorded.name !== name || recorded.fingerprint !== fingerprint || recorded.adopted)
     ) {
-      throw new Error('platform: The recorded Access health exception changed identity or scope.');
+      throw new Error(`platform: The recorded Access ${label} changed identity or scope.`);
+    }
+    // A manually configured application already decides this hostname; leave it alone.
+    if (
+      !recorded &&
+      target.kind === 'platform' &&
+      inventory.some((app) => app.name !== name && target.covered(app))
+    ) {
+      return;
+    }
+    if (
+      healthOverride &&
+      !recorded &&
+      inventory.some((app) => platformAccessPublicDestinations(app).includes(destination))
+    ) {
+      if (await findPublicHealthOverride(access, inventory, destination)) {
+        return;
+      }
+      throw new Error(
+        `platform: Configure a public /health override on the existing Access application for ${destination}, then resume.`,
+      );
+    }
+    // Project Zero Trust or the operator may admit health probes with a public
+    // path override instead; Void's own bypass is then no longer needed.
+    const hostname = destination.slice(0, -'/health'.length);
+    const overrideId =
+      target.kind === 'health' ? await findPublicHealthOverride(access, inventory, hostname) : null;
+    if (overrideId && overrideId === recorded?.id) {
+      return;
+    }
+    // A project-owned override disappears when project Zero Trust is disabled.
+    // Keep the installer's path-scoped exception wherever Default-Deny needs it.
+    if (overrideId && recorded?.id && writeCheckpoint && organization === undefined) {
+      try {
+        organization = await readAccessOrganization(access);
+      } catch (error) {
+        if (!(error instanceof PlatformCloudflareApiError) || ![401, 403].includes(error.status)) {
+          throw error;
+        }
+        // Without a policy read, keep the exception and verify its recorded ownership below.
+      }
+    }
+    const independentHealthRequired =
+      target.kind === 'health' &&
+      (organization === undefined
+        ? !!(overrideId && recorded?.id)
+        : platformAccessDefaultDenyApplies(organization, hostname));
+    if (overrideId && (recorded?.id || !independentHealthRequired)) {
+      if (recorded?.id && writeCheckpoint) {
+        const app = (await access
+          .get(`apps/${encodeURIComponent(recorded.id)}`)
+          .catch((error: unknown) => {
+            if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+              return null;
+            }
+            throw error;
+          })) as Record<string, unknown> | null;
+        if (app && (app.id !== recorded.id || app.name !== recorded.name)) {
+          throw new Error('platform: The Access health application changed ownership identity.');
+        }
+        if (app) {
+          await verifyPublicApplication(access, app, destination, label, target.policyLabel);
+          if (independentHealthRequired) {
+            return;
+          }
+          await access.delete(`apps/${encodeURIComponent(recorded.id)}`);
+        }
+        delete state.resources[key];
+        save();
+      }
+      return;
     }
     const matching = inventory.filter((app) =>
       platformAccessPublicDestinations(app).includes(destination),
@@ -179,33 +460,37 @@ async function reconcilePlatformAccessHealthChecks(
       );
     }
     // A manually configured or project-managed exact exception is verified without taking ownership.
-    if (!recorded && matching.length === 1) {
-      await verifyHealthException(access, matching[0], destination);
-      continue;
+    if (!recorded && target.kind === 'health' && matching.length === 1) {
+      await verifyPublicApplication(access, matching[0], destination, label, target.policyLabel);
+      return;
     }
     if (!recorded?.id && recorded?.pending) {
       const candidates = inventory.filter((app) => app.name === name);
       if (candidates.length !== 1 || typeof candidates[0]?.id !== 'string') {
         throw new Error(
-          'platform: Access health application creation has an uncertain outcome. Inspect Cloudflare before retrying; no duplicate was created.',
+          `platform: Access ${label} creation has an uncertain outcome. Inspect Cloudflare before retrying; no duplicate was created.`,
         );
       }
       recorded.id = candidates[0].id;
       save();
     }
     if (!recorded?.id) {
-      if (spec.mode !== 'create') {
-        throw new Error(
-          `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
-        );
+      const missing = target.missing?.();
+      if (missing) {
+        throw missing;
+      }
+      // Project Zero Trust opens `/health` with a public path override on its
+      // shared application, so a managed setup needs no separate exception.
+      if (target.kind === 'health' && appAccess?.managed && !independentHealthRequired) {
+        return;
       }
       if (inventory.some((app) => app.name === name)) {
         throw new Error(
-          'platform: An Access health application with this installation identity already exists. Inspect it before resuming.',
+          `platform: An Access ${label} with this installation identity already exists. Inspect it before resuming.`,
         );
       }
       if (!writeCheckpoint) {
-        continue;
+        return;
       }
       recorded = { name, fingerprint, pending: true };
       state.resources[key] = recorded;
@@ -216,7 +501,7 @@ async function reconcilePlatformAccessHealthChecks(
           unknown
         >;
         if (!created || typeof created.id !== 'string' || !created.id) {
-          throw new Error('platform: Cloudflare did not return the Access health application ID.');
+          throw new Error(`platform: Cloudflare did not return the Access ${label} ID.`);
         }
         recorded.id = created.id;
         save();
@@ -233,10 +518,93 @@ async function reconcilePlatformAccessHealthChecks(
       unknown
     >;
     if (!app || app.id !== recorded.id || app.name !== recorded.name) {
-      throw new Error('platform: The Access health application changed ownership identity.');
+      throw new Error(`platform: The Access ${label} changed ownership identity.`);
     }
-    await verifyHealthException(access, app, destination);
+    await verifyPublicApplication(
+      access,
+      app,
+      destination,
+      label,
+      target.policyLabel,
+      healthOverride,
+    );
     recorded.pending = false;
     save();
+  };
+  const uncovered = publicTargets.filter(
+    (target) =>
+      !state.resources[target.key] &&
+      !inventory.some((app) => coversHostname(app, target.hostname)),
+  );
+  if (uncovered.length && !candidates.installing && !maintenanceToken) {
+    throw new Error(
+      `platform: This change adds platform hostnames that Cloudflare Access would block.\n${platformDefaultDenyInstructions({ accountName: input.plan.account.name, hostnames: uncovered })}`,
+    );
+  }
+  if (uncovered.length && writeCheckpoint) {
+    input.notify?.(
+      `Creating public Access applications for ${uncovered.map((target) => target.hostname).join(', ')} (account Default-Deny).`,
+    );
+  }
+  // Each application has its own checkpoint key and name, and every save()
+  // serializes the whole in-memory state synchronously, so concurrent
+  // reconciliation cannot lose another key's progress. At most four requests
+  // run at once: one dispatch health path plus the API, proxy and email gateway.
+  // Wait for all of them, so no checkpoint write lands after the caller handles
+  // the first failure.
+  const results = await Promise.allSettled([
+    ...(healthChecks ? platformAccessHealthTargets(input.plan) : []).map(({ key, destination }) => {
+      const hostname = destination.slice(0, -'/health'.length);
+      const overrideKey = key + '-override';
+      // Default-Deny outlives project Access. On a new managed install, reserve
+      // a permanent hostname with just /health public, owned by the installer.
+      if (
+        state.resources[overrideKey] ||
+        (appAccess?.managed &&
+          platformAccessDefaultDenyApplies(organization ?? null, hostname) &&
+          !state.resources[key] &&
+          !inventory.some((app) => platformAccessPublicDestinations(app).includes(destination)))
+      ) {
+        return ensureApplication({
+          key: overrideKey,
+          destination: hostname,
+          kind: 'health-override',
+          label: 'dispatch health application',
+          policyName: 'Void reserved dispatch hostname',
+          policyLabel: 'reserved hostname Deny policy',
+          covered: () => false,
+        });
+      }
+      return ensureApplication({
+        key,
+        destination,
+        policyName: 'Void platform health check',
+        label: 'health exception',
+        policyLabel: 'reserved health-check exception',
+        covered: () => false,
+        kind: 'health',
+        missing: () =>
+          spec.mode !== 'create'
+            ? new Error(
+                `platform: Configure an Access exception limited to ${destination}, then resume. Void's private probe token still protects this endpoint.`,
+              )
+            : undefined,
+      });
+    }),
+    ...publicTargets.map((target) =>
+      ensureApplication({
+        key: target.key,
+        destination: target.hostname,
+        policyName: PLATFORM_PUBLIC_ACCESS_POLICY,
+        label: `public access application for the platform ${target.label}`,
+        policyLabel: 'single Bypass policy for Everyone that Void created',
+        covered: (app) => coversHostname(app, target.hostname),
+        kind: 'platform',
+      }),
+    ),
+  ]);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) {
+    throw failure.reason;
   }
 }

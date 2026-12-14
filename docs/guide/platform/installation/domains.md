@@ -7,16 +7,18 @@ outline: deep
 
 ## Adding a Domain
 
-When your domain is ready, run:
+To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](/guide/platform/installation/setup) ready.
+
+Preview the DNS and routing changes, then apply them. Select the installation when prompted.
 
 ```sh
 void platform domain set example.app --plan
 void platform domain set example.app
 ```
 
-The command selects your installed platform (or offers a picker), finds or creates its zone, sets up DNS and routing, and verifies HTTPS before publishing the new application URLs. Set the management token as described in [installation setup](/guide/platform/installation/setup) when creating DNS or a zone. Grant the existing runtime token **Cache Purge: Purge** on the new zone; Void checks that permission through the running platform without asking you to paste its token again.
+Once the zone exists, the installed platform’s runtime token needs **Cache Purge: Purge** on it. Void checks that permission through the running platform.
 
-If nameservers, certificates, or project Zero Trust protection are pending, follow the printed guidance and rerun the same command. Void preserves each project's public or protected setting before making the new URLs available. Your workers.dev app URLs continue working during and after setup. Projects, deployments, secrets, and the platform API URL stay the same, so developers do not reconnect and configured login callbacks do not change. DNS and configuration changes may take time to propagate.
+Void verifies HTTPS and project protection before publishing the new app URLs. If nameservers, certificates or Zero Trust are still pending, follow the printed instructions and rerun the command. The existing `workers.dev` URLs keep working. Developers can keep their saved connections and login callbacks because the platform API URL stays the same.
 
 Use `--installation <id>` to select an installation explicitly, `--zone example.com` for an app domain such as `apps.example.com`, or `--dedicated-zone` for catch-all routing on a dedicated zone. Nested domains still need the wildcard certificate described below. This command adds the first domain; replacing an existing application domain is not currently supported. It uses the installed runtime and does not require `--runtime` or an app redeploy.
 
@@ -37,6 +39,13 @@ Testing URLs support WebSockets, SSE, and shared ISR storage, but skip the extra
 ::: details Custom API hostname
 
 Pass `--control-plane-domain platform.example.net` during installation. The hostname must belong to a zone the selected account and management token can manage. Omitting it keeps the API on `workers.dev`.
+
+To move an existing workers.dev API to its first custom hostname:
+
+1. In Cloudflare, attach the hostname as a **Custom Domain** on the installed API Worker. Open `https://platform.example.net/.well-known/void-platform` and check the installation ID.
+2. Register `https://platform.example.net/auth/callback` with each login provider. If your platform uses Cloudflare Access, its policies must cover the new API origin.
+3. Run `void platform upgrade <installation-id> --control-plane-domain platform.example.net --plan`, then run the same command without `--plan`.
+4. Open `https://platform.example.net/admin/` and sign in. Developers can switch with `void connect platform.example.net`. Login sessions and CLI credentials are scoped to the origin.
 
 :::
 
@@ -68,7 +77,7 @@ The runtime token needs **SSL and Certificates: Edit** on the application zone. 
 1. Create a proxied DNS record for `cname.<application domain>`, for example an `AAAA` record pointing to `100::`.
 2. Open **SSL/TLS > Custom Hostnames**, enable Cloudflare for SaaS, and set `cname.<application domain>` as the fallback origin.
 
-A project owner then runs `void domain add <hostname>`. Void prints the CNAME target, `cname.<application domain>`, and the TXT records that prove ownership. Once the records resolve and the certificate is issued, the dedicated zone's catch-all routes send the hostname to the project.
+A project owner then runs `void domain add <hostname>`. Publish the traffic CNAME pointing to `cname.<application domain>` and any ownership TXT record the CLI shows. Run `void domain status <hostname>` to see which check is pending. Once the hostname and certificate are active, the platform routes traffic to the deployed project.
 
 ## Optional Dashboard
 
@@ -91,8 +100,10 @@ to deploy your own copy with an unused Worker name, your dashboard hostname,
 and the installed API Worker’s service binding. Set its `API_URL` to the public
 API origin, `DASHBOARD_URL` to the dashboard origin, and `SITE_DOMAIN` to the
 installation’s application domain. Omit the option to keep the saved origin.
-The dashboard provides sign-in, linked login methods, and sign-out; use the CLI
-for user project and team management.
+Team members can use the user dashboard to link login methods, view their projects,
+inspect visit analytics, and review security findings when available. Use the CLI
+to invite project members. Platform administrators can also manage project teams
+at `/admin/` on the API.
 
 If Access protects the platform, its application must cover this dashboard
 origin too. Configure the origin when installing protection. To change it on an
@@ -108,8 +119,8 @@ New platform resources use deterministic `void-<installation-name>-<role>` names
 | Resource                                  |                                 Count | Purpose                                                                                       |
 | ----------------------------------------- | ------------------------------------: | --------------------------------------------------------------------------------------------- |
 | Workers                                   | 5, plus one per app using workers.dev | API/control plane, proxy, tail ingestion, dispatch, email gateway, and test-origin forwarders |
-| KV namespaces                             |                                     3 | Routing, ISR cache, and static asset storage                                                  |
-| R2 buckets                                |                                     1 | Static and deployment assets                                                                  |
+| KV namespaces                             |                                     3 | Routing and serving manifests, plus storage retained for older deployments                    |
+| R2 buckets                                |                                     1 | Static assets, deployment data, and cached ISR responses                                      |
 | Queues                                    |                                     3 | Usage events, cron firing, and deployments                                                    |
 | Workers for Platforms dispatch namespaces |                                     1 | User application Workers                                                                      |
 | Hyperdrive configurations                 |                                     1 | External platform PostgreSQL                                                                  |
@@ -117,4 +128,4 @@ New platform resources use deterministic `void-<installation-name>-<role>` names
 | Proxied wildcard DNS records              |                                0 or 1 | Created only when an application domain is configured                                         |
 | Zones                                     |                                0 or 1 | Created only when the requested application zone is absent                                    |
 
-The API Worker uses four Durable Object classes for usage, cron scheduling, error monitoring, and concurrency. Worker bindings create the request and log datasets in Analytics Engine, which must be [enabled for the account](/guide/platform/installation/prerequisites#if-cloudflare-rejects-analytics-engine). The core installation doesn't create Container applications, a GitHub App, a dashboard Worker, or build Workers.
+The API Worker uses Durable Objects for usage, cron scheduling, error monitoring, and sandbox concurrency. Runtimes with security audit support also include the scan scheduler, which stays idle while audits are off. Worker bindings create the request and log datasets in Analytics Engine, which must be [enabled for the account](/guide/platform/installation/prerequisites#if-cloudflare-rejects-analytics-engine). The default installation leaves Container applications, a GitHub App, the separate user dashboard, and managed build Workers unprovisioned.

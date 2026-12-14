@@ -4,6 +4,8 @@ export type DeploymentInput = {
   body: Record<string, unknown>;
   /** `size` is absent on inputs staged before it was recorded. */
   modules: Array<{ name: string; key: string; digest: string; type: string; size?: number }>;
+  /** The deployment's original sources, in the module store; never sent to Cloudflare. */
+  originalSources?: { key: string; digest: string; size: number };
   credentialId?: string;
   oauthApproval?: string;
 };
@@ -19,12 +21,18 @@ export type DeploymentOperation = {
   input_digest: string;
   input_prefix: string;
   payload: DeploymentInput;
-  status: 'queued' | 'running' | 'recovering' | 'terminal';
+  /** A restored cutover only has candidate-specific cleanup left. Its lease still fences recovery. */
+  status: 'queued' | 'running' | 'recovering' | 'cleaning' | 'terminal';
   owner_id: string | null;
   lease_expires_at: string | null;
   next_dispatch_at: string;
   events: Array<DeploymentProgress>;
   last_seq: number;
+  /** The step the executor last reported. */
+  progress_step: string | null;
+  progress_at: string | null;
+  /** How long ago the executor last reported, by the database clock. */
+  progress_quiet_ms?: number | null;
   inputs_deleted: boolean;
   created_at: string;
 };

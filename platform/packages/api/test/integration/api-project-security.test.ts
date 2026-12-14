@@ -18,6 +18,7 @@ import {
   saveSecurityPolicy,
   securityOff,
   securityOn,
+  setProjectRule,
   storedSecurityPolicy,
 } from './security-fixtures.ts';
 import {
@@ -179,6 +180,33 @@ describe('project security routes', () => {
       deployment_id: deployment.id,
     });
     expect((await call(path, people.admin.jwt, { method: 'POST', body: {} })).status).toBe(409);
+  });
+
+  it('under Selected projects only, rescans a project only once its rule is Always', async () => {
+    await saveSecurityPolicy(env, { mode: 'selected' });
+    const { project, people } = await projectWithRoles(env);
+    const deployment = await createTestDeployment(env.db, project.id);
+    await env.STATIC_ASSETS_R2.put(
+      `security-scans/${project.id}/${deployment.id}/modules.json`,
+      '[]',
+    );
+    const path = `/projects/${project.id}/security/scans`;
+    const status = await json(await call(`/projects/${project.id}/security`, people.owner.jwt));
+    expect(status.policy).toMatchObject({
+      mode: 'selected',
+      applies: false,
+      reason: 'the platform scans selected projects only',
+    });
+    const refused = await call(path, people.owner.jwt, { method: 'POST', body: { dryRun: true } });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).message).toBe(
+      `${project.slug} is not scanned: the platform scans selected projects only.`,
+    );
+    await setProjectRule(env, project.id, 'always');
+    const chosen = await json(await call(`/projects/${project.id}/security`, people.owner.jwt));
+    expect(chosen.policy).toMatchObject({ mode: 'selected', applies: true, override: 'always' });
+    const queued = await call(path, people.owner.jwt, { method: 'POST', body: {} });
+    expect(queued.status).toBe(202);
   });
 
   it('a third-party model needs the provider notice; writes answer 501 with the capability off (I8, I13)', async () => {

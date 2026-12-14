@@ -21,9 +21,9 @@ Deploying to a Void platform requires an explicit connection with `void connect 
 A saved project URL or `VOID_API_URL` alone does not establish a connection.
 In fresh CI environments, run `void connect "$VOID_API_URL" --no-login` first.
 
-On a Void platform, an accepted deployment continues if the CLI disconnects. The CLI automatically reconnects to its progress. Pressing Ctrl+C stops observation; use `void project cancel` to request cancellation and `void project status` to inspect the result. If interrupted execution requires recovery, wait for its result before deploying again.
+Once a Void platform accepts a deploy, it continues if the CLI disconnects. The CLI reconnects to show progress. Ctrl+C stops watching. Run `void project cancel` to request cancellation or `void project status` to see what happened.
 
-The CLI reports stalled progress and automatic recovery, and waits up to 30 minutes after acceptance. If it times out, the deployment can continue; check `void project status` before trying another deployment.
+The CLI reports stalls and recovery and waits up to 30 minutes after acceptance. If it times out, check `void project status` and let the current attempt finish before starting another deploy.
 
 For an existing Void Worker, `void deploy` can link the Worker and migrate its root Cloudflare config. Keep the first deployment focused on the existing app. See [Deploy an existing Worker](../../integrations/cloudflare.md#deploy-an-existing-worker) for requirements and the ISR cache choice.
 
@@ -43,7 +43,7 @@ For Drizzle projects, deploy performs a read-only schema drift check. If a new m
 | `--atomic`                      | Send traffic before checking readiness on an existing Worker with Durable Objects or Workflows                   |
 | `--preview <name>`              | Deploy a static site or SPA to a Cloudflare Preview; production is unchanged ([more](#void-deploy-preview))      |
 | `--json`                        | With `--preview`, print one JSON object on stdout; everything else goes to stderr                                |
-| `--debug`                       | Mirror the structured deploy log to stderr (also written to `~/.void/logs/`)                                     |
+| `--debug`                       | Show the build's output and mirror the structured deploy log to stderr (both are saved in `~/.void/logs/`)       |
 
 Void stages Cloudflare deployments by default. Use `--atomic` for a single deployment when Cloudflare cannot stage a class change. If this Worker needs an atomic deploy every time, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts`.
 
@@ -51,7 +51,11 @@ Use `--skip-migrations` when you run migrations separately or share a database w
 
 Keep migration files and schema validation in place. This option skips application and authentication SQL; Durable Object class migrations still run when publishing code. If a Void platform doesn't support the flag, upgrade it first.
 
-Every deploy writes a JSONL log to `~/.void/logs/`. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to mirror it to stderr.
+Every deploy writes a JSONL log to `~/.void/logs/`, with the build's output in a `.build.log` file beside it. Void keeps the logs of the newest 100 deploys. A deploy shows one line for the build; a failed build prints its full output. Failures print the log path and relevant details. Use `--debug` or `VOID_DEPLOY_DEBUG=1` to show the build's output as it runs and mirror the log to stderr.
+
+During a deploy, the CLI shows the current step (such as `3/5`) and elapsed time. The final summary includes a time for each step. On a Void platform, you also see the upload size.
+
+From the second deploy of a project, the CLI estimates the remaining time using its last five successful deploys. It also shows the typical build time. Previews do not contribute to estimates or receive one. To reset the estimates, delete `~/.void/deploy-timings.json`.
 
 Keep credentials out of build commands and register them as CI secrets so your CI provider can mask them in logs.
 

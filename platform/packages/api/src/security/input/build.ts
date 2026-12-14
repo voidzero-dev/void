@@ -2,7 +2,8 @@
  * Builds one scan's input (M10) from data `prepare.ts` already read. Pure apart from hashing.
  *
  *   modules ─► sources ─► filters / third-party / path check ─► read set (32 MB)
- *     └─► diff tiers: focus (backlog first) ─► changed files left out → backlog
+ *     └─► diff tiers: focus (backlog first, one batch) ─► changed files left out → backlog
+ *     └─► large first scan: one batch of project files ─► rest → backlog (a rescan or sweep keeps it)
  *   read set + memory ─► redaction ─► tar entries; focus ─► phrase check ─► server leads
  *   read set + built modules + searched assets ─► stored secret values (M31)
  */
@@ -10,8 +11,8 @@ import type { SecurityEngine } from '@void/platform/security-models';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
 import type { DeployManifest } from '../../types.ts';
 import type { SecurityScanTier, SecurityScanTrigger } from '../schema.ts';
-import { SECURITY_BACKLOG_MAX_PATHS, selectSecurityFocus } from './backlog.ts';
-import type { SecurityFocusCandidate } from './backlog.ts';
+import { SECURITY_BACKLOG_MAX_PATHS, securityBatchCaps, selectSecurityFocus } from './backlog.ts';
+import type { SecurityBatchCaps, SecurityFocusCandidate } from './backlog.ts';
 import { looksBinary, securityInputFilter } from './filters.ts';
 import { buildSecurityMemory, SECURITY_MEMORY_HISTORY_MAX_FILES } from './memory.ts';
 import type { SecurityMemoryInput } from './memory.ts';
@@ -32,8 +33,8 @@ import { assertTarPath } from './tar.ts';
 import type { TarEntry } from './tar.ts';
 import { classifyThirdParty } from './third-party.ts';
 import type { SecurityLockfileIndex } from './third-party.ts';
-import { SECURITY_DROP_NOTES, SECURITY_FULL_REASON_NOTES } from './tier.ts';
-import type { SecurityTierChoice } from './tier.ts';
+import { SECURITY_DROP_NOTES, SECURITY_FULL_REASON_NOTES, SECURITY_IN_PARTS_NOTE } from './tier.ts';
+import type { SecurityFullReason, SecurityTierChoice } from './tier.ts';
 
 /** Text sent to the container in all, so a scan input fits the API isolate's memory. */
 export const SECURITY_INPUT_MAX_BYTES = 32 * 1024 * 1024;
@@ -56,6 +57,8 @@ export function securityDeployConfigText(manifest: DeployManifest | null): strin
 }
 /** Dropped code above this share of the bundle's source bytes makes the scan `partial`. */
 const SECURITY_DROPPED_PARTIAL_SHARE = 0.05;
+/** Full scans of a whole app that run in parts when it is large. */
+const BATCHED_REASONS: ReadonlySet<SecurityFullReason> = new Set(['first_scan', 'no_usable_base']);
 /** The note of a rescan that asked for the client asset pass (M31); a fallback keeps it. */
 export const SECURITY_CLIENT_ASSETS_NOTE = 'client-assets';
 const DROP_NOTES = SECURITY_DROP_NOTES;
@@ -156,6 +159,8 @@ export type SecurityInputPlan = Readonly<{
   >;
   unsearchedAssets?: number;
   backlog: ReadonlyArray<string>;
+  /** One batch (`securityBatchCaps`, smaller after misses); default `securityBatchCaps(0)`. */
+  batch?: SecurityBatchCaps;
   /** Files of findings resolved `fixed` that a gate scan must re-check (edge #85). */
   recheckFiles: ReadonlyArray<string>;
   secrets: ReadonlyArray<SecuritySecret>;
@@ -193,6 +198,8 @@ export type SecurityBuiltInput = Readonly<{
   emptyFocus: boolean;
   /** A diff scan with nothing changed (edge #14): `status_reason` `no_changes`. */
   noChanges: boolean;
+  /** A full scan that reviewed one batch (`focus`) and left the rest in the backlog. */
+  batched: boolean;
 }>;
 
 /** UTF-8 byte count without encoding the text (a lone surrogate encodes as U+FFFD). */
@@ -632,6 +639,10 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     lostBytes += file.bytes;
   }
   const available = new Map(readSet.map((file) => [file.path, file.sentBytes]));
+  const caps = plan.batch ?? securityBatchCaps(0);
+  const usableBacklog = plan.backlog.filter(
+    (path) => path.length <= SCAN_INPUT_LIMITS.maxTaskPathChars,
+  );
 
   // Focus (diff tiers only). Whatever changed (or waited in the backlog) and is still
   // in the bundle but was not read goes back to the backlog: it was not scanned.
@@ -675,12 +686,17 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
         diff.push({ path: file.path, bytes: file.sentBytes });
       }
     }
-    const usableBacklog = plan.backlog.filter(
-      (path) => path.length <= SCAN_INPUT_LIMITS.maxTaskPathChars,
-    );
-    const selected = selectSecurityFocus({ backlog: usableBacklog, diff, available });
+    // At most one batch of the backlog a scan, next to the new changes.
+    const selected = selectSecurityFocus({
+      backlog: usableBacklog,
+      diff,
+      available,
+      maxBacklogFiles: caps.maxFiles,
+      maxBacklogBytes: caps.maxBytes,
+    });
     focus = selected.focus;
     backlog = [...selected.backlog];
+    noteIf(selected.fromBacklog, SECURITY_IN_PARTS_NOTE);
     const waiting = new Set(usableBacklog);
     for (const file of cut) {
       if (file.asset !== null || changed.has(file.path) || waiting.has(file.path)) {
@@ -696,6 +712,39 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
       fullReason = 'gate_recheck';
     }
     emptyFocus = tier !== 'full' && focus.length === 0;
+  }
+  // A large first scan reviews one batch of the project's own files; the rest waits in the
+  // backlog. A rescan or sweep reviews the whole app but keeps the backlog as it is, so one
+  // whole-app pass cannot clear files no batch reviewed. Unverified packages and client
+  // sources stay in the input for traces only.
+  let batched = false;
+  const keptWaiting = new Set<string>();
+  if (tier === 'full' && fullReason !== null) {
+    const own = new Map<string, number>();
+    for (const file of readSet) {
+      if (!file.unverified && !file.path.startsWith(SECURITY_CLIENT_PREFIX)) {
+        own.set(file.path, file.sentBytes);
+      }
+    }
+    const waiting = usableBacklog.filter((path) => own.has(path));
+    if (fullReason === 'sweep' || fullReason === 'rescan') {
+      unscanned.push(...waiting);
+      for (const path of waiting) {
+        keptWaiting.add(path);
+      }
+    } else if (BATCHED_REASONS.has(fullReason)) {
+      const diff = [...own].map(([path, bytes]) => ({ path, bytes }));
+      const selected = selectSecurityFocus({ backlog: waiting, diff, available: own, ...caps });
+      if (selected.backlog.length > 0) {
+        batched = true;
+        focus = selected.focus;
+        unscanned.push(...selected.backlog);
+        for (const path of selected.backlog) {
+          keptWaiting.add(path);
+        }
+        notes.push(SECURITY_IN_PARTS_NOTE);
+      }
+    }
   }
   for (const file of unreadUnchanged) {
     const oversize = file.bytes > SCAN_INPUT_LIMITS.maxFileBytes;
@@ -741,7 +790,9 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
       if (unscannedSet.has(file.path)) {
         unscannedAssets.add(file.asset);
       }
-    } else if (!unscannedSet.has(file.path)) {
+    } else if (!unscannedSet.has(file.path) || keptWaiting.has(file.path)) {
+      // Files a batch left, or a rescan or sweep kept, keep their hashes: the backlog tracks
+      // them, and the next diff still needs them to tell a built-only change from a source change.
       sourceIndex.set(file.path, file.sha256);
     }
   }
@@ -821,9 +872,14 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     attempt: plan.scan.attempt,
     engine: plan.scan.engine,
     model: plan.scan.model,
-    tier,
-    changed_files: tier === 'full' ? [] : [...focus],
+    // A batch goes to the runner as a diff of its files: an older runner then reviews only
+    // those, under the same rule as a diff. `batch` gives a newer runner the in-parts wording.
+    tier: batched ? 'built_diff' : tier,
+    changed_files: [...focus],
   };
+  if (batched) {
+    task.batch = true;
+  }
   if (noChanges) {
     task.no_changes = true;
   }
@@ -847,7 +903,7 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     notes,
     focus,
     backlog,
-    filesScanned: tier === 'full' ? readSet.length : focus.length,
+    filesScanned: tier === 'full' && !batched ? readSet.length : focus.length,
     droppedFiles,
     droppedBytes,
     inputBytes,
@@ -862,5 +918,6 @@ export function buildSecurityScanInput(plan: SecurityInputPlan): SecurityBuiltIn
     unscannedAssets,
     emptyFocus,
     noChanges,
+    batched,
   };
 }

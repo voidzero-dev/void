@@ -35,9 +35,11 @@ const cliUnitTests = [
 // SDK unit files that start PGlite. Add new PGlite unit files here.
 const sdkPgliteUnitTests = [
   'packages/void/test/unit/auth-migrations.test.ts',
+  'packages/void/test/unit/db-casing.test.ts',
   'packages/void/test/unit/db-export-roundtrip.test.ts',
   'packages/void/test/unit/db-request-pool.test.ts',
   'packages/void/test/unit/db-reset-pg.test.ts',
+  'packages/void/test/unit/platform-ai-logging-projection.test.ts',
   'packages/void/test/unit/platform-database-lock.test.ts',
   'packages/void/test/unit/platform-database-migrations.test.ts',
   'packages/void/test/unit/runner-pg.test.ts',
@@ -55,6 +57,8 @@ const e2eWorkerEnv = {
   VOID_E2E_CF_TOKEN: process.env.VOID_E2E_CF_TOKEN ?? '',
   VOID_E2E_CF_ACCOUNT_ID: process.env.VOID_E2E_CF_ACCOUNT_ID ?? '',
   VOID_E2E_NAMESPACE: process.env.VOID_E2E_NAMESPACE ?? '',
+  // The gated live Void platform deploy e2e (platform-deploy-live.test.ts) runs only with this.
+  VOID_E2E_PLATFORM_URL: process.env.VOID_E2E_PLATFORM_URL ?? '',
 };
 
 // Windows CI runners are 2-3x slower for builds and server startup.
@@ -144,7 +148,12 @@ function testGroupCommand(group: keyof typeof testGroups): string {
 
 // The integration group runs one cached task per test file. Each task records the files its test
 // reads, so a change reruns only the files that depend on it and the others are replayed.
-const e2eEnvNames = ['VOID_E2E_CF_TOKEN', 'VOID_E2E_CF_ACCOUNT_ID', 'VOID_E2E_NAMESPACE'];
+const e2eEnvNames = [
+  'VOID_E2E_CF_TOKEN',
+  'VOID_E2E_CF_ACCOUNT_ID',
+  'VOID_E2E_NAMESPACE',
+  'VOID_E2E_PLATFORM_URL',
+];
 const integrationFileTasks = Object.fromEntries(
   testFiles.integration.map((file) => [
     `test:integration:${file}`,
@@ -187,6 +196,26 @@ function chunkTasks(group: 'unit' | 'platform') {
 const unitChunkTasks = chunkTasks('unit');
 const platformChunkTasks = chunkTasks('platform');
 
+const pathImportRestrictions = [
+  {
+    name: 'node:path',
+    message:
+      "Use `pathslash` instead. It re-exports the same API but always emits forward slashes, which avoids cross-platform breakage when paths are embedded in module specifiers, generated source, or compared against Vite's normalized watcher events. If you genuinely need format-specific behavior, import `node:path/win32` or `node:path/posix` explicitly.",
+  },
+  {
+    name: 'path',
+    message:
+      'Use `pathslash` instead of the unprefixed `path` import (and prefer `node:path/win32` / `node:path/posix` for explicit format-specific behavior).',
+  },
+];
+
+const promptsLogImportRestriction = {
+  name: '@voidzero-dev/vite-plus-prompts',
+  importNames: ['log'],
+  message:
+    'Import `log` from ./output.ts. It prints above a running spinner instead of over its line.',
+};
+
 const config = defineConfig({
   run: {
     tasks: {
@@ -196,6 +225,10 @@ const config = defineConfig({
       },
       'lint:platform': {
         command: 'vp lint platform --type-aware --tsconfig platform/tsconfig.json',
+      },
+      'prepare:core': {
+        // GitHub Actions builds explicitly. Hosted docs builds also set CI and need the CLI after install.
+        command: process.env.GITHUB_ACTIONS === 'true' ? [] : 'vp run build:core',
       },
       // One cached task per test group, so `test:all` replays a group whose inputs did not change.
       // Test output is not restored on a hit.
@@ -292,6 +325,22 @@ const config = defineConfig({
       },
     ],
     overrides: [
+      {
+        // A spinner redraws its line on a timer, so CLI output must go through the log that moves
+        // the spinner out of the way first.
+        files: ['packages/void/src/cli/**/*.ts'],
+        rules: {
+          'no-restricted-imports': [
+            'error',
+            { paths: [...pathImportRestrictions, promptsLogImportRestriction] },
+          ],
+        },
+      },
+      {
+        // The shared log wraps the prompt library's.
+        files: ['packages/void/src/cli/output.ts'],
+        rules: { 'no-restricted-imports': ['error', { paths: pathImportRestrictions }] },
+      },
       {
         // Platform scripts and build config operate on native host paths.
         files: ['platform/**/scripts/**/*', 'platform/**/vite.config.ts'],
@@ -459,7 +508,7 @@ const config = defineConfig({
         'error',
         {
           allowWithName:
-            '^(RoutePathMap|PagePathMap|EncodedRoutePathMap|RouteTypesConfig|RouteMap|WebSocketRouteMap|PageActionMap|PageQueryMap|VoidAuthTypes|QueueMap)$',
+            '^(RoutePathMap|PagePathMap|EncodedRoutePathMap|RewriteSourceUrlMap|RouteTypesConfig|RouteMap|WebSocketRouteMap|PageActionMap|PageQueryMap|PagePropsMap|PagePrefetchContext|VoidAuthTypes|QueueMap)$',
         },
       ],
       // Framework callback and JSX types use void for handlers that may be async.
@@ -488,18 +537,7 @@ const config = defineConfig({
       'no-restricted-imports': [
         'error',
         {
-          paths: [
-            {
-              name: 'node:path',
-              message:
-                "Use `pathslash` instead. It re-exports the same API but always emits forward slashes, which avoids cross-platform breakage when paths are embedded in module specifiers, generated source, or compared against Vite's normalized watcher events. If you genuinely need format-specific behavior, import `node:path/win32` or `node:path/posix` explicitly.",
-            },
-            {
-              name: 'path',
-              message:
-                'Use `pathslash` instead of the unprefixed `path` import (and prefer `node:path/win32` / `node:path/posix` for explicit format-specific behavior).',
-            },
-          ],
+          paths: pathImportRestrictions,
         },
       ],
       // Also covers packages without TypeScript's `noUnusedLocals` and plain JS scripts.

@@ -106,27 +106,7 @@ transfer, active/custom-domain/email routing, interrupted sync, and running/new
 build behavior. Actual UsageCounter instances verify preservation of the billing
 ledger, and a built CLI subprocess exercises the operator API end to end.
 
-Focused regressions, affected selection, workspace typechecking, formatting,
-lint, and documentation rendering passed. The final full suite passed 660 files:
-12,321 tests passed and 25 skipped.
-
 Dashboard coverage verifies administrator access, same-origin forms, private
 headers, read-only previews, stale revisions, invalid limits, catalog management,
 replacement assignments, retryable propagation, Fate path validation, and the
 built browser's navigation and automatic continuation across account batches.
-The native form fixture reads the action attribute because a named `action`
-input shadows the DOM property, and reports validation failures directly.
-
-Dashboard verification passed 17 focused tests, 193 affected files (3,842 tests),
-workspace typechecking, lint, formatting, runtime builds and documentation builds.
-The final full run passed 661 files and 12,329 tests with 25 skipped, but exited
-with an unhandled Node `setTypeOfService EINVAL` socket error during the Solid
-playground suite. Its isolated rerun passed all 26 tests without that error.
-The upgraded e2e installation passed browser catalog, edit, preview and cancel
-checks without browser errors or changes to its catalog and application pointers.
-
-Follow-up review reproduced and fixed billing-period relabeling during plan
-reconciliation and missing replacement policy details in removal previews.
-Regressions use the production counter and actual operator/admin handlers.
-Workspace typechecking, lint, formatting, documentation rendering and the final
-full suite passed: 661 files, 12,334 tests passed and 25 skipped, with a clean exit.

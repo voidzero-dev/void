@@ -1,6 +1,5 @@
-import { compilePattern, matchPattern, safeDecodePathname } from '@void/edge';
+import { compilePattern, isClientManifest, matchPattern, safeDecodePathname } from '@void/edge';
 import type { Rolldown } from 'vite';
-import { isClientManifest } from './shared/client-manifest.ts';
 
 export type ClientAsset = {
   file: string;

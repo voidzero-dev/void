@@ -16,11 +16,17 @@ const WAITING = new Set(['pending_input', 'queued', 'running']);
 /** The newest scans of the whole platform. A run makes far fewer than this. */
 const ALL_SCANS = '/operator/v1/security/scans?limit=100';
 /**
- * Scans the platform starts on its own while the policy is on. Made while this run had it
- * on, they exist because of the run, and one running on the default `@cf` model holds the
- * only slot for that model, so the run's own scan waits for it. Scans someone asked for are
- * never canceled: gate, rescan, local and backfill, and fallback, which can follow a gate scan
- * or a rescan.
+ * The mode this run turns on when the policy is Off: only projects with the rule `always`
+ * are scanned at deploy, so the run does not scan every public project on the platform.
+ */
+const RUN_MODE = 'selected';
+/**
+ * Scans the platform starts on its own while the policy is on. Under `RUN_MODE` they belong
+ * to other projects with the rule `always`. Made while this run had the policy on, they exist
+ * because of the run, and one running on the default `@cf` model holds the only slot for that
+ * model, so the run's own scan waits for it. Scans someone asked for are never canceled: gate
+ * (the run leaves the gate off, so only someone turning it on starts one), rescan, local and
+ * backfill, and fallback, which can follow a gate scan or a rescan.
  */
 const POLICY_TRIGGERS = new Set(['deploy', 'recovery', 'exposure', 'sweep']);
 // Only these error codes are printed; any other response text stays out of the log.
@@ -300,13 +306,13 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
       const preview = await d.api.call<{ expectedRevision: number }>(
         'POST',
         '/operator/v1/security/policy',
-        { ...op, body: { mode: 'public', dryRun: true } },
+        { ...op, body: { mode: RUN_MODE, dryRun: true } },
       );
       restore = { kind: 'unsure' };
       // Leaving Off runs the entitlement probe and sets up the scanner: minutes long.
       await d.api.call('POST', '/operator/v1/security/policy', {
         ...op,
-        body: { mode: 'public', expectedRevision: preview.expectedRevision },
+        body: { mode: RUN_MODE, expectedRevision: preview.expectedRevision },
         timeoutMs: 30 * 60_000,
       });
       const { policy: applied } = await d.api.call<{ policy: Policy }>(
@@ -322,7 +328,9 @@ export async function runSecuritySmoke(d: SmokeDeps): Promise<number> {
         canceled: new Set(),
         reported: new Set(),
       };
-      d.log('Policy set to public for this run.');
+      d.log(
+        `Policy set to ${RUN_MODE} for this run: only projects with the rule always are scanned.`,
+      );
     }
 
     const code = await d.deploy(d.slug);
@@ -420,8 +428,8 @@ async function findWindowScans(
 
 /**
  * While the run's own scan waits: cancels the scans this run caused, only while the policy
- * still has the settings this run applied. After anyone else changes it, the scans may be
- * wanted.
+ * still has the mode and settings this run applied. After anyone else changes it, the scans
+ * may be wanted.
  */
 async function stopWindowScans(d: SmokeDeps, w: Window) {
   const extra = await findWindowScans(d, w, d.signal);
@@ -432,7 +440,7 @@ async function stopWindowScans(d: SmokeDeps, w: Window) {
     operator: true,
     signal: d.signal,
   });
-  if (policy.mode === 'public' && adminSettings(policy) === w.settings) {
+  if (policy.mode === RUN_MODE && adminSettings(policy) === w.settings) {
     await cancelScans(d, w, extra, d.signal);
   }
 }
@@ -499,6 +507,8 @@ type ScanDetail = {
   input: { full: boolean; files: Array<string>; total: number } | null;
   /** Raw output parts the API could not read from R2: `null` above, but maybe stored. */
   unreadable?: Array<'runner' | 'input'>;
+  /** How long the scanner container took to start (missing on an older API). */
+  containerStart?: { ms: number; starts: number } | null;
   /** The API has no detail route yet (an older Worker during a rollout). */
   older?: true;
   /** How the detail read failed (`HTTP 500`, `a network error`): the operator list row only. */
@@ -733,7 +743,7 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     // The scanner adds the note when at least one module has no usable map.
     causes.push(
       planted === 'absent'
-        ? `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS}) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code${seen}. Check that the Worker build emits .map modules.`
+        ? `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS}) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code${seen}. Check that the Worker build emits .map modules and an original sources file beside the Worker directory, which the CLI uploads with them.`
         : `At least one Worker module had no source map (coverage note ${NO_SOURCE_MAPS})${seen}. Whether the scan input had ${PLANTED_FILE} is unknown, because its file list was unreadable or partial.`,
     );
   } else if (planted === 'absent' && input !== null) {
@@ -783,6 +793,8 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
     );
   } else if (limit && !sessionCause) {
     causes.push(limit);
+  } else if (scan.status === 'failed' && START_CAUSES.has(scan.errorClass ?? '')) {
+    causes.push(`${START_CAUSES.get(scan.errorClass ?? '')} (${scan.errorClass}).`);
   } else if (scan.status === 'failed' && reason === 'infrastructure') {
     const message = runner?.message ? `: ${clean(runner.message)}` : '';
     causes.push(
@@ -807,6 +819,12 @@ function likelyCauses(detail: ScanDetail, read: Findings): Array<string> {
   }
   return causes;
 }
+
+/** The controller's error classes for a scanner container that did not start. */
+const START_CAUSES = new Map([
+  ['container_start_timeout', 'The scanner container did not start within 120 s'],
+  ['container_start_failed', 'The scanner container stopped while starting'],
+]);
 
 /** Diagnosis lines for one scan. */
 function diagnosisLines(
@@ -834,6 +852,12 @@ function diagnosisLines(
     `  model calls: ${scan.modelCalls ?? 'unknown'}, tokens ${scan.tokensIn ?? '?'} in / ${scan.tokensOut ?? '?'} out, cost $${scan.meteredUsd ?? 'unknown'}`,
     `  coverage notes: ${notes === undefined ? 'unknown' : notes.length > 0 ? notes.map((note) => clean(note)).join(', ') : 'none'}`,
   ];
+  const start = detail.containerStart;
+  if (start) {
+    lines.push(
+      `  container start: ${Math.round(start.ms / 100) / 10} s, ${start.starts} start${start.starts === 1 ? '' : 's'}`,
+    );
+  }
   if (runner?.message) {
     lines.push(`  runner message: ${clean(runner.message)}`);
   }
@@ -1061,9 +1085,9 @@ async function cleanUp(
 }
 
 /**
- * Turns the policy back Off, only while its admin settings are still the ones this run
- * applied. With no `settings` (the apply call failed) it changes nothing and resolves to
- * `unsure` when the policy is public, so the caller prints the manual step. `turned_off`: this
+ * Turns the policy back Off, only while its mode and admin settings are still the ones this
+ * run applied. With no `settings` (the apply call failed) it changes nothing and resolves to
+ * `unsure` when the mode is `RUN_MODE`, so the caller prints the manual step. `turned_off`: this
  * run set it Off. `off`: someone else already did. `left`: someone else changed the policy, so
  * it stays as they set it.
  */
@@ -1078,7 +1102,7 @@ async function restorePolicy(
       '/operator/v1/security/policy',
       op,
     );
-    if (policy.mode !== 'public') {
+    if (policy.mode !== RUN_MODE) {
       if (policy.mode === 'disabled') {
         d.log('Policy is already Off.');
         return 'off';
@@ -1087,7 +1111,7 @@ async function restorePolicy(
       return 'left';
     }
     if (settings === undefined) {
-      d.log('Policy is public, but this run cannot tell whether it set that.');
+      d.log(`Policy is ${RUN_MODE}, but this run cannot tell whether it set that.`);
       return 'unsure';
     }
     if (adminSettings(policy) !== settings) {

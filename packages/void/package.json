@@ -117,6 +117,11 @@
       "import": "./dist/runtime/auth/index.mjs",
       "require": "./dist/runtime/auth/index.mjs"
     },
+    "./auth/cloudflare-access": {
+      "types": "./dist/runtime/auth/cloudflare-access.d.mts",
+      "import": "./dist/runtime/auth/cloudflare-access.mjs",
+      "require": "./dist/runtime/auth/cloudflare-access.mjs"
+    },
     "./validator": {
       "types": "./dist/runtime/handler/validator.d.mts",
       "import": "./dist/runtime/handler/validator.mjs",
@@ -287,6 +292,10 @@
       "import": "./dist/runtime/email/testing.mjs",
       "require": "./dist/runtime/email/testing.mjs"
     },
+    "./testing": {
+      "types": "./dist/testing/index.d.mts",
+      "import": "./dist/testing/index.mjs"
+    },
     "./sandbox": {
       "types": "./dist/runtime/sandbox/index.d.mts",
       "import": "./dist/runtime/sandbox/index.mjs",
@@ -393,6 +402,7 @@
   "dependencies": {
     "@cloudflare/build-output-utils": "catalog:",
     "@cloudflare/config": "catalog:",
+    "@cloudflare/runtime-types": "catalog:",
     "@cloudflare/sandbox": "catalog:",
     "@cloudflare/vite-plugin": "catalog:",
     "@cloudflare/workers-auth": "catalog:",
@@ -421,11 +431,12 @@
     "hono": "catalog:",
     "ignore": "catalog:",
     "jiti": "^2.7.0",
+    "jose": "^6.3.0",
     "jsonc-parser": "^3.3.1",
     "mime": "catalog:",
     "miniflare": "catalog:",
     "minimatch": "catalog:",
-    "mysql2": "^3.26.0",
+    "mysql2": "^3.26.6",
     "pg": "^8.23.1",
     "postal-mime": "catalog:",
     "proper-lockfile": "^4.1.2",
@@ -462,7 +473,7 @@
   "peerDependencies": {
     "arktype": ">=2.0.0",
     "valibot": ">=1.0.0-beta.7",
-    "vite": "^8.0.0",
+    "vite": "^8.4.2",
     "zod": "^3.25.0 || ^4.0.0"
   },
   "peerDependenciesMeta": {

@@ -1,7 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'pathslash';
 
-export function writeFileIfChanged(path: string, content: string): boolean {
+export function writeFileIfChanged(
+  path: string,
+  content: string,
+  write: (path: string, content: string) => void = writeFileSync,
+): boolean {
   let existing: string | null = null;
 
   try {
@@ -17,6 +21,6 @@ export function writeFileIfChanged(path: string, content: string): boolean {
   }
 
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  write(path, content);
   return true;
 }

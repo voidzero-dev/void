@@ -13,6 +13,7 @@ import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 import { collectPrerenderPaths } from '../../src/prerender.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/static-pages';
@@ -23,6 +24,9 @@ function removeWranglerConfig(root: string) {
   rmSync(join(root, 'wrangler.jsonc'), { force: true });
   rmSync(join(root, 'wrangler.json'), { force: true });
 }
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 it('prerenders all 12 pages with a shared rate limit of three', () => {
   const { root, cleanup } = createIsolatedPlayground(ROOT, PLAYGROUND);
@@ -254,6 +258,26 @@ describe('playground/static-pages build (output: static)', () => {
     expect(aboutData.props.content).toBe('About page content');
   });
 
+  it('keeps relative social preview URLs in prerendered head as written', () => {
+    const html = readFileSync(join(DIST, 'client/about.html'), 'utf8');
+    expect(html).toContain('<meta property="og:image" content="/og.jpg"');
+    expect(html).not.toContain('http://localhost/og.jpg');
+    const data = deserializePageData<{ head?: { meta?: Array<Record<string, string>> } }>(
+      readFileSync(join(DIST, 'client/_void/pages/about.json'), 'utf8'),
+    );
+    expect(data.head?.meta).toContainEqual({ property: 'og:image', content: '/og.jpg' });
+  });
+
+  it('prerenders the document and the page data a loader tells apart', () => {
+    const html = readFileSync(join(DIST, 'client/request-kind.html'), 'utf8');
+    expect(html).toContain('>document</p>');
+    // The file serves client navigations and prefetches alike.
+    const data = deserializePageData<{ props: { kind: string } }>(
+      readFileSync(join(DIST, 'client/_void/pages/request-kind.json'), 'utf8'),
+    );
+    expect(data.props.kind).toBe('navigation');
+  });
+
   it('prerenders client-only pages as shells with static page data', () => {
     const clientOnlyPath = join(DIST, 'client/client-only.html');
     expect(existsSync(clientOnlyPath)).toBe(true);
@@ -368,6 +392,7 @@ describe('playground/static-pages build (output: static)', () => {
       '/docs/*',
       '/items/*',
       '/posts/*',
+      '/request-kind',
       '/tags/*',
     ]);
     expect(wranglerConfig.assets?.not_found_handling).toBe('none');

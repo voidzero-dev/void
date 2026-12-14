@@ -118,6 +118,8 @@ Void renders the error inside the layouts at or above the `_error` file, includi
 
 Put an error component in a subdirectory to customize that section. Void uses the closest one and keeps its surrounding layouts. If a layout fails, an error component outside that layout handles it. If an error component fails, Void tries an outer one, then its built-in error page.
 
+The built-in page appears in the browser when no error component can render, such as when a root layout fails or a layout's import fails during client-side navigation. In development it shows the error message and stack, and saving a fix reloads the page. In production it shows a generic message with links to retry or go home, and logs the error to the browser console.
+
 Boundary components don't define routes, so you can still use `/error` and `/not-found` for ordinary pages. They support `.dev` and `.prod` variants but have no loader, actions, or `layout` export.
 
 ## Page titles

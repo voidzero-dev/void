@@ -292,6 +292,8 @@ function showPending() {
 
 For `?status=paid`, `query.page` is the number `1` from the schema. Without `exposeQuery`, or if the schema doesn't return a plain object, the page sees the raw URL values instead.
 
+A page that exports [`clientProps`](./pages-routing/loaders.md#client-props) can skip its loader on client navigations. Its query type also includes raw URL values. For example, `query.page` is `undefined` when the URL omits it and the loader doesn't run.
+
 On a prerendered page, `usePageQuery()` reflects the build: an empty query or the exposed schema defaults. Read `useRouter().query` if you need the visitor’s current URL.
 
 Pages without a query schema accept any `RouteQuery`. HTTP handlers don't participate in page query typing. For `.dev` and `.prod` page variants, `void prepare` checks links against both schemas; a dev server or production build checks its own variant.
@@ -402,6 +404,8 @@ const activityUrl: RouteUrl = `${routeUrl('/users/[id]', { params: { id: userId 
 Use an absolute path within the app, such as `/settings`. On the current page, `?page=2` and `#comments` also work. For a static path like `/café menu`, you can use the text itself or its uppercase percent encoding (`/caf%C3%A9%20menu`). External links accept `http://`, `https://`, `mailto:`, and `tel:`.
 
 With `routing.typedRoutes`, URLs handled only by root dynamic routes (`/[slug]`, `/[...slug]`, or `/[...]`) require `routeUrl()`, for example `routeUrl('/[...slug]', { params: { slug: 'dashboard' } })`. Other declared routes still accept checked URL strings. For a custom 404 page, use [`_not-found`](./pages-routing/errors.md#missing-pages).
+
+URLs that a [`routing.rewrites`](./edge/rewrites.md) source matches also count, so a `/~:username` rewrite makes `/~ada` a valid link. `routeUrl()` still takes only route patterns. A source that matches every path, such as `/:slug` or `/*`, doesn't make every URL valid, and fallbacks and redirects add no URLs.
 
 String checks use TypeScript patterns, which don't validate individual dynamic segments. For example, `/users/[id]` also accepts `/users/` and `/users/42/edit`. Prefer `routeUrl()` to encode parameters, and validate untrusted URLs at runtime.
 
@@ -538,6 +542,8 @@ export default defineMiddleware(async (c, next) => {
 ```
 
 Now `c.get("requestId")` returns `string` everywhere, with no assertion needed. Multiple augmentations across files are [merged together](https://www.typescriptlang.org/docs/handbook/declaration-merging.html).
+
+Variables that Hono middleware add to Hono's `ContextVariableMap` are typed too. For example, with [`secureHeaders`](https://hono.dev/docs/middleware/builtin/secure-headers) from `hono/secure-headers`, `c.get("secureHeadersNonce")` returns `string | undefined`.
 
 ## Custom Binding Types
 

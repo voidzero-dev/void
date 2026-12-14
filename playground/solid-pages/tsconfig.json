@@ -14,5 +14,5 @@
     "types": ["void/env"],
     "allowImportingTsExtensions": true
   },
-  "include": ["env.d.ts", "pages", "routes", "middleware"]
+  "include": ["env.d.ts", "pages", "routes", "middleware", "src"]
 }

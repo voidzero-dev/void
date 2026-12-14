@@ -2,12 +2,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
-import { intro } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { getApiUrl } from '../../src/cli/auth.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 const { confirm, select, text, login, oidcAvailable, exchangeOidc } = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
@@ -17,6 +17,9 @@ const { confirm, select, text, login, oidcAvailable, exchangeOidc } = vi.hoisted
   oidcAvailable: vi.fn(() => false),
   exchangeOidc: vi.fn(),
 }));
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
+
 vi.mock('@voidzero-dev/vite-plus-prompts', async (original) => ({
   ...(await original<typeof import('@voidzero-dev/vite-plus-prompts')>()),
   confirm,
@@ -25,7 +28,14 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async (original) => ({
   intro: vi.fn(),
   outro: vi.fn(),
   note: vi.fn(),
-  log: { info: vi.fn(), step: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  log: {
+    info: vi.fn(),
+    step: vi.fn(),
+    success: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    message: vi.fn(),
+  },
   spinner: () => ({ start: vi.fn(), stop: vi.fn(), message: vi.fn() }),
 }));
 vi.mock('../../src/cli/login.ts', () => ({ promptForLoginToken: login }));
@@ -55,8 +65,19 @@ const requests: Array<{
   authorization: string | null;
 }> = [];
 const originalTTY = process.stdin.isTTY;
+/** Everything the deploy wrote to stdout. */
+const written: Array<string> = [];
+/** The lines that say what is deployed where, e.g. `my-app → Orange Cloud`. */
+const targetLines = () =>
+  stripVTControlCharacters(written.join(''))
+    .split('\n')
+    .filter((line) => line.includes(' → '));
 
 beforeEach(() => {
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    written.push(String(chunk));
+    return true;
+  });
   root = mkdtempSync(join(tmpdir(), 'void-deploy-target-'));
   projectFile = join(root, '.void/project.json');
   assets = join(root, 'public');
@@ -85,7 +106,7 @@ beforeEach(() => {
   failDeploy = false;
   expirePreflight = false;
   requests.length = 0;
-  vi.mocked(intro).mockClear();
+  written.length = 0;
   confirm.mockClear();
   select.mockClear();
   text.mockClear();
@@ -159,6 +180,7 @@ afterEach(() => {
   Object.defineProperty(process.stdin, 'isTTY', { value: originalTTY, configurable: true });
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.mocked(process.stdout.write).mockRestore();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -185,9 +207,7 @@ it('deploys to another connected platform without sending the original project I
   const saved = saveOriginal();
   await deploy();
   expect(readFileSync(projectFile, 'utf8')).toBe(saved);
-  expect(
-    vi.mocked(intro).mock.calls.map(([message]) => stripVTControlCharacters(message!)),
-  ).toEqual(['my-app → Orange Cloud']);
+  expect(targetLines()).toEqual(['my-app → Orange Cloud']);
   expect(
     requests.every(
       ({ origin, authorization }) =>
@@ -199,9 +219,7 @@ it('deploys to another connected platform without sending the original project I
   vi.stubEnv('VOID_TOKEN', undefined);
   expect(getApiUrl(root)).toBe(originalOrigin);
   await runDeploy(root, { dir: assets, skipBuild: true });
-  expect(
-    vi.mocked(intro).mock.calls.map(([message]) => stripVTControlCharacters(message!)),
-  ).toEqual(['my-app → Orange Cloud', 'my-app → Original Cloud']);
+  expect(targetLines()).toEqual(['my-app → Orange Cloud', 'my-app → Original Cloud']);
   expect(requests.at(-1)).toMatchObject({
     origin: originalOrigin,
     path: '/projects/project-original/deploy',
@@ -268,9 +286,7 @@ it('reuses a newly established first link when authentication expires during dep
   expirePreflight = true;
   await runDeploy(root, { platform: 'void', dir: assets, skipBuild: true });
   expect(login).toHaveBeenCalledOnce();
-  expect(
-    vi.mocked(intro).mock.calls.map(([message]) => stripVTControlCharacters(message!)),
-  ).toEqual(['my-app → Orange Cloud']);
+  expect(targetLines()).toEqual(['my-app → Orange Cloud']);
   expect(select).toHaveBeenCalledOnce();
   expect(
     requests.filter(({ path, method }) => path === '/projects' && method === 'POST'),

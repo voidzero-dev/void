@@ -1,8 +1,8 @@
 import type { PlatformDeploymentManifest } from '@void/platform';
-import { isCancel, log } from '@voidzero-dev/vite-plus-prompts';
+import { isCancel } from '@voidzero-dev/vite-plus-prompts';
 import type { CANCEL_SYMBOL } from '@voidzero-dev/vite-plus-prompts';
 import { openBrowser } from './auth.ts';
-import { formatLink, pc } from './output.ts';
+import { formatLink, pc, log } from './output.ts';
 import type { PlatformManagementAccess } from './platform-auth.ts';
 import { planCreatesZone, planWritesDns } from './platform-plan-writes.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
@@ -317,6 +317,7 @@ export type PlatformInstallCommandOptions = {
   dashboardUrl?: string;
   customDomains?: boolean;
   securityAudits?: boolean;
+  images?: boolean;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -379,6 +380,9 @@ export function platformInstallCommandArguments(
   flag('--dashboard-url', options.dashboardUrl ?? '');
   if (options.securityAudits) {
     parts.push('--security-audits');
+  }
+  if (options.images) {
+    parts.push('--images');
   }
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');

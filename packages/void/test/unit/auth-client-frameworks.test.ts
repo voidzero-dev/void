@@ -35,10 +35,19 @@ describe('client runtimes', () => {
     ['Vue', 'vue', () => import('../../src/runtime/client/vue.ts')],
     ['Svelte', 'svelte', () => import('../../src/runtime/client/svelte.ts')],
     ['Solid', 'solid', () => import('../../src/runtime/client/solid.ts')],
-  ] as const)('re-exports the %s Better Auth client', async (_name, framework, load) => {
+  ] as const)('wraps the %s Better Auth client', async (_name, framework, load) => {
     const { auth, createAuthClient } = await load();
-    expect(createAuthClient).toBe(mocks[framework]);
-    expect(mocks[framework]).toHaveBeenCalledWith({ basePath: '/api/auth' });
-    expect(auth).toEqual({ framework, options: { basePath: '/api/auth' } });
+    const pagesCache = expect.objectContaining({ id: 'void-pages-cache' });
+    expect(auth).toEqual({
+      framework,
+      options: { basePath: '/api/auth', plugins: [pagesCache] },
+    });
+
+    // An app's own plugins and options are kept, with the Pages cache plugin last.
+    const plugin = { id: 'app-plugin' };
+    expect(createAuthClient({ baseURL: 'https://example.com', plugins: [plugin] })).toEqual({
+      framework,
+      options: { baseURL: 'https://example.com', plugins: [plugin, pagesCache] },
+    });
   });
 });

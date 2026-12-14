@@ -65,6 +65,12 @@ export function chooseSecurityTier(
 /** Prefix of the coverage note for a wanted runtime copy that was not made. */
 export const SECURITY_RUNTIME_COPY_NOT_MADE_NOTE = 'runtime-copy-not-made';
 
+/**
+ * Coverage note of a scan that reviewed one batch: a large first scan in parts, or a later
+ * scan that took files from the backlog.
+ */
+export const SECURITY_IN_PARTS_NOTE = 'in-parts';
+
 /** Coverage notes that name why a full scan ran; `securityCoverageLabel` reads them. */
 export const SECURITY_FULL_REASON_NOTES = {
   first_scan: 'first-scan',
@@ -157,6 +163,7 @@ function partialReasons(notes: ReadonlyArray<string>): Array<string> {
 
 /**
  * `built-output diff · 12 files`, `full scan (first scan) · partial (backlog 4,600 files)`,
+ * `full scan (first scan) · 25 files · partial (backlog 169 files)` (in parts),
  * `full scan (rescan) · partial (dependencies not reviewed)`.
  */
 export function securityCoverageLabel(row: SecurityCoverageRow): string | null {
@@ -167,6 +174,9 @@ export function securityCoverageLabel(row: SecurityCoverageRow): string | null {
   if (row.tier === 'full') {
     const reason = FULL_REASON_LABELS.find(([note]) => row.coverageNotes.includes(note));
     label = `full scan (${reason?.[1] ?? 'no usable base'})`;
+    if (row.coverageNotes.includes(SECURITY_IN_PARTS_NOTE)) {
+      label += ` · ${plural(row.filesScanned, 'file')}`;
+    }
   } else {
     const name = row.tier === 'source_diff' ? 'source diff' : 'built-output diff';
     label = `${name} · ${plural(row.filesScanned, 'file')}`;

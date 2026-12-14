@@ -20,7 +20,6 @@ const PROXY_TOKEN = 'proxy-token';
 
 type Worker = {
   fetch(request: Request, env: Record<string, unknown>): Promise<Response>;
-  buildKey: string;
   viteDev: boolean;
 };
 
@@ -59,7 +58,6 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
   writeFileSync(
     workerPath,
     `${compileWorkerEntry({ hasQueues: true, runtimeEnvPath })}
-export { __VOID_BUILD_KEY } from "virtual:void-routes";
 export const __viteDev = import.meta.env.DEV;\n`,
   );
 
@@ -102,12 +100,10 @@ export const __viteDev = import.meta.env.DEV;\n`,
       ctx: ExecutionContext,
       env: Record<string, unknown>,
     ) => { fetch(request: Request): Promise<Response> };
-    __VOID_BUILD_KEY: string;
     __viteDev: boolean;
   };
   return {
     fetch: (request, env) => new module.default({} as ExecutionContext, env).fetch(request),
-    buildKey: module.__VOID_BUILD_KEY,
     viteDev: module.__viteDev,
   };
 }
@@ -158,12 +154,12 @@ describe('generated trigger auth', () => {
         (await prod.fetch(trigger(kind, { 'x-void-dev-trigger': DEV_TOKEN }), withToken)).status,
       ).toBe(401);
       expect(
-        (await prod.fetch(trigger(kind, { 'x-void-internal': prod.buildKey }), withToken)).status,
+        (await prod.fetch(trigger(kind, { 'x-void-internal': 'guess' }), withToken)).status,
       ).toBe(401);
 
-      expect(
-        (await prod.fetch(trigger(kind, { 'x-void-internal': prod.buildKey }), {})).status,
-      ).toBe(200);
+      // Without a proxy token (native Cloudflare), nothing can call the endpoint.
+      expect((await prod.fetch(trigger(kind, {}), {})).status).toBe(401);
+      expect((await prod.fetch(trigger(kind, { 'x-void-internal': '' }), {})).status).toBe(401);
       expect(
         (await prod.fetch(trigger(kind, { 'x-void-dev-trigger': DEV_TOKEN }), {})).status,
       ).toBe(401);
@@ -183,7 +179,7 @@ describe('generated trigger auth', () => {
       expect((await dev.fetch(trigger(kind, { 'x-void-dev-trigger': DEV_TOKEN }), {})).status).toBe(
         200,
       );
-      expect((await dev.fetch(trigger(kind, { 'x-void-internal': dev.buildKey }), {})).status).toBe(
+      expect((await dev.fetch(trigger(kind, { 'x-void-internal': PROXY_TOKEN }), {})).status).toBe(
         401,
       );
       expect((await dev.fetch(trigger(kind, { 'x-void-dev-trigger': 'wrong' }), {})).status).toBe(
@@ -204,9 +200,13 @@ describe('generated trigger auth', () => {
     expect(await response.json()).toEqual({ error: 'No cron handler matches "30 * * * *"' });
 
     // Deployed Workers keep answering the platform's cron relay as before.
-    expect((await prod.fetch(unknownCron({ 'x-void-internal': prod.buildKey }), {})).status).toBe(
-      200,
-    );
+    expect(
+      (
+        await prod.fetch(unknownCron({ 'x-void-internal': PROXY_TOKEN }), {
+          __VOID_PROXY_TOKEN: PROXY_TOKEN,
+        })
+      ).status,
+    ).toBe(200);
   });
 
   it('reports a dev queue trigger whose queue no handler exports', async () => {
@@ -224,8 +224,12 @@ describe('generated trigger auth', () => {
     });
 
     // Deployed Workers keep answering the platform's queue relay as before.
-    expect((await prod.fetch(unknownQueue({ 'x-void-internal': prod.buildKey }), {})).status).toBe(
-      200,
-    );
+    expect(
+      (
+        await prod.fetch(unknownQueue({ 'x-void-internal': PROXY_TOKEN }), {
+          __VOID_PROXY_TOKEN: PROXY_TOKEN,
+        })
+      ).status,
+    ).toBe(200);
   });
 });

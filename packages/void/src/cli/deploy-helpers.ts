@@ -22,7 +22,7 @@ import type {
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { formatCount, getErrorMessage, pc } from './output.ts';
+import { getErrorMessage, pc } from './output.ts';
 import {
   isStaticAppType,
   defaultViteClientDir,
@@ -46,6 +46,7 @@ import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper, generateWrapper } from './wrapper.ts';
 
+/** Deploy messages, with Cloudflare API details made readable. */
 export const log: Record<
   'error' | 'info' | 'message' | 'step' | 'warn',
   (message: string) => void
@@ -462,9 +463,7 @@ export function validateDeployMigrations(
     return undefined;
   }
   try {
-    const validated = validateMigrations(rawMigrations);
-    log.info(`Found ${formatCount(validated.length, 'migration')}`);
-    return validated;
+    return validateMigrations(rawMigrations);
   } catch (err: unknown) {
     log.error(getErrorMessage(err));
     process.exit(1);

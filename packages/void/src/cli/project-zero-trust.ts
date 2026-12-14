@@ -1,4 +1,4 @@
-import { log, outro } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { PlatformApiError } from './client.ts';
 import type {
@@ -6,7 +6,7 @@ import type {
   ProjectZeroTrustResponse,
   ProjectZeroTrustUpdateResponse,
 } from './client.ts';
-import { cleanLine, printSuccess, note, sanitizeTerminalText } from './output.ts';
+import { cleanLine, printSuccess, note, sanitizeTerminalText, log } from './output.ts';
 import type { ProjectZeroTrustArgs } from './project-args.ts';
 import {
   askYesNo,

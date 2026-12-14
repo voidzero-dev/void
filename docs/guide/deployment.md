@@ -7,7 +7,7 @@ outline: deep
 
 `void deploy` builds your app, provisions resources, applies migrations, and deploys it. Choose your own Cloudflare account or a Void platform run by your team.
 
-After a successful deployment, Void prints your deployment URL in a summary box with the details reported by your deployment target.
+Open the URL that `void deploy` prints to try your app in production.
 
 ## Deploy to Cloudflare
 
@@ -28,11 +28,13 @@ Static deploys upload files from the site's output directory. For fully static V
 
 If you already have a Worker and a root `wrangler.jsonc` or `wrangler.json`, `void deploy` can link it and preserve its resources. See [Deploy an existing Worker](../integrations/cloudflare.md#deploy-an-existing-worker).
 
+Void waits up to 30 minutes for uploads, migrations and SQL imports, and 10 minutes for other Cloudflare steps. A timeout names the step that was running. Check your network connection and [Cloudflare's status page](https://www.cloudflarestatus.com). Before retrying a write, check whether Cloudflare already applied it.
+
 ## Prepare your app
 
 ### Migrations
 
-Deploy applies pending SQL migrations from `db/migrations/`. If your schema has changes without a migration, deploy stops:
+`void deploy` applies pending SQL files from `db/migrations/`. If it stops because your schema changed, generate the missing migration:
 
 ```sh
 void db generate
@@ -78,6 +80,32 @@ For React Router, TanStack Start, or vinext, apply the same setting to `ssr` ins
 
 If only a server environment selects `minify: 'esbuild'`, Void warns and uses Oxc for that environment. To select Oxc explicitly, set `minify: 'oxc'` there.
 
+### Worker source maps
+
+If your Worker throws, [Workers Logs](https://developers.cloudflare.com/workers/observability/source-maps/) can point you to the original file and line. Void uploads source maps with the Worker and leaves out the source text (`sourcesContent`) by default.
+
+If you send the maps to your own error tracker and want it to show source code, keep the text in the maps:
+
+```ts
+import { defineConfig } from 'vite';
+import { voidPlugin } from 'void';
+
+export default defineConfig({
+  plugins: [voidPlugin()],
+  environments: {
+    void_worker: {
+      build: { rolldownOptions: { output: { sourcemapExcludeSources: false } } },
+    },
+  },
+});
+```
+
+To deploy without source maps, set `build: { sourcemap: false }` there instead. As with minification, use `ssr` for React Router, TanStack Start, or vinext, and both `ssr` and `rsc` for vinext App Router.
+
+A Void platform uses the original files for [security scans](./platform/administration/security-audits.md). The build saves them beside the Worker output, for example in `dist/ssr.original-sources.json`. Direct Cloudflare deploys leave that file out of the upload.
+
+On a Void platform, explicitly setting `sourcemapExcludeSources: false` includes the text in both the map and the separate file. Both copies count toward the scan size limit. Set it to `true` to omit original sources entirely and scan the bundled code.
+
 ## Deploy from GitHub {#github}
 
 Generate a workflow for your saved target and package manager:
@@ -117,6 +145,8 @@ void deploy --platform void --project my-app
 ```
 
 Sign in and confirm project creation when asked. To use an existing project, run `void project link`. Later deploys use the saved destination.
+
+The platform checks that a new Worker starts before switching traffic when its deployment manifest declares a readiness endpoint. Void records this capability alongside the built Worker, including when Vite manifest generation is disabled. Framework Workers wrapped by the CLI for jobs, queues, or migrations also declare it. Older or custom artifacts can still deploy without this metadata. Pending migrations always require a successful readiness check. If startup fails because a required secret is missing, check `void secret list`, then deploy again.
 
 Project owners can [share access](./project-collaboration.md). To install a platform for your team, start with [Install a Void Platform](./self-hosted-platform.md), which also compares the deployment features of both targets.
 

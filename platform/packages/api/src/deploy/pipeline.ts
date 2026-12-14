@@ -1,10 +1,9 @@
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { and, eq, or, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { findR2Assets, persistedR2AssetSizes } from '../asset-inventory.ts';
+import { findR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import {
   computeAssetHash,
-  computeAssetStreamHashes,
   deleteWorkerBundle,
   scanProjectAssetOrphanCandidates,
   deleteUnreferencedAssets,
@@ -56,6 +55,7 @@ import {
   rewriteProjectRouteMetadata,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
+import { verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
 import { enrichWebSocketManifest, enrichLiveManifest } from './durable-bindings.ts';
 import {
@@ -101,6 +101,8 @@ export async function runDeploymentPipeline(input: {
   readonly gitRef: string | null;
   readonly deployBuild: string | undefined;
   readonly workerFiles: Array<WorkerModule>;
+  /** A store deploy's original sources, which the security scan copy keeps with the modules. */
+  readonly originalSources?: WorkerModule;
   /** Deletes the request's Worker upload once the pipeline settles. */
   readonly releaseWorkerInput?: () => Promise<void>;
 }): Promise<Response> {
@@ -127,6 +129,7 @@ export async function runDeploymentPipeline(input: {
     gitRef,
     deployBuild,
     workerFiles,
+    originalSources,
   } = input;
   const planLimits = await resolvePlanLimits(context.get('db'), owner.plan);
 
@@ -593,7 +596,11 @@ export async function runDeploymentPipeline(input: {
       // legacy entries still require the existing object-store verification.
       const activeR2Sizes =
         currentLiveDeployment?.status === 'live' && currentLiveDeployment.project_id === projectId
-          ? persistedR2AssetSizes(currentLiveDeployment.asset_hashes)
+          ? await liveR2AssetSizes(
+              context.env.STATIC_ASSETS_R2,
+              projectId,
+              currentLiveDeployment.asset_hashes,
+            )
           : new Map<string, number>();
       const declaredSizeByHash = new Map<string, number | null>();
       for (const entry of Object.values(incomingAssetManifest)) {
@@ -643,31 +650,20 @@ export async function runDeploymentPipeline(input: {
         // An app's declared digest is a commitment, not proof of the uploaded
         // bytes. Verify BLAKE3 rather than trusting MD5 or object metadata.
         // Its signed PUTs are conditional, so it cannot change verified bytes.
-        for (const hash of declaredHashes) {
-          const paths = Object.entries(incomingAssetManifest)
-            .filter(([, entry]) => entry.hash === hash)
-            .map(([path]) => path);
-          const object = await context.env.STATIC_ASSETS_R2.get(`assets/${projectId}/${hash}`);
-          if (!object) {
-            throw new Error('Approved asset is missing.');
-          }
-          const size = declaredSizeByHash.get(hash);
-          if (size === null || size === undefined) {
-            throw new Error('Approved asset has conflicting sizes.');
-          }
-          const verified = await computeAssetStreamHashes(
-            object.body as ReadableStream<Uint8Array>,
-            paths,
-            size,
-          );
-          if (verified.size !== size || verified.hashes.some((value) => value !== hash)) {
-            emit({
-              event: 'error',
-              message: 'Uploaded asset differs from the artifact approved on Void.',
-              step: currentStep,
-            });
-            return;
-          }
+        const verified = await verifyApprovedAssets({
+          bucket: context.env.STATIC_ASSETS_R2,
+          projectId,
+          manifest: incomingAssetManifest,
+          declaredSizeByHash,
+          deadline: execution?.deadline,
+        });
+        if (!verified) {
+          emit({
+            event: 'error',
+            message: 'Uploaded asset differs from the artifact approved on Void.',
+            step: currentStep,
+          });
+          return;
         }
       }
 
@@ -866,6 +862,7 @@ export async function runDeploymentPipeline(input: {
           assetsByHash.set(bustHash, {
             bytes: bustBytes,
             contentType: 'text/plain; charset=utf-8',
+            extension: 'txt',
           });
         }
 
@@ -1044,6 +1041,7 @@ export async function runDeploymentPipeline(input: {
           workerBindings,
           workerName,
           actor,
+          deadline: execution?.deadline,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 
@@ -1051,6 +1049,7 @@ export async function runDeploymentPipeline(input: {
         // Worker deploy. Persist a protected intent before it so no reaper can
         // terminalize a request whose queue/routing cutover may have landed.
         await publishWorkerDeployment({
+          previousActiveDeploymentId: originalActiveDeploymentId,
           get currentStep() {
             return currentStep;
           },
@@ -1128,6 +1127,7 @@ export async function runDeploymentPipeline(input: {
           sweepAssetOrphansWithProjectFence,
           projectDomains,
           workerFiles,
+          originalSources,
           migrationsApplied,
           finishOrphanSweep,
           deadline: execution?.deadline,
@@ -1170,6 +1170,7 @@ export async function runDeploymentPipeline(input: {
           project,
           owner,
           securityScanModules: workerFiles,
+          securityScanOriginalSources: originalSources,
         });
       }
     } catch (err) {

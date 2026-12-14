@@ -11,11 +11,34 @@ export type FakeExecCall = Readonly<{
 
 export type FakeExecResult = Readonly<{ exitCode: number; stdout?: string; stderr?: string }>;
 
+/**
+ * How one `start()` goes: `ok` is ready at once; `fail` stops while starting (now, or
+ * after `failAfterMs`), so `monitor()` rejects and `running` goes false; `throw` makes
+ * `start()` throw; `vanish` sets `running` false with no `monitor()` answer; `hang` never answers `exec(['true'])`, like a real exec waiting on a
+ * container that is still starting.
+ */
+export type FakeStart =
+  | 'ok'
+  | 'fail'
+  | 'throw'
+  | 'vanish'
+  | 'hang'
+  | Readonly<{ failAfterMs: number }>;
+
 export type FakeContainerOptions = {
   /** Answers a command; return undefined for the default answer. */
   exec?: (call: FakeExecCall) => FakeExecResult | undefined | Promise<FakeExecResult | undefined>;
   /** `exec(['true'])` fails this many times before the container is ready. */
   notReadyFor?: number;
+  /** One entry per `start()` call, in order; calls past the end are `ok`. */
+  starts?: ReadonlyArray<FakeStart>;
+};
+
+type FakeLife = {
+  ready: boolean;
+  hang: boolean;
+  stopped: Promise<void>;
+  stop(error?: unknown): void;
 };
 
 const encoder = new TextEncoder();
@@ -34,6 +57,10 @@ export function createFakeContainer(options: FakeContainerOptions = {}) {
   let startOptions: ContainerStartupOptions | undefined;
   let notReady = options.notReadyFor ?? 0;
   let nextPid = 100;
+  let startCount = 0;
+  /** The container now running, and the last one started (`monitor()` settles for it). */
+  let current: FakeLife | null = null;
+  let last: FakeLife | null = null;
 
   const container = {
     running: false,
@@ -52,11 +79,55 @@ export function createFakeContainer(options: FakeContainerOptions = {}) {
     },
     start(start: ContainerStartupOptions) {
       calls.push('start');
+      if (container.running) {
+        throw new Error('container is already running');
+      }
+      const plan = options.starts?.[startCount] ?? 'ok';
+      startCount++;
+      if (plan === 'throw') {
+        throw new Error('container start refused');
+      }
       startOptions = start;
       container.running = true;
+      let settle!: (error?: unknown) => void;
+      const stopped = new Promise<void>((resolve, reject) => {
+        settle = (error) => (error === undefined ? resolve() : reject(error));
+      });
+      stopped.catch(() => {});
+      const life: FakeLife = {
+        ready: plan === 'ok',
+        hang: plan === 'hang',
+        stopped,
+        stop(error) {
+          if (current === life) {
+            current = null;
+            container.running = false;
+          }
+          settle(error);
+        },
+      };
+      current = life;
+      last = life;
+      if (plan === 'vanish') {
+        queueMicrotask(() => {
+          current = null;
+          container.running = false;
+        });
+      } else if (plan === 'fail') {
+        queueMicrotask(() => life.stop(new Error('container failed to start')));
+      } else if (typeof plan === 'object') {
+        setTimeout(() => life.stop(new Error('container failed to start')), plan.failAfterMs);
+      }
+    },
+    monitor(): Promise<void> {
+      if (!last) {
+        throw new Error('no container');
+      }
+      return last.stopped;
     },
     async destroy() {
       calls.push('destroy');
+      current?.stop();
       container.running = false;
     },
     async setInactivityTimeout() {},
@@ -111,8 +182,11 @@ export function createFakeContainer(options: FakeContainerOptions = {}) {
       };
       execs.push(call);
       let result: FakeExecResult | undefined;
-      if (argv[0] === 'true' && notReady > 0) {
-        notReady--;
+      if (argv[0] === 'true' && current?.hang) {
+        return new Promise<never>(() => {});
+      }
+      if (argv[0] === 'true' && (notReady > 0 || current?.ready === false)) {
+        notReady -= notReady > 0 ? 1 : 0;
         throw new Error('container is starting');
       }
       result = await options.exec?.(call);

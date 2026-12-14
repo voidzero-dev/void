@@ -1,4 +1,5 @@
 import { ROUTE_EXTENSIONS } from '../shared/file-extensions.ts';
+import { parseRouteSegment } from '../shared/route-segment.ts';
 
 export type RouteEnvironment = 'dev' | 'prod';
 
@@ -68,8 +69,10 @@ function parsePath(relativePath: string, isWebSocketRoute: boolean): RouteDefini
   let catchAll = false;
 
   const converted = filtered.map((segment) => {
+    // Two bracket groups, as in [from]-[to], are not one param.
+    const whole = segment.startsWith('[') && segment.endsWith(']') && !/\].*\[/.test(segment);
     // [...param] - catch-all with named param
-    if (segment.startsWith('[...') && segment.endsWith(']')) {
+    if (whole && segment.startsWith('[...')) {
       const paramName = segment.slice(4, -1);
       catchAll = true;
       if (paramName) {
@@ -79,11 +82,28 @@ function parsePath(relativePath: string, isWebSocketRoute: boolean): RouteDefini
       return '*';
     }
     // [param] - single dynamic param
-    if (segment.startsWith('[') && segment.endsWith(']')) {
+    if (whole) {
       const paramName = segment.slice(1, -1);
       params.push(paramName);
       return `:${paramName}`;
     }
+    if (!/\[[^\]]*\]/.test(segment)) {
+      return segment;
+    }
+    // ~[username] - fixed text around one param. Hono only reads a param at the
+    // start of a segment, so the pattern keeps the bracket form.
+    const parsed = parseRouteSegment(segment);
+    if (parsed.kind !== 'mixed' || /[{}]/.test(parsed.name)) {
+      throw new Error(
+        `Route '${path}': '${segment}' is not a valid path segment. A segment can combine fixed text with one [param], such as ~[username] or [id].json. A catch-all [...param] must be the whole segment.`,
+      );
+    }
+    if (isWebSocketRoute) {
+      throw new Error(
+        `WebSocket route '${path}': '${segment}' combines fixed text with a param, which WebSocket routes don't support. Use a whole-segment [param].`,
+      );
+    }
+    params.push(parsed.name);
     return segment;
   });
 
@@ -108,7 +128,8 @@ function parsePath(relativePath: string, isWebSocketRoute: boolean): RouteDefini
  * 2. Check for env suffix (.dev, .prod) → strip and record
  * 3. Strip trailing "index" segment
  * 4. Remove route group directories: (groupname)
- * 5. Convert [param] → :param, [...param] → :param{.+}, [...] → *
+ * 5. Convert [param] → :param, [...param] → :param{.+}, [...] → *. A segment with fixed
+ *    text around one param, such as ~[username], keeps its bracket form.
  * 6. Prefix with /
  */
 export function parseRouteFilename(relativePath: string): RouteDefinition {

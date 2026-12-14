@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { createDeployArtifact } from '@void/deploy-core';
-import type { DeployArtifact } from '@void/deploy-core';
+import type { DeployArtifact, DeployManifest } from '@void/deploy-core';
 import { resolve, join } from 'pathslash';
 import { analyzeApplication } from './application-routing.ts';
 import { resolveAssetConfig, hasApiRoutes, hasDocumentRoutes } from './asset-routing.ts';
@@ -18,15 +18,21 @@ import {
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
 import {
+  findIgnoredManagedCloudflareSettings,
+  formatIgnoredManagedCloudflareWarning,
+} from './cli/managed-cloudflare-config.ts';
+import {
   buildStaticManifest,
   collectAndHashAssets,
   collectWorkerFiles,
   resolveBrowserBinding,
+  resolveImagesBinding,
 } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
+import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
 import { managedWorkflowDefinitions } from './workflows/config.ts';
 import { FRAMEWORK_WORKFLOWS_ERROR } from './workflows/platform.ts';
@@ -79,6 +85,8 @@ export type PreparedDeployArtifact = {
   artifact: DeployArtifact;
   /** Static asset bytes keyed by URL path, encoded as base64. */
   assets: Record<string, string>;
+  /** Human-readable notices about the app's configuration, such as settings the deployment ignores. */
+  warnings: Array<string>;
 };
 
 /** Package an already-built app for managed deployment, without platform credentials. */
@@ -89,6 +97,12 @@ export async function prepareDeployArtifact(
   const config = readConfig(root);
   if (isNodeTarget(config.target) || config.output === 'static') {
     throw new Error('Artifact preparation requires a Void Cloudflare Worker build.');
+  }
+  function warningsFor(manifest: DeployManifest): Array<string> {
+    const warning = formatIgnoredManagedCloudflareWarning(
+      findIgnoredManagedCloudflareSettings(config, manifest),
+    );
+    return warning ? [warning] : [];
   }
   let preset = resolveStaticDeployPreset(root, config);
   let analysis: Awaited<ReturnType<typeof analyzeApplication>> | undefined;
@@ -114,20 +128,19 @@ export async function prepareDeployArtifact(
     if (!assetFiles.size) {
       throw new Error('Static build output is empty. Run the app build first.');
     }
+    const manifest = buildStaticManifest({
+      appType: preset.appType,
+      alwaysUseHttps: config.routing?.alwaysUseHttps,
+      hashedAssetsPrefix: 'assets',
+      notFound: config.routing?.notFound,
+      ...rules,
+    });
     return {
-      artifact: createDeployArtifact({
-        manifest: buildStaticManifest({
-          appType: preset.appType,
-          alwaysUseHttps: config.routing?.alwaysUseHttps,
-          hashedAssetsPrefix: 'assets',
-          notFound: config.routing?.notFound,
-          ...rules,
-        }),
-        assetManifest,
-      }),
+      artifact: createDeployArtifact({ manifest, assetManifest }),
       assets: Object.fromEntries(
         [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
       ),
+      warnings: warningsFor(manifest),
     };
   }
   analysis ??= await analyzeApplication(root, { config, environment: 'prod' });
@@ -171,6 +184,7 @@ export async function prepareDeployArtifact(
     {
       bindings,
       browser: resolveBrowserBinding(config, bindings),
+      images: resolveImagesBinding(config),
       alwaysUseHttps: config.routing?.alwaysUseHttps,
       storage: config.storage,
       database: typeof config.database === 'object' ? config.database : undefined,
@@ -202,6 +216,7 @@ export async function prepareDeployArtifact(
         notFound: config.routing?.notFound,
       }),
       options: {
+        bindingNames: analysis.bindingNames,
         compatibilityDate: compat?.compatibilityDate,
         compatibilityFlags: compat?.compatibilityFlags,
         cpuMs: config.worker?.limits?.cpu_ms,
@@ -213,6 +228,9 @@ export async function prepareDeployArtifact(
     config.routing?.revalidate,
     config.routing?.isr !== false,
   );
+  if (hasWorkerReadiness(workerDir, workerMain ?? 'index.js', workerFiles)) {
+    manifest.workerReadiness = true;
+  }
   const { assetManifest, assetFiles } = await collectAndHashAssets(clientDir);
   return {
     artifact: createDeployArtifact({
@@ -225,5 +243,6 @@ export async function prepareDeployArtifact(
     assets: Object.fromEntries(
       [...assetFiles].map(([path, bytes]) => [path, bytes.toString('base64')]),
     ),
+    warnings: warningsFor(manifest),
   };
 }

@@ -71,6 +71,7 @@ import {
   evaluateAiLimit,
   evaluateSandboxRuntimeLimit,
   evaluateBrowserRuntimeLimit,
+  evaluateMeteredLimit,
   UsageCounter,
 } from '../../src/usage-counter.ts';
 import type { CounterState, UsageEvent } from '../../src/usage-counter.ts';
@@ -86,12 +87,14 @@ function makeState(overrides: Partial<CounterState> = {}): CounterState {
     totalNeurons: 0,
     totalSandboxSeconds: 0,
     totalBrowserMs: 0,
+    totalImageTransformations: 0,
     plan: 'free',
     billingPeriodStart: '2026-01-01T00:00:00Z',
     requestsSuspended: false,
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
     browserSuspended: false,
+    imagesSuspended: false,
     projectSlugs: {},
     publishedBrowserPlans: {},
     projectOwnershipStarts: {},
@@ -1789,8 +1792,83 @@ describe('UsageCounter ownership changes', () => {
       JWT_SECRET,
       'p1',
       new Date(ownershipStartedAt),
+      undefined,
+      true,
     );
   });
+
+  it.each(['ai', 'browser'] as const)(
+    'wakes an idle counter to lift its %s block at the billing boundary',
+    async (service) => {
+      const period = '2026-01-01T00:00:00.000Z';
+      const nextPeriod = '2026-02-01T00:00:00.000Z';
+      vi.mocked(getUser).mockResolvedValue({
+        id: 'u1',
+        plan: 'free',
+        billing_cycle_start: period,
+      } as never);
+      // A browser-only plan has no AI polling to keep the alarm alive.
+      vi.mocked(resolvePlanLimits).mockResolvedValue({
+        ...getPlanLimits('free'),
+        aiNeuronsPerMonth: service === 'ai' ? 100 : 0,
+      });
+      vi.mocked(queryProjectAiUsage).mockImplementation(
+        async (_account, _token, _gateway, _secret, _id, since) => ({
+          neurons: since.toISOString() === period ? 100 : 0,
+        }),
+      );
+      const projectSlugs = { p1: 'app' };
+      const { counter, storage, kv } = makeCounter({
+        projectSlugs,
+        billingPeriodStart: period,
+        aiSuspended: service === 'ai',
+        browserSuspended: service === 'browser',
+      });
+      const key = `${service}-block:p1`;
+      kv.store.set(key, '1');
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime('2026-01-31T23:35:00Z');
+        // An upgraded counter may already be blocked with no alarm scheduled.
+        await counter.fetch(
+          new Request('https://do/init', {
+            method: 'POST',
+            body: JSON.stringify({
+              userId: 'u1',
+              plan: 'free',
+              billingPeriodStart: period,
+              projectSlugs,
+            }),
+          }),
+        );
+        expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+
+        vi.setSystemTime('2026-01-31T23:50:00Z');
+        await storage.deleteAlarm();
+        await counter.alarm();
+        expect(kv.store.get(key)).toBe('1');
+        const nextAlarm = await storage.getAlarm();
+        expect(nextAlarm).toBeGreaterThanOrEqual(Date.parse(nextPeriod));
+        expect(nextAlarm).toBeLessThanOrEqual(Date.parse(nextPeriod) + 60 * 60 * 1000);
+
+        vi.setSystemTime(nextAlarm!);
+        await storage.deleteAlarm();
+        await counter.alarm();
+        expect(kv.store.has(key)).toBe(false);
+        expect(storage.data.get('state')).toMatchObject({
+          billingPeriodStart: nextPeriod,
+          aiSuspended: false,
+          browserSuspended: false,
+        });
+        if (service === 'browser') {
+          expect(await storage.getAlarm()).toBeNull();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   describe('detached window lifecycle', () => {
     const billingPeriodStart = '2026-01-01T00:00:00.000Z';
@@ -1977,6 +2055,8 @@ describe('UsageCounter ownership changes', () => {
         JWT_SECRET,
         'retained',
         new Date('2026-02-01T00:00:00.000Z'),
+        undefined,
+        true,
       );
       expect(storage.data.get('state')).toMatchObject({
         billingPeriodStart: '2026-02-01T00:00:00.000Z',
@@ -2915,5 +2995,207 @@ describe('UsageCounter Browser Run metering', () => {
 
     expect(res.status).toBe(200);
     expect(kv.store.get('browser-block:p3')).toBe('1');
+  });
+});
+
+describe('UsageCounter Images metering', () => {
+  beforeEach(() => {
+    dbCalls.suspend.length = 0;
+  });
+
+  function imagesCall(callId: string, projectId = 'p1'): UsageEvent {
+    return {
+      projectId,
+      userId: 'u1',
+      slug: projectId,
+      requests: 0,
+      responseBytes: 0,
+      imagesCallId: callId,
+    };
+  }
+
+  it('treats 0 as unlimited and blocks once usage reaches the allowance', () => {
+    const limit = getPlanLimits('free').imageTransformationsPerMonth;
+    expect(
+      evaluateMeteredLimit('images', makeState({ totalImageTransformations: limit - 1 })),
+    ).toBe(false);
+    expect(evaluateMeteredLimit('images', makeState({ totalImageTransformations: limit }))).toBe(
+      true,
+    );
+    expect(
+      evaluateMeteredLimit(
+        'images',
+        makeState({ plan: 'sponsored', totalImageTransformations: 1e9 }),
+      ),
+    ).toBe(false);
+  });
+
+  it('counts transformations per account and bills a redelivered call once', async () => {
+    const { counter, storage } = makeCounter({ projectSlugs: { p1: 'p1', p2: 'p2' } });
+    await counter.fetch(recordRequest([imagesCall('a'), imagesCall('b', 'p2')], 'u1', 'pro'));
+    const res = await counter.fetch(recordRequest([imagesCall('a'), imagesCall('c')], 'u1', 'pro'));
+
+    expect(await res.json()).toMatchObject({
+      totalImageTransformations: 3,
+      imagesSuspended: false,
+    });
+    const persisted = storage.data.get('state') as CounterState;
+    expect(persisted.totalRequests).toBe(0);
+    expect(persisted.totalBrowserMs).toBe(0);
+  });
+
+  it('blocks every owned project when the plan allowance is reached', async () => {
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'free' } as never);
+    const { counter, kv, storage } = makeCounter({
+      projectSlugs: { p1: 'p1', p2: 'p2' },
+      totalImageTransformations: getPlanLimits('free').imageTransformationsPerMonth - 2,
+    });
+
+    await counter.fetch(recordRequest([imagesCall('a')], 'u1', 'free'));
+    expect(kv.store.has('images-block:p1')).toBe(false);
+
+    await counter.fetch(recordRequest([imagesCall('b')], 'u1', 'free'));
+    expect(kv.store.get('images-block:p1')).toBe('1');
+    expect(kv.store.get('images-block:p2')).toBe('1');
+    expect((storage.data.get('state') as CounterState).imagesSuspended).toBe(true);
+    // Images limits never suspend the account, its routes or Browser Run.
+    expect(dbCalls.suspend).toEqual([]);
+    expect(kv.store.has('browser-block:p1')).toBe(false);
+  });
+
+  it('lifts the block when a plan change raises the allowance', async () => {
+    const { counter, kv } = makeCounter({
+      plan: 'free',
+      imagesSuspended: true,
+      totalImageTransformations: 5000,
+      projectSlugs: { p1: 'p1' },
+    });
+    kv.store.set('images-block:p1', '1');
+
+    await counter.fetch(
+      new Request('https://do/reevaluate-sandbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'pro' }),
+      }),
+    );
+    expect(kv.store.has('images-block:p1')).toBe(false);
+
+    vi.mocked(getUser).mockResolvedValue({ id: 'u1', plan: 'pro' } as never);
+    const res = await counter.fetch(
+      new Request('https://do/reevaluate-limits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId: 'u1' }),
+      }),
+    );
+    expect(await res.json()).toMatchObject({ imagesSuspended: false });
+  });
+
+  it('resets the count and lifts blocks at billing rollover', async () => {
+    const { counter, kv, storage } = makeCounter({
+      plan: 'free',
+      imagesSuspended: true,
+      totalImageTransformations: 1000,
+      projectSlugs: { p1: 'p1' },
+      billingPeriodStart: '2026-01-01T00:00:00Z',
+    });
+    kv.store.set('images-block:p1', '1');
+
+    await counter.fetch(rolloverRequest('2026-02-01T00:00:00Z', 'free', 'u1'));
+
+    const persisted = storage.data.get('state') as CounterState;
+    expect(persisted.totalImageTransformations).toBe(0);
+    expect(persisted.imagesSuspended).toBe(false);
+    expect(kv.store.has('images-block:p1')).toBe(false);
+  });
+});
+
+describe('UsageCounter AI usage read failures', () => {
+  beforeEach(async () => {
+    // Exercise the real GraphQL read so a failed response reaches the alarm as it would in production.
+    const actual = await vi.importActual<typeof import('../../src/routes/usage.ts')>(
+      '../../src/routes/usage.ts',
+    );
+    vi.mocked(queryProjectAiUsage).mockReset().mockImplementation(actual.queryProjectAiUsage);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ['an HTTP error', () => new Response('upstream unavailable', { status: 502 })],
+    [
+      'GraphQL errors',
+      () => Response.json({ data: null, errors: [{ message: 'dataset temporarily unavailable' }] }),
+    ],
+  ])('keeps AI blocks and the last sample when the read returns %s', async (_label, response) => {
+    const fetchMock = vi.fn(async () => response());
+    vi.stubGlobal('fetch', fetchMock);
+    const { counter, kv, storage } = makeCounter({
+      plan: 'solo',
+      totalNeurons: 400_000,
+      aiSuspended: true,
+      projectSlugs: { p1: 'app' },
+      projectOwnershipStarts: { p1: '2026-01-01T00:00:00.000Z' },
+      projectNeurons: { p1: 400_000 },
+    });
+    kv.store.set('ai-block:p1', '1');
+    const before = structuredClone(storage.data.get('state'));
+
+    await expect(counter.alarm()).rejects.toThrow('AI usage query');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(kv.store.get('ai-block:p1')).toBe('1');
+    expect(storage.data.get('state')).toEqual(before);
+    expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+  });
+
+  it('leaves a new billing period for the scheduler when the read fails during an alarm rollover', async () => {
+    const period = '2026-01-01T00:00:00.000Z';
+    const nextPeriod = '2026-02-01T00:00:00.000Z';
+    vi.mocked(getUser).mockResolvedValue({
+      id: 'u1',
+      plan: 'solo',
+      billing_cycle_start: period,
+    } as never);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('upstream unavailable', { status: 502 })),
+    );
+    const { counter, kv, storage } = makeCounter({
+      plan: 'solo',
+      billingPeriodStart: period,
+      billingPeriodInitialized: true,
+      totalNeurons: 400_000,
+      aiSuspended: true,
+      projectSlugs: { p1: 'app' },
+      projectNeurons: { p1: 400_000 },
+    });
+    kv.store.set('ai-block:p1', '1');
+    const before = structuredClone(storage.data.get('state'));
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime('2026-02-01T00:30:00Z');
+      await expect(counter.alarm()).rejects.toThrow('AI usage query');
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // The new period lifts last period's blocks, but the period itself is
+    // committed only by a successful alarm or the scheduler's rollover.
+    expect(kv.store.get('ai-block:p1')).toBeUndefined();
+    expect(storage.data.get('state')).toEqual(before);
+
+    const res = await counter.fetch(rolloverRequest(nextPeriod, 'solo', 'u1'));
+    expect(await res.json()).toMatchObject({ rolled: true });
+    expect(storage.data.get('state')).toMatchObject({
+      billingPeriodStart: nextPeriod,
+      totalNeurons: 0,
+      projectNeurons: {},
+      aiSuspended: false,
+    });
   });
 });

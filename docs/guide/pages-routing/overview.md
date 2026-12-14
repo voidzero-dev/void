@@ -107,6 +107,27 @@ Pair a page with a `.server.ts` file for server code, such as `about.server.ts` 
 
 File-based routing rules are the same as [server routing](../server-routing.md): `[param]` for dynamic segments, `[...param]` for catch-all, `(group)/` for route groups, and a `.dev` or `.prod` suffix for [environment-only pages](#environment-only-pages).
 
+### Text around a parameter
+
+A segment can combine fixed text with one parameter. `pages/~[username].tsx` renders `/~ada` with `username` set to `"ada"`:
+
+```
+pages/
+  ~me.tsx           →  /~me
+  ~[username].tsx   →  /~ada, /~grace
+  [slug].tsx        →  /ada, /~
+```
+
+A static page such as `~me.tsx` takes priority over `~[username].tsx`, which takes priority over `[slug].tsx`. The parameter needs at least one character, so `/~` falls through to `[slug].tsx`. See [overlapping routes](../server-routing.md#overlapping-routes) for the full rules.
+
+Build links with the same pattern:
+
+```ts
+import { routeUrl } from 'void/routes';
+
+routeUrl('/~[username]', { params: { username: 'ada' } }); // '/~ada'
+```
+
 ### Environment-only pages
 
 Add a `.dev` or `.prod` suffix before the extension to choose when a page is available:
@@ -317,8 +338,6 @@ import { Link } from '@void/solid';
 :::
 
 `prefetch` and `reloadDocument` work only with GET links. GET `data` becomes query parameters; use scalar values or arrays.
-
-After an update that changes the page-data format, open tabs reload on their next navigation.
 
 For programmatic navigation, use `useRouter()`. Pass a typed destination object to `visit()`, `prefetch()`, or `flush()`:
 
@@ -590,13 +609,45 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 <Link href="/dashboard" prefetch>Dashboard</Link>
 ```
 
-The page loads on hover, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it.
+The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
 For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
 
 `Link` skips prefetching when the browser reports data saver or a 2G connection. Only Chromium-based browsers report these settings. See [Prefetching](../../reference/api/pages.md#prefetching) for all strategies and cache options.
 
 Prefetching runs the destination's loader, so keep loaders free of side effects such as counting views.
+
+### Reading the current page
+
+`useRouter().page` tells you which page is showing and its params, after `routing.rewrites`. For example, a layout can highlight a section for every page in `pages/(tools)/`, even when a rewrite such as `/t/:tool` serves them:
+
+```ts
+import { useRouter } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+// In a component:
+const router = useRouter();
+const inTools = () => router.page?.id.startsWith('(tools)/') ?? false;
+```
+
+While a visit loads, `useNavigation().page` is the destination, before its data arrives. See [Current page](../../reference/api/pages.md#router-page).
+
+### Matching a URL to a page
+
+To find out which page a link points to without visiting it, call [`matchPage()`](../../reference/api/pages.md#matchpage). For example, an app that saves bookmarks can describe a pasted URL:
+
+```ts
+import { matchPage } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+
+function describeBookmark(url: string): string {
+  const page = matchPage(url, { origins: ['https://example.com'] });
+  if (page?.pattern === '/people/[username]') {
+    return `Profile of ${page.params.username}`;
+  }
+  return url;
+}
+```
+
+It applies `routing.rewrites`, so `/~jdoe` matches `pages/people/[username]` when a rewrite sends it there. It doesn't run the page's loader.
 
 ## Scroll Restoration
 
@@ -605,7 +656,7 @@ Void manages scroll position for Pages automatically:
 - **Back/forward navigation and reloads** restore the saved scroll position.
 - **New navigation** scrolls to the top of the page.
 - **Actions and forms** keep scroll when updating the current page. Redirects follow normal navigation behavior.
-- **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely.
+- **Hash links** (`/docs#api`) scroll to the target element. Same-page hash links (`#section`) skip the server fetch entirely. If the target renders later, such as inside Suspense or after client-side data loads, Void scrolls to it when it appears, unless the visitor turns the mouse wheel, clicks, taps, or presses a key first. It waits up to 10 seconds.
 
 To scroll to the top (or to the URL’s hash) on Back, Forward, and reload, pass `scrollRestoration: false` to the adapter you already use in your Vite `plugins` list:
 

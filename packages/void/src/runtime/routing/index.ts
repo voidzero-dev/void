@@ -22,13 +22,22 @@ import {
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
-import { SHARED_CACHE_HEADERS, authDependentRequests } from '../auth/response.ts';
+import { installRequestKindDefaults } from '../../pages/request-kind.ts';
+import {
+  SHARED_CACHE_HEADERS,
+  authDependentRequests,
+  requestSessionCookies,
+  withSessionCookie,
+} from '../auth/response.ts';
 import { VoidAssetRewriteError } from '../handler/index.ts';
 import type { CloudContext } from '../handler/index.ts';
 import { convertReturnValue } from '../handler/response.ts';
 import { ASSET_EXTENSIONS } from './assets.ts';
+import { markRouteResponse, markRuleCachePolicy } from './cache-policy-source.ts';
 import { markRouteHandler } from './pages.ts';
 import { toUrlString } from './route-url.ts';
+import { stripSegmentParams } from './segment-params.ts';
+import type { SegmentParams } from './segment-params.ts';
 import { isUnchangedStaticAsset, markStaticAsset } from './static-asset-marker.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { createErrorRenderer } from './errors.ts';
@@ -55,6 +64,8 @@ export type RoutingContext = Context & {
   rewrite: (path: string | RouteDestination) => Promise<Response>;
   originalUrl: () => URL | null;
   isRewritten: () => boolean;
+  isClientNavigation: () => boolean;
+  isPrefetch: () => boolean;
 };
 type DirectoryGuard = (c: Context, next: Next) => Response | void | Promise<Response | void>;
 export type RoutingRuntime = {
@@ -78,7 +89,7 @@ export type RoutingRuntime = {
 const directoryDenials = new WeakSet<Request>();
 export const isDirectoryDenial = (request: Request): boolean => directoryDenials.has(request);
 
-type NotFoundOrigin = 'miss' | 'guard' | 'endpoint';
+type NotFoundOrigin = 'miss' | 'rewritten-miss' | 'guard' | 'endpoint';
 
 // Match Hono's default response for apps that do not install a Pages error handler.
 const defaultDirectoryError: ErrorHandler = (error, c) => {
@@ -99,6 +110,8 @@ export function createRoutingRuntime(
     managedDispatch?: boolean;
     blockedAssetExtensions?: Array<string>;
     middlewareDiagnostic?: string;
+    /** Fixed text around params in segments such as `~[username]`, by Hono path. */
+    segmentParams?: SegmentParams;
   } = {},
 ): RoutingRuntime {
   const originalUrls = new WeakMap<Request, URL>();
@@ -271,6 +284,12 @@ export function createRoutingRuntime(
     });
   };
   const dispatch = async (request: Request, c: Context, trace: string): Promise<Response> => {
+    // The rewritten request sends a session this request resolved or started, as the browser
+    // will next, so every lookup there finds it, including direct Better Auth API calls.
+    const session = requestSessionCookies.get(c.req.raw);
+    if (session) {
+      request.headers.set('cookie', withSessionCookie(request.headers.get('cookie'), session));
+    }
     const response = annotate(
       await (options.nodeTarget
         ? app.fetch(request, c.env)
@@ -291,7 +310,7 @@ export function createRoutingRuntime(
           markOrigin(c, response, 'endpoint');
         }
       } else {
-        markOrigin(c, response, 'miss');
+        markOrigin(c, response, 'rewritten-miss');
       }
     }
     return response;
@@ -363,6 +382,9 @@ export function createRoutingRuntime(
   };
   const contextMiddleware: MiddlewareHandler = async (context, next) => {
     const c = context as RoutingContext;
+    if (options.segmentParams) {
+      stripSegmentParams(c, options.segmentParams);
+    }
     if (directoryDenials.delete(c.req.raw)) {
       intentionalNotFoundRequests.delete(c.req.raw);
     }
@@ -427,18 +449,28 @@ export function createRoutingRuntime(
     };
     c.originalUrl = () => originalUrls.get(c.req.raw) ?? null;
     c.isRewritten = () => originalUrls.has(c.req.raw);
+    installRequestKindDefaults(c);
     await responseContext.run(c, next);
     c.res = pagesRedirectResponse(c.req.raw, c.res);
     protectPageActionResultCache(c.res.headers);
     if (c.res.status === 404) {
       const origin = originOf(c, c.res);
+      if (options.managedDispatch && c.req.method === 'GET' && /\/[^/]+\.[^/]+$/.test(c.req.path)) {
+        // Only the router's final miss may be replaced by a retained asset in dispatch.
+        // Explicit notFound(), directory denials and middleware replacements keep their responses.
+        if (origin === 'miss' && !c.isRewritten()) {
+          c.header('X-Void-Asset-Miss', '1');
+        } else if (c.res.headers.has('X-Void-Asset-Miss')) {
+          c.header('X-Void-Asset-Miss', undefined);
+        }
+      }
       if (origin === 'guard') {
         // Hono's final HEAD copy retains this request object.
         directoryDenials.add(c.req.raw);
         intentionalNotFoundRequests.add(c.req.raw);
         c.header('X-Void-No-Match', undefined);
       }
-      if (trackAssetMisses && origin !== 'miss') {
+      if (trackAssetMisses && origin !== 'miss' && origin !== 'rewritten-miss') {
         intentionalNotFoundRequests.add(c.req.raw);
       }
     }
@@ -660,6 +692,9 @@ export function createRoutingRuntime(
           continue;
         }
         c.header(name, value, { append: key === 'set-cookie' });
+        if (key === 'cache-control' && !asset) {
+          markRuleCachePolicy(c);
+        }
       }
       if (asset) {
         // A configured Cache-Control is the file's policy from here on, so auth
@@ -769,9 +804,14 @@ export function createHttpRouteHandler(
   load: () => Promise<Record<string, (c: CloudContext) => unknown>>,
   method: string,
 ): (c: Context) => Promise<Response> {
-  return markRouteHandler(async (c: Context) =>
-    convertReturnValue(await (await load())[method](c as CloudContext)),
-  );
+  return markRouteHandler(async (c: Context) => {
+    // Hono merges a Cache-Control that middleware set before `next()` into the
+    // handler's response, so it isn't the handler's own. Reading `c.res` here
+    // would create Hono's response early and let middleware headers win.
+    const inherited = c.newResponse(null).headers.has('cache-control');
+    const response = convertReturnValue(await (await load())[method](c as CloudContext));
+    return markRouteResponse(c, response, inherited);
+  });
 }
 
 export {

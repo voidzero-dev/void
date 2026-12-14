@@ -69,4 +69,5 @@ If the cached page expires before your next deploy, the next request waits for a
 
 - Prerender happens once per deployment, before traffic is routed to the new version. Prerendered pages are cached at the edge.
 - Only paths with a positive revalidate TTL are prerendered (TTL `0` is skipped).
-- Prerender failures are logged but never block the deploy. The page will render on the first request as usual.
+- Prerender failures never block the deploy. A page that fails, or takes longer than 30 seconds, is skipped with a warning and renders on its first request.
+- A deploy can prerender up to 1,000 pages with a positive revalidate TTL. A deploy with more fails before it starts; set `export const prerender = false` on some pages to render them on request.

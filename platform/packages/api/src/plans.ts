@@ -95,10 +95,33 @@ export function parseSavedPlanCatalog(
   }
 }
 
-export async function writePlanCatalog(db: DbOrTx, catalog: PlatformPlanCatalog): Promise<void> {
+/**
+ * Saves the catalog. While Cloudflare Images is off, the Images limit stays out of
+ * the saved plans: a runtime from before Images requires exactly its own limit keys
+ * and can still be a rollback target. Reads fill the limit back in from the
+ * defaults. With Images on, the runtime's `images` flag blocks that rollback.
+ * `images` is the installation's `images` capability.
+ */
+export async function writePlanCatalog(
+  db: DbOrTx,
+  catalog: PlatformPlanCatalog,
+  { images }: { images: boolean },
+): Promise<void> {
+  const parsed = parsePlatformPlanCatalog(catalog);
+  const saved = images
+    ? parsed
+    : {
+        ...parsed,
+        plans: parsed.plans.map((plan) => ({
+          ...plan,
+          limits: Object.fromEntries(
+            Object.entries(plan.limits).filter(([key]) => key !== 'imageTransformationsPerMonth'),
+          ),
+        })),
+      };
   await db.transaction(async (tx) => {
     await guardWorkflowStateWrite(tx);
-    await setPlatformSetting(tx, PLAN_CATALOG_SETTING, parsePlatformPlanCatalog(catalog));
+    await setPlatformSetting(tx, PLAN_CATALOG_SETTING, saved);
   });
 }
 

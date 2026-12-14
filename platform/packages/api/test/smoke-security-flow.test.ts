@@ -195,8 +195,9 @@ describe('security smoke flow', () => {
       'POST /operator/v1/projects/p1/security/policy {"override":"always"}',
       'POST /operator/v1/projects/p1/security/budget {"monthlyUsd":5}',
       'GET all scans',
-      'POST /operator/v1/security/policy {"mode":"public","dryRun":true}',
-      'POST /operator/v1/security/policy {"mode":"public","expectedRevision":7}',
+      // Selected projects only: no other project without the rule always gets a scan.
+      'POST /operator/v1/security/policy {"mode":"selected","dryRun":true}',
+      'POST /operator/v1/security/policy {"mode":"selected","expectedRevision":7}',
       'GET /operator/v1/security/policy',
       'deploy',
       'GET all scans',
@@ -213,16 +214,26 @@ describe('security smoke flow', () => {
       'logout',
     ]);
     expect(state.mode).toBe('disabled');
+    expect(log).toContain(
+      'Policy set to selected for this run: only projects with the rule always are scanned.',
+    );
+    expect(log).toContain('Policy set back to Off.');
     expect(log).toContain('Finding F-1: severity critical, verdict confirmed.');
   });
 
-  it('writes no policy when scanning is already on', async () => {
-    const { state, calls, run } = harness({ mode: 'all' });
-    expect(await run()).toBe(0);
-    expect(calls.some((call) => call.startsWith('POST /operator/v1/security/policy'))).toBe(false);
-    expect(calls).not.toContain(ALL_SCANS);
-    expect(state.revision).toBe(7);
-  });
+  it.each(['public', 'all', 'selected'])(
+    'writes no policy when the mode is already %s',
+    async (mode) => {
+      const { state, calls, run } = harness({ mode });
+      expect(await run()).toBe(0);
+      expect(state.mode).toBe(mode);
+      expect(calls.some((call) => call.startsWith('POST /operator/v1/security/policy'))).toBe(
+        false,
+      );
+      expect(calls).not.toContain(ALL_SCANS);
+      expect(state.revision).toBe(7);
+    },
+  );
 
   it('cancels only the scans of other projects that this run turned on, while its scan waits', async () => {
     let deployed = false;
@@ -245,6 +256,10 @@ describe('security smoke flow', () => {
     });
     expect(await run()).toBe(0);
     expect(calls.filter((call) => call.includes('/cancel'))).toEqual([cancel('ks')]);
+    // Canceled while the run's scan waits, before cleanup turns the policy Off.
+    expect(calls.indexOf(cancel('ks'))).toBeLessThan(
+      calls.indexOf('POST /operator/v1/security/policy {"mode":"disabled","expectedRevision":8}'),
+    );
     expect(log).toContain(
       "Scan old of project app-old (deploy, @cf/deepseek-ai/deepseek-v4.1-flash-1017) is already running; this run's scan may wait for it.",
     );
@@ -311,6 +326,30 @@ describe('security smoke flow', () => {
     expect(await h.run()).toBe(0);
     expect(h.calls.filter((call) => call.includes('/cancel'))).toEqual([cancel('ks')]);
   });
+
+  it.each(['public', 'all'])(
+    'leaves other scans alone once someone switched the mode to %s',
+    async (mode) => {
+      let deployed = false;
+      const { calls, run } = harness({
+        onDeploy: (state) => {
+          deployed = true;
+          state.mode = mode;
+        },
+        routes: { [ALL_SCANS]: () => ({ scans: deployed ? [other('ks', 'queued')] : [] }) },
+      });
+      expect(await run()).toBe(0);
+      // The wait, between the deploy and the findings check, read the policy for the scan it
+      // found, and left it alone.
+      const deploy = calls.indexOf('deploy');
+      const findings = calls.indexOf('GET /projects/p1/security/findings?state=open&limit=100');
+      expect(findings).toBeGreaterThan(deploy);
+      const wait = calls.slice(deploy, findings);
+      expect(wait).toContain(ALL_SCANS);
+      expect(wait).toContain('GET /operator/v1/security/policy');
+      expect(calls.some((call) => call.includes('/cancel'))).toBe(false);
+    },
+  );
 
   it('leaves other scans alone once someone else changed the policy', async () => {
     let deployed = false;
@@ -457,12 +496,16 @@ describe('security smoke flow', () => {
     expect(state.mode).toBe('disabled');
   });
 
-  it('leaves the policy alone when someone else changed the mode', async () => {
-    const { calls, log, run } = harness({ onDeploy: (state) => (state.mode = 'all') });
-    expect(await run()).toBe(0);
-    expect(log).toContain('Policy is now all; someone changed it, so it is left as is.');
-    expect(calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
-  });
+  it.each(['public', 'all'])(
+    'leaves the policy alone when someone else changed the mode to %s',
+    async (mode) => {
+      const { state, calls, log, run } = harness({ onDeploy: (s) => (s.mode = mode) });
+      expect(await run()).toBe(0);
+      expect(log).toContain(`Policy is now ${mode}; someone changed it, so it is left as is.`);
+      expect(calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
+      expect(state.mode).toBe(mode);
+    },
+  );
 
   it('leaves the policy alone when someone changed another setting during the run', async () => {
     const { calls, log, run } = harness({
@@ -510,6 +553,7 @@ describe('security smoke flow', () => {
     expect(await h.run()).toBe(1);
     expect(h.calls.some((call) => call.includes('"mode":"disabled"'))).toBe(false);
     expect(h.calls).toContain('DELETE /projects/p1');
+    expect(h.log).toContain('Policy is selected, but this run cannot tell whether it set that.');
     expect(h.log.at(-1)).toBe(
       'Manual cleanup needed on https://api.platform.example.test: void platform security policy disabled (only if this run turned it on)',
     );
@@ -740,7 +784,7 @@ describe('security smoke diagnosis', () => {
     expect(log).toContain('Canceled scan ss_1: it cannot report the planted bug.');
     expect(block(log)).toContain('  sessions: unknown (no runner status for this scan)');
     expect(log).toContain(
-      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules.`,
+      `Security smoke failed: Scan ss_1 cannot report the planted bug: its input has no ${PLANTED_FILE}. Likely cause: At least one Worker module had no source map (coverage note no-source-maps) and the scan input had no ${PLANTED_FILE}, so the scan saw the planted route only as bundled code (e.g. _worker/assets/search-B1.js, _worker/index.js). Check that the Worker build emits .map modules and an original sources file beside the Worker directory, which the CLI uploads with them.`,
     );
   });
 
@@ -826,6 +870,41 @@ describe('security smoke diagnosis', () => {
     // Printed before cleanup deletes the project and its raw output.
     expect(calls.lastIndexOf(FINDINGS)).toBeLessThan(calls.indexOf('DELETE /projects/p1'));
   });
+
+  it.each([
+    [
+      'container_start_timeout',
+      { ms: 120_000, starts: 1 },
+      'The scanner container did not start within 120 s (container_start_timeout).',
+      '120 s, 1 start',
+    ],
+    [
+      'container_start_failed',
+      { ms: 4240, starts: 2 },
+      'The scanner container stopped while starting (container_start_failed).',
+      '4.2 s, 2 starts',
+    ],
+  ])(
+    'says in plain words when the scanner container did not start (%s)',
+    async (errorClass, containerStart, cause, start) => {
+      const { log, run } = harness({
+        routes: {
+          ...ended('failed', 'infrastructure'),
+          [DETAIL]: () => ({
+            ...detail({
+              scan: { status: 'failed', statusReason: 'infrastructure', errorClass },
+              runner: null,
+            }),
+            containerStart,
+          }),
+        },
+      });
+      expect(await run()).toBe(1);
+      const lines = block(log);
+      expect(lines).toContain(`    - ${cause}`);
+      expect(lines).toContain(`  container start: ${start}`);
+    },
+  );
 
   it('says which raw output part the API could not read', async () => {
     const { log, run } = harness({

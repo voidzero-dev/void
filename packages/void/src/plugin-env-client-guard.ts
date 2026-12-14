@@ -1,6 +1,6 @@
 import { relative } from 'pathslash';
 import { parseSync } from 'vite';
-import type { Plugin } from 'vite';
+import type { Plugin, Rolldown } from 'vite';
 import { bindingResolver } from './shared/ast-bindings.ts';
 import { asAstProgram, isIdentifier, isMemberExpression } from './shared/ast.ts';
 import type {
@@ -59,6 +59,16 @@ export function isVoidEnvScriptCandidate(id: string, code: string): boolean {
   }
   return code.includes('void/env');
 }
+
+/**
+ * Hook filter for the guard and fold transforms. Rolldown tests it before it calls into
+ * JavaScript, so most modules, dependencies included, skip both hooks. It must admit every
+ * module that `isVoidEnvScriptCandidate` accepts.
+ */
+export const VOID_ENV_TRANSFORM_FILTER: Rolldown.HookFilter = {
+  id: { exclude: /\/node_modules\// },
+  code: 'void/env',
+};
 
 export type ImportBindings = {
   /** Identifiers that are the `env` proxy directly (e.g. `import { env }` or `import { env as e }`). */
@@ -242,83 +252,86 @@ export function envClientGuardPlugin(root: string): Plugin {
     // SFC source and `parseSync` bails — the server-only leak then slips
     // through to runtime. `.ts`/`.tsx` files don't care about order.
     enforce: 'post',
-    async transform(code, id) {
-      // Only run on the client environment. SSR, worker, RSC etc. legitimately
-      // read server keys via the same `void/env` import.
-      if (this.environment?.name !== 'client') {
-        return;
-      }
+    transform: {
+      filter: VOID_ENV_TRANSFORM_FILTER,
+      async handler(code, id) {
+        // Only run on the client environment. SSR, worker, RSC etc. legitimately
+        // read server keys via the same `void/env` import.
+        if (this.environment?.name !== 'client') {
+          return;
+        }
 
-      // Bail out cheaply before the schema load.
-      if (!isVoidEnvScriptCandidate(id, code)) {
-        return;
-      }
+        // Bail out cheaply before the schema load.
+        if (!isVoidEnvScriptCandidate(id, code)) {
+          return;
+        }
 
-      // No env.ts in the project → nothing to enforce against.
-      const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
-      if (!_hasRegisteredSchema()) {
-        return;
-      }
-      const schema = _getRegisteredSchema();
-      if (!schema || Object.keys(schema).length === 0) {
-        return;
-      }
+        // No env.ts in the project → nothing to enforce against.
+        const { _hasRegisteredSchema, _getRegisteredSchema } = await loadEnvPublic();
+        if (!_hasRegisteredSchema()) {
+          return;
+        }
+        const schema = _getRegisteredSchema();
+        if (!schema || Object.keys(schema).length === 0) {
+          return;
+        }
 
-      let parsed: ReturnType<typeof parseSync>;
-      try {
-        parsed = parseSync(id, code);
-      } catch {
-        // If the file doesn't parse with the rolldown parser, leave it alone
-        // — Vite's own pipeline will surface the syntax error.
-        return;
-      }
+        let parsed: ReturnType<typeof parseSync>;
+        try {
+          parsed = parseSync(id, code);
+        } catch {
+          // If the file doesn't parse with the rolldown parser, leave it alone
+          // — Vite's own pipeline will surface the syntax error.
+          return;
+        }
 
-      const program = asAstProgram(parsed.program);
-      const bindings = extractEnvBindings(program);
-      if (!bindings) {
-        return;
-      }
+        const program = asAstProgram(parsed.program);
+        const bindings = extractEnvBindings(program);
+        if (!bindings) {
+          return;
+        }
 
-      const hits = findHits(program, bindings);
-      if (hits.length === 0) {
-        return;
-      }
+        const hits = findHits(program, bindings);
+        if (hits.length === 0) {
+          return;
+        }
 
-      const offsets = buildOffsetIndex(code);
-      const relPath = relative(root, id.split('?')[0]) || id;
+        const offsets = buildOffsetIndex(code);
+        const relPath = relative(root, id.split('?')[0]) || id;
 
-      for (const hit of hits) {
-        const { line, column } = offsetToLineCol(offsets, hit.start);
+        for (const hit of hits) {
+          const { line, column } = offsetToLineCol(offsets, hit.start);
 
-        if (hit.kind === 'warn') {
-          this.warn({
+          if (hit.kind === 'warn') {
+            this.warn({
+              message:
+                `Computed access to "env[…]" at ${relPath}:${line}:${column} cannot be statically verified. ` +
+                `If the key being read is server-only, this will throw at runtime in the browser. ` +
+                `Prefer literal property access (env.VITE_FOO) so the build can check the split.`,
+              loc: { line, column, file: id },
+            });
+            continue;
+          }
+
+          const key = hit.property;
+          // Unknown to the schema? Could be a CF binding or a typo — neither
+          // is the guard's concern. The runtime proxy still catches misuse.
+          if (!(key in schema)) {
+            continue;
+          }
+          if (isClientEnvKey(key)) {
+            continue;
+          }
+
+          this.error({
             message:
-              `Computed access to "env[…]" at ${relPath}:${line}:${column} cannot be statically verified. ` +
-              `If the key being read is server-only, this will throw at runtime in the browser. ` +
-              `Prefer literal property access (env.VITE_FOO) so the build can check the split.`,
+              `Server-only env "${key}" referenced from client code at ${relPath}:${line}:${column}.\n` +
+              `If this should be available in the browser, rename it with the VITE_* prefix in env.ts.\n` +
+              `If it must stay server-only, remove this reference and read the value via a server route or loader.`,
             loc: { line, column, file: id },
           });
-          continue;
         }
-
-        const key = hit.property;
-        // Unknown to the schema? Could be a CF binding or a typo — neither
-        // is the guard's concern. The runtime proxy still catches misuse.
-        if (!(key in schema)) {
-          continue;
-        }
-        if (isClientEnvKey(key)) {
-          continue;
-        }
-
-        this.error({
-          message:
-            `Server-only env "${key}" referenced from client code at ${relPath}:${line}:${column}.\n` +
-            `If this should be available in the browser, rename it with the VITE_* prefix in env.ts.\n` +
-            `If it must stay server-only, remove this reference and read the value via a server route or loader.`,
-          loc: { line, column, file: id },
-        });
-      }
+      },
     },
   };
 }

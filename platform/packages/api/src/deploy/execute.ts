@@ -16,6 +16,7 @@ import {
   getDeployment,
   createDeployment,
   updateDeploymentStatus,
+  releaseDeploymentCompensation,
   updateProjectType,
   getActiveDeployment,
   listProjectSecretNames,
@@ -57,6 +58,11 @@ import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../security/
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
 import { recheckPublicRequestBestEffort } from '../security/public-gate-flow.ts';
 import type { DeployManifest, Deployment, Project } from '../types.ts';
+import {
+  listStoredWorkerModules,
+  workerModuleKey,
+  writeWorkerModuleIndex,
+} from '../worker-modules.ts';
 import { blobWorkerModule } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
 import { zeroTrustNotReadyMessage } from '../zero-trust/errors.ts';
@@ -68,6 +74,7 @@ import {
   SUPERSEDED_BUILD_ERROR_MESSAGE,
 } from './guards.ts';
 import { runDeploymentPipeline } from './pipeline.ts';
+import { prerenderLimitError } from './prerender.ts';
 import {
   requireActiveDeployAccess,
   cutoverIntentKey,
@@ -78,6 +85,7 @@ import {
   databaseTimestampMs,
   CUTOVER_RECOVERY_STALE_MS,
   replayDeploymentCutover,
+  publishRecentAssetDeployments,
   clearProjectExternalState,
 } from './recovery.ts';
 import type { CutoverMarker } from './recovery.ts';
@@ -133,6 +141,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // runtime — narrow by hand. The ApiEnv route registry guarantees the
   // path matched.
   const projectId = context.req.param('id') as string;
+  const startedAt = Date.now();
   const access = await requireProjectRouteCapability(context, projectId, 'deploy');
   if (access instanceof Response) {
     return access;
@@ -277,6 +286,10 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return context.json({ event: 'error', message: shapeError }, 400);
   }
   const incomingManifest = body.manifest as DeployManifest;
+  const prerenderError = prerenderLimitError(incomingManifest);
+  if (prerenderError) {
+    return context.json({ event: 'error', message: prerenderError }, 400);
+  }
   if (incomingManifest.workflows?.length) {
     const scheduleError = workflowScheduleLimitError(
       incomingManifest.workflows,
@@ -581,9 +594,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // Keys derive from the authenticated project and the validated upload id,
   // so a request can only name objects under its own project's prefix.
   const uploadPrefix = workerInput ? deploymentInputPrefix(projectId, workerInput.id) : null;
+  // A store upload names content-addressed objects the CLI found or put in
+  // this project's module store (design doc 0097).
+  const storeInput = workerInput?.store === true;
   const uploadedModules = (workerInput?.modules ?? []).map((module, index) => ({
     name: module.name,
-    key: `${uploadPrefix}${index}`,
+    key: storeInput ? workerModuleKey(projectId, module.sha256) : `${uploadPrefix}${index}`,
     digest: module.sha256,
     type: moduleContentType(module.name),
     size: module.size,
@@ -668,6 +684,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return capabilityUnavailable(context, 'flagship');
     }
   }
+  if (
+    incomingManifest.bindings.images !== undefined &&
+    !getPlatformCapabilities(context.env).images
+  ) {
+    return capabilityUnavailable(context, 'images');
+  }
 
   // Reject worker files for static manifest types. Without this check a
   // malformed CLI could send `workerFiles` for a `'spa'` / `'static'`
@@ -713,6 +735,19 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     durable && uploadPrefix !== null
       ? await uploadedDeploymentInput(uploadPrefix, body, uploadedModules, inputOptions)
       : null;
+  // The original sources stay in the store with the deployment; the input digest leaves them out.
+  const originalSources = storeInput ? workerInput?.originalSources : undefined;
+  const storeObjects = [
+    ...(workerInput?.modules ?? []),
+    ...(originalSources ? [originalSources] : []),
+  ];
+  if (uploadedInput && originalSources) {
+    uploadedInput.input.originalSources = {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
+    };
+  }
   if (uploadedInput) {
     // A retry of an admitted deploy gets its receipt even after the
     // operation's input cleanup deleted the upload. The precheck below
@@ -731,7 +766,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return deploymentReceiptResponse(context.get('db'), existing.id);
     }
   }
-  if (workerInput && uploadPrefix !== null) {
+  if (workerInput && uploadPrefix !== null && !storeInput) {
     const uploadProblem = await uploadedWorkerInputProblem(
       context.env.STATIC_ASSETS_R2,
       uploadPrefix,
@@ -747,6 +782,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // reaper, placeholder insert. Once the placeholder row exists, every
   // later failure must route through the catch / finally below to avoid
   // leaving it stranded in `pending`.
+  const stagingStartedAt = Date.now();
   const stagedInput = !durable
     ? null
     : uploadedInput
@@ -775,12 +811,17 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     | { canceling: string }
     | { conflictingFlagSecret: string }
     | { recoveryFailed: string }
-    | { cpuLimit: Readonly<{ requested: number; maximum: number }> };
+    | { cpuLimit: Readonly<{ requested: number; maximum: number }> }
+    | { missingWorkerModules: ReadonlyArray<string> };
   // Set only inside the admission transaction; read only after it commits.
   let recoveredSecurityScan: SecurityScanEnqueued | null = null;
+  let recoveredDeploymentId: string | null = null;
+  let replacedDeploymentId: string | null = null;
+  const transactionStartedAt = Date.now();
   try {
     precheckResult = await context.get('db').transaction(async (tx) => {
       recoveredSecurityScan = null;
+      recoveredDeploymentId = null;
       if (
         durable &&
         (await installationDeploymentAdmissionClosed(tx, context.env.PLATFORM_INSTALLATION_ID))
@@ -863,7 +904,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         .where(
           and(
             eq(deploymentOperations.project_id, projectId),
-            drizzleSql`${deploymentOperations.status} <> 'terminal'`,
+            drizzleSql`${deploymentOperations.status} NOT IN ('cleaning', 'terminal')`,
           ),
         )
         .limit(1);
@@ -921,6 +962,8 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             trigger: 'recovery',
           });
           recoveredCutover = { ...protectedDeployment, status: 'live', retained: true };
+          recoveredDeploymentId = protectedDeployment.id;
+          replacedDeploymentId = committedActiveDeploymentId;
         };
         const [intentRaw, readyRaw, compensated] = await Promise.all([
           context.env.ROUTING.get(cutoverIntentKey(protectedDeployment.id)),
@@ -990,12 +1033,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             protectedBuildInactive = true;
           }
           const protectedUpdatedAtMs = databaseTimestampMs(protectedDeployment.updated_at);
+          const protectedFresh =
+            protectedUpdatedAtMs === null ||
+            Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS;
+          // A compensating deployment moves Durable Object hosts back outside
+          // the project lock. Taking over then could publish this deploy while
+          // a delayed restore still lands on top of it.
           if (
-            protectedDeployment.status !== 'compensating' &&
-            !protectedBuildInactive &&
-            !protectedAssetsMissing &&
-            (protectedUpdatedAtMs === null ||
-              Date.now() - protectedUpdatedAtMs < CUTOVER_RECOVERY_STALE_MS)
+            protectedFresh &&
+            (protectedDeployment.status === 'compensating' ||
+              (!protectedBuildInactive && !protectedAssetsMissing))
           ) {
             throw new ConcurrentDeployError(protectedDeployment.id);
           }
@@ -1049,6 +1096,9 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 'cutover recovery compensation incomplete',
                 { force: true },
               );
+              // This recovery wrote only under the lock: the next deploy may
+              // retry it at once.
+              await releaseDeploymentCompensation(tx, protectedDeployment.id);
               recoveryFailedDeploymentId = protectedDeployment.id;
               logger.error('precheck', 'cutover_recovery_compensation_failed', compensationError, {
                 deploymentId: protectedDeployment.id,
@@ -1139,6 +1189,25 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       const currentLiveDeployment =
         recoveredCutover ??
         (committedActiveDeploymentId ? await getDeployment(tx, committedActiveDeploymentId) : null);
+      // Store modules must still exist. The collector takes this lock too, and
+      // the module index written below protects them once this commits.
+      if (workerInput && storeInput) {
+        const stored = await listStoredWorkerModules(
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+          'admission',
+        );
+        const missing = [
+          ...new Set(
+            storeObjects.flatMap((object) =>
+              stored.get(object.sha256)?.size === object.size ? [] : [object.sha256],
+            ),
+          ),
+        ];
+        if (missing.length > 0) {
+          return { missingWorkerModules: missing } as const;
+        }
+      }
       const deployment = await createDeployment(tx, projectId, null, null, null, {
         cliVersion,
         // Protect reused objects before the first inventory read. Unlike new
@@ -1161,6 +1230,15 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           input_prefix: stagedInput.prefix,
           payload: stagedInput.input,
         });
+      }
+      if (workerInput && storeInput) {
+        await writeWorkerModuleIndex(
+          context.env.STATIC_ASSETS_R2,
+          projectId,
+          deployment.id,
+          workerInput.modules.map((module) => module.sha256),
+          originalSources?.sha256,
+        );
       }
       return {
         deployment,
@@ -1193,6 +1271,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
     throw err;
   }
+  const transactionEndedAt = Date.now();
+  if (recoveredDeploymentId) {
+    await publishRecentAssetDeployments(
+      context.get('db'),
+      context.env,
+      projectId,
+      recoveredDeploymentId,
+      replacedDeploymentId,
+    );
+  }
   // The admission committed: finish a scan of a cutover it promoted to live.
   await finishSecurityScanEnqueue(context.env, context.get('db'), recoveredSecurityScan);
   await recheckPublicRequestBestEffort(context.env, context.get('db'), projectId, 'a deploy');
@@ -1223,6 +1311,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       503,
     );
   }
+  if ('missingWorkerModules' in precheckResult) {
+    const missing = precheckResult.missingWorkerModules;
+    return context.json(
+      {
+        event: 'error',
+        error: 'worker_modules_missing',
+        message: `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
+        missing,
+      },
+      409,
+    );
+  }
   if ('cpuLimit' in precheckResult) {
     return context.json(
       {
@@ -1248,6 +1348,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   const currentLiveDeployment = precheckResult.currentLiveDeployment;
   project = precheckResult.project;
   const originalActiveDeploymentId = currentLiveDeployment?.id ?? null;
+  logger.info('admission', 'admitted', {
+    execution: execution !== undefined,
+    gatesMs: stagingStartedAt - startedAt,
+    stagingMs: transactionStartedAt - stagingStartedAt,
+    transactionMs: transactionEndedAt - transactionStartedAt,
+    afterTransactionMs: Date.now() - transactionEndedAt,
+  });
 
   if (durable) {
     await dispatchDeploymentOperation(context.env, context.get('db'), preDeployment.id).catch(
@@ -1258,6 +1365,14 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     );
     return deploymentReceiptResponse(context.get('db'), preDeployment.id);
   }
+  // The admitted input's original sources, or the request's own when it runs here.
+  const keptSources =
+    execution?.operation.payload.originalSources ??
+    (originalSources && {
+      key: workerModuleKey(projectId, originalSources.sha256),
+      digest: originalSources.sha256,
+      size: originalSources.size,
+    });
   return await runDeploymentPipeline({
     context,
     owner: precheckResult.owner,
@@ -1281,6 +1396,13 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     gitRef,
     deployBuild,
     workerFiles,
+    ...(keptSources && {
+      originalSources: deploymentInputModule(
+        context.env.STATIC_ASSETS_R2,
+        { name: 'original-sources.json', type: 'application/json', ...keptSources },
+        keptSources.size,
+      ),
+    }),
     // Without the Queue the deploy runs in this request. Delete the CLI's
     // upload once it reaches a terminal state, as the Queue consumer does.
     releaseWorkerInput: uploadPrefix

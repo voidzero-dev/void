@@ -35,7 +35,11 @@ adminSystem.get('/health', async (context) =>
 );
 adminSystem.post('/backfill-queue-tokens', async (context) =>
   executeAuditedMutation(context, operatorAuditIntent('system/backfill-queue-tokens'), async () => {
-    const result = await backfillPlatformQueueTokens(context.env);
+    const result = await backfillPlatformQueueTokens(
+      context.env,
+      false,
+      context.req.query('cursor'),
+    );
     return {
       response: context.json(result),
       succeeded: result.errored === 0,

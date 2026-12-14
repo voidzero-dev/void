@@ -1,10 +1,10 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
-import { log, outro } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import type { BuildArgs } from './build-args.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { BuildLogsResponse } from './client.ts';
-import { dim, pc, printSuccess } from './output.ts';
+import { dim, pc, printSuccess, log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 import { getRequestedProjectSlug, resolveProjectBySlug } from './resolve-project.ts';
 

@@ -3,7 +3,8 @@
 //
 //   blob1 project ID · blob7 view kind · blob8 path · blob9 host
 //   blob10 referrer host · blob11 country · blob12 device · blob13 browser
-//   blob14 bot label · blob15 bot group ('' = human) · double5 = 1 for a view
+//   blob14 bot label · blob15 bot group ('' = human) · blob16 raw user agent
+//   double5 = 1 for a view
 //
 // Every count is SUM(_sample_interval * double5) over rows with double5 > 0, so
 // rows that are not page views (and rows written before the view fields
@@ -11,6 +12,7 @@
 // `analyticsStringLiteral`; column names and filters come from fixed tables.
 
 import type { VisitRange, VisitRangeId } from '@void/edge/visit-analytics';
+import { storedSize } from '../cloudflare-read-budget-store.ts';
 import { analyticsStringLiteral, formatAnalyticsDate } from '../routes/usage.ts';
 
 export type VisitTraffic = 'human' | 'bots' | 'all';
@@ -31,7 +33,7 @@ export const VISIT_TOP_LIMIT = 10;
 export const VISIT_BOT_LABEL_LIMIT = 6;
 
 export type VisitTopListName = 'pages' | 'referrers' | 'countries' | 'devices' | 'browsers';
-export type VisitQueryName = 'series' | VisitTopListName;
+export type VisitQueryName = 'series' | VisitTopListName | 'breakdown';
 
 // Fixed column per top list; nothing user-supplied picks a column.
 const TOP_LIST_COLUMNS: Readonly<Record<VisitTopListName, string>> = {
@@ -81,7 +83,7 @@ export interface VisitQuery {
   sql: string;
 }
 
-function baseWhere(input: VisitQueryInput): string {
+function baseWhere(input: Pick<VisitQueryInput, 'projectId' | 'window' | 'host' | 'path'>): string {
   let where = `blob1 = ${analyticsStringLiteral(input.projectId)}
       AND double5 > 0
       AND timestamp >= toDateTime(${analyticsStringLiteral(formatAnalyticsDate(input.window.from))})`;
@@ -138,6 +140,69 @@ export function buildVisitQueries(input: VisitQueryInput): Array<VisitQuery> {
     });
   }
   return queries;
+}
+
+/** A column `GET /projects/:id/analytics/breakdown` can group views by. */
+export type VisitBreakdownColumn = 'path' | 'userAgent';
+
+// Fixed column per breakdown name. `path` is the page path (blob8), so a Pages
+// nav view counts under its page, not the data file it fetched.
+const BREAKDOWN_COLUMNS: Readonly<Record<VisitBreakdownColumn, string>> = {
+  path: 'blob8',
+  userAgent: 'blob16',
+};
+
+// The accepted `by` values, in the column order they group and sort by.
+const BREAKDOWN_BY = {
+  path: ['path'],
+  userAgent: ['userAgent'],
+  'path,userAgent': ['path', 'userAgent'],
+} as const satisfies Record<string, ReadonlyArray<VisitBreakdownColumn>>;
+
+function isBreakdownBy(value: string): value is keyof typeof BREAKDOWN_BY {
+  return Object.hasOwn(BREAKDOWN_BY, value);
+}
+
+/** Reads `by`: `path`, `userAgent` or `path,userAgent`. Anything else is null. */
+export function parseVisitBreakdownBy(value: string): Array<VisitBreakdownColumn> | null {
+  return isBreakdownBy(value) ? [...BREAKDOWN_BY[value]] : null;
+}
+
+export const VISIT_BREAKDOWN_DEFAULT_LIMIT = 100;
+export const VISIT_BREAKDOWN_MAX_LIMIT = 1000;
+
+export interface VisitBreakdownQueryInput {
+  dataset: string;
+  projectId: string;
+  window: VisitWindow;
+  host: string | null;
+  path: string | null;
+  traffic: VisitTraffic;
+  by: ReadonlyArray<VisitBreakdownColumn>;
+  limit: number;
+}
+
+/**
+ * Views grouped by path, user agent or both, most viewed first. Rows with no
+ * stored user agent (older rows, no header) group under `userAgent = ''`.
+ */
+export function buildVisitBreakdownQuery(input: VisitBreakdownQueryInput): VisitQuery {
+  const columns = input.by.map((name) => `${BREAKDOWN_COLUMNS[name]} AS ${name}`);
+  const names = input.by.join(', ');
+  const order = input.by.map((name) => `${name} ASC`).join(', ');
+  return {
+    name: 'breakdown',
+    sql: `
+    SELECT
+      ${columns.join(',\n      ')},
+      SUM(_sample_interval * double5) AS views
+    FROM ${input.dataset}
+    WHERE ${baseWhere(input)}${TRAFFIC_FILTERS[input.traffic]}
+    GROUP BY ${names}
+    ORDER BY views DESC, ${order}
+    LIMIT ${input.limit}
+  `,
+  };
 }
 
 // Rows as Analytics Engine returns them. Numbers can arrive as strings (64-bit
@@ -426,5 +491,154 @@ export function buildVisitBody(input: VisitBodyInput): ProjectAnalyticsBody {
     countries: topList(rows.countries).map(({ value, views }) => ({ code: value, views })),
     devices: topList(rows.devices).map(({ value, views }) => ({ device: value, views })),
     browsers: topList(rows.browsers).map(({ value, views }) => ({ browser: value, views })),
+  };
+}
+
+/** One `GET /projects/:id/analytics/breakdown` row; only the `by` columns are set. */
+export interface VisitBreakdownRow {
+  path?: string;
+  /** `''`: no user agent stored (an older row or no header). */
+  userAgent?: string;
+  views: number;
+}
+
+/** `GET /projects/:id/analytics/breakdown`. */
+export interface ProjectAnalyticsBreakdownBody {
+  projectId: string;
+  range: VisitRangeId;
+  from: string;
+  to: string;
+  by: Array<VisitBreakdownColumn>;
+  limit: number;
+  /** Analytics Engine samples busy datasets, so counts are estimates. */
+  estimated: boolean;
+  /** As in `ProjectAnalyticsBody`. */
+  enabled: boolean;
+  settingPending: boolean;
+  /**
+   * `PLATFORM_RUNTIME_LOGS=minimal`: paths and user agents are not recorded, so
+   * `rows` is null.
+   */
+  pathsHidden: boolean;
+  hosts: Array<string>;
+  filter: ProjectAnalyticsBody['filter'];
+  /** Most viewed first. `null` when `pathsHidden`. */
+  rows: Array<VisitBreakdownRow> | null;
+  /**
+   * The least viewed rows were left out so the body fits `maxBytes` (the
+   * shared cache cap): `rows` can be shorter than `limit` with more data.
+   */
+  truncated: boolean;
+  stale?: VisitStale;
+}
+
+export interface VisitBreakdownBodyInput {
+  projectId: string;
+  range: VisitRangeId;
+  window: VisitWindow;
+  by: ReadonlyArray<VisitBreakdownColumn>;
+  limit: number;
+  enabled: boolean;
+  settingPending?: boolean;
+  pathsHidden: boolean;
+  hosts: ReadonlyArray<string>;
+  filter: ProjectAnalyticsBody['filter'];
+  rows: ReadonlyArray<Record<string, unknown>> | null;
+  /** Largest stored size of the JSON body; the least viewed rows go first. */
+  maxBytes?: number;
+}
+
+/**
+ * Shape the breakdown rows into the response, keeping the query's order. With
+ * `maxBytes`, rows are cut from the end until the body fits.
+ */
+export function buildVisitBreakdownBody(
+  input: VisitBreakdownBodyInput,
+): ProjectAnalyticsBreakdownBody {
+  const body = breakdownBody(input);
+  return input.maxBytes === undefined ? body : fitBreakdownBody(body, input.maxBytes);
+}
+
+/**
+ * The answer for `limit` from a body read with the largest limit (and cut to
+ * fit the cache). It is `truncated` only when the cut left fewer than `limit`
+ * rows, so one read and one cached copy serve every limit.
+ */
+export function sliceVisitBreakdownBody(
+  body: ProjectAnalyticsBreakdownBody,
+  limit: number,
+): ProjectAnalyticsBreakdownBody {
+  const rows = Array.isArray(body.rows) ? body.rows.slice(0, limit) : body.rows;
+  const truncated = body.truncated === true && Array.isArray(rows) && rows.length < limit;
+  return { ...body, limit, rows, truncated };
+}
+
+/**
+ * Keeps the leading rows that fit `maxBytes`, counted as `storedSize`
+ * counts the whole JSON string: the larger of its UTF-8 size and, when any
+ * character is above U+00FF, two bytes per character.
+ */
+function fitBreakdownBody(
+  body: ProjectAnalyticsBreakdownBody,
+  maxBytes: number,
+): ProjectAnalyticsBreakdownBody {
+  if (body.rows === null || storedSize(JSON.stringify(body)) <= maxBytes) {
+    return body;
+  }
+  const encoder = new TextEncoder();
+  const shell = JSON.stringify({ ...body, rows: [], truncated: true });
+  let bytes = encoder.encode(shell).length;
+  let chars = shell.length;
+  let wide = hasWideChar(shell);
+  let kept = 0;
+  for (const row of body.rows) {
+    const json = JSON.stringify(row);
+    const comma = kept === 0 ? 0 : 1;
+    const nextBytes = bytes + comma + encoder.encode(json).length;
+    const nextChars = chars + comma + json.length;
+    const nextWide = wide || hasWideChar(json);
+    if (Math.max(nextBytes, nextWide ? nextChars * 2 : nextChars) > maxBytes) {
+      break;
+    }
+    bytes = nextBytes;
+    chars = nextChars;
+    wide = nextWide;
+    kept++;
+  }
+  return { ...body, rows: body.rows.slice(0, kept), truncated: true };
+}
+
+function hasWideChar(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    if (value.charCodeAt(index) > 0xff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function breakdownBody(input: VisitBreakdownBodyInput): ProjectAnalyticsBreakdownBody {
+  return {
+    projectId: input.projectId,
+    range: input.range,
+    from: visitTime(input.window.from),
+    to: visitTime(input.window.to),
+    by: [...input.by],
+    limit: input.limit,
+    estimated: true,
+    enabled: input.enabled,
+    settingPending: input.settingPending ?? false,
+    pathsHidden: input.pathsHidden,
+    hosts: [...input.hosts],
+    filter: input.filter,
+    rows:
+      input.pathsHidden || input.rows === null
+        ? null
+        : input.rows.map((row) => ({
+            ...(input.by.includes('path') ? { path: text(row.path) } : {}),
+            ...(input.by.includes('userAgent') ? { userAgent: text(row.userAgent) } : {}),
+            views: rounded(count(row.views)),
+          })),
+    truncated: false,
   };
 }

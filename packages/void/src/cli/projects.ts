@@ -1,7 +1,7 @@
-import { outro, log } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken, getSiteDomain } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import { dim, formatCount, formatUrl, pc, tablePrefix } from './output.ts';
+import { dim, formatCount, formatUrl, pc, tablePrefix, log } from './output.ts';
 
 export async function runProjectsCommand(root: string): Promise<void> {
   console.log();

@@ -7,46 +7,7 @@ outline: deep
 
 Create a file in `routes/` to add an endpoint, and export a handler for each HTTP method you want to support. Void uses [Hono](https://hono.dev) for routing and middleware.
 
-## Route Files
-
-Create route handlers in `routes/` using `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs`. Each file maps to a URL path based on its location in the filesystem:
-
-<RoutesFileTree />
-
-Dynamic segments use brackets: `[id]` becomes a route parameter and `[...slug]` becomes a catch-all. Prefix files or directories with `_` or `.` to exclude them from routing; `.well-known` remains available for standard discovery endpoints. Directories wrapped in parentheses like `(admin)` are route groups. They help organize files without changing the URL.
-
-### Overlapping routes
-
-When routes overlap, the most specific one handles the request. From left to right, static segments take priority over parameters. Catch-all routes run last:
-
-```
-routes/
-  users/[id].ts        →  handles /users/about (users beats [lang])
-  [lang]/about.ts      →  handles /fr/about (about beats [slug])
-  [lang]/[slug].ts     →  handles /fr/contact
-  [...path].ts         →  handles URLs no other route matches
-```
-
-Use one route for each pattern. `[id].ts` and `[slug].ts` match the same URLs; renaming a parameter doesn't change priority.
-
-### Environment-only routes
-
-Add a `.dev` or `.prod` suffix before the extension to include a route in only one environment:
-
-```
-routes/
-  api/health.ts        →  always
-  api/debug.dev.ts     →  development only
-  api/metrics.prod.ts  →  production only
-  preview.dev.tsx      →  development only, with JSX
-  report.prod.jsx      →  production only, with JSX
-```
-
-`.dev` routes run only in development; `.prod` routes run in builds, deployments, and production previews. A resource imported only in `.dev` route files is not provisioned for production. Imports in directory middleware and other helper files count for both environments.
-
-Suffixes apply in `routes/` and [`pages/`](./pages-routing/overview.md#environment-only-pages), not in `middleware/`, `crons/`, or `queues/`. `void prepare` generates types for both environments.
-
-Each file exports named HTTP method constants to handle specific methods:
+To serve JSON at `/api/hello`, create `routes/api/hello.ts` and export `GET`:
 
 ```ts
 // routes/api/hello.ts  →  GET /api/hello
@@ -57,7 +18,7 @@ export const GET = defineHandler((c) => {
 });
 ```
 
-A file can export multiple methods:
+To read and create users at the same URL, export both `GET` and `POST` from the route:
 
 ```ts
 // routes/api/users/index.ts  →  GET + POST /api/users
@@ -79,6 +40,63 @@ export const POST = defineHandler(async (c) => {
 `GET` handlers also answer `HEAD` requests automatically.
 
 See [Database](./database.md) for queries with D1, PostgreSQL, or MySQL.
+
+## Route Files
+
+Create route handlers in `routes/` using `.ts`, `.tsx`, `.js`, `.jsx`, `.mts`, or `.mjs`. Each file maps to a URL path based on its location in the filesystem:
+
+<RoutesFileTree />
+
+Dynamic segments use brackets: `[id]` becomes a route parameter and `[...slug]` becomes a catch-all. A parameter can also have [fixed text around it](#text-around-a-parameter), as in `~[username]`. Prefix files or directories with `_` or `.` to exclude them from routing; `.well-known` remains available for standard discovery endpoints. Directories wrapped in parentheses like `(admin)` are route groups. They help organize files without changing the URL.
+
+### Text around a parameter
+
+A segment can combine fixed text with one parameter. `~[username].ts` handles `/~ada` with `username` set to `"ada"`, and `posts/[id].json.ts` handles `/posts/42.json` with `id` set to `"42"`:
+
+```ts
+// routes/posts/[id].json.ts
+import { defineHandler } from 'void/handler';
+
+export const GET = defineHandler((c) => ({ id: c.req.param('id') }));
+```
+
+The parameter matches one or more characters other than `/`, so `/~` doesn't match `~[username]`. A segment can hold only one parameter, and a catch-all such as `[...slug]` must be the whole segment. WebSocket routes support whole-segment parameters only.
+
+### Overlapping routes
+
+When routes overlap, the most specific one handles the request. From left to right, static segments take priority over segments with text around a parameter, and those take priority over plain parameters. Catch-all routes run last:
+
+```
+routes/
+  users/[id].ts        →  handles /users/about (users beats [lang])
+  [lang]/about.ts      →  handles /fr/about (about beats [slug])
+  [lang]/[slug].ts     →  handles /fr/contact
+  ~me.ts               →  handles /~me (~me beats ~[username])
+  ~[username].ts       →  handles /~ada (~[username] beats [id])
+  [id].ts              →  handles /ada
+  [...path].ts         →  handles URLs no other route matches
+```
+
+Of two segments with text around a parameter, the one with more fixed text wins: `[id].tar.gz` handles `/backup.tar.gz` ahead of `[id].gz`.
+
+Use one route for each pattern. `[id].ts` and `[slug].ts` match the same URLs; renaming a parameter doesn't change priority.
+
+### Environment-only routes
+
+Add a `.dev` or `.prod` suffix before the extension to include a route in only one environment:
+
+```
+routes/
+  api/health.ts        →  always
+  api/debug.dev.ts     →  development only
+  api/metrics.prod.ts  →  production only
+  preview.dev.tsx      →  development only, with JSX
+  report.prod.jsx      →  production only, with JSX
+```
+
+`.dev` routes run only in development; `.prod` routes run in builds, deployments, and production previews. A resource imported only in `.dev` route files is not provisioned for production. Imports in directory middleware and other helper files count for both environments.
+
+Suffixes apply in `routes/` and [`pages/`](./pages-routing/overview.md#environment-only-pages), not in `middleware/`, `crons/`, or `queues/`. `void prepare` generates types for both environments.
 
 ### JSX handlers
 

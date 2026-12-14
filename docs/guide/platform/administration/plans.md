@@ -75,7 +75,7 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `subRequestsPerInvocation`       | Subrequests per invocation                                                                  |
 | `deploysPerDay`                  | Deployments per day                                                                         |
 | `aiNeuronsPerMonth`              | AI neurons per account billing month                                                        |
-| `retainedDeployments`            | Retained Worker deployments                                                                 |
+| `retainedDeployments`            | Worker versions kept. The previous active version is retained even at the limit.            |
 | `sandboxRuntimeSecondsPerMonth`  | Sandbox runtime seconds per account billing month                                           |
 | `sandboxMaxConcurrentInstances`  | Simultaneous Sandbox instances                                                              |
 | `workflowsPerProject`            | Provisioned Workflow definitions per project                                                |
@@ -83,8 +83,13 @@ Limits are nonnegative whole numbers; `0` means unlimited by the plan. Build tim
 | `workflowMaxConcurrentInstances` | Unfinished Workflow instances admitted per project, including sleeping and paused instances |
 | `browserRuntimeSecondsPerMonth`  | Browser Run seconds per account billing month                                               |
 | `browserRequestsPer10Seconds`    | Browser Run requests per app in 10 seconds                                                  |
+| `imageTransformationsPerMonth`   | Cloudflare Images transformations per account billing month                                 |
 | `concurrentBuilds`               | Simultaneous builds                                                                         |
 | `buildTimeoutMinutes`            | Build timeout in minutes                                                                    |
+
+### AI neuron limits
+
+Void reads each account's AI usage from AI Gateway analytics every 15 minutes. It uses the runtime token, which needs **Account → Account Analytics → Read** ([token permissions](../installation/credentials.md#runtime-token-permissions)). If a read fails within a billing period, Void keeps the account's last usage and any AI blocks, logs the error, and tries again later. A new billing period still lifts the previous period's blocks.
 
 ### Workflow limits
 
@@ -99,7 +104,7 @@ Say a project on the Free plan schedules five posts for tomorrow. If all five Wo
 
 The schedule limit counts each cron expression across the project's Workflows, including on rollback. Lowering the instance limit lets running instances finish. Each provisioned definition also uses one Worker from the installation's [Cloudflare account limit](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits).
 
-To replace a definition when a project is at its limit, raise the limit or deploy the removal first. Void can reuse the slot once active and retained deployments no longer reference the old Workflow and its Cloudflare instances and results have expired.
+To replace a Workflow at the definition limit, remove it and deploy. On the default Free plan, deploy once more without it so the last version that used it leaves rollback retention. Plans that keep more versions may need more deploys. Once no retained version uses the old Workflow and its Cloudflare instances and results have expired, deploy the replacement. If your plan retains every deployment, you can raise the definition limit instead.
 
 ### Build and runtime limits
 
@@ -123,6 +128,10 @@ Existing plans gain these defaults on upgrade. If you copied a plan, review its 
 | `sponsored`       | Unlimited                          | 300                             |
 | `custom`          | Unlimited                          | Unlimited                       |
 | Other saved plans | 3 hours                            | 300                             |
+
+On a platform with [Images](/guide/images#void-platform), each `output()` call counts as one transformation. Cloudflare bills a repeated transformation once a month, so the platform counts more than Cloudflare bills. Existing plans gain these defaults on upgrade: `free` 1,000, `solo` 10,000, `pro` 50,000, and `sponsored` and `custom` unlimited. Other saved plans get 1,000.
+
+Every project's transformations run on the platform's Cloudflare account and share its Images allowance. Images Free includes 5,000 unique transformations a month across all projects, so a few `free` accounts at the default limit can use it up for everyone. New transformations then fail until the month ends. [Upgrade to Images Paid](https://developers.cloudflare.com/images/pricing/), or lower the limits, before turning Images on.
 
 ## AI Gateway Logging {#ai-gateway-logging}
 

@@ -1,5 +1,7 @@
 import { createAuthClient as createBetterAuthClient } from 'better-auth/client';
+import { withPagesCache } from './pages-cache.ts';
 
-export const createAuthClient: typeof createBetterAuthClient = createBetterAuthClient;
+export const createAuthClient = ((options) =>
+  createBetterAuthClient(withPagesCache(options))) as typeof createBetterAuthClient;
 type BetterAuthClientInstance = ReturnType<typeof createAuthClient>;
-export const auth: BetterAuthClientInstance = createBetterAuthClient({ basePath: '/api/auth' });
+export const auth: BetterAuthClientInstance = createAuthClient({ basePath: '/api/auth' });

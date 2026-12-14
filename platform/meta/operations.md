@@ -72,6 +72,10 @@ The production deploy workflow runs these read-only database queries before roll
 
 Never roll the hosted API back to 1.8.x. Its AI logging route returns 503 without `PLATFORM_AUTH_DATABASE_UNCACHED`, which hosted never sets, so every AI call through a 1.8.x proxy and every `project ai-logging` command would fail. `worker rollback-all` from the first release after 1.8.0 selects a 1.8.x API, so roll back single Workers instead. Rolling only the proxy back to 1.8.0 works against the newer API.
 
+### Selected projects only security mode
+
+Releases before the `selected` security mode cannot read it. Before rolling the hosted API back to such a release, switch the mode to `disabled`, `public` or `all` with `void platform security policy <mode> --yes`. Otherwise the older API reads the policy as Off, and the scan before going public returns 503 until the policy is saved again.
+
 ## Hosted Worker Maintenance
 
 Void Cloud operators can inspect the platform's six Workers and their versions:
@@ -118,6 +122,10 @@ Accept floors live in the ROUTING namespace. If it is ever recreated, every floo
 Do not roll the platform back to 0.26.0 or earlier, the releases before token generations, once a release with rotation has run. `void platform rollback` allows it, because `drizzle/compatibility.json` lists 0.25.0 and 0.26.0 for schema reasons, but their proxy accepts and sends only the legacy token. Every project deployed since the upgrade (its Worker holds a generation 1 or later token) and every rotated project then loses AI, email, ISR revalidation, remote D1/KV/R2 and prerendering until the platform is upgraded again. Those releases also drop rotations that have not finished, and Workers deployed while they run carry the legacy token, which a rotated project rejects after the upgrade. If such a rollback happened, upgrade again, then run the recovery below.
 
 Before rolling the platform back, let running rotations finish (`--plan` shows nothing pending). After a rollback to the release before rotation, a project in the middle of a rotation gets 403 on remote D1/KV/R2, and so does a project deployed since the upgrade, until it is redeployed or the platform is upgraded again; unfinished rotations resume after the upgrade. A rotated project deployed while the release before rotation runs gets a deployment row with generation 0 for a Worker that holds a newer token, so it gets 403 after the upgrade until it is rotated or redeployed. After upgrading again from any rollback, run `rotate-proxy-tokens --all --yes` and check with `--plan` until nothing is pending or failed, apart from the projects above without an active deployment: every Worker gets a new token and every floor rises again. Keep the API and proxy on the same release: a proxy from before token generations cannot call the metadata routes of an API that has rotation.
+
+### Worker module store
+
+Releases with the content-addressed Worker module store ([design doc 0097](./design-docs/0097-content-addressed-worker-modules.md)) save custom Durable Object releases as version 2 snapshots, whose modules live under `worker-modules/{projectId}/`. Do not roll the platform back to a release without the store once one with it has run. The older release looks for those modules under each deployment's own prefix, so a rollback to, or a cutover onto, a Durable Object release saved since the upgrade fails with "Custom Durable Object release module is missing". Deploys queued with store uploads fail with "Durable deployment input is missing" and must be deployed again. Store objects are not collected until the platform is upgraded again. If such a rollback is unavoidable, first run `void platform system materialize-durable-snapshots --plan`, then `--yes` on the current release, passing `nextCursor` as `--cursor` until `complete`. Each run copies for up to about four minutes and may return the release it stopped in. It copies each stored release's modules back to the layout older releases read. Releases saved after the rollback do not need it.
 
 ## Secrets
 

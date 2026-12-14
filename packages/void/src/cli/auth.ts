@@ -1,7 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { isRecord } from '@void/deploy-core';
 import { browserPageLead, browserPageStatus, renderBrowserPage } from '@void/platform/browser-page';
 import { join } from 'pathslash';
@@ -15,8 +14,9 @@ import {
   platformCredentialAccount,
 } from './platform-registry.ts';
 import { readProjectConfig, readProjectPlatformUrl } from './project.ts';
+import { voidHomeDirectory } from './void-home.ts';
 
-const CONFIG_DIR = join(homedir(), '.void');
+const CONFIG_DIR = voidHomeDirectory();
 const CONFIG_PATH = join(CONFIG_DIR, 'config.json');
 const KEYRING_SERVICE = 'dev.void.cli';
 

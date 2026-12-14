@@ -504,6 +504,17 @@ describe('handleLinkClick', () => {
     });
   });
 
+  it("passes the Link's cacheFor to the page prefetch the visit starts", () => {
+    const router = createRouter();
+    const { event } = click();
+    handleLinkClick(event, router, resolveLink({ href: '/users/42' }), { cacheFor: '5m' });
+
+    expect(router.visit).toHaveBeenCalledWith(
+      '/users/42',
+      expect.objectContaining({ _prefetchCacheFor: '5m' }),
+    );
+  });
+
   it('sends data as the body for other methods', () => {
     const router = createRouter();
     const { event } = click();

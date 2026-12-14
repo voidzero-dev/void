@@ -1,4 +1,5 @@
 import { hashOriginalUrl } from '@void/isr';
+import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { eq } from 'drizzle-orm';
 import {
   describe,
@@ -76,7 +77,7 @@ describe('POST /projects/:id/revalidate', () => {
     const cache = createIsrStore(env.STATIC_ASSETS_R2);
     for (const key of [direct, variant]) {
       await cache.put(key, new ArrayBuffer(4), {
-        metadata: { s: 200, c: Date.now(), t: 600, p: 3 },
+        metadata: { s: 200, c: Date.now(), t: 600, p: SHARED_CACHE_POLICY_VERSION },
       });
     }
     await env.ISR_CACHE.put(legacy, 'legacy body');
@@ -118,7 +119,7 @@ describe('POST /projects/:id/revalidate', () => {
       const legacy = `${legacyIsrKey(project.id, deployment.id, 'docs')}#rw=${token}`;
       const cache = createIsrStore(env.STATIC_ASSETS_R2);
       await cache.put(direct, new ArrayBuffer(4), {
-        metadata: { s: 200, c: Date.now(), t: 600, p: 3 },
+        metadata: { s: 200, c: Date.now(), t: 600, p: SHARED_CACHE_POLICY_VERSION },
       });
       await env.ISR_CACHE.put(legacy, 'stale legacy HTML');
       const failure = new Error('Legacy KV unavailable');

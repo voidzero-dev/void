@@ -123,6 +123,40 @@ describe('parseRouteFilename', () => {
     });
   });
 
+  describe('fixed text around a param', () => {
+    it.each([
+      ['~[username].ts', '/~[username]', ['username']],
+      ['posts/[id].json.ts', '/posts/[id].json', ['id']],
+      ['v[major]-beta/[id].ts', '/v[major]-beta/:id', ['major', 'id']],
+      ['u/~[username].dev.ts', '/u/~[username]', ['username']],
+    ])('keeps %s as %s', (file, pattern, params) => {
+      const r = parseRouteFilename(file);
+      expect(r.pattern).toBe(pattern);
+      expect(r.params).toEqual(params);
+      expect(r.catchAll).toBe(false);
+    });
+
+    it('leaves unpaired brackets as fixed text', () => {
+      expect(parseRouteFilename('a[b.ts').pattern).toBe('/a[b');
+      expect(parseRouteFilename('a]b.ts').pattern).toBe('/a]b');
+    });
+
+    it.each(['[from]-[to].ts', 'x[a][b].ts', '~[...rest].ts', 'x[].ts', 'x[a{b}].ts'])(
+      'rejects %s',
+      (file) => {
+        expect(() => parseRouteFilename(file)).toThrow(
+          'A segment can combine fixed text with one [param]',
+        );
+      },
+    );
+
+    it('rejects it in WebSocket routes', () => {
+      expect(() => parseWebSocketFilename('rooms/~[name].ws.ts')).toThrow(
+        "WebSocket route 'rooms/~[name]': '~[name]' combines fixed text with a param",
+      );
+    });
+  });
+
   describe('catch-all', () => {
     it('named catch-all', () => {
       const r = parseRouteFilename('hello/[...name].ts');

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
+import { isolateVoidHome } from '../helpers/temp-void-home.ts';
 
 // The native Cloudflare email step belongs to `void deploy --platform cloudflare` ONLY.
 // This drives the MANAGED path on a project that uses email in every way the step detects
@@ -31,6 +32,9 @@ const { emailModule, mockConfirm, mockPreflight, mockProjectLookup, mockClientCt
     };
   },
 );
+
+vi.mock('../../src/cli/void-home.ts', () => import('../helpers/temp-void-home.ts'));
+isolateVoidHome();
 
 vi.mock('../../src/cli/email-cloudflare.ts', () => emailModule);
 

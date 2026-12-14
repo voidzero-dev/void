@@ -1,11 +1,16 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test';
+import type { Db } from '../../src/db.ts';
 import { runtimeCopyPrefix, runtimeCopyScriptName } from '../../src/security/runtime-copy-names.ts';
 import {
   planSecurityRuntimeCopy,
   securityRuntimeCopyMetadata,
 } from '../../src/security/runtime-copy-plan.ts';
 import type { SecurityCopyPlan } from '../../src/security/runtime-copy-plan.ts';
-import { createSecurityRuntimeCopy, SecurityCopySkipped } from '../../src/security/runtime-copy.ts';
+import {
+  createSecurityRuntimeCopy,
+  reapSecurityRuntimeCopies,
+  SecurityCopySkipped,
+} from '../../src/security/runtime-copy.ts';
 import type { SecurityCopyTarget } from '../../src/security/runtime-copy.ts';
 import type { DeployManifest } from '../../src/types.ts';
 
@@ -169,3 +174,45 @@ it.each([7, 8] as const)(
     );
   },
 );
+
+it('says when the reaper stops listing before the end of the KV namespaces', async () => {
+  const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
+  const listed: Array<string> = [];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/storage/kv/namespaces')) {
+        listed.push(url.searchParams.get('page') ?? '');
+        // Every page is full: the account has more namespaces than one sweep reads.
+        return ok(
+          Array.from({ length: 100 }, (_, index) => ({ id: `kv-${index}`, title: `app-${index}` })),
+        );
+      }
+      if (url.pathname.endsWith('/r2/buckets')) {
+        return ok({ buckets: [] });
+      }
+      return ok([]);
+    }),
+  );
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const db = {
+    select: () => ({ from: () => ({ where: async () => [] }) }),
+  } as unknown as Db;
+
+  const reaped = await reapSecurityRuntimeCopies(
+    {
+      CF_ACCOUNT_ID: 'acct',
+      CF_API_TOKEN: 'token-not-printed',
+      PLATFORM_INSTALLATION_ID: 'install-1',
+    } as Parameters<typeof reapSecurityRuntimeCopies>[0],
+    db,
+  );
+
+  expect(reaped).toBe(0);
+  expect(listed).toHaveLength(50);
+  expect(warn).toHaveBeenCalledWith(
+    expect.stringContaining('stopped after listing 5000 KV namespaces'),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('token-not-printed');
+});

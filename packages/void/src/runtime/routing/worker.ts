@@ -5,6 +5,7 @@ import type { AssetBinding } from '../env/bindings.ts';
 import { createManifestLoader } from './assets.ts';
 import type { ManifestLoader } from './assets.ts';
 import { isVoidInternalPath } from './internal-path.ts';
+import { withPrerender } from './prerender-context.ts';
 
 // Native Void routing records intentional 404s before Hono wraps HEAD responses.
 export const intentionalNotFoundRequests: WeakSet<Request> = new WeakSet();
@@ -207,7 +208,8 @@ export type WorkerFetchOptions = {
     ctx: ExecutionContext,
   ) => Promise<Response>;
   isr?: {
-    deploymentId: string;
+    /** The Worker version id on a native deploy, else the build's id. */
+    deploymentId: (env: RuntimeEnvironment) => string;
     handle: (
       request: Request,
       env: RuntimeEnvironment,
@@ -236,17 +238,18 @@ export async function prerenderPathsResponse(
 export function createWorkerFetch(
   options: WorkerFetchOptions,
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
-  return async (request, originalEnv, ctx) => {
+  const handle = async (
+    request: Request,
+    originalEnv: RuntimeEnvironment,
+    ctx: ExecutionContext,
+    prerender: boolean,
+  ): Promise<Response> => {
     const url = new URL(request.url);
     // Only the build-time prerender runner skips env validation for discovery.
     const discovery =
-      request.method === 'POST' &&
-      url.pathname === '/__void/prerender-paths' &&
-      originalEnv.__VOID_PRERENDER === '1';
+      prerender && request.method === 'POST' && url.pathname === '/__void/prerender-paths';
     const staticNotFound =
-      request.method === 'GET' &&
-      url.pathname === '/__void/static-not-found' &&
-      originalEnv.__VOID_PRERENDER === '1';
+      prerender && request.method === 'GET' && url.pathname === '/__void/static-not-found';
     if (options.validateEnv && !discovery && !staticNotFound) {
       await options.validateEnv(originalEnv);
     }
@@ -255,7 +258,7 @@ export function createWorkerFetch(
         ? options.remoteEnv(originalEnv)
         : originalEnv;
     if (options.isr) {
-      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId;
+      env.__VOID_ISR_DEPLOYMENT_ID ??= options.isr.deploymentId(env);
       env.__VOID_ISR_HOST = url.hostname;
     }
     return options.withRawEnv(env, () =>
@@ -314,4 +317,10 @@ export function createWorkerFetch(
       }),
     );
   };
+  // Deployed Workers never carry the runner's binding. Render code reads the
+  // scope through `isPrerender()`, because user-facing `c.env` hides it.
+  return (request, env, ctx) =>
+    env.__VOID_PRERENDER === '1'
+      ? withPrerender(() => handle(request, env, ctx, true))
+      : handle(request, env, ctx, false);
 }

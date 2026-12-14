@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { DEPLOY_POST_ATTEMPTS, PlatformClient } from '../../src/cli/client.ts';
+import {
+  DEPLOY_POST_ATTEMPTS,
+  DeployConflictError,
+  PlatformClient,
+  WorkerModulesMissingError,
+} from '../../src/cli/client.ts';
 import type { ManifestOnlyDeployPayload } from '../../src/cli/client.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import type { DeployManifest } from '../../src/cli/types.ts';
@@ -173,6 +178,59 @@ describe('PlatformClient.requestWorkerUploadUrls', () => {
   ])('rejects a response %s', async (_label, body) => {
     fetchMock.mockResolvedValueOnce(jsonResponse(body));
     await expect(makeClient().requestWorkerUploadUrls(projectId, modules)).rejects.toThrow(
+      'Invalid worker upload URLs from platform.',
+    );
+  });
+});
+
+describe('PlatformClient.requestWorkerStoreUploadUrls', () => {
+  const modules = [
+    { name: 'index.js', size: 18, sha256: 'a'.repeat(64), md5: '1'.repeat(32) },
+    { name: 'chunks/b.js', size: 4, sha256: 'b'.repeat(64), md5: '2'.repeat(32) },
+    { name: 'chunks/b-copy.js', size: 4, sha256: 'b'.repeat(64), md5: '2'.repeat(32) },
+  ];
+  const upload = {
+    url: 'https://r2/worker-modules/b',
+    headers: { 'Content-MD5': 'Ig==', 'Content-Length': '4', 'If-None-Match': '*' },
+  };
+
+  it('POSTs the modules with store: true and returns the uploads by hash', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ id: 'wup_1', uploads: { ['b'.repeat(64)]: upload } }),
+    );
+
+    await expect(makeClient().requestWorkerStoreUploadUrls(projectId, modules)).resolves.toEqual({
+      id: 'wup_1',
+      uploads: { ['b'.repeat(64)]: upload },
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`${apiUrl}/projects/${projectId}/deploy/worker-upload-urls`);
+    expect(JSON.parse(init.body as string)).toEqual({ modules, store: true });
+  });
+
+  it('accepts an answer that uploads nothing', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ id: 'wup_1', uploads: {} }));
+    await expect(makeClient().requestWorkerStoreUploadUrls(projectId, modules)).resolves.toEqual({
+      id: 'wup_1',
+      uploads: {},
+    });
+  });
+
+  it.each([
+    ['without an id', { uploads: {} }],
+    ['without uploads', { id: 'wup_1' }],
+    ['with an upload list', { id: 'wup_1', uploads: [upload] }],
+    ['for a hash it did not request', { id: 'wup_1', uploads: { ['c'.repeat(64)]: upload } }],
+    ['without a URL', { id: 'wup_1', uploads: { ['b'.repeat(64)]: { headers: {} } } }],
+    [
+      'with headers that are not strings',
+      { id: 'wup_1', uploads: { ['b'.repeat(64)]: { url: upload.url, headers: { a: 1 } } } },
+    ],
+    ['with the per-module URL list', { id: 'wup_1', urls: [upload, upload, upload] }],
+  ])('rejects a response %s', async (_label, body) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(body));
+    await expect(makeClient().requestWorkerStoreUploadUrls(projectId, modules)).rejects.toThrow(
       'Invalid worker upload URLs from platform.',
     );
   });
@@ -376,7 +434,7 @@ describe('PlatformClient.finalizeDeploy', () => {
     }
   });
 
-  it('surfaces the server 409 as an error event when a deploy is already in progress', async () => {
+  it('throws a conflict naming the running deployment when a deploy is already in progress', async () => {
     vi.useFakeTimers();
     // The replay hits the authoritative concurrency guard — possibly the
     // earlier attempt of this same deploy, or a concurrent one.
@@ -394,23 +452,21 @@ describe('PlatformClient.finalizeDeploy', () => {
     const cliLog = makeCliLog();
     const client = new PlatformClient(token, { apiUrl, cliLog });
     try {
-      const events: Array<unknown> = [];
       const consume = (async () => {
-        for await (const event of client.finalizeDeploy(projectId, makePayload())) {
-          events.push(event);
+        for await (const _event of client.finalizeDeploy(projectId, makePayload())) {
+          // A conflict ends the stream before any event.
         }
       })();
+      const settled = consume.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
       await vi.runAllTimersAsync();
-      await consume;
 
       expect(deployPostCalls()).toHaveLength(2);
-      expect(events).toEqual([
-        {
-          event: 'error',
-          step: 'finalize',
-          message: expect.stringContaining('dpl_conflict'),
-        },
-      ]);
+      const err = await settled;
+      expect(err).toBeInstanceOf(DeployConflictError);
+      expect(err).toMatchObject({ deploymentId: 'dpl_conflict', message: 'deploy in progress' });
       expect(cliLog.warn).toHaveBeenCalledWith(
         'deploy_conflict',
         expect.objectContaining({ deploymentId: 'dpl_conflict' }),
@@ -426,16 +482,10 @@ describe('PlatformClient.finalizeDeploy', () => {
     );
 
     const client = makeClient();
-    const events: Array<unknown> = [];
-    for await (const event of client.finalizeDeploy(projectId, makePayload())) {
-      events.push(event);
-    }
+    const gen = client.finalizeDeploy(projectId, makePayload());
 
+    await expect(gen.next()).rejects.toMatchObject({ deploymentId: 'dpl_busy' });
     expect(deployPostCalls()).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      event: 'error',
-      message: expect.stringContaining('dpl_busy'),
-    });
   });
 
   it('throws the platform error for a 409 without a deployment id', async () => {
@@ -610,6 +660,29 @@ describe('PlatformClient.finalizeDeploy', () => {
     }
     return events;
   }
+
+  it('names the modules admission found missing from the module store', async () => {
+    const message = 'Some Worker modules are no longer stored. Upload them again.';
+    const missing = ['d'.repeat(64)];
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ event: 'error', error: 'worker_modules_missing', message, missing }, 409),
+    );
+
+    const failure = collectDeploy();
+    await expect(failure).rejects.toBeInstanceOf(WorkerModulesMissingError);
+    await expect(failure).rejects.toMatchObject({ status: 409, missing });
+    await expect(failure).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['without hashes', { error: 'worker_modules_missing', missing: [] }],
+    ['with a malformed hash', { error: 'worker_modules_missing', missing: ['abc'] }],
+    ['for another conflict', { error: 'conflict', missing: ['d'.repeat(64)] }],
+  ])('reports a 409 %s as a plain deploy failure', async (_label, body) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(body, 409));
+    const failure = collectDeploy();
+    await expect(failure).rejects.toMatchObject({ name: 'PlatformApiError', status: 409 });
+  });
 
   it('re-sends the same workerInput and idempotency key on a transport retry', async () => {
     vi.useFakeTimers();

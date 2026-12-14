@@ -36,7 +36,7 @@ type CallResult = { ok: true; body: Json } | { ok: false; outcome: OutcomeBody; 
 const NO_SUBMIT_NUDGE =
   'You answered without calling a tool. Call submit_findings now with your report, as the system prompt says.';
 const LAST_TURN_NOTE =
-  'This is your last turn. Call submit_findings now with what you have found so far; set run_status to incomplete if you did not finish.';
+  'This is your last turn. Call submit_findings now with every candidate so far and set run_status as the system prompt says.';
 const ABORTED: CallResult = { ok: false, outcome: { kind: 'aborted' } };
 
 const asFunction = (tool: { name: string; description: string; parameters: Json }) => ({

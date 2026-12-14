@@ -148,7 +148,13 @@ function parseStars(tokens: Array<Token>, text: string): void {
   }
 }
 
-/** `routing.revalidate` / page syntax: params are whole segments. */
+/** Fixed text, one `[name]`, fixed text, as in a page pattern's `~[username]`. */
+const BRACKET_SEGMENT = /^([^[\]/]*)\[(?!\.\.\.)[^[\]/]+\]([^[\]/]*)$/;
+
+/**
+ * `routing.revalidate` / page syntax: `:name` params are whole segments, and a
+ * `[name]` param can have fixed text around it in its segment.
+ */
 function parseSegments(source: string): Array<Token> {
   const tokens: Array<Token> = [];
   const segments = source.split('/');
@@ -158,7 +164,12 @@ function parseSegments(source: string): Array<Token> {
       pushText(tokens, '/');
     }
     const name = segment.slice(1, -4);
-    if (segment[0] !== ':' || segment.length < 2) {
+    const bracket = segment[0] === ':' ? null : BRACKET_SEGMENT.exec(segment);
+    if (bracket) {
+      parseStars(tokens, bracket[1]);
+      tokens.push({ kind: 'seg' });
+      parseStars(tokens, bracket[2]);
+    } else if (segment[0] !== ':' || segment.length < 2) {
       parseStars(tokens, segment);
     } else if (segment.length > 5 && segment.endsWith('{.+}') && !/[{}]/.test(name)) {
       tokens.push({ kind: 'plus' });
@@ -491,9 +502,10 @@ const segmentCache = new Map<string, Prepared>();
 
 /**
  * Match a `routing.revalidate` key or page pattern against a pathname. Like
- * `matchLiteralPattern`, except for whole-segment params:
+ * `matchLiteralPattern`, except for params:
  *   `:name`      — exactly one non-empty path segment (any non-`/` name)
  *   `:name{.+}`  — one or more characters that may cross `/`
+ *   `~[name]`    — fixed text around one or more non-`/` characters, in one segment
  * A mid-segment `:` (`/api/v1:health`) stays literal, and any other `{...}`
  * constraint keeps the single-segment meaning. Has its own cache because the
  * same source parses differently here.

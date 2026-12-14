@@ -463,3 +463,18 @@ entitlement probe.
 Record the Worker names and URLs in ignored local state or pass them to a validator as environment
 variables. A reusable validator must derive hostnames from those inputs; it must not hardcode an
 employee's account ID, workers.dev subdomain, dated Worker names, or a token file path.
+
+## Void platform live E2E tests
+
+Changes to `void deploy` against a Void platform can pass every local test and still break with a
+real platform: its executor, queues, database and upload storage. The gated
+`packages/void/test/e2e/platform-deploy-live.test.ts` deploys tracked playgrounds to a platform you
+are connected to and checks the output a user sees, including a refused concurrent deploy and a
+failed build. It runs only when you set `VOID_E2E_PLATFORM_URL` and `VOID_E2E_NAMESPACE`; no CI job
+sets the platform URL. Run it before merging deploy changes that touch the CLI's protocol with the
+platform or the platform's deploy pipeline.
+
+It creates and reuses `void-e2e-<namespace>-*` projects, like the Cloudflare suite above, and never
+deletes them. Use a staging or internal platform, not one serving customers. See
+[its README](./packages/void/test/e2e/README.md#platform-deploy-livetestts) for credentials and
+commands.

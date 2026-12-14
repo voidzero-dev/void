@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -7,7 +7,10 @@ import { createPagesPlugin, resolvePrefetchConfig } from '../../src/pages/plugin
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageScanResult } from '../../src/pages/types.ts';
 
-vi.mock('../../src/pages/scan.ts', () => ({ scanPages: vi.fn() }));
+vi.mock('../../src/pages/scan.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/pages/scan.ts')>()),
+  scanPages: vi.fn(),
+}));
 
 type Hook<T> = T | { handler: T };
 type PagesPluginHooks = {
@@ -108,6 +111,56 @@ describe('shared Pages plugin scan lifecycle', () => {
     expect(scanPages).toHaveBeenCalledTimes(2);
   });
 
+  it('reloads open tabs only when a saved page adds or removes clientProps', async () => {
+    const scanned = (clientProps: boolean): PageScanResult => ({
+      ...scanWithLayout('layout.tsx'),
+      pages: [
+        {
+          componentPath: 'index.tsx',
+          island: false,
+          clientProps,
+        } as PageScanResult['pages'][number],
+      ],
+    });
+    vi.mocked(scanPages).mockResolvedValueOnce(scanned(true));
+    const plugin = setup();
+    plugin.config({}, { command: 'serve' });
+    await handler(plugin.buildStart)();
+    const events = new Map<string, (path: string) => Promise<void>>();
+    const send = vi.fn();
+    plugin.configureServer({
+      watcher: {
+        on(event: string, callback: (path: string) => Promise<void>) {
+          return events.set(event, callback);
+        },
+      },
+      environments: { client: { hot: { send }, moduleGraph: { getModuleById: () => undefined } } },
+      config: { logger: { error: vi.fn() } },
+    });
+    const file = join(pagesDir, 'index.tsx');
+    const save = (source: string) => {
+      writeFileSync(file, source);
+      return events.get('change')!(file);
+    };
+
+    // An edit that keeps the export is the page's hot update to apply.
+    await save('export const clientProps = () => ({ edited: true });\nexport default () => null;');
+    // A half-typed save leaves the last scan alone, and Vite shows the syntax error.
+    await save('export const clientProps = () => ({\nexport default () => null;');
+    expect(send).not.toHaveBeenCalled();
+    expect(scanPages).toHaveBeenCalledTimes(1);
+
+    vi.mocked(scanPages).mockResolvedValueOnce(scanned(false));
+    await save('export default () => null;');
+    expect(scanPages).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'full-reload' });
+
+    // The rescan recorded that the export is gone.
+    await save('export default () => <main />;');
+    expect(scanPages).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('propagates build scan errors and allows a later lazy load to retry', async () => {
     const failure = new Error('Invalid page layout');
     vi.mocked(scanPages).mockRejectedValueOnce(failure);
@@ -135,6 +188,45 @@ describe('shared Pages plugin scan lifecycle', () => {
       'removed.tsx',
     );
     expect(scanPages).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [
+      'rewrites, behind the redirects the server checks first',
+      `{
+        redirects: { '/~admin': '/about', 'https://other.test/old': '/' },
+        rewrites: { '/~:username': '/people/:username', 'https://app.test/+:team': '/teams/:team' },
+        fallbacks: { '/*': '/index.html' },
+      }`,
+      [
+        { source: '/~admin', destination: null },
+        { source: '/old', destination: null, host: 'other.test' },
+        { source: '/~:username', destination: '/people/:username' },
+        { source: '/+:team', destination: '/teams/:team', host: 'app.test' },
+      ],
+    ],
+    ['no rules without rewrites', `{ redirects: { '/old': '/new' } }`, []],
+  ])('sends the client entry and renderer %s', async (_case, routing, expected) => {
+    writeFileSync(join(root, 'void.config.ts'), `export default { routing: ${routing} };\n`);
+    vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
+    const plugin = createPagesPlugin(pagesDir, {
+      name: 'test:pages',
+      generateRenderer: () => 'renderer',
+      generateClient: (_scan, _staticPageData, routingRules) => JSON.stringify(routingRules),
+      config() {},
+    }) as unknown as PagesPluginHooks;
+    plugin.config({}, { command: 'serve' });
+
+    const client = await handler(plugin.load)('\0virtual:void-pages-client');
+    const renderer = await handler(plugin.load)('\0virtual:void-pages-renderer');
+
+    // Both register the manifest matcher with the same rules for matchPage().
+    const registration = [
+      'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
+      `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(expected)});`,
+    ].join('\n');
+    expect(client).toBe(`${registration}\n${JSON.stringify(expected)}`);
+    expect(renderer).toBe(`${registration}\nrenderer`);
   });
 });
 

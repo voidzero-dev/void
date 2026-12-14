@@ -19,6 +19,8 @@ To change the directory for hashed assets, set `build.assetsDir`:
 
 ```ts
 // vite.config.ts
+import { defineConfig } from 'vite';
+
 export default defineConfig({
   build: {
     assetsDir: 'static', // hashed assets go to dist/client/static/
@@ -29,6 +31,10 @@ export default defineConfig({
 Setting `build.assetsDir` to `""` disables directory-based immutable caching.
 
 Supported meta-frameworks use their own asset directories automatically.
+
+### Void platform deployments
+
+A tab opened before a deploy may request a JavaScript chunk after the new version goes live. If the current deployment is missing that file, the platform can serve its exact hashed URL from up to five recent deployments of the same project, provided the file was marked immutable and is still retained. A new version can change its bundles without immediately breaking those open tabs.
 
 ### Native Cloudflare deployments
 

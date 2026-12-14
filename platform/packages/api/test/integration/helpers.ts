@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { isRecord } from '@void/deploy-core';
 import { desc, eq, sql } from 'drizzle-orm';
@@ -5,6 +6,8 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
+// oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
+import * as assets from '../../src/assets.ts';
 import { signJwt } from '../../src/auth/jwt.ts';
 import {
   beginRead,
@@ -404,12 +407,10 @@ type MemoryR2Entry = {
   uploaded: Date;
 };
 
-function memoryR2Etag(): string {
-  // Stable-ish etag: monotonically increasing counter is enough for tests
-  // to detect "same object, different object, same bytes different identity".
-  return `memr2-${++memoryR2EtagCounter}-${Math.random().toString(36).slice(2, 10)}`;
+/** Like R2 for a single-part object: the lowercase hex MD5 of its bytes. */
+function memoryR2Etag(body: ArrayBuffer): string {
+  return createHash('md5').update(new Uint8Array(body)).digest('hex');
 }
-let memoryR2EtagCounter = 0;
 
 async function readStreamToBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = stream.getReader();
@@ -468,8 +469,12 @@ class MemoryR2Bucket {
     // behaviour on a wildcard etagDoesNotMatch='*' hit: if the key exists,
     // the put is a no-op and returns null. We still need to drain any
     // ReadableStream so a streaming producer (such as a hashing transform)
-    // sees closure and settles its state.
-    const preconditionFail = options?.onlyIf?.etagDoesNotMatch === '*' && this.store.has(key);
+    // sees closure and settles its state. `etagMatches` fails on a missing key.
+    const existing = this.store.get(key);
+    const etagMatches = options?.onlyIf?.etagMatches;
+    const preconditionFail =
+      (options?.onlyIf?.etagDoesNotMatch === '*' && existing !== undefined) ||
+      (etagMatches !== undefined && existing?.etag !== etagMatches);
 
     let body: ArrayBuffer;
     if (typeof value === 'string') {
@@ -491,7 +496,7 @@ class MemoryR2Bucket {
       body,
       httpMetadata: options?.httpMetadata,
       customMetadata: options?.customMetadata,
-      etag: memoryR2Etag(),
+      etag: memoryR2Etag(body),
       uploaded: new Date(),
     };
     this.store.set(key, entry);
@@ -532,20 +537,61 @@ class MemoryR2Bucket {
     };
   }
 
-  async list(options?: { prefix?: string }): Promise<{
-    objects: Array<{ key: string; size: number; uploaded: Date }>;
+  async list(options?: {
+    prefix?: string;
+    delimiter?: string;
+    startAfter?: string;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{
+    objects: Array<{ key: string; size: number; etag: string; uploaded: Date }>;
+    delimitedPrefixes: Array<string>;
     truncated: boolean;
+    cursor?: string;
   }> {
     const prefix = options?.prefix ?? '';
-    const objects = Array.from(this.store.entries())
-      .filter(([key]) => key.startsWith(prefix))
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([key, entry]) => ({
-        key,
-        size: entry.body.byteLength,
-        uploaded: entry.uploaded,
-      }));
-    return { objects, truncated: false };
+    const delimiter = options?.delimiter;
+    // As R2 does: keys after `startAfter` and the cursor, in order, with each
+    // rolled-up prefix counting once toward a page of `limit` (default 1000).
+    const after = [options?.startAfter, options?.cursor]
+      .filter((value): value is string => value !== undefined)
+      .reduce<string | undefined>((a, b) => (a === undefined || b > a ? b : a), undefined);
+    const entries = new Map<string, { size: number; etag: string; uploaded: Date } | null>();
+    for (const [key, entry] of this.store) {
+      if (!key.startsWith(prefix)) {
+        continue;
+      }
+      const end = delimiter ? key.indexOf(delimiter, prefix.length) : -1;
+      const name = delimiter && end !== -1 ? key.slice(0, end + delimiter.length) : key;
+      if (after !== undefined && name <= after) {
+        continue;
+      }
+      entries.set(
+        name,
+        name === key
+          ? { size: entry.body.byteLength, etag: entry.etag, uploaded: entry.uploaded }
+          : null,
+      );
+    }
+    const sorted = [...entries.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const page = sorted.slice(0, options?.limit ?? 1000);
+    const truncated = page.length < sorted.length;
+    const objects: Array<{ key: string; size: number; etag: string; uploaded: Date }> = [];
+    const delimitedPrefixes: Array<string> = [];
+    for (const name of page) {
+      const object = entries.get(name);
+      if (object) {
+        objects.push({ key: name, ...object });
+      } else {
+        delimitedPrefixes.push(name);
+      }
+    }
+    return {
+      objects,
+      delimitedPrefixes,
+      truncated,
+      ...(truncated ? { cursor: page.at(-1) } : {}),
+    };
   }
 
   /**
@@ -641,6 +687,41 @@ export type SetupEnvOptions = Readonly<{
   authDatabaseUncached?: boolean;
 }>;
 
+/**
+ * A dispatch namespace whose candidate Workers start: each answers the deploy
+ * readiness probe and nothing else, so a test that relies on another Worker
+ * path must replace `env.DISPATCH`.
+ */
+export function readyDispatchNamespace(): DispatchNamespace {
+  return answersReadiness({
+    get: () => ({
+      fetch: async (request: Request) => {
+        throw new Error(`env.DISPATCH is not mocked for ${request.method} ${request.url}`);
+      },
+    }),
+  });
+}
+
+/**
+ * Wrap a mocked dispatch namespace so every candidate Worker passes the deploy
+ * readiness probe. Other requests reach `namespace`, so its call counts only
+ * include them.
+ */
+export function answersReadiness(namespace: {
+  get: (name: string) => { fetch: (request: Request) => Promise<Response> | Response };
+}): DispatchNamespace {
+  return {
+    get: (name: string) => ({
+      fetch: async (request: Request) => {
+        if (request.method === 'GET' && new URL(request.url).pathname === '/__void/ready') {
+          return Response.json({ ready: true });
+        }
+        return namespace.get(name).fetch(request);
+      },
+    }),
+  } as unknown as DispatchNamespace;
+}
+
 export async function setupEnv(options: SetupEnvOptions = {}): Promise<TestEnv> {
   const kv = new MemoryKVNamespace();
   const isrCache = new MemoryKVNamespace();
@@ -680,7 +761,7 @@ export async function setupEnv(options: SetupEnvOptions = {}): Promise<TestEnv> 
     ROUTING: kv as unknown as KVNamespace,
     STATIC_ASSETS: staticAssets as unknown as KVNamespace,
     STATIC_ASSETS_R2: staticAssetsR2 as unknown as R2Bucket,
-    DISPATCH: {} as DispatchNamespace,
+    DISPATCH: readyDispatchNamespace(),
     CF_API_TOKEN,
     CF_ACCOUNT_ID,
     CF_ZONE_ID,
@@ -783,6 +864,42 @@ export async function clearTables(db: Db): Promise<void> {
 }
 
 /** Keep both orphan sweeps while skipping the provider-settling wait in in-memory tests. */
+/**
+ * Enforce the Workers limit of 1,000 subrequests per invocation on provider
+ * fetches and KV/R2 binding calls, failing the rest the way the runtime does.
+ * Call after `mockCfApi`. `reset` starts a new invocation.
+ */
+export function limitSubrequests(
+  env: Pick<TestEnv, 'ROUTING' | 'STATIC_ASSETS_R2'>,
+  limit = 1000,
+): { used(): number; reset(): void } {
+  let used = 0;
+  const spend = () => {
+    if (++used > limit) {
+      throw new Error('Too many subrequests.');
+    }
+  };
+  const charge = <T extends object>(target: T, methods: ReadonlyArray<keyof T & string>) => {
+    for (const method of methods) {
+      const original = (target[method] as (...args: Array<unknown>) => unknown).bind(target);
+      vi.spyOn(target, method as never).mockImplementation(((...args: Array<unknown>) => {
+        spend();
+        return original(...args);
+      }) as never);
+    }
+  };
+  // `fetch` is already the provider mock; wrap it rather than replace its
+  // implementation, which would make it call itself.
+  const providerFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', (...args: Parameters<typeof fetch>) => {
+    spend();
+    return providerFetch(...args);
+  });
+  charge(env.ROUTING, ['get', 'put', 'delete', 'list']);
+  charge(env.STATIC_ASSETS_R2, ['get', 'put', 'delete', 'list', 'head']);
+  return { used: () => used, reset: () => (used = 0) };
+}
+
 export function skipOrphanSweepDelay(): void {
   const schedule = globalThis.setTimeout;
   vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
@@ -2008,4 +2125,115 @@ export async function readAllEvents(res: Response): Promise<Array<unknown>> {
     .split('\n')
     .filter((line) => line.trim())
     .map((line): unknown => JSON.parse(line));
+}
+
+/**
+ * Measures the asset bytes a deploy or Durable Object host restore holds at
+ * once. The bytes of each R2 read are held until Cloudflare answers the last
+ * upload request that carries them before the asset is read again, so an
+ * upload that keeps bytes through a failed request counts them until its
+ * retry. The upload session asks for each hash in its own bucket, and returns
+ * the completion token only once every requested hash has arrived. With
+ * `failFirstUpload`, the first request that carries a hash gets a 500.
+ */
+export function trackHeldAssetBytes(
+  r2: R2Bucket,
+  projectId: string,
+  { failFirstUpload = false }: { failFirstUpload?: boolean } = {},
+) {
+  type Hold = { size: number; start: number; end?: number };
+  const holds: Array<Hold> = [];
+  const latest = new Map<string, Hold>();
+  const attempted = new Set<string>();
+  const uploaded = new Set<string>();
+  let requested: ReadonlySet<string> | undefined;
+  let clock = 0;
+  let uploads = 0;
+  const get = r2.get.bind(r2);
+  vi.spyOn(r2, 'get').mockImplementation(async (key: string, options?: R2GetOptions) => {
+    const object = await get(key, options);
+    const asset =
+      key.startsWith(`assets/${projectId}/`) ||
+      (key.startsWith(`worker-bundles/${projectId}/`) && key.includes('/durable/assets/'));
+    if (object && asset) {
+      const hold = { size: object.size, start: clock++ };
+      holds.push(hold);
+      latest.set(key.slice(key.lastIndexOf('/') + 1), hold);
+    }
+    return object;
+  });
+  const outer = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('/assets-upload-session')) {
+      const response = await outer(input, init);
+      const body = await response.json<{
+        result: { jwt: string; buckets: Array<Array<string>> };
+      }>();
+      requested = new Set(body.result.buckets.flat());
+      uploaded.clear();
+      attempted.clear();
+      return cfSuccess({ jwt: body.result.jwt, buckets: [...requested].map((hash) => [hash]) });
+    }
+    if (init?.method !== 'POST' || !url.includes('/workers/assets/upload')) {
+      return outer(input, init);
+    }
+    const text = await new Response(init.body).text();
+    uploads++;
+    const hashes = [...text.matchAll(/; name="([^"]+)"/g)].map(([, hash]) => hash);
+    const fail = failFirstUpload && hashes.some((hash) => !attempted.has(hash));
+    const answered = clock++;
+    for (const hash of hashes) {
+      attempted.add(hash);
+      const hold = latest.get(hash);
+      if (hold) {
+        hold.end = answered;
+      }
+      if (!fail) {
+        uploaded.add(hash);
+      }
+    }
+    if (fail) {
+      return cfError('upload failed', 500);
+    }
+    const complete = requested !== undefined && [...requested].every((hash) => uploaded.has(hash));
+    return cfSuccess(complete ? { jwt: 'test-completion-jwt' } : {});
+  });
+  return {
+    get read() {
+      return holds.reduce((total, hold) => total + hold.size, 0);
+    },
+    get uploads() {
+      return uploads;
+    },
+    /** Bytes read that no upload request has carried. */
+    get held() {
+      return holds
+        .filter((hold) => hold.end === undefined)
+        .reduce((total, hold) => total + hold.size, 0);
+    },
+    get peak() {
+      const changes = holds.flatMap((hold) => [
+        { at: hold.start, by: hold.size },
+        { at: hold.end ?? Infinity, by: -hold.size },
+      ]);
+      changes.sort((left, right) => left.at - right.at || left.by - right.by);
+      let held = 0;
+      let peak = 0;
+      for (const change of changes) {
+        held += change.by;
+        peak = Math.max(peak, held);
+      }
+      return peak;
+    },
+  };
+}
+
+/** Runs every Cloudflare asset upload without waiting between retries. */
+export function retryAssetUploadsAtOnce() {
+  const upload = assets.uploadAssetBuckets;
+  vi.spyOn(assets, 'uploadAssetBuckets').mockImplementation(
+    (accountId, jwt, buckets, load, options) =>
+      upload(accountId, jwt, buckets, load, { ...options, retryDelayMs: 0, gatewayDelayMs: 0 }),
+  );
 }

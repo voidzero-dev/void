@@ -1,8 +1,4 @@
-import {
-  PLATFORM_APPLICATION_KEY,
-  platformHealthHostname,
-  readPlatformApplication,
-} from '@void/platform';
+import { PLATFORM_APPLICATION_KEY, readPlatformApplication } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../db.ts';
 import { getProject } from '../db.ts';
@@ -25,16 +21,13 @@ import {
   skippedProjectIds,
 } from './candidates.ts';
 import type { ZeroTrustCloudflareClient } from './cloudflare.ts';
-import {
-  ZeroTrustCloudflareError,
-  reusablePolicyReferences,
-  publicAppManagementApplication,
-} from './cloudflare.ts';
+import { ZeroTrustCloudflareError } from './cloudflare.ts';
 import {
   readZeroTrustConfigurationStrict,
   replaceZeroTrustConfiguration,
   writeZeroTrustConfiguration,
-  zeroTrustWildcardDestinations,
+  zeroTrustSharedApplication,
+  zeroTrustHealthHostname,
 } from './configuration.ts';
 import type { ZeroTrustConfiguration, ZeroTrustOperation } from './configuration.ts';
 import { errorMessage, ZeroTrustUnavailableError } from './errors.ts';
@@ -43,7 +36,6 @@ import { reconcileProjectZeroTrust, reconcilePublicProjectForOperation } from '.
 import { MAX_ROUTING_KEYS_PER_RUN, publishProjectZeroTrustRoutingLocked } from './routing.ts';
 import type { RoutingBudget } from './routing.ts';
 import {
-  applicationName,
   clientForConfiguration,
   getProjectZeroTrustState,
   initialProjectProtection,
@@ -506,47 +498,31 @@ export async function runConfigureOperation(
       }
 
       if (operation.phase === 'wildcard') {
-        const healthHostname = platformHealthHostname(readPlatformApplication(env));
-        if (healthHostname && !configuration.healthApplicationName) {
-          // Configurations saved before the health exception existed lack its
-          // name. Commit it before any create so a lost response is recoverable.
-          configuration = await patchConfiguration(db, configuration, {
-            healthApplicationName: await applicationName(env, 'platform-health'),
-          });
-          continue;
-        }
         const name = configuration.wildcardApplicationName;
         configuration = await withZeroTrustOperationLock(db, configuration, async (lockedDb) => {
-          // Health probes reach dispatch through this bypass of `/health` on
-          // the health hostname. It exists before the wildcard covers that
-          // hostname, and dispatch never routes that path to a project.
-          const health =
-            healthHostname && configuration.healthApplicationName
-              ? await client.ensureHealthApplication(
-                  configuration.healthApplicationName,
-                  healthHostname,
-                  configuration.healthApplication,
-                )
-              : configuration.healthApplication;
-          const guardDestination = configuration.publicAccessGuardDestination;
-          if (configuration.publicAccess && !guardDestination) {
-            throw new ZeroTrustUnavailableError('Public app management destination is missing.');
-          }
+          // Health probes reach dispatch through the `/health` public path
+          // override on the shared application; dispatch never routes that
+          // path to a project.
           const wildcard = await client.ensureApplication(
-            configuration.publicAccess && guardDestination
-              ? publicAppManagementApplication(name, guardDestination)
-              : {
-                  name,
-                  destinations: zeroTrustWildcardDestinations(readPlatformApplication(env)),
-                  allowedIdentityProviderIds: configuration.identityProviderIds,
-                  policies: reusablePolicyReferences(configuration.policyIds),
-                },
+            zeroTrustSharedApplication(
+              configuration,
+              readPlatformApplication(env),
+              env.DISPATCH_WORKER_NAME,
+            ),
             { id: configuration.wildcardApplication?.id, name },
           );
+          // Older versions used a bypass application instead. Remove the one
+          // Void created now that Cloudflare has kept the override; a
+          // differently named one is installer- or operator-owned and stays.
+          const health = configuration.healthApplication;
+          if (!health || health.name === configuration.healthApplicationName) {
+            await client.deleteApplication(health?.id, configuration.healthApplicationName);
+          }
           return advanceOperation(lockedDb, configuration, 'projects', {
             enabled: true,
             wildcardApplication: wildcard,
-            healthApplication: health,
+            healthApplication: null,
+            healthApplicationName: null,
             lastError: null,
           });
         });
@@ -688,10 +664,33 @@ async function deleteProjectZeroTrustBypass(
   });
 }
 
+async function verifyDispatchHealthAfterDisable(
+  env: ApiEnv['Bindings'],
+  db: DbOrTx,
+  configuration: ZeroTrustConfiguration,
+  client: ZeroTrustCloudflareClient,
+): Promise<void> {
+  env = await resolveZeroTrustApplicationEnvironment(env, db, configuration);
+  const hostname = zeroTrustHealthHostname(readPlatformApplication(env), env.DISPATCH_WORKER_NAME);
+  if (
+    hostname &&
+    !(await client.healthSurvivesDisable(
+      hostname,
+      [configuration.wildcardApplicationName, configuration.healthApplicationName],
+      env,
+    ))
+  ) {
+    throw new ZeroTrustUnavailableError(
+      `Cloudflare Access would block ${hostname}/health after project Zero Trust is disabled. Keep an independent public /health override for ${hostname} or exempt it from the covering Access policy, then retry.`,
+    );
+  }
+}
+
 export async function runDisableOperation(
   env: ApiEnv['Bindings'],
   db: Db,
   initial: ZeroTrustConfiguration,
+  reason: 'disable' | 'uninstall' = 'disable',
 ): Promise<ZeroTrustConfiguration> {
   let configuration = initial;
   let projectsProcessed = 0;
@@ -700,6 +699,9 @@ export async function runDisableOperation(
   try {
     const client = await clientForConfiguration(env, configuration);
     if (configuration.operation?.phase === 'seed') {
+      if (reason === 'disable') {
+        await verifyDispatchHealthAfterDisable(env, db, configuration, client);
+      }
       configuration = await advanceOperation(db, configuration, 'projects');
     }
     while (configuration.operation?.kind === 'disable') {
@@ -741,6 +743,9 @@ export async function runDisableOperation(
           // the wildcard checkpoint, including work left by an errored request.
           if ((await disableCandidates(lockedDb, operation, 1)).length > 0) {
             return advanceOperation(lockedDb, configuration, 'projects');
+          }
+          if (reason === 'disable') {
+            await verifyDispatchHealthAfterDisable(env, lockedDb, configuration, client);
           }
           await client.deleteApplication(
             configuration.wildcardApplication?.id,

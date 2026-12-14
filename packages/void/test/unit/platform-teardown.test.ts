@@ -466,6 +466,7 @@ function cloudflare(manifest: PlatformInstallationManifest) {
     },
     deleteAccessResource: async (account: string, kind: string, id: string) => {
       calls.push(`DELETE access ${kind} ${id}`);
+      fail(`DELETE access ${kind} ${id}`);
       if (live.access.get(id)?.accountId === account) {
         live.access.delete(id);
       }
@@ -1118,6 +1119,46 @@ describe('uninstall --purge-resources', () => {
     expect(final.resources.find((resource) => resource.key === 'proxy-worker')?.state).toBe(
       'retained',
     );
+  });
+
+  it('deletes a restored public Access application that shares its key with a deleted one, after resuming', async () => {
+    const base = installedManifest();
+    const publicApplication = (id: string) => ({
+      key: 'public-api-0123456789ab',
+      kind: 'application' as const,
+      accountId: 'account',
+      id,
+      name: `void-${INSTALLATION_ID}-public-api-0123456789ab-0123456789abcdef`,
+      ownership: 'created' as const,
+    });
+    // Enabling protection deleted the first application, and a failure restored it under a new ID.
+    const manifest = {
+      ...base,
+      authenticationResources: [
+        ...base.authenticationResources!,
+        publicApplication('bypass-deleted'),
+        publicApplication('bypass-restored'),
+      ],
+    };
+    persistInstallation(manifest, directories);
+    const fake = cloudflare(manifest);
+    fake.live.access.delete('bypass-deleted');
+    fake.failures.set('DELETE access application bypass-restored', new Error('temporary failure'));
+
+    await expect(
+      uninstallPlatform(fake, manifest, purgeResourcesArgs, dependencies()),
+    ).rejects.toThrow('temporary failure');
+    expect(fake.live.access.has('bypass-restored')).toBe(true);
+
+    await uninstallPlatform(
+      fake,
+      listInstallationManifests()[0],
+      purgeResourcesArgs,
+      dependencies(),
+    );
+
+    expect(fake.live.access.has('bypass-restored')).toBe(false);
+    expect(listInstallationManifests()[0]?.status).toBe('uninstalled');
   });
 
   it('lists an Access resource an earlier --purge-resources kept with the other kept resources, not as connected', async () => {

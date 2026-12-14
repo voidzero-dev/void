@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs';
 import type { Plugin } from 'vite';
 import { createPagesPlugin, generateComponentManifest, resolvePrefetchConfig } from 'void/pages';
 import type {
+  ClientRoutingRule,
   PageScanResult,
   PagesPluginOptions,
   PrefetchConfig,
@@ -48,10 +49,11 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
     name: 'void-svelte:pages',
     root: options?.root,
     deployRecovery: options?.deployRecovery,
+    prefetchContext: options?.prefetch?.context,
     generateRenderer(scan) {
       return generateRendererModule(scan, pagesDir);
     },
-    generateClient(scan, staticPageData) {
+    generateClient(scan, staticPageData, routingRules, prefetchContext) {
       return generateClientEntry(
         scan,
         pagesDir,
@@ -59,6 +61,8 @@ export function pagesPlugin(pagesDir: string, options?: PagesPluginOptions): Plu
         options?.prefetch,
         staticPageData,
         options?.scrollRestoration,
+        routingRules,
+        prefetchContext,
       );
     },
     config({ isDev }) {
@@ -110,6 +114,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   );
 
   const { html, head } = render(App, {
+    csp: { nonce: assetTags.nonce },
     props: {
       page: PageComponent,
       pageId: pageObj.component, boundaryManifest, components, server: true,
@@ -125,7 +130,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   });
 
   const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head) : "";
+  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
   const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
   const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
 
@@ -149,6 +154,8 @@ function generateClientEntry(
   prefetch?: PrefetchConfig,
   staticPageData?: StaticPageDataBuildOptions,
   scrollRestoration?: boolean,
+  routingRules: Array<ClientRoutingRule> = [],
+  prefetchContext = 'undefined',
 ): string {
   const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(prefetch);
   return `
@@ -156,7 +163,7 @@ import { hydrate, mount, tick } from "svelte";
 import { writable } from "svelte/store";
 import App from "@void/svelte/App.svelte";
 import { setActionRouter } from "@void/svelte";
-import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState } from "void/pages-client";
+import { showTerminalPageError, createRouterFacade, createVoidRouter, idleNavigationState, latestHotPageModule } from "void/pages-client";
 import { parseCacheFor } from "void/pages-prefetch";
 
 ${generateComponentManifest(scan, pagesDir)}
@@ -198,7 +205,9 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
         propsStore.set({ ...props });
       },
     },
-    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV,
+    components, layoutTree, routeMeta, matchRoute, boundaryManifest, dev: import.meta.env.DEV, hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
+    prefetchContext: ${prefetchContext},
+    routingRules: ${JSON.stringify(routingRules)},
     staticPageData: ${!!staticPageData?.enabled},
     staticPageDataFastPath: ${!!staticPageData?.fastPath},
     viewTransitions: ${!!viewTransitions},
@@ -213,7 +222,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(navigation) {
       navigationStore.set(navigation);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(); throw error; });
+  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routeParams, () => routeQuery);
 

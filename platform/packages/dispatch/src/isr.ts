@@ -16,8 +16,10 @@ import { matchSegmentPattern } from './pattern.ts';
 export {
   extractPageDataFromHtml,
   isFrameworkDocumentRequest,
+  hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isSharedCacheableResponse,
   isrCacheResponse,
   isStale,
   normalizePageDataForJsonCache,
@@ -29,8 +31,10 @@ export {
   shouldBypassIsr,
   SHARED_CACHE_POLICY_HEADER,
   SHARED_CACHE_POLICY_VERSION,
+  markPagesJsonCachePolicy,
   markSharedCachePolicy,
   unpackIsrValue,
+  usesCspNonce,
 } from '@void/isr/core';
 export { isrCacheKey } from '@void/isr';
 export type { IsrCacheEntry, IsrCacheMetadata } from '@void/isr/core';
@@ -177,13 +181,13 @@ function matchedPageTtl(
 }
 
 /**
- * A pattern is LITERAL when it has no param (`:name`), regex (`{...}`), or
+ * A pattern is LITERAL when it has no param (`:name` or `[name]`), regex (`{...}`), or
  * wildcard (`*`) marker — so `matchSegmentPattern` matches ONLY the exact path,
  * never an arbitrary one. Used by `matchesLiteralPage` (applied to the whole
  * pattern).
  */
 function isLiteralPattern(pattern: string): boolean {
-  return !/[:{*]/.test(pattern);
+  return !/[:{*[]/.test(pattern);
 }
 
 /**

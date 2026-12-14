@@ -1,0 +1,2 @@
+ALTER TABLE "security_scans" DROP CONSTRAINT "security_scans_policy_mode";--> statement-breakpoint
+ALTER TABLE "security_scans" ADD CONSTRAINT "security_scans_policy_mode" CHECK (("security_scans"."policy_mode_at_enqueue" IS NULL OR ("security_scans"."policy_mode_at_enqueue" IN ('disabled', 'public', 'all', 'selected'))));

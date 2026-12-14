@@ -130,6 +130,75 @@ it.each([undefined, false, true])(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+it('reports the cloudflare settings a managed deployment ignores', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default ${JSON.stringify({
+      cloudflare: {
+        name: 'my-app',
+        analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'my_app' }],
+        r2_buckets: [{ binding: 'UPLOADS', bucket_name: 'uploads' }],
+      },
+    })};`,
+  );
+  const { warnings } = await prepareDeployArtifact(root);
+  expect(warnings).toEqual([
+    expect.stringContaining(
+      'Void platform deploys ignore cloudflare.analytics_engine_datasets, cloudflare.r2_buckets binding UPLOADS in void.config.ts',
+    ),
+  ]);
+});
+it('reports only bindings missing from the packaged Worker', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    database: 'pg',
+    inference: { bindings: { db: true, kv: false, storage: 'FILES', ai: true } },
+    cloudflare: {
+      kv_namespaces: [{ binding: 'KV', id: 'local' }],
+      r2_buckets: [{ binding: 'FILES', bucket_name: 'files' }],
+      hyperdrive: [{ binding: 'HYPERDRIVE', id: 'main' }, { binding: 'REPORTING', id: 'reports' }],
+      ai: { binding: 'MODELS' },
+    },
+  };`,
+  );
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  expect(warnings).toEqual([
+    expect.stringContaining(
+      'cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING, cloudflare.ai binding MODELS in void.config.ts',
+    ),
+  ]);
+  expect(artifact.manifest.bindings).toEqual({
+    hyperdrive: ['HYPERDRIVE'],
+    r2: ['FILES'],
+    ai: true,
+  });
+});
+
+it('packages explicit static output without scanning unused Durable Objects for warnings', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    `export default {
+    inference: { appType: 'static', outputDir: 'dist/client' },
+    cloudflare: { durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] } },
+  };`,
+  );
+  mkdirSync(join(root, 'durable-objects'));
+  for (const name of ['counter-store.ts', 'counterStore.ts']) {
+    writeFileSync(join(root, 'durable-objects', name), 'export default class Store {}');
+  }
+  const { artifact, warnings } = await prepareDeployArtifact(root);
+  expect(artifact.manifest.type).toBe('static');
+  expect(warnings).toEqual([expect.stringContaining('cloudflare.durable_objects binding COUNTER')]);
+});
+
+it('reports no warnings when a managed deployment honors every setting', async () => {
+  writeFileSync(
+    join(root, 'void.config.ts'),
+    "export default { cloudflare: { name: 'my-app', compatibility_date: '2026-10-08' } };",
+  );
+  expect((await prepareDeployArtifact(root)).warnings).toEqual([]);
+});
 it('fails when Worker build output is missing', async () => {
   rmSync(join(root, 'dist/server'), { recursive: true });
   await expect(prepareDeployArtifact(root)).rejects.toThrow('Worker output not found');
@@ -165,6 +234,7 @@ it('packages a detected Vite SPA as assets without a Worker or provider calls', 
   expect(Buffer.from(result.assets['/index.html'], 'base64').toString()).toBe(
     '<div id="root"></div>',
   );
+  expect(result.warnings).toEqual([]);
   expect(fetch).not.toHaveBeenCalled();
 });
 

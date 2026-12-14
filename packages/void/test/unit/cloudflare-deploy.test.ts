@@ -30,7 +30,16 @@ import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import ignore from 'ignore';
 import { toSlash } from 'pathslash';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import {
   activateCloudflareVersion as activateCloudflareVersionPrimitive,
@@ -71,6 +80,7 @@ import {
   validateAuthMigrationSchema,
 } from '../../src/cli/deploy-migrations.ts';
 import { computeDesiredCloudflareResources } from '../../src/cli/deploy-resources.ts';
+import { readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import {
   assertNoConfigOverrideInProjectDotenv,
   deployChildEnv,
@@ -120,11 +130,18 @@ import { readConfig } from '../../src/config.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
 // these deps. Calls that pass their own deps are unchanged.
-// Deploy-log tests point homedir() at a temp folder; every other caller keeps the real one.
-const logHome = vi.hoisted(() => ({ dir: '' }));
+// Deploy-log tests point homedir() at their own temp folder. Every other test shares one temp
+// home, so a deploy's logs and timings never land in the real ~/.void.
+const logHome = vi.hoisted(() => ({ dir: '', shared: '' }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, homedir: () => logHome.dir || actual.homedir() };
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  logHome.shared = mkdtempSync(join(actual.tmpdir(), 'void-cloudflare-home-'));
+  return { ...actual, homedir: () => logHome.dir || logHome.shared };
+});
+afterAll(() => {
+  rmSync(logHome.shared, { recursive: true, force: true });
 });
 const runDeployCloudflareDeps = vi.hoisted(() => ({
   current: undefined as CloudflareDeployDeps | undefined,
@@ -668,6 +685,20 @@ describe('Cloudflare activation diagnostics', () => {
     expect(message).toBe(
       `deploy: Cloudflare deployment status did not show the expected deployment.${details} Inspect \`void project status\` before retrying.`,
     );
+  });
+
+  it('shows the stale deployment diagnostic when a published version cannot be confirmed', () => {
+    const diagnostic = 'Cloudflare deployment status still shows the earlier deployment.';
+    const message = formatCloudflareActivationError({
+      ok: false,
+      reason: 'status-failed',
+      versionId: '22222222-2222-4222-8222-222222222222',
+      activeVersionId: null,
+      rollback: 'unsafe',
+      diagnostic,
+    });
+    expect(message).toContain('was published');
+    expect(message).toContain(diagnostic);
   });
 
   it('reports an uploader change before activation when staging cleanup is unsafe', () => {
@@ -3521,8 +3552,8 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
     expect(trace.indexOf('migrate-gate')).toBeLessThan(trace.indexOf('postgres-migrate'));
     expect(trace.indexOf('postgres-migrate')).toBeLessThan(trace.indexOf('wrangler:deploy'));
     expect(wranglerArgs.some((a) => a[0] === 'd1')).toBe(false);
-    expect(output).toMatch(/[│|]\s+1 migration applied\s+[│|]/);
-    expect(output).not.toContain('D1 migrations up to date');
+    expect(output).toMatch(/[│|]\s+Migrations\s+1 applied\s+[│|]/);
+    expect(output).not.toContain('D1 up to date');
   });
 
   it('still deploys a pg app WITHOUT checked-in migrations (external schema — no false-reject)', async () => {
@@ -3815,6 +3846,33 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
 // ---------------------------------------------------------------------------
 
 describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
+  it("keeps each deploy's phase times for the next estimate", async () => {
+    // Its own home: other tests here deploy from the same project folder.
+    logHome.dir = mkdtempSync(join(tmpdir(), 'void-cloudflare-timings-'));
+    onTestFinished(() => {
+      rmSync(logHome.dir, { recursive: true, force: true });
+      logHome.dir = '';
+    });
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'timed-site' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ name: 'timed-site', account_id: 'acc123' }),
+      'dist/index.html': '<h1>Static</h1>',
+    });
+    const deploy = () =>
+      captureDeployOutput(() =>
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, harness().deps),
+      );
+
+    await deploy();
+    await deploy();
+
+    const runs = readDeployHistory(`cloudflare:${toSlash(resolve(root))}`);
+    expect(runs).toHaveLength(2);
+    // Without a build command the build phase is left out.
+    expect(Object.keys(runs[0].phases)).toEqual(['prepare', 'publish']);
+  });
+
   const generatedStaticConfig = (root: string) =>
     join(root, '.void/deploy/cloudflare/wrangler-static.json');
   const staticEntry = (root: string) =>
@@ -4007,8 +4065,8 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(output.indexOf('switchable-app → Cloudflare')).toBeLessThan(
       output.indexOf('Preparing deployment'),
     );
-    expect(output).toContain('Worker: switchable-app');
-    expect(output).toMatch(/[│|]\s+Static SPA\s+[│|]/);
+    expect(output).toMatch(/Worker\s+switchable-app/);
+    expect(output).toMatch(/[│|]\s+Type\s+Static SPA\s+[│|]/);
     expect(output).toContain('✓ Successfully deployed!');
     expect(output).not.toContain('Done!');
     expect(output).not.toContain('Deployed!');
@@ -5184,9 +5242,11 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     expect(trace).toContain('wrangler:deploy');
     expect(output).toMatch(/[╭+].*https:\/\/preview\.example\.workers\.dev.*[╮+]/);
     expect(output).toContain('myapp → Cloudflare');
-    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(true);
-    expect(output).toContain('Worker: myapp');
-    expect(output).not.toContain('D1 migrations up to date');
+    // The progress follows the target line with no blank line between them.
+    expect(output.startsWith('myapp → Cloudflare\n')).toBe(true);
+    expect(output.startsWith('myapp → Cloudflare\n\n')).toBe(false);
+    expect(output).toMatch(/Worker\s+myapp/);
+    expect(output).not.toContain('D1 up to date');
     expect(output).toContain('✓ Successfully deployed!');
     expect(output).not.toContain('Done!');
     expect(output).not.toContain('Deployed!');
@@ -5206,7 +5266,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     const output = await captureDeployOutput(() =>
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     );
-    expect(output).toContain('D1 migrations up to date');
+    expect(output).toContain('D1 up to date');
     expect(output).not.toMatch(/\d+ migrations? applied/);
     // The BUILD runs BEFORE the secret gate (ground-truth validation reads the real emitted
     // artifact); the LOCAL migration gate runs AFTER the build (against the post-build files),
@@ -13890,6 +13950,7 @@ describe('runCloudflareDeploy — previews', () => {
       name: 'spaapp',
       account_id: 'acc123',
     });
+    expect(unwrap(output)).toContain('2/2 Deploying Preview pr-64');
     expect(output).toContain('spaapp → Cloudflare Preview pr-64');
     expect(output).toContain('https://pr-64-spaapp.team.workers.dev');
     expect(output).toContain('Preview pr-64 deployed. Production is unchanged.');

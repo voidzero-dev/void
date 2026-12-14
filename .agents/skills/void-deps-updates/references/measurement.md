@@ -1,32 +1,18 @@
-# Install-size interpretation
+# Comparing fresh production installs
 
-Use the checkout's current package structure and policies; dated versions are evidence, not permanent pins.
+The helper packs every public package from the built checkout, serves them through the repo’s temporary registry, runs `npm install --omit=dev` in a fresh consumer, and verifies that the installed platform runtime reports the expected version. Use the same Node/npm, OS, architecture and install options on both sides. Keep the generated tarballs, consumer lockfile and `footprint.json` from each run.
 
-## Comparable measurements
+## Older releases
 
-- Build and pack every public Void package as one cohort, including `@void/platform` runtime artifacts. Resolve public sibling names through `.github/scripts/packed-registry.mjs`.
-- Install in a fresh directory with npm `--omit=dev`, no consumer overrides/workspace links, and normal required install behavior. Compare the same Node/npm, OS, architecture, and options before/after. Keep archives, lockfile, registry/time, and footprint JSON.
-- The primary metric is unpacked regular-file bytes under consumer `node_modules`, counting each hardlinked inode once and not following symlinks. MiB means bytes / 1,048,576. Filesystem allocation (`du`) is separate and can vary with unpacking/storage. Neither the monorepo nor Void's own tarball represents this metric.
-- Enumerate actual installed Miniflare/workerd paths and versions; compatible identical copies can be deduplicated, incompatible ranges cannot. An old development runtime in the workspace lock does not establish production duplication.
-- A fresh install measures what published ranges resolve to now; a frozen workspace install measures the tested repository graph. Preserve historical locks because external resolutions can change even when reusing Void tarballs.
+The checkout passed to `--repo` must supply compatible `.github/scripts/packed-registry.mjs` tooling and a packaged platform runtime that the helper can verify. Build the tag with its own locked dependencies and generated artifacts. If it predates those interfaces, use a fresh consumer install of the published release as a baseline and label its provenance. A fresh install resolves external ranges as of today. The historical consumer lockfile is needed to reproduce the exact dependencies someone installed at the time.
 
-## Proven result: November 9, 2026
+Use `--archives <dir>` to remeasure a saved set of Void tarballs. This fixes the Void package inputs. External package versions can still move between runs.
 
-Commit `8b888f4d7` (`Update deps.`), baseline `11d73a6a1`, locally packed Void 1.6.2 cohort, Node 24.22.1, macOS arm64:
+## Reading footprint.json
 
-| Metric                         |       Before |        After |
-| ------------------------------ | -----------: | -----------: |
-| Unpacked regular-file contents | 563.6326 MiB | 368.8433 MiB |
-| Final recorded disk allocation | 601.0859 MiB | 403.0938 MiB |
+- **`uniqueMiB`** measures the regular-file contents of the consumer’s `node_modules`, counting each hardlinked inode once and skipping symlinks. One MiB is 1,048,576 bytes. Use this for the before/after delta.
+- **`diskMiB`** measures filesystem allocation where available. A tarball’s compressed size, a workspace install and filesystem allocation each answer a different question.
+- **`runtimes`** gives installed paths and versions for Miniflare, workerd and related tools. Use the consumer’s lockfile or `npm explain` in that directory to identify which parent pulled in a duplicate. An extra runtime in the workspace’s development graph alone does not increase the consumer install size.
+- **`largeFiles`** identifies individual files over 10 MiB. Inspect it when the runtime graph looks aligned and size still grows.
 
-Content reduction: 194.7894 MiB / 34.5596%. Older direct Miniflare stayed on November 1 while external ranges resolved newer tools. Alignment left one Miniflare `5.20261104.0-beta` and workerd `1.20261104.1`, alongside cf `1.0.0-beta.28`, Vite plugin `2.0.0-beta.v.12`, and Wrangler `4.158.0`. The workspace still had an old development/compatibility runtime. Christoph's earlier “v1.1.12 was about 420 MB” has unspecified units/platform and is not a controlled baseline.
-
-## Update pitfalls
-
-- Preserve strict catalogs when recursive updates fail on a catalog mismatch: update coherent catalog entries, then retry. Deliberately select intended beta versions rather than downgrading via stable dist-tags.
-- Do not substitute a prerender-engine redesign to avoid coordinating Miniflare. That architecture change was explicitly deferred.
-- Vite+ changes affect initializer version strings, bootstrap expectations, and generated commands. React plugin peer-range changes can require a separate compiler scaffold update.
-- Check package-extension version selectors after upstream upgrades. Analog Nitro once needed its H3 extension moved to the new exact plugin version.
-- Markdown-exit 2 required a small heading-anchor typing adapter; runtime compile/metadata tests still mattered.
-- Astryx moved screen-reader toast announcements separately from the visible toast; do not assume the visible surface retains `role=status`.
-- Real Cloudflare build/dev tests belong in forked integration processes: macOS native watcher teardown crashed a worker-thread full run. Keep module isolation and regression assertions; do not mask crashes or stale selectors with retries/timeouts.
+For example, the update from `11d73a6a1` to `8b888f4d7` reduced the macOS arm64 consumer install from 563.63 to 368.84 MiB on Node 24.22.1. The consumer ended up with one Miniflare and one workerd. The workspace still recorded an older development runtime.

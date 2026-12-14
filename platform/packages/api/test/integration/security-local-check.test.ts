@@ -29,6 +29,7 @@ import {
   scanResult,
   securityBindings,
   securityOff,
+  setProjectRule,
 } from './security-fixtures.ts';
 
 const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
@@ -129,6 +130,20 @@ describe('local checks (I12)', () => {
     expect((await json(res)).message).toBe(
       `${project.slug} is not scanned: security audits are off on this platform.`,
     );
+  });
+
+  it('under Selected projects only, checks only a project whose rule is Always', async () => {
+    await saveSecurityPolicy(env, { mode: 'selected' });
+    const { owner, project } = await setup();
+    const path = `/projects/${project.id}/security/checks`;
+    const refused = await call(path, owner.jwt, { body: tree().request });
+    expect(refused.status).toBe(409);
+    expect((await json(refused)).message).toBe(
+      `${project.slug} is not scanned: the platform scans selected projects only.`,
+    );
+    await setProjectRule(env, project.id, 'always');
+    const accepted = await call(path, owner.jwt, { body: tree().request });
+    expect(accepted.status).toBe(201);
   });
 
   it('a check is stored apart: it opens no finding, event or email and is no project scan', async () => {

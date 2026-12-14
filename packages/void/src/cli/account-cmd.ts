@@ -1,10 +1,9 @@
 import { execSync } from 'node:child_process';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import type { AccountArgs } from './account-args.ts';
 import { getToken, removeToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import { runLoginCommand } from './login.ts';
-import { printSuccess } from './output.ts';
+import { printSuccess, log } from './output.ts';
 
 export async function runAccountCommand(root: string, args: AccountArgs): Promise<void> {
   switch (args.subcommand) {

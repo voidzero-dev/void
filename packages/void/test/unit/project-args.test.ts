@@ -245,6 +245,8 @@ describe('parseProjectArgs', () => {
         subcommand: 'requests',
         status: '',
         range: '1h',
+        limit: 200,
+        json: false,
       });
     });
 
@@ -253,7 +255,26 @@ describe('parseProjectArgs', () => {
         subcommand: 'requests',
         status: '5xx',
         range: '30m',
+        limit: 200,
+        json: false,
       });
+    });
+
+    it('parses --limit and --json', () => {
+      expect(parseProjectArgs(['requests', '--json', '--limit', '500', '--range', '1d'])).toEqual({
+        subcommand: 'requests',
+        status: '',
+        range: '1d',
+        limit: 500,
+        json: true,
+      });
+      expect(parseProjectArgs(['requests', '--limit', '1'])).toMatchObject({ limit: 1 });
+    });
+
+    it.each(['0', '501', 'all', '2.5', '1e2'])('rejects --limit %o', (value) => {
+      expect(() => parseProjectArgs(['requests', '--limit', value])).toThrow(
+        `project: Invalid --limit '${value}'. Use a whole number from 1 to 500.`,
+      );
     });
 
     it('accepts status classes, exact codes, and all', () => {
@@ -469,6 +490,8 @@ describe('parseProjectArgs analytics', () => {
       host: '',
       path: '',
       traffic: 'human',
+      by: [],
+      limit: 100,
       json: false,
     });
   });
@@ -487,6 +510,10 @@ describe('parseProjectArgs analytics', () => {
         'bots',
         '--project',
         'shop',
+        '--by',
+        'path,ua',
+        '--limit',
+        '25',
         '--json',
       ]),
     ).toEqual({
@@ -497,8 +524,56 @@ describe('parseProjectArgs analytics', () => {
       host: 'shop.example.com',
       path: '/blog/hello',
       traffic: 'bots',
+      by: ['path', 'userAgent'],
+      limit: 25,
       json: true,
     });
+  });
+
+  it.each([
+    ['path', ['path']],
+    ['ua', ['userAgent']],
+    ['path,ua', ['path', 'userAgent']],
+    ['ua,path', ['path', 'userAgent']],
+  ])('reads --by %s as API columns, path first', (value, by) => {
+    expect(parseProjectArgs(['analytics', '--by', value])).toMatchObject({ by, limit: 100 });
+  });
+
+  it.each(['userAgent', 'path,path', 'path,ua,ua', '', ',', 'referrer', 'PATH'])(
+    'rejects --by %o',
+    (value) => {
+      expect(() => parseProjectArgs(['analytics', '--by', value])).toThrow(
+        value === ''
+          ? '--by requires a value'
+          : `Invalid --by '${value}'. Use path, ua, or path,ua.`,
+      );
+    },
+  );
+
+  it.each(['0', '1001', '-1', '1.5', '1e2', '10x', ' 5', '10000'])(
+    'rejects --limit %o',
+    (value) => {
+      expect(() => parseProjectArgs(['analytics', '--by', 'path', '--limit', value])).toThrow(
+        value === '-1'
+          ? '--limit requires a value'
+          : `Invalid --limit '${value}'. Use a whole number from 1 to 1000.`,
+      );
+    },
+  );
+
+  it('accepts --limit 1 and 1000, only with --by, and not with on/off', () => {
+    expect(parseProjectArgs(['analytics', '--by', 'ua', '--limit', '1'])).toMatchObject({
+      limit: 1,
+    });
+    expect(parseProjectArgs(['analytics', '--limit', '1000', '--by', 'ua'])).toMatchObject({
+      limit: 1000,
+    });
+    expect(() => parseProjectArgs(['analytics', '--limit', '10'])).toThrow(
+      '--limit is used only with --by.',
+    );
+    expect(() => parseProjectArgs(['analytics', 'on', '--by', 'path'])).toThrow(
+      '--by is not used with analytics on.',
+    );
   });
 
   it.each(['on', 'off'] as const)('parses analytics %s', (action) => {

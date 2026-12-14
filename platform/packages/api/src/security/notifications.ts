@@ -38,6 +38,7 @@ import {
 import type { SecuritySpendCaps } from './budget.ts';
 import { readSecurityDigestCounts, securityDigestIsEmpty } from './digest.ts';
 import { isUrgentSeverity, severityRank } from './findings.ts';
+import { SECURITY_IN_PARTS_NOTE } from './input/tier.ts';
 import { securityCfDefaultModel } from './models.ts';
 import {
   SECURITY_EMAIL_MAX_FINDINGS,
@@ -643,6 +644,7 @@ async function deliverFindings({ db, env, row, group, now }: DeliveryInput): Pro
       tier: securityScans.tier,
       coverage: securityScans.coverage,
       filesScanned: securityScans.files_scanned,
+      coverageNotes: securityScans.coverage_notes,
       model: securityScans.model_used,
     })
     .from(securityScans)
@@ -675,6 +677,7 @@ async function deliverFindings({ db, env, row, group, now }: DeliveryInput): Pro
       baseDeploymentId: headline?.baseDeploymentId ?? null,
       filesScanned: headline?.filesScanned ?? null,
       coverage: headline?.coverage ?? null,
+      inParts: headline?.coverageNotes.includes(SECURITY_IN_PARTS_NOTE) ?? false,
       model: headline?.model ?? null,
       provider: provider(headline?.model ?? null),
       findings: shown,

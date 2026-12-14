@@ -98,7 +98,7 @@ export function securityPolicyReasonClause(reason: string): string {
  * Whether scans apply to this project now, and why (spec §11.4). A project counts as
  * protected only when every part says so. The project rule (M34) comes after the mode:
  * `never` takes the project out (a public request still scans it), `always` keeps a
- * protected project in under `public`.
+ * protected project in under `public` and is the only way in under `selected`.
  */
 export async function securityProjectPolicyView(
   db: DbOrTx,
@@ -129,6 +129,14 @@ export async function securityProjectPolicyView(
           'a platform admin turned scans off for this project; it is still scanned before it goes public (public request)',
         )
       : view(false, 'a platform admin turned scans off for this project');
+  }
+  if (policy.mode === 'selected') {
+    if (override === 'always') {
+      return view(true, 'a platform admin selected this project for scans');
+    }
+    return (await hasOpenPublicRequest(db, input.projectId))
+      ? view(true, 'scanned before it goes public (public request)')
+      : view(false, 'the platform scans selected projects only');
   }
   if (policy.mode === 'all') {
     return view(true, 'the platform scans all projects');

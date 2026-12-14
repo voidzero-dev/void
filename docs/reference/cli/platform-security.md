@@ -23,7 +23,7 @@ Then check the account and choose a mode:
 
 ```sh
 void platform security probe
-void platform security policy <disabled|public|all> [--plan] [--yes]
+void platform security policy <disabled|public|all|selected> [--plan] [--yes]
 void platform security policy --project <project-id> <inherit|always|never> [--plan] [--yes]
 void platform security status
 ```
@@ -36,6 +36,13 @@ To scan a protected project on every deployment while the rest of your platform 
 void platform security policy --project <project-id> always
 ```
 
+To scan only the projects you choose, give each one the `always` rule and set the mode to `selected`. Other projects, including new ones, are not scanned, except the scan before going public when that is on.
+
+```sh
+void platform security policy --project <project-id> always
+void platform security policy selected
+```
+
 The `never` rule skips deploy scans, rescans, sweeps, backfill, and local checks. A [scan before going public](/guide/platform/administration/security-audits#scan-before-public) still applies. Project rules take effect while the platform scan mode is on. Use `status` to see overrides or `rescan` to scan a project immediately.
 
 ## Models, limits, and spending {#models-limits-budget}
@@ -43,7 +50,7 @@ The `never` rule skips deploy scans, rescans, sweeps, backfill, and local checks
 ```sh
 void platform security models [--default <id>] [--block <id,...>] [--unblock <id,...>] [--accept-provider-notice] [--plan] [--yes]
 void platform security models --provider <openai|anthropic> (--key-stdin | --remove-key) [--plan] [--yes]
-void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>] [--plan] [--yes]
+void platform security limits [--concurrency <n>] [--scan-timeout <minutes>] [--scan-input-tokens <n>] [--scan-output-tokens <n>] [--scan-calls <n>] [--scan-usd <usd|auto>] [--plan] [--yes]
 void platform security budget [--platform-usd <n> | --platform-off] [--project-default-usd <n> | --project-caps <on|off>] [--plan] [--yes]
 void platform security budget --project <project-id> (--usd <n> | --clear) [--plan] [--yes]
 void platform security model <project-id> <model-id|--default> [--accept-provider-notice] [--plan] [--yes]
@@ -51,13 +58,14 @@ void platform security model <project-id> <model-id|--default> [--accept-provide
 
 **Models.** Accept the provider notice with `--accept-provider-notice` when choosing a third-party model. To bill your own OpenAI or Anthropic account, pipe the key from your password manager to `models --provider <name> --key-stdin --yes`. Void saves it after a successful test call. Use `--remove-key` to switch back. See [Use your own provider key](/guide/platform/administration/security-audits#own-provider-key).
 
-| Scan limit            | What it controls                                                                                                             |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `--concurrency`       | Scans running at once. Each Cloudflare model runs one at a time.                                                             |
-| `--scan-timeout`      | Minutes per scan: 5–60 (default 60).                                                                                         |
-| `--scan-input-tokens` | Input tokens per scan, including cached tokens.                                                                              |
-| `--scan-calls`        | Model calls per scan: 10–500 (default 500).                                                                                  |
-| `--scan-usd`          | [Spend limit per scan](/guide/platform/administration/security-audits#scan-spend-limit). Use `auto` for model-based pricing. |
+| Scan limit             | What it controls                                                                                                             |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `--concurrency`        | Scans running at once. Each Cloudflare model runs one at a time.                                                             |
+| `--scan-timeout`       | Minutes per scan: 5–60 (default 60).                                                                                         |
+| `--scan-input-tokens`  | Input tokens per scan, including cached tokens: 50,000–20,000,000 (default 10,000,000).                                      |
+| `--scan-output-tokens` | Output tokens per scan: 5,000–200,000 (default 120,000).                                                                     |
+| `--scan-calls`         | Model calls per scan: 10–500 (default 500).                                                                                  |
+| `--scan-usd`           | [Spend limit per scan](/guide/platform/administration/security-audits#scan-spend-limit). Use `auto` for model-based pricing. |
 
 **Budget.** Run `void platform security budget` to see this month’s spend and caps. Use `--platform-usd` to enable a platform cap or `--project-default-usd` to enable default project caps. Turn off the default with `--project-caps off`.
 
@@ -87,9 +95,11 @@ To update several findings together, separate their IDs with commas. Void checks
 
 Use `backfill --plan` to see how many existing deployments need a first scan and the total of their spend limits. Run `backfill` for up to 50 projects at a time. If the platform no longer has the code, it reports that deployment and scans the project on its next deploy.
 
-`sweeps on` reviews every live app in full on a schedule, with a deeper review than a deploy scan: a project is swept when it has had no full scan for `--every-days` days (7 to 90, default 30). A few sweeps start each hour, so deploy scans keep moving. Projects whose live code is no longer stored are not swept until they deploy again. Sweeps are off by default; each one costs more than a deploy scan, and the monthly caps apply.
+`sweeps on` schedules deeper, full reviews of eligible live apps. Set `--every-days` to the number of days since the last full scan (7–90, default 30). A few sweeps start each hour. If the live source is unavailable, the project becomes eligible again after a new deploy.
 
-`fallback on` scans a deployment once more on the `@cf` default model when a scan on a third-party model is refused, returns output that cannot be read, or times out. That scan keeps the code on Cloudflare and covers the same changes. It never switches from a `@cf` model to a third-party one. Fallback is off by default; each fallback scan costs one more scan, and the monthly caps apply.
+Sweeps are off by default. Each sweep costs more than a deploy scan and counts toward the monthly caps.
+
+`fallback on` retries a refused, unreadable or timed-out third-party scan once with the default `@cf` model. The retry reviews the same changes on Cloudflare. A scan that began with an `@cf` model stays there. Fallback is off by default, and the extra scan counts toward the monthly caps.
 
 ## Alerts, summary, and webhook {#alerts}
 

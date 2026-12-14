@@ -99,7 +99,7 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
       );
     }
     const { runRequestsCommand } = await import('./requests.ts');
-    return runRequestsCommand(root, args.range, args.status || undefined);
+    return runRequestsCommand(root, args);
   }
   if (args.subcommand === 'rollback') {
     const { runRollbackCommand } = await import('./rollback.ts');

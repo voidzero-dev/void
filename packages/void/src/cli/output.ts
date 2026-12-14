@@ -2,7 +2,7 @@ import type { Writable } from 'node:stream';
 import { stripVTControlCharacters } from 'node:util';
 import {
   isCI,
-  log,
+  log as promptsLog,
   note as promptsNote,
   outro,
   settings,
@@ -14,6 +14,20 @@ import terminalLink from 'terminal-link';
 import { Buffer } from './node-buffer.ts';
 
 export { pc };
+
+/**
+ * The prompt library's `log`, printed above a running spinner rather than over its line. Commands
+ * import this one; lint rejects `log` from `@voidzero-dev/vite-plus-prompts` elsewhere.
+ */
+export const log: typeof promptsLog = {
+  message: (...args) => printAboveSpinner(() => promptsLog.message(...args)),
+  info: (...args) => printAboveSpinner(() => promptsLog.info(...args)),
+  success: (...args) => printAboveSpinner(() => promptsLog.success(...args)),
+  step: (...args) => printAboveSpinner(() => promptsLog.step(...args)),
+  warn: (...args) => printAboveSpinner(() => promptsLog.warn(...args)),
+  warning: (...args) => printAboveSpinner(() => promptsLog.warning(...args)),
+  error: (...args) => printAboveSpinner(() => promptsLog.error(...args)),
+};
 
 /** Keep the destination visible when the terminal cannot render a named hyperlink. */
 export function formatLink(text: string, url: string): string {
@@ -35,29 +49,53 @@ export function printSuccess(message: string): void {
 }
 
 /**
- * Something a multi-step command finished, listed in its closing summary before
- * `printSuccess`. Lines after the first are indented under it.
+ * Something a command finished, with a green check: a step as it completes, or a line of
+ * the closing summary before `printSuccess`. Lines after the first are indented under it.
  */
 export function printDone(message: string | Array<string>): void {
   log.message(message, { symbol: pc.green('✓') });
+}
+
+/**
+ * Show each `command` in backticks in blue, as commands appear elsewhere in the CLI. Without
+ * color the backticks stay, so the command still stands out from the sentence around it.
+ */
+export function highlightCommands(text: string): string {
+  return pc.isColorSupported
+    ? text.replaceAll(/`([^`\n]+)`/g, (_, command: string) => pc.blue(command))
+    : text;
+}
+
+/**
+ * An output for `log` that never inserts line breaks, so a command or path the user copies stays
+ * intact. The terminal still wraps the display. The 2 extra columns are the symbol and the space
+ * the renderer prints before the message.
+ */
+export function unwrappedOutput(message: string): Writable {
+  // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
+  return {
+    columns: Buffer.byteLength(message) + 2,
+    write: (chunk: string) => process.stdout.write(chunk),
+  } as unknown as Writable;
 }
 
 /** Something the user should do next, listed in a command's closing summary. */
 export function printNextStep(message: string, { wrap = true }: { wrap?: boolean } = {}): void {
   // Let the terminal wrap the display without inserting newlines into a
   // command the user needs to paste into their shell.
-  const output = wrap
-    ? undefined
-    : // oxlint-disable-next-line quality/no-chained-type-assertions -- The prompt renderer only reads columns and calls write on this adapter.
-      ({
-        columns: Buffer.byteLength(message) + 2,
-        write: (chunk: string) => process.stdout.write(chunk),
-      } as unknown as Writable);
-  log.message(message, { symbol: pc.blue('→'), output });
+  log.message(message, {
+    symbol: pc.blue('→'),
+    output: wrap ? undefined : unwrappedOutput(message),
+  });
 }
 
 export function formatCount(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/** `formatCount` with the number in bold, for a count the reader scans for. */
+export function formatCountBold(count: number, singular: string, plural = `${singular}s`): string {
+  return `${pc.bold(String(count))} ${count === 1 ? singular : plural}`;
 }
 
 /** How long a step took, in the form `vp create` prints: "215ms", "2.4s" or "12s". */
@@ -70,10 +108,97 @@ export function formatDuration(durationMs: number): string {
   return tenths < 100 ? `${(tenths / 10).toFixed(1)}s` : `${Math.round(ms / 1000)}s`;
 }
 
+/** A wait a person reads at a glance: `45s`, `3 min`, `1 h 5 min`. */
+export function formatWait(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) {
+    return `${Math.max(1, Math.round(ms / 1000))}s`;
+  }
+  if (minutes < 60) {
+    return `${minutes} min`;
+  }
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
 /** Keep recovery commands on the same CLI when using the local checkout launcher. */
 export function cliCommandName(): 'void' | 'void-dev' {
   const entryName = process.argv[1]?.split(/[\\/]/).at(-1);
   return entryName === 'void-dev' || entryName === 'void-dev.cmd' ? 'void-dev' : 'void';
+}
+
+/** The terminal spinner currently drawing on the last line, if any. */
+let activeSpinner: SpinnerResult | undefined;
+
+/**
+ * Print persistent output while a spinner may be drawing on the current line. The spinner is
+ * cleared first and redrawn below the output, so neither overwrites the other.
+ */
+function printAboveSpinner(print: () => void): void {
+  const current = activeSpinner;
+  if (!current) {
+    print();
+    return;
+  }
+  current.pause();
+  try {
+    print();
+  } finally {
+    current.resume();
+  }
+}
+
+/** Record which spinner is drawing so `printAboveSpinner` can move it out of the way. */
+function trackActiveSpinner(inner: SpinnerResult): SpinnerResult {
+  const release = () => {
+    if (activeSpinner === tracked) {
+      activeSpinner = undefined;
+    }
+  };
+  const tracked: SpinnerResult = {
+    start(msg) {
+      inner.start(msg);
+      activeSpinner = tracked;
+    },
+    stop(msg) {
+      release();
+      inner.stop(msg);
+    },
+    cancel(msg) {
+      release();
+      inner.cancel(msg);
+    },
+    error(msg) {
+      release();
+      inner.error(msg);
+    },
+    clear() {
+      release();
+      inner.clear();
+    },
+    message(msg) {
+      inner.message(msg);
+    },
+    pause() {
+      inner.pause();
+    },
+    resume(msg) {
+      inner.resume(msg);
+    },
+    get isCancelled() {
+      return inner.isCancelled;
+    },
+  };
+  return tracked;
+}
+
+/**
+ * Whether `createSpinner` draws an animated spinner that redraws its line. Otherwise each new
+ * message is printed as its own line, so a message that changes every second would flood the log.
+ */
+export function spinnerAnimates(isTerminal: boolean = process.stdout.isTTY === true): boolean {
+  const accessible =
+    settings?.accessible ?? ![undefined, '', '0', 'false'].includes(process.env.ACCESSIBLE);
+  return !isCI() && isTerminal && !accessible;
 }
 
 /** Keep phase updates visible in static progress output, including redirected terminals. */
@@ -81,10 +206,8 @@ export function createSpinner(
   options?: Pick<SpinnerOptions, 'onCancel' | 'indicator' | 'cancelMessage'>,
   isTerminal: boolean = process.stdout.isTTY === true,
 ): SpinnerResult {
-  const accessible =
-    settings?.accessible ?? ![undefined, '', '0', 'false'].includes(process.env.ACCESSIBLE);
-  if (!isCI() && isTerminal && !accessible) {
-    return spinner(options);
+  if (spinnerAnimates(isTerminal)) {
+    return trackActiveSpinner(spinner(options));
   }
 
   let currentMessage = '';
@@ -178,7 +301,9 @@ export function note(...args: Parameters<typeof promptsNote>): void {
       if (header && urlTitle) {
         const label = shownUrl(chunk, urlTitle);
         if (label) {
-          chunk = chunk.replace(label, () => terminalLink(label, urlTitle, { fallback: false }));
+          chunk = chunk.replace(label, () =>
+            pc.blue(terminalLink(label, urlTitle, { fallback: false })),
+          );
         }
       }
       header = false;

@@ -1,4 +1,6 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import {
+  consumeStream,
   streamSha256,
   trackedModuleStream,
   withKnownLength,
@@ -22,7 +24,45 @@ export async function snapshotDigest(value: string | ArrayBuffer | Uint8Array): 
 type SnapshotBody = Readonly<{
   value: string | ArrayBuffer | Uint8Array | ReadableStream<Uint8Array>;
   failure?: TrackedStream['failure'];
+  release?: TrackedStream['release'];
 }>;
+
+/**
+ * Wait for `promise` until `signal` aborts. R2 binding calls take no signal,
+ * so an aborted call is left to finish on its own; snapshot writes are
+ * conditional, so a late one cannot replace a verified copy.
+ */
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
+/** Buffer one full R2 asset for the upload, within the restore's deadline. */
+export async function readSnapshotAsset(
+  object: Pick<R2ObjectBody, 'body' | 'size'>,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const bytes = new Uint8Array(object.size);
+  let offset = 0;
+  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  });
+  if (offset !== bytes.length) {
+    throw new Error('Custom Durable Object asset ended before its recorded size.');
+  }
+  return bytes;
+}
 
 /** Immutable release writes can be recovered after a lost R2 acknowledgement. */
 export async function putDurableSnapshotObject(
@@ -30,24 +70,48 @@ export async function putDurableSnapshotObject(
   key: string,
   value: string | ArrayBuffer | Uint8Array,
   digest?: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await putVerifiedSnapshotObject(bucket, key, digest ?? (await snapshotDigest(value)), () => ({
-    value,
-  }));
+  await putVerifiedSnapshotObject(
+    bucket,
+    key,
+    digest ?? (await snapshotDigest(value)),
+    () => ({ value }),
+    signal,
+  );
 }
 
-/** Stream one Worker module into an immutable release copy. */
+/** Writes one snapshot object tries before it gives up. */
+export const SNAPSHOT_PUT_ATTEMPTS = 3;
+
+/**
+ * Stream one Worker module into an immutable release copy. With `replace`,
+ * overwrite only the object with that ETag, which holds the wrong bytes.
+ */
 export async function putDurableSnapshotModule(
   bucket: Pick<R2Bucket, 'put' | 'get'>,
   key: string,
   module: WorkerModule,
   digest: string,
+  signal?: AbortSignal,
+  replace?: string,
 ): Promise<void> {
-  await putVerifiedSnapshotObject(bucket, key, digest, () => {
-    // A stream is written once, so every attempt reopens the module.
-    const source = trackedModuleStream(module);
-    return { value: withKnownLength(source.stream, module.size), failure: source.failure };
-  });
+  await putVerifiedSnapshotObject(
+    bucket,
+    key,
+    digest,
+    () => {
+      // A stream is written once, so every attempt reopens the module.
+      const source = trackedModuleStream(module);
+      return {
+        value: withKnownLength(source.stream, module.size),
+        failure: source.failure,
+        release: source.release,
+      };
+    },
+    signal,
+    replace,
+  );
 }
 
 async function putVerifiedSnapshotObject(
@@ -55,36 +119,61 @@ async function putVerifiedSnapshotObject(
   key: string,
   expected: string,
   body: () => SnapshotBody,
+  signal: AbortSignal | undefined,
+  replace?: string,
 ): Promise<void> {
   let failure: unknown;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const { value, failure: sourceFailure } = body();
+  let etag = replace;
+  for (let attempt = 0; attempt < SNAPSHOT_PUT_ATTEMPTS; attempt++) {
+    signal?.throwIfAborted();
+    const { value, failure: sourceFailure, release } = body();
     try {
-      const written = await bucket.put(key, value, { onlyIf: { etagDoesNotMatch: '*' } });
+      const written = await untilAborted(
+        bucket.put(key, value, {
+          onlyIf: etag === undefined ? { etagDoesNotMatch: '*' } : { etagMatches: etag },
+        }),
+        signal,
+      );
       if (written) {
         return;
       }
     } catch (error) {
+      signal?.throwIfAborted();
       // Source bytes that fail their integrity check fail every retry too.
       const integrity = sourceFailure?.();
       if (integrity instanceof WorkerModuleIntegrityError) {
         throw integrity;
       }
       failure = error;
+    } finally {
+      release?.(signal?.reason);
     }
     // R2 reads are strongly consistent. Verify an acknowledged or ambiguous
     // write before accepting it; the condition also fences any late PUT.
-    const stored = await bucket.get(key);
+    const stored = await untilAborted(
+      bucket.get(key).then(
+        async (object) =>
+          object && {
+            etag: object.etag,
+            digest: await streamSha256(object.body as ReadableStream<Uint8Array>, signal),
+          },
+      ),
+      signal,
+    );
     if (stored) {
-      if ((await streamSha256(stored.body as ReadableStream<Uint8Array>)) === expected) {
+      if (stored.digest === expected) {
         return;
       }
-      throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
+      // The wrong bytes being replaced are still there: try again.
+      if (etag === undefined || stored.etag !== etag) {
+        throw new Error(`Custom Durable Object release snapshot changed: ${key}`);
+      }
+    } else {
+      // The object being replaced is gone, so write it as a new one.
+      etag = undefined;
     }
-    if (attempt < 2) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 200 * 2 ** attempt);
-      });
+    if (attempt < SNAPSHOT_PUT_ATTEMPTS - 1) {
+      await delay(200 * 2 ** attempt, undefined, { signal });
     }
   }
   throw new Error(`Could not store custom Durable Object release snapshot: ${key}`, {

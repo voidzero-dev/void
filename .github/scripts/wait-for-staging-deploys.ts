@@ -1,7 +1,8 @@
 // Waits until no "Deploy Platform Staging" run is queued or running. The security smoke
 // runs one long scan on staging: a platform deploy in the middle replaces the scanner's
-// API under it, and the kitchen-sink deploy at the end of each staging run gets its own
-// scan while the smoke has scanning on, which takes the only slot for the scan model.
+// API under it. The kitchen-sink deploy at the end of each staging run is also scanned when
+// staging's policy is already Public or All, or kitchen-sink has the rule always, and that
+// scan takes the only slot for the scan model.
 import { setTimeout as delay } from 'node:timers/promises';
 
 const WORKFLOW = 'platform-deploy-staging.yml';

@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
-import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getMiniflareDatabasePath, openSqliteDatabase } from '../../src/migrations/runner.ts';
 import {
   buildPrerenderBindings,
@@ -158,6 +158,151 @@ export default {
         }
       }
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  function nodeAppFixture(app: string) {
+    const root = createTempWorkerDir();
+    const ssrDir = join(root, 'dist', 'ssr');
+    const clientDir = join(root, 'dist', 'client');
+    mkdirSync(ssrDir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(ssrDir, 'app.js'), app);
+    return { root, ssrDir, clientDir };
+  }
+
+  function captureOutput(stream: NodeJS.WriteStream) {
+    const chunks: Array<string> = [];
+    const spy = vi.spyOn(stream, 'write').mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    return { text: () => chunks.join(''), restore: () => spy.mockRestore() };
+  }
+
+  function pagesApp(paths: Array<string>, render: string) {
+    return `
+export default {
+  fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    if (env?.__VOID_PRERENDER === '1') {
+      if (pathname === '/__void/static-not-found') return new Response(null, { status: 204 });
+      return Response.json({ paths: ${JSON.stringify(paths)} });
+    }
+    ${render}
+    return new Response('<h1>' + pathname + '</h1>', { headers: { 'content-type': 'text/html' } });
+  },
+};
+`;
+  }
+
+  it('keeps app stdout out of the prerender result', async () => {
+    const options = nodeAppFixture(
+      `console.log('module scope log');\n` +
+        pagesApp(['/'], `console.log('collect log'); console.log('render log', pathname);`),
+    );
+    const stdout = captureOutput(process.stdout);
+    try {
+      await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
+      await expect(prerenderPagesNode(options)).resolves.toEqual({
+        paths: ['/'],
+        rendered: ['/'],
+        failed: [],
+      });
+    } finally {
+      stdout.restore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(stdout.text()).toContain('module scope log');
+    expect(stdout.text()).toContain('render log /');
+  });
+
+  it('reports a nonzero exit code set by the app', async () => {
+    const options = nodeAppFixture('process.exitCode = 7;\n' + pagesApp(['/'], ''));
+    try {
+      await expect(collectPrerenderPathsNode(options)).rejects.toThrow('exit code 7');
+    } finally {
+      rmSync(options.root, { recursive: true, force: true });
+    }
+  });
+
+  it(
+    'keeps overlapping path collections in the same project independent',
+    { timeout: 20_000 },
+    async () => {
+      const first = nodeAppFixture(`
+      import { existsSync, writeFileSync } from 'node:fs';
+      // The first result is ready. Let the second runner finish reading and cleaning up.
+      process.on('exit', () => {
+        writeFileSync('first-exiting', '');
+        const until = Date.now() + 12_000;
+        const wait = new Int32Array(new SharedArrayBuffer(4));
+        while (!existsSync('release-first') && Date.now() < until) Atomics.wait(wait, 0, 0, 10);
+      });
+      ${pagesApp(['/first'], '')}
+    `);
+      const ssrDir = join(first.root, 'second');
+      mkdirSync(ssrDir);
+      writeFileSync(join(ssrDir, 'app.js'), pagesApp(['/second'], ''));
+      const pending = collectPrerenderPathsNode(first);
+      try {
+        await vi.waitFor(() => expect(existsSync(join(first.root, 'first-exiting'))).toBe(true), {
+          timeout: 10_000,
+        });
+        await expect(collectPrerenderPathsNode({ root: first.root, ssrDir })).resolves.toEqual([
+          '/second',
+        ]);
+      } finally {
+        writeFileSync(join(first.root, 'release-first'), '');
+        try {
+          expect(await pending).toEqual(['/first']);
+        } finally {
+          rmSync(first.root, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it('forwards app stderr written just before the runner exits', async () => {
+    const options = nodeAppFixture(
+      pagesApp(['/'], `process.stderr.write('e'.repeat(4 * 1024 * 1024) + 'stderr end marker');`),
+    );
+    const stderr = captureOutput(process.stderr);
+    try {
+      await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: ['/'] });
+    } finally {
+      stderr.restore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(stderr.text()).toContain('stderr end marker');
+  });
+
+  it('forwards more than 10 MB of app logs', async () => {
+    const paths = Array.from({ length: 12 }, (_, index) => `/page-${index}`);
+    const options = nodeAppFixture(pagesApp(paths, `console.log('x'.repeat(1024 * 1024));`));
+    const stdout = captureOutput(process.stdout);
+    try {
+      await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: paths });
+    } finally {
+      stdout.restore();
+      rmSync(options.root, { recursive: true, force: true });
+    }
+    expect(stdout.text().length).toBeGreaterThan(12 * 1024 * 1024);
+  });
+
+  it('finishes when the app keeps a timer alive', { timeout: 10_000 }, async () => {
+    const options = nodeAppFixture(`
+setInterval(() => {}, 1000);
+export default {
+  fetch(request, env) {
+    return Response.json({ paths: ['/'] });
+  },
+};
+`);
+    try {
+      await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
+    } finally {
+      rmSync(options.root, { recursive: true, force: true });
     }
   });
 });

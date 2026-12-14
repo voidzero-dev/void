@@ -654,8 +654,10 @@ describe('scheduled()', () => {
               .set({ user_id: newOwner.id })
               .where(eq(projects.id, project.id));
           }
+          // The new owner is still over its cap, so only the former owner's
+          // stale snapshot could clear the marker.
           return new URL(request.url).pathname === '/rollover'
-            ? Response.json({ rolled: false, requestsSuspended: false })
+            ? Response.json({ rolled: false, requestsSuspended: id.toString() === newOwner.id })
             : Response.json({ ok: true });
         },
       }),

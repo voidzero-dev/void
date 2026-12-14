@@ -1,11 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import {
   isR2CredentialRejection,
   R2_CREDENTIALS_DOCS_URL,
   R2_MALFORMED_CREDENTIAL_ERROR_CODES,
   r2ErrorCode,
 } from './direct-r2-upload.ts';
+import { log } from './output.ts';
 
 /** Where the R2 key pair under test came from, for the error message. */
 type PlatformR2CredentialSource = 'environment' | 'saved';

@@ -23,16 +23,8 @@ it('declares only the exact canonical 0.22.0 predecessor and fences legacy delet
   const migration = journal.entries.find((entry) => entry.idx === 56);
   expect(migration).toMatchObject({ idx: 56, tag: '0056_email_shared_recipients' });
   expect(migration!.when).toBeGreaterThan(baseline.at(-1)!.when);
-  const previousSnapshot = JSON.parse(
-    readFileSync(resolve(root, 'meta/0055_snapshot.json'), 'utf8'),
-  );
-  const snapshot = JSON.parse(readFileSync(resolve(root, 'meta/0056_snapshot.json'), 'utf8'));
-  expect(snapshot.prevId).toBe(previousSnapshot.id);
-  expect(snapshot.id).not.toBe(previousSnapshot.id);
-  expect(snapshot.tables).toEqual({
-    ...previousSnapshot.tables,
-    'public.email_shared_recipients': expect.any(Object),
-  });
+  const snapshot = JSON.parse(readFileSync(resolve(root, 'meta/snapshot.json'), 'utf8'));
+  expect(snapshot.tables).toHaveProperty('public.email_shared_recipients');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
     baseline.map((entry) => ({

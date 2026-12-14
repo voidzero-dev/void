@@ -1,16 +1,21 @@
-import { existsSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'pathslash';
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig } from 'vite';
+import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
+import type { RoutingConfig } from '../config.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
+import { escapeRegex } from './manifest.ts';
+import { hotPageModuleCode } from './page-hot.ts';
 import { assertLinkPrefetchValue } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
-import { scanPages } from './scan.ts';
+import type { ClientRoutingRule } from './routing-rules.ts';
+import { componentExports, scanPages } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
-import type { PageScanResult } from './types.ts';
+import type { PageDefinition, PageScanResult } from './types.ts';
 
 const RENDERER_ID = 'virtual:void-pages-renderer';
 const CLIENT_ENTRY_ID = 'virtual:void-pages-client';
@@ -33,6 +38,12 @@ export type PrefetchConfig = {
   defaultStrategy?: LinkPrefetchValue;
   hoverDelay?: number;
   cacheFor?: CacheForInput;
+  /**
+   * A browser module whose default export is a factory for the `context` each page's
+   * `prefetch` receives. A relative path resolves from the project root; a bare specifier
+   * names a package. Its result is merged after those of data integrations.
+   */
+  context?: string;
 };
 
 /** Options of a framework adapter's pages plugin. */
@@ -58,7 +69,7 @@ export type PagesPluginOptions = {
  */
 export function resolvePrefetchConfig(
   prefetch: PrefetchConfig | undefined,
-): Required<PrefetchConfig> {
+): Required<Omit<PrefetchConfig, 'context'>> {
   const defaultStrategy = prefetch?.defaultStrategy ?? false;
   assertLinkPrefetchValue(defaultStrategy, 'prefetch.defaultStrategy');
   return {
@@ -68,12 +79,79 @@ export function resolvePrefetchConfig(
   };
 }
 
+/**
+ * The `api` key a Vite plugin sets to the specifier of a prefetch context module, so a data
+ * integration can provide its client without app configuration.
+ */
+export const PREFETCH_CONTEXT_API = 'voidPrefetchContext';
+
+function resolvePrefetchContextModule(specifier: unknown, root: string, source: string): string {
+  if (typeof specifier !== 'string' || specifier === '') {
+    throw new Error(
+      `${source}: Expected the path of a module, such as "./src/prefetch-context.ts".`,
+    );
+  }
+  return specifier.startsWith('.') || isAbsolute(specifier)
+    ? normalizePath(resolve(root, specifier))
+    : specifier;
+}
+
+/** The prefetch context modules data integrations register through their plugin `api`, in plugin order. */
+function integrationPrefetchContexts(
+  plugins: ReadonlyArray<{ name: string; api?: unknown }>,
+  root: string,
+): Array<string> {
+  const modules: Array<string> = [];
+  for (const plugin of plugins) {
+    const api = plugin.api;
+    if (typeof api === 'object' && api !== null && Object.hasOwn(api, PREFETCH_CONTEXT_API)) {
+      modules.push(
+        resolvePrefetchContextModule(
+          (api as Record<string, unknown>)[PREFETCH_CONTEXT_API],
+          root,
+          `${plugin.name} api.${PREFETCH_CONTEXT_API}`,
+        ),
+      );
+    }
+  }
+  return modules;
+}
+
+/**
+ * The client entry's `prefetchContext` option as code: lazy imports of each context module,
+ * integrations in plugin order and then the app's `prefetch.context`, each once. Loaded the
+ * first time a page's `prefetch` runs; `undefined` when there are none.
+ */
+export function prefetchContextLoader(
+  integrations: ReadonlyArray<string>,
+  appContext: unknown,
+  root: string,
+): string {
+  const modules = [...integrations];
+  if (appContext !== undefined) {
+    modules.push(resolvePrefetchContextModule(appContext, root, 'prefetch.context'));
+  }
+  const unique = [...new Set(modules)];
+  if (unique.length === 0) {
+    return 'undefined';
+  }
+  return `() => Promise.all([${unique.map((id) => `import(${JSON.stringify(id)})`).join(', ')}])`;
+}
+
 type CreatePagesPluginOptions = {
   name: string;
   root?: string;
+  /** The adapter's `prefetch.context` option. */
+  prefetchContext?: string;
   deployRecovery?: boolean;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
-  generateClient: (scan: PageScanResult, staticPageData: StaticPageDataBuildOptions) => string;
+  generateClient: (
+    scan: PageScanResult,
+    staticPageData: StaticPageDataBuildOptions,
+    routingRules: Array<ClientRoutingRule>,
+    /** Code for the client router's `prefetchContext` option. */
+    prefetchContext: string,
+  ) => string;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
 
@@ -81,7 +159,7 @@ type CreatePagesPluginOptions = {
  * The files that are not app source: the build output of every environment, and
  * assets that never take part in a chunk hash.
  */
-function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
+export function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
   const dirs = new Set<string>(['dist']);
   const add = (dir: unknown) => {
     if (typeof dir === 'string') {
@@ -97,7 +175,7 @@ function buildIdExcludes(root: string, userConfig: UserConfig): Array<string> {
 }
 
 /** Entries sorted by key, so the order they were written in does not change the id. */
-function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
+export function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]> {
   return Object.entries(record).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
@@ -106,7 +184,11 @@ function sortedEntries(record: Record<string, unknown>): Array<[string, unknown]
  * env vars Vite exposes, and the app's `define` entries. Two builds that differ
  * only here still emit different chunks, so the id has to cover them.
  */
-function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): PagesBuildInputs {
+export function clientBuildInputs(
+  root: string,
+  userConfig: UserConfig,
+  mode: string,
+): PagesBuildInputs {
   const { envDir } = userConfig;
   // `false` skips the .env files, but shell values still reach the client.
   const env = loadEnv(
@@ -135,14 +217,80 @@ function clientBuildInputs(root: string, userConfig: UserConfig, mode: string): 
   };
 }
 
+/**
+ * The rules the client router applies before it looks up a page: `routing.rewrites`,
+ * behind the `routing.redirects` the server checks first. Without rewrites there is
+ * nothing to apply. Fallbacks and middleware rewrites depend on the request, so
+ * only the server applies them.
+ */
+export function clientRoutingRules(routing: RoutingConfig | undefined): Array<ClientRoutingRule> {
+  const rewrites = convertRewritesConfig(routing?.rewrites);
+  if (!rewrites) {
+    return [];
+  }
+  const redirects = convertRedirectsConfig(routing?.redirects) ?? [];
+  return [
+    ...redirects.map(({ source, host }) => ({ source, destination: null, host })),
+    ...rewrites.map(({ source, destination, host }) => ({ source, destination, host })),
+  ];
+}
+
+/**
+ * Registers the manifest's matcher for `matchPage()` before the generated module
+ * runs, so it is ready when the first page renders. Every generated renderer and
+ * client entry includes `generateComponentManifest`, which declares the matcher.
+ */
+function withPageMatcher(code: string, routingRules: Array<ClientRoutingRule>): string {
+  return [
+    'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
+    `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(routingRules)});`,
+    code,
+  ].join('\n');
+}
+
 /** Shared Vite lifecycle; adapters own their generated code and environment configuration. */
 export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOptions): Plugin {
   let pageScan: PageScanResult | null = null;
   let isDev = false;
   let viteConfig: ResolvedConfig | undefined;
+  let integrationContexts: Array<string> = [];
   const root = options.root ?? dirname(pagesDir);
   const normalizedPagesDir = normalizePath(pagesDir);
+
+  /** Whether a saved page added or removed its `clientProps` export, which the client manifest records. */
+  function clientPropsChanged(normalizedPath: string): boolean {
+    const page = hotPage(normalizedPath);
+    if (!page || page.componentPath.endsWith('.md')) {
+      return false;
+    }
+    try {
+      const saved = componentExports(readFileSync(normalizedPath, 'utf8'), page.componentPath);
+      // A half-typed save keeps the last scan, and Vite's error overlay.
+      return !saved.parseErrors && saved.clientProps !== Boolean(page.clientProps);
+    } catch {
+      return false;
+    }
+  }
+
   let pendingRescan: Promise<void> | null = null;
+  // Component ids of the pages that run in the browser, by normalized file path.
+  let hotPages: { scan: PageScanResult; pages: Map<string, PageDefinition> } | null = null;
+  /** The page that runs in the browser from this normalized file path. */
+  function hotPage(file: string): PageDefinition | undefined {
+    if (!pageScan) {
+      return undefined;
+    }
+    if (hotPages?.scan !== pageScan) {
+      const pages = pageScan.pages.filter((page) => !page.island);
+      hotPages = {
+        scan: pageScan,
+        pages: new Map(
+          pages.map((page) => [normalizePath(resolve(pagesDir, page.componentPath)), page]),
+        ),
+      };
+    }
+    return hotPages.pages.get(file);
+  }
   async function rescanPages(): Promise<void> {
     pageScan = existsSync(pagesDir)
       ? await scanPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
@@ -184,7 +332,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           if (!pageScan) {
             return "export function renderPage() { throw new Error('No pages found'); }";
           }
-          return options.generateRenderer(pageScan, isDev);
+          return withPageMatcher(
+            options.generateRenderer(pageScan, isDev),
+            clientRoutingRules(readConfig(root).routing),
+          );
         }
         if (id === '\0' + CLIENT_ENTRY_ID) {
           if (!pageScan) {
@@ -194,8 +345,32 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           const staticPageData = isDev
             ? { enabled: false, fastPath: false }
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
-          return options.generateClient(pageScan, staticPageData);
+          const routingRules = clientRoutingRules(readConfig(root).routing);
+          return withPageMatcher(
+            options.generateClient(
+              pageScan,
+              staticPageData,
+              routingRules,
+              prefetchContextLoader(integrationContexts, options.prefetchContext, root),
+            ),
+            routingRules,
+          );
         }
+      },
+    },
+
+    // Each adapter compiles its pages in an earlier plugin. No hook `order`: a 'post' transform
+    // would run after Vite's import analysis, which must see the acceptExports call.
+    transform: {
+      filter: { id: new RegExp('^' + escapeRegex(normalizedPagesDir) + '/') },
+      handler(code, id) {
+        if (!isDev || this.environment.config.consumer !== 'client') {
+          return undefined;
+        }
+        const componentId = hotPage(id)?.componentId;
+        return componentId === undefined
+          ? undefined
+          : { code: code + hotPageModuleCode(id, componentId), map: null };
       },
     },
 
@@ -211,7 +386,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         ) {
           return;
         }
-        if (event === 'change' && !normalizedPath.endsWith('.md')) {
+        // A saved page that added or removed `clientProps` changes the client route
+        // metadata, which an open tab only reads when it loads.
+        const reload = event === 'change' && clientPropsChanged(normalizedPath);
+        if (event === 'change' && !normalizedPath.endsWith('.md') && !reload) {
           return;
         }
         try {
@@ -232,6 +410,9 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
             }
           }
         }
+        if (reload) {
+          server.environments.client?.hot.send({ type: 'full-reload' });
+        }
       }
 
       server.watcher.on('add', (path) => handlePagesChange(path, 'add'));
@@ -241,6 +422,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
 
     configResolved(config) {
       viteConfig = config;
+      integrationContexts = integrationPrefetchContexts(config.plugins ?? [], root);
     },
 
     // Every environment has resolved its config, and so read the id, by now. The
@@ -282,7 +464,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
           return resolved;
         }
         // One id per build for every environment: computePagesBuildId keeps the
-        // first one until buildApp ends, whichever plugin instance asks.
+        // first one until the build ends (the Worker bundle for ISR builds, buildApp
+        // otherwise), whichever plugin instance asks.
         const buildId = computePagesBuildId(
           root,
           buildIdExcludes(root, userConfig),
