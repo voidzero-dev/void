@@ -118,9 +118,6 @@ function emailLocalPart(email: string): string {
   return (at === -1 ? email : email.slice(0, at)).trim() || email;
 }
 
-/** How long a connection's unsaved session claims to last. Nothing renews it. */
-const CONNECTION_SESSION_MS = 5 * 60 * 1000;
-
 type AuthMiddlewareContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 
 /** Finds or creates the identity's user. A user still named after their email takes the token's name. */
@@ -147,7 +144,8 @@ async function upsertUser(ctx: AuthMiddlewareContext, identity: CloudflareAccess
 
 /**
  * A session for one WebSocket connection. It is never saved and its token is
- * never sent, so nothing can look it up or refresh it later.
+ * never sent, so nothing can look it up or refresh it later. It claims a saved
+ * session's lifetime, so app code doesn't see a long-lived socket as expired.
  */
 function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
   const now = new Date();
@@ -156,7 +154,7 @@ function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
     id: crypto.randomUUID(),
     token: crypto.randomUUID(),
     userId: user.id,
-    expiresAt: new Date(now.getTime() + CONNECTION_SESSION_MS),
+    expiresAt: new Date(now.getTime() + ctx.context.sessionConfig.expiresIn * 1000),
     createdAt: now,
     updatedAt: now,
   };

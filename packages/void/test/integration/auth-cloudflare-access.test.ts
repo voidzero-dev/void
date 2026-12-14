@@ -142,9 +142,9 @@ import { defineWebSocket } from 'void/ws';
 export default defineWebSocket({
   messages: { client: ${anything}, server: ${anything} },
   onBeforeConnect(ctx) {
-    // \`?whoami\` reports the room's user instead of connecting.
+    // \`?whoami\` reports the room's user and session instead of connecting.
     if (new URL(ctx.request.url).searchParams.has('whoami')) {
-      return Response.json({ email: ctx.user?.email ?? null });
+      return Response.json({ email: ctx.user?.email ?? null, session: getSession()?.session ?? null });
     }
     if (!ctx.user) {
       return new Response('Unauthorized', { status: 401 });
@@ -519,6 +519,22 @@ function describeApp(mode: 'dev' | 'production') {
           cookies: [],
         });
         expect(await sessionCount()).toBe(before);
+      });
+
+      it('gives a connection’s session the lifetime of a saved session', async () => {
+        type Lifetime = { session: { createdAt: string; expiresAt: string } };
+        const lifetime = ({ session }: Lifetime) =>
+          Date.parse(session.expiresAt) - Date.parse(session.createdAt);
+        const token = await sign({ email: 'lifetime@example.test' });
+        const connection = await upgrade('/socket?whoami', token);
+        const saved = await fetch(`${server.base}/api/auth/get-session`, {
+          headers: { 'cf-access-jwt-assertion': token },
+        });
+        const expected = lifetime(await saved.json<Lifetime>());
+        expect(expected).toBeGreaterThan(5 * 60 * 1000);
+        expect(Math.abs(lifetime(JSON.parse(connection.body) as Lifetime) - expected)).toBeLessThan(
+          2000,
+        );
       });
 
       it('gives an upgrade from an untrusted origin no user', async () => {
