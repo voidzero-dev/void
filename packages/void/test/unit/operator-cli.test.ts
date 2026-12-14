@@ -288,6 +288,22 @@ describe('operator argument and help coverage', () => {
       });
     }
   });
+  it('parses custom domain verified zones and approvals', () => {
+    expect(
+      parseOperatorArgs(['custom-domains', 'verified-zones-set', 'corp.example,example.net']),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/custom-domains/verified-zones',
+      body: { zones: 'corp.example,example.net' },
+    });
+    expect(
+      parseOperatorArgs(['custom-domains', 'approve', 'proj_1', 'wiki.corp.example', '--yes']),
+    ).toMatchObject({
+      method: 'POST',
+      path: '/projects/proj_1/custom-domains/approve',
+      body: { hostname: 'wiki.corp.example' },
+    });
+  });
   it('parses Zero Trust configuration and project overrides without accepting a token in argv', () => {
     expect(
       parseOperatorArgs([
