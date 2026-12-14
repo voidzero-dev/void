@@ -1777,7 +1777,7 @@ describe('operator transport and execution', () => {
     const lines = write.mock.calls.map(([line]) => String(line));
     expect(lines).toEqual([
       '1234 GET /x 2J 503',
-      '  [error] ["hi  2J"," 52;c;ZXZpbA== "]',
+      '  [error] hi 2J 52;c;ZXZpbA==',
       '  Error : bad31m',
     ]);
     expect(lines.some((line) => /[\u0080-\u009f]/.test(line))).toBe(false);
@@ -1810,7 +1810,16 @@ describe('operator transport and execution', () => {
                 url: '/x',
                 status: '500',
                 logs: [
-                  { level: 'error', message: '\u001b[31mfailed\u001b[0m\u001b]0;title\u0007' },
+                  {
+                    level: 'error',
+                    // A console call's arguments, as the tail worker stores them.
+                    message: [
+                      '\u001b[31mfailed\u001b[0m',
+                      { code: 1 },
+                      null,
+                      'done\u001b]0;title\u0007',
+                    ],
+                  },
                 ],
                 exceptions: [{ name: 'Error', message: 'bad\u001b[2K\rworse' }],
               },
@@ -1828,7 +1837,7 @@ describe('operator transport and execution', () => {
       '\u001b[32mok\u001b[0m\tdone\u001b[0m',
       'ab',
       '1234 GET /x 500',
-      '  [error] \u001b[31mfailed\u001b[0m\u001b[0m',
+      '  [error] \u001b[31mfailed\u001b[0m\u001b[0m {"code":1} null done',
       '  Error: badworse',
     ]);
   });

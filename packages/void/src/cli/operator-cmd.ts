@@ -44,10 +44,25 @@ function printable(value: unknown): string {
 /**
  * Print build or runtime log text the way `void build logs` and `void logs` do:
  * colors, tabs and newlines are kept and other terminal controls are removed.
- * Structured values are fields, so they keep `printable`.
+ * Other values, such as an object passed to `console.log`, are printed as JSON
+ * by `printable`, which strips every control character.
  */
 function printableLogText(value: unknown): string {
-  return typeof value === 'string' ? sanitizeTerminalLogText(value) : printable(value);
+  if (typeof value === 'string') {
+    return sanitizeTerminalLogText(value);
+  }
+  // A runtime log message is a console call's arguments; join them as `void logs` does.
+  // A null argument prints as `null`, not as the missing-field dash.
+  if (Array.isArray(value)) {
+    return value
+      .map((argument) =>
+        typeof argument === 'string'
+          ? sanitizeTerminalLogText(argument)
+          : printable(argument ?? String(argument)),
+      )
+      .join(' ');
+  }
+  return printable(value);
 }
 
 function table(rows: Array<unknown>, indent: string): Array<string> {
