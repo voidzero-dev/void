@@ -571,9 +571,11 @@ describe('provider-independent first administrator setup', () => {
     });
 
     const file = { administratorUserId: administrator.id, admission };
-    expect(() =>
-      parseAuthenticationRecoveryInput({ ...file, admission: { mode: 'public' } }, 'replacement'),
-    ).toThrow('Recovery can only change signup to restricted');
+    for (const other of [{ mode: 'public' }, { mode: 'restricted', connections: ['company'] }]) {
+      expect(() =>
+        parseAuthenticationRecoveryInput({ ...file, admission: other }, 'replacement'),
+      ).toThrow('Recovery can only change signup to restricted');
+    }
     const { restrictSignup } = parseAuthenticationRecoveryInput(file, 'replacement');
     await commitAuthenticationRecovery(recoveryDatabase(), {
       recovery,
@@ -661,7 +663,9 @@ describe('provider-independent first administrator setup', () => {
         recovery,
         identity: { issuer: 'https://accounts.google.com', subject: 'workspace-subject' },
       }),
-    ).rejects.toThrow('Unrestricted social login');
+    ).rejects.toThrow(
+      'platform: Unrestricted social login does not establish company membership. To recover without changing the login, add "admission": {"mode": "restricted"} to --file.',
+    );
     expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
       enabled: false,
       active_revision: null,

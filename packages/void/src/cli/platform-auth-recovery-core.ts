@@ -74,7 +74,7 @@ export function parseAuthenticationRecoveryInput(
   // Recovery restores an administrator; it may close signup but never open it.
   if (
     input.admission !== undefined &&
-    parsePlatformAdmissionPolicy(input.admission).mode !== 'restricted'
+    JSON.stringify(input.admission) !== JSON.stringify(RESTRICTED_ADMISSION)
   ) {
     throw new Error(
       'platform: Recovery can only change signup to restricted: "admission": { "mode": "restricted" }.',
@@ -205,16 +205,23 @@ async function validateRecoveryAdmission(
   );
   const policy = parsePlatformAdmissionPolicy(settings.admission);
   const protection = parsePlatformAccessProtection(settings.protection);
-  validatePlatformAdmissionPolicy(
-    policy,
-    prospective.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
-    protection,
-    {
+  try {
+    validatePlatformAdmissionPolicy(
       policy,
-      connections: enabled.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
+      prospective.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
       protection,
-    },
-  );
+      {
+        policy,
+        connections: enabled.rows.map((row) => parsePlatformLoginConfiguration(row.configuration)),
+        protection,
+      },
+    );
+  } catch (error) {
+    throw new Error(
+      `platform: ${error instanceof Error ? error.message : String(error)} To recover without changing the login, add "admission": {"mode": "restricted"} to --file. Only invited or allowlisted people can then join.`,
+      { cause: error },
+    );
+  }
 }
 
 export async function commitAuthenticationRecovery(
