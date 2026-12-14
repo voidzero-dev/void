@@ -11,6 +11,11 @@ const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);
 const VOID_FILE_MARKER = '__voidFile';
+// A provider name, built-in or `custom-*`, is one lowercase segment of the
+// gateway URL. Anything else could point the app's provider key at another
+// gateway or endpoint in the installation's account.
+const GATEWAY_PROVIDER = /^[a-z0-9][a-z0-9_-]*$/;
+const PROVIDER_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
 type SerializedFileInput = Readonly<{
   [VOID_FILE_MARKER]: true;
@@ -483,13 +488,19 @@ ai.post('/provider', async (context) => {
   const projectId = context.get('projectId');
   const provider = asString(body.provider);
   const path = asString(body.path);
-  const method = asString(body.method) ?? 'POST';
+  const method = (asString(body.method) ?? 'POST').toUpperCase();
   const providerKey = asString(body.providerKey);
   const apiKeyHeader = asString(body.apiKeyHeader);
   const apiKeyPrefix = asString(body.apiKeyPrefix);
 
   if (!provider) {
     return context.json({ error: 'provider required' }, 400);
+  }
+  if (!GATEWAY_PROVIDER.test(provider)) {
+    return context.json({ error: 'provider must be an AI Gateway provider name' }, 400);
+  }
+  if (!PROVIDER_METHODS.includes(method)) {
+    return context.json({ error: `method must be one of ${PROVIDER_METHODS.join(', ')}` }, 400);
   }
   if (!path) {
     return context.json({ error: 'path required' }, 400);
