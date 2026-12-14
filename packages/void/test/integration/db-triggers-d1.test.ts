@@ -61,6 +61,13 @@ function handWritten(name: string, sql: string): void {
   voidCli('gen', 'migration', name);
   const [file] = sqlFiles().filter((entry) => !before.has(entry));
   writeFileSync(join(migrationsDir(), file), sql);
+  // `void gen migration` moves its timestamp past existing files, so it can be a second ahead
+  // of the clock. Wait out that second: a drizzle-kit migration with the same timestamp could
+  // otherwise sort before it by name. People don't generate two migrations in one second.
+  const stamp = file.slice(0, 14);
+  while (new Date().toISOString().replaceAll(/\D/g, '').slice(0, 14) <= stamp) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
 }
 
 /** Applies every migration, in order, to a fresh SQLite database the way D1 does. */
