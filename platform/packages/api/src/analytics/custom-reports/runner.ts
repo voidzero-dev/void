@@ -138,6 +138,7 @@ type DueRow = {
   window_seconds: number | null;
   row_cap: number | null;
   next_run_at: string | null;
+  paused_reason: string | null;
   approved_revision_id: string | null;
   approved_sql: string | null;
   current_revision_id: string | null;
@@ -165,7 +166,7 @@ type Job =
 async function loadDue(db: DbOrTx, boundary: number): Promise<Array<DueRow>> {
   const result = await db.execute<DueRow>(sql`
     SELECT r.id, r.project_id, p.user_id AS owner_id, o.suspended_reason AS owner_suspended,
-      r.state, r.tier, r.window_seconds, r.row_cap, r.next_run_at,
+      r.state, r.tier, r.window_seconds, r.row_cap, r.next_run_at, r.paused_reason,
       r.approved_revision_id, ar.void_sql AS approved_sql,
       r.current_revision_id, cr.void_sql AS current_sql, cr.tier AS current_tier,
       cr.window_seconds AS current_window, s.role AS submitter_role
@@ -414,7 +415,13 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
     if (row.state === 'estimating' && row.current_revision_id && row.current_sql !== null) {
       jobs.push({ kind: 'estimate', ownerId: row.owner_id, row });
     }
-    if (!row.approved_revision_id || row.next_run_at === null || !isInsightTier(row.tier)) {
+    // A paused report can still be estimating a new revision; it never gets a scheduled run.
+    if (
+      row.paused_reason !== null ||
+      !row.approved_revision_id ||
+      row.next_run_at === null ||
+      !isInsightTier(row.tier)
+    ) {
       continue;
     }
     const nextAt = Date.parse(row.next_run_at);

@@ -1030,6 +1030,35 @@ describe('Tier 2 lane in the scheduler', () => {
     expect((await runsOf(report.id)).every((run) => run.status === 'failed')).toBe(true);
   });
 
+  it('estimates a new revision of a paused report but never runs the paused one', async () => {
+    const fake = fakeAnalytics();
+    const h = harness();
+    const { project } = await owner('pro');
+    const report = await seedActive(project.id, { tier: '1h', nextRunAt: HOUR });
+    const revisionId = `crv_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    await env.db.insert(customReportRevisions).values({
+      id: revisionId,
+      project_id: project.id,
+      report_id: report.id,
+      void_sql: STATUS_SQL,
+      compiled_sql: '(seeded)',
+      columns: [],
+      sensitive_columns: [],
+      tier: '1h',
+      window_seconds: 86_400,
+    });
+    await env.db
+      .update(customReports)
+      .set({ state: 'estimating', paused_reason: 'admin', current_revision_id: revisionId })
+      .where(eq(customReports.id, report.id));
+    await h.scheduler.fetch(new Request('https://insights-scheduler/tier2', { method: 'POST' }));
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(fake.tier2).toHaveLength(1);
+    expect(fake.tier2[0]).toContain('_sample_interval ) AS c2 FROM');
+    expect((await runsOf(report.id)).map((run) => run.kind)).toEqual(['estimate']);
+    expect(await reportRow(report.id)).toMatchObject({ paused_reason: 'admin' });
+  });
+
   it('a quiet tick without a poke or a due run opens no Tier 2 work', async () => {
     const fake = fakeAnalytics();
     const h = harness();
