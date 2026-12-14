@@ -28,7 +28,10 @@ export let observedError = "missing error";
 export default function setup(app: App) {
   const state = { value: null as Date | null, hydrations: 0, throwOnDehydrate: false };
   app.provide("app-state", state);
-  app.config.errorHandler = (error) => { observedError = String(error); };
+  app.config.errorHandler = (error) => {
+    observedError = String(error);
+    if (typeof window !== "undefined") ((window as any).observedErrors ??= []).push(String(error));
+  };
   return {
     dehydrate() {
       if (state.throwOnDehydrate) throw new Error("Unexpected dehydration");
@@ -184,6 +187,20 @@ import { onMounted } from 'vue';
 onMounted(() => { throw new Error("mounted failure"); });
 </script><template><p id="handled-mount">Rendered with the Vue handler</p></template>`,
   );
+  // No error component covers these pages.
+  mkdirSync(join(pages, 'setup-plain'));
+  writeFileSync(
+    join(pages, 'setup-plain/click.vue'),
+    `<script setup>
+function boom() { throw new Error("click probe"); }
+</script><template><h1>Click probe</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button></template>`,
+  );
+  writeFileSync(
+    join(pages, 'setup-plain/render.vue'),
+    `<script setup>
+if (!import.meta.env.SSR) throw new Error("client render probe");
+</script><template><h1>Render probe</h1></template>`,
+  );
   writeFileSync(
     join(pages, 'setup-handler/_not-found.vue'),
     '<template><p>Setup page not found</p></template>',
@@ -297,6 +314,45 @@ it('retains the hydrated page after an app handler handles a mounted error', asy
     const response = await page.goto(`${server.base}/setup-handler/mounted`);
     expect(response?.status()).toBe(200);
     await page.locator('#app[data-hydrated="true"] #handled-mount').waitFor();
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a click handler error to the setup error handler and keeps the page and its input', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/click`);
+    await page.locator('#app[data-hydrated="true"]').waitFor();
+    await page.fill('#draft', 'kept draft');
+    await page.click('#throw-click');
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+        ),
+      )
+      .toEqual(['Error: click probe']);
+    expect(await page.locator('h1').textContent()).toBe('Click probe');
+    expect(await page.inputValue('#draft')).toBe('kept draft');
+    expect(await page.locator('main[data-void-page-error]').count()).toBe(0);
+  } finally {
+    await page.context().close();
+  }
+});
+
+it('gives a render error to the setup error handler, then shows the fallback screen', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${server.base}/setup-plain/render`);
+    const screen = page.locator('main[data-void-page-error]');
+    await screen.waitFor();
+    expect(await screen.textContent()).toMatch(/Reference [0-9a-f]{16}/);
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { observedErrors?: Array<string> }).observedErrors,
+      ),
+    ).toEqual(['Error: client render probe']);
   } finally {
     await page.context().close();
   }

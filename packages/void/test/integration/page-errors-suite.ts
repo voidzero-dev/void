@@ -245,18 +245,27 @@ export const loader = defineHandler(c => {
       `pages/click-throws.${extension}`,
       framework === 'vue'
         ? component(
-            '<h1>Click route</h1><button id="throw-click" @click="boom">Throw</button>',
+            '<h1>Click route</h1><input id="draft" /><button id="throw-click" @click="boom">Throw</button>',
             "function boom(){ throw new Error('SECRET_CLICK_MARKER'); }",
           )
         : framework === 'svelte'
           ? component(
-              '<h1>Click route</h1><button id="throw-click" onclick={boom}>Throw</button>',
+              '<h1>Click route</h1><input id="draft" /><button id="throw-click" onclick={boom}>Throw</button>',
               "function boom(){ throw new Error('SECRET_CLICK_MARKER'); }",
             )
           : component(
-              '<h1>Click route</h1><button id="throw-click" onClick={() => { throw new Error(\'SECRET_CLICK_MARKER\'); }}>Throw</button>',
+              '<h1>Click route</h1><input id="draft" /><button id="throw-click" onClick={() => { throw new Error(\'SECRET_CLICK_MARKER\'); }}>Throw</button>',
             ),
     );
+    if (framework === 'vue') {
+      write(
+        'pages/mounted-throws.vue',
+        component(
+          '<h1>Mounted route</h1>',
+          "import { onMounted } from 'vue'; onMounted(() => { throw new Error('SECRET_MOUNTED_MARKER'); });",
+        ),
+      );
+    }
     write(
       `pages/frozen.${extension}`,
       component(
@@ -367,15 +376,27 @@ export const loader = defineHandler(c => {
     await page.waitForURL(target.replace(/\/$/, '') + '/chunk-probe');
     return () => documentLoads;
   }
-  /** Clicks a handler that throws, and checks the page stays as it was. */
+  /** Checks a page stays as it was after an error that comes once it has rendered. */
+  async function expectPageStays(page: Page, heading: string) {
+    // Long enough for an error page or the fallback screen to have replaced it.
+    await page.waitForTimeout(1000);
+    expect(await page.locator('h1').textContent()).toBe(heading);
+    expect(await page.locator('main[data-void-page-error], #error-meta').count()).toBe(0);
+  }
+  /** Clicks a handler that throws, and checks the page and its typed input stay. */
   async function expectClickErrorKeepsPage(page: Page, origin: string) {
     await page.goto(origin + '/click-throws');
     await page.waitForSelector('#app[data-hydrated="true"]');
+    await page.fill('#draft', 'kept draft');
     await page.click('#throw-click');
-    // Long enough for an error page or the fallback screen to have replaced it.
-    await page.waitForTimeout(1000);
-    expect(await page.locator('h1').textContent()).toBe('Click route');
-    expect(await page.locator('main[data-void-page-error], #error-meta').count()).toBe(0);
+    await expectPageStays(page, 'Click route');
+    expect(await page.inputValue('#draft')).toBe('kept draft');
+    if (framework === 'vue') {
+      // A mounted hook runs after the page rendered, so it stays too.
+      await page.goto(origin + '/mounted-throws');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await expectPageStays(page, 'Mounted route');
+    }
   }
   afterAll(async () => {
     await browser?.close();
@@ -571,7 +592,7 @@ export const loader = defineHandler(c => {
     }
   });
 
-  it('keeps the page when an event handler throws', async () => {
+  it('keeps the page when an event handler or a Vue mounted hook throws', async () => {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     try {
