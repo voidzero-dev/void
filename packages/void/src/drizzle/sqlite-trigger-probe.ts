@@ -1,15 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { globSync, readFileSync, writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 import { getTableColumns, getTableName, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { CasingCache } from 'drizzle-orm/casing';
-import { join } from 'pathslash';
 import { createSeedModuleLoader } from '../cli/db-seed-loader.ts';
-import { getDatabaseCasing, readConfig } from '../config.ts';
 import type { DatabaseCasing } from '../config.ts';
 import { isSQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
 import type { SQLiteTrigger } from '../runtime/db/schema/sqlite-trigger.ts';
-import { discoverSchema } from './discover.ts';
 import { MANAGED_TRIGGER_MARKER } from './sqlite-triggers.ts';
 import type { SqliteTriggerDefinition } from './sqlite-triggers.ts';
 
@@ -24,38 +21,28 @@ import type { SqliteTriggerDefinition } from './sqlite-triggers.ts';
 const PROBE_MARKER = '__void-sqlite-trigger-probe__';
 const RESULT_FD = 3;
 
-type ProbeInput = { root: string; files: Array<string>; casing?: DatabaseCasing };
+/** The project root, its schema modules (`schemaModuleFiles`) and `database.casing`. */
+export type SqliteTriggerProbeInput = {
+  root: string;
+  files: Array<string>;
+  casing?: DatabaseCasing;
+};
 type ProbeResult =
   | { ok: true; triggers: Array<SqliteTriggerDefinition> }
   | { ok: false; error: string };
-
-/** The schema modules drizzle-kit reads: `db/schema.ts`, or each `db/schema/*.ts`. */
-function schemaFiles(root: string): Array<string> {
-  const schema = discoverSchema(root);
-  if (!schema) {
-    return [];
-  }
-  return schema.type === 'file'
-    ? [schema.path]
-    : globSync('*.ts', { cwd: schema.path })
-        .filter((file) => !file.endsWith('.d.ts'))
-        .sort()
-        .map((file) => join(schema.path, file));
-}
 
 /**
  * The triggers the project's schema declares, rendered as `void db generate` writes them.
  * Throws when the schema cannot be loaded or a trigger is invalid.
  */
 export function readDeclaredSqliteTriggers(
-  root: string,
+  input: SqliteTriggerProbeInput,
   env: NodeJS.ProcessEnv = process.env,
 ): Array<SqliteTriggerDefinition> {
-  const files = schemaFiles(root);
+  const { root, files } = input;
   if (files.length === 0) {
     return [];
   }
-  const input: ProbeInput = { root, files, casing: getDatabaseCasing(readConfig(root)) };
   const child = spawnSync(process.execPath, [import.meta.filename, PROBE_MARKER], {
     cwd: root,
     env,
@@ -146,7 +133,7 @@ export function renderSqliteTrigger(
 async function runProbe(): Promise<void> {
   let result: ProbeResult;
   try {
-    const input = JSON.parse(readFileSync(0, 'utf8')) as ProbeInput;
+    const input = JSON.parse(readFileSync(0, 'utf8')) as SqliteTriggerProbeInput;
     const casing = new CasingCache(input.casing);
     const loader = createSeedModuleLoader(input.root, input.files[0]);
     try {
