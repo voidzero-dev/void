@@ -5,6 +5,7 @@ import {
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
+  WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
   isSupportedManifestVersion,
@@ -205,6 +206,9 @@ export function validateManifestShape(manifest: unknown): string | null {
   for (const [key, minimum] of [
     ['browser', BROWSER_MANIFEST_VERSION],
     ['images', IMAGES_MANIFEST_VERSION],
+    ['workersAi', WORKER_SETTINGS_MANIFEST_VERSION],
+    ['versionMetadata', WORKER_SETTINGS_MANIFEST_VERSION],
+    ['assets', WORKER_SETTINGS_MANIFEST_VERSION],
   ] as const) {
     const name = bindings[key];
     if (name === undefined) {
@@ -394,6 +398,33 @@ export function validateManifestShape(manifest: unknown): string | null {
       ) {
         return 'invalid manifest shape: limits.cpuMs must be a positive integer';
       }
+    }
+    if (limits.subRequests !== undefined) {
+      if (version < WORKER_SETTINGS_MANIFEST_VERSION) {
+        return `invalid manifest shape: limits.subRequests requires manifest version ${WORKER_SETTINGS_MANIFEST_VERSION} or later`;
+      }
+      if (
+        typeof limits.subRequests !== 'number' ||
+        !Number.isSafeInteger(limits.subRequests) ||
+        limits.subRequests < 1
+      ) {
+        return 'invalid manifest shape: limits.subRequests must be a positive integer';
+      }
+    }
+  }
+
+  if (manifest.placement !== undefined) {
+    if (version < WORKER_SETTINGS_MANIFEST_VERSION) {
+      return `invalid manifest shape: placement requires manifest version ${WORKER_SETTINGS_MANIFEST_VERSION} or later`;
+    }
+    const placement = manifest.placement;
+    if (
+      !isRecord(placement) ||
+      (placement.mode !== 'smart' && placement.mode !== 'off') ||
+      Object.keys(placement).some((key) => key !== 'mode' && key !== 'hint') ||
+      (placement.hint !== undefined && typeof placement.hint !== 'string')
+    ) {
+      return 'invalid manifest shape: placement must be { mode: "smart" | "off", hint?: string }';
     }
   }
 
@@ -776,7 +807,13 @@ function otherBindingNames(
     ...Object.values(bindings)
       .filter((value): value is Array<unknown> => Array.isArray(value))
       .flat(),
-    ...[bindings.browser, bindings.images].filter((name) => typeof name === 'string'),
+    ...[
+      bindings.browser,
+      bindings.images,
+      bindings.workersAi,
+      bindings.versionMetadata,
+      bindings.assets,
+    ].filter((name) => typeof name === 'string'),
     ...Object.keys(isRecord(manifest.vars) ? manifest.vars : {}),
     ...(Array.isArray(manifest.queues)
       ? manifest.queues.map((queue) => (isRecord(queue) ? queue.bindingName : undefined))

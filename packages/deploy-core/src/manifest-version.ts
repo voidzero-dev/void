@@ -7,7 +7,7 @@
  * the manifest and silently ignore the field. The new version makes that
  * platform reject the deployment instead.
  */
-export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9];
+export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10];
 
 /** The first version that can declare custom Durable Objects. */
 export const DURABLE_OBJECTS_MANIFEST_VERSION = 4;
@@ -26,6 +26,12 @@ export const FLAGS_MANIFEST_VERSION = 8;
 
 /** The first version that can declare a Cloudflare Images binding. */
 export const IMAGES_MANIFEST_VERSION = 9;
+
+/**
+ * The first version that can carry Smart Placement, a subrequest limit, a version metadata
+ * binding, a named assets binding and a named Workers AI binding.
+ */
+export const WORKER_SETTINGS_MANIFEST_VERSION = 10;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);
