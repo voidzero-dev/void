@@ -12,7 +12,7 @@ import type { ApiEnv } from '../../env.ts';
 import { isProjectId } from '../../id.ts';
 import { INSIGHT_TIER_MINUTES } from './capacity.ts';
 import type { InsightTier, InsightsCapacity } from './capacity.ts';
-import { HOUR_MS, MINUTE_MS, TICK_MS, bundleSlot } from './plan.ts';
+import { HOUR_MS, MINUTE_MS, TICK_MS, bundleSlot, tickBoundary } from './plan.ts';
 import type { ShardState } from './plan.ts';
 import type { InsightsGap, InsightsState } from './scheduler.ts';
 
@@ -256,16 +256,18 @@ export async function readInsightsFreshness(
   return value;
 }
 
-/** Five-minute buckets of the project list end here: the scheduler's CORE watermark, or now. */
+/**
+ * Five-minute buckets of the project list end here: the scheduler's CORE watermark or,
+ * without one, the newest boundary CORE has written by now (it runs 2 min after each).
+ */
 export function projectListEnd(freshness: InsightsFreshness | null, now: number): number {
   const current = Math.floor(now / TICK_MS) * TICK_MS;
   const through = freshness?.coreThrough;
   if (through === null || through === undefined) {
-    return current;
+    return tickBoundary(now);
   }
-  // A stalled scheduler shows zeros rather than old traffic as recent.
-  return Math.max(
-    current - 4 * TICK_MS,
-    Math.min(current, Math.floor(through / TICK_MS) * TICK_MS),
-  );
+  // A stalled scheduler shows zeros rather than old traffic as recent; a slower CORE tier
+  // (the degrade ladder) is not a stall.
+  const allowed = Math.max(4 * TICK_MS, tierMs(freshness?.tiers.core ?? '5m') + 2 * TICK_MS);
+  return Math.max(current - allowed, Math.min(current, Math.floor(through / TICK_MS) * TICK_MS));
 }

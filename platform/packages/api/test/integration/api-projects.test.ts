@@ -2,6 +2,7 @@ import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
 import { authenticateBearer } from '../../src/auth/bearer.ts';
+import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
 import { revokeConnectionSessions } from '../../src/auth/sessions.ts';
@@ -282,6 +283,81 @@ describe('GET /projects', () => {
     expect(projects[1].latest_deployment?.id).toBe(alphaDeploy.id);
     expect(projects[1].custom_domain).toBe('alpha.example.com');
     expect(projects[1].health.responses4xx15m).toBe(1);
+  });
+
+  async function listTraffic(jwt: string, bindings: typeof env) {
+    const res = await app.fetch(
+      new Request('http://localhost/projects', { headers: { Authorization: `Bearer ${jwt}` } }),
+      bindings,
+    );
+    expect(res.status).toBe(200);
+    const [listed] =
+      await res.json<Array<{ traffic: { requests5m: number; sparkline5m: Array<number> } }>>();
+    return listed.traffic;
+  }
+
+  async function seedFiveMinute(projectId: string, start: number, requests: number) {
+    await env.db.insert(insightCore).values({
+      project_id: projectId,
+      grain: '5m',
+      bucket_start: new Date(start).toISOString(),
+      type: 'ssr',
+      requests,
+      latency_bins: [],
+    });
+  }
+
+  it('without the scheduler, ends the traffic window on the newest bucket CORE has written', async () => {
+    const user = await createTestUser(env.db, 'traffic-user');
+    const project = await createTestProject(env.db, user.id, 'traffic');
+    // 10:06: the bucket 10:00-10:05 is written at 10:07, so the newest one is 09:55-10:00.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.UTC(2026, 11, 14, 10, 6));
+    await seedFiveMinute(project.id, Date.UTC(2026, 11, 14, 9, 55), 7);
+
+    const traffic = await listTraffic(user.jwt, env);
+    vi.useRealTimers();
+
+    expect(traffic.requests5m).toBe(7);
+    expect(traffic.sparkline5m.at(-1)).toBe(7);
+  });
+
+  it('keeps the traffic of a CORE tier slowed to 30 minutes', async () => {
+    const user = await createTestUser(env.db, 'traffic-user');
+    const project = await createTestProject(env.db, user.id, 'traffic');
+    clearInsightsFreshnessCache();
+    const now = Date.UTC(2026, 11, 14, 10, 31);
+    // CORE runs every 30 min: at 10:31 it has written everything before 10:00.
+    const coreThrough = Date.UTC(2026, 11, 14, 10);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    await seedFiveMinute(project.id, coreThrough - 5 * 60_000, 4);
+    const scheduler = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: async () =>
+          Response.json({
+            lastTickAt: now - 60_000,
+            coreThrough,
+            dimsThrough: coreThrough,
+            dailyThrough: null,
+            tiers: { core: '30m', d1d4: '1h', d5: '1h' },
+            nextCoreAt: coreThrough + 32 * 60_000,
+            nextDimsAt: coreThrough + 62 * 60_000,
+            heldBack: { reason: 'degraded', until: coreThrough + 32 * 60_000 },
+            gaps: [],
+          }),
+      }),
+    };
+
+    const traffic = await listTraffic(user.jwt, {
+      ...env,
+      INSIGHTS_SCHEDULER: scheduler,
+    } as unknown as typeof env);
+    vi.useRealTimers();
+    clearInsightsFreshnessCache();
+
+    expect(traffic.requests5m).toBe(4);
   });
 });
 

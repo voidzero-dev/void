@@ -9,6 +9,7 @@ import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { tier2CapsFor } from '../custom-reports/caps.ts';
+import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
 import { isSelfHostedPlatform } from './capacity.ts';
 import { insightsScheduler } from './scheduler.ts';
 import type { BoostDecision } from './scheduler.ts';
@@ -27,7 +28,8 @@ export function deployBoostAllowed(
 
 /**
  * Asks the scheduler for a boost of `projectId`. Best effort: a missing
- * binding, a free plan or any failure only skips the boost.
+ * binding, a free plan, any failure or a scheduler slower than 2 s only skips
+ * the boost, so a deploy never waits long on Insights.
  */
 export async function requestInsightsDeployBoost(
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_INSTALLATION_ID'>,
@@ -47,12 +49,19 @@ export async function requestInsightsDeployBoost(
     if (!owner || !deployBoostAllowed(owner.plan, isSelfHostedPlatform(env), owner.caps)) {
       return null;
     }
-    const response = await stub.fetch('https://insights-scheduler/boost', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ projectId, ownerId: owner.owner_id }),
+    const decision = await boundedSchedulerCall(async (signal) => {
+      const response = await stub.fetch('https://insights-scheduler/boost', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId, ownerId: owner.owner_id }),
+        signal,
+      });
+      return response.json<BoostDecision>();
     });
-    return await response.json<BoostDecision>();
+    if (decision === null) {
+      console.warn('[insights] deploy boost request timed out', { projectId });
+    }
+    return decision;
   } catch (error) {
     console.warn('[insights] deploy boost request failed', { projectId, error });
     return null;

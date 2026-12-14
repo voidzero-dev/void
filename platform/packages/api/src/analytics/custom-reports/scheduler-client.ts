@@ -5,13 +5,38 @@
  */
 import type { ApiEnv } from '../../env.ts';
 
-const STATUS_TIMEOUT_MS = 2000;
+/** Every call from a route or a deploy to the scheduler gives up after this. */
+export const SCHEDULER_CALL_TIMEOUT_MS = 2000;
 
 type SchedulerEnv = Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER'>;
 
 function stub(env: SchedulerEnv) {
   const namespace = env.INSIGHTS_SCHEDULER;
   return namespace ? namespace.get(namespace.idFromName('global')) : null;
+}
+
+/**
+ * Runs one call to the scheduler with a time limit, so a slow or busy Durable
+ * Object never holds up a route or a deploy. `null` after the limit; the
+ * signal also cancels the request.
+ */
+export async function boundedSchedulerCall<T>(
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number = SCHEDULER_CALL_TIMEOUT_MS,
+): Promise<T | null> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort(new Error('scheduler call timed out'));
+      resolve(null);
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([run(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -24,8 +49,17 @@ export async function pokeTier2(env: SchedulerEnv): Promise<void> {
     return;
   }
   try {
-    const response = await target.fetch('https://insights-scheduler/tier2', { method: 'POST' });
-    await response.body?.cancel();
+    const done = await boundedSchedulerCall(async (signal) => {
+      const response = await target.fetch('https://insights-scheduler/tier2', {
+        method: 'POST',
+        signal,
+      });
+      await response.body?.cancel();
+      return true;
+    });
+    if (done === null) {
+      console.warn('[insights] Tier 2 poke timed out');
+    }
   } catch (error) {
     console.warn('[insights] Tier 2 poke failed', error);
   }
@@ -38,11 +72,14 @@ export async function schedulerShards(env: SchedulerEnv): Promise<number> {
     return 1;
   }
   try {
-    const response = await target.fetch('https://insights-scheduler/status', {
-      signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
+    const body = await boundedSchedulerCall(async (signal) => {
+      const response = await target.fetch('https://insights-scheduler/status', { signal });
+      return response.json<{ shards?: unknown }>();
     });
-    const body = await response.json<{ shards?: unknown }>();
-    return typeof body.shards === 'number' && Number.isInteger(body.shards) && body.shards > 0
+    return body !== null &&
+      typeof body.shards === 'number' &&
+      Number.isInteger(body.shards) &&
+      body.shards > 0
       ? body.shards
       : 1;
   } catch {

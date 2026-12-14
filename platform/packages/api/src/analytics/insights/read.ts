@@ -5,7 +5,8 @@
  * kept for 60 s per isolate. No Cloudflare call, no read budget.
  *
  *   24h  hourly dims of the last 24 hours (the current hour is provisional)
- *   7d   6 closed days (1d dims) + today's hourly dims
+ *   7d   6 closed days (1d dims) + today's hourly dims; a closed day without its 1d
+ *        row yet (before its daily pass) is read from its hourly dims, provisional
  *   30d  insight_lists(30d), else 30 closed days of 1d dims
  *   90d  insight_lists(90d), else 90 closed days of 1d dims
  */
@@ -126,9 +127,24 @@ async function readUncached(db: DbOrTx, input: InsightListRead): Promise<Insight
   if (input.range === '7d') {
     const [days, hours] = await Promise.all([
       dimsRows(db, input.projectId, dim, '1d', today - 6 * DAY_MS, today),
-      dimsRows(db, input.projectId, dim, '1h', today, hour + HOUR_MS),
+      dimsRows(db, input.projectId, dim, '1h', today - 6 * DAY_MS, hour + HOUR_MS),
     ]);
-    return merge([...days, ...hours], input.now);
+    // 1d rows win their day; hourly rows count for today and any closed day without one.
+    const daily = new Set(days.map((row) => new Date(row.bucket_start).getTime()));
+    let fallback = false;
+    const kept = hours.filter((row) => {
+      const day = Math.floor(new Date(row.bucket_start).getTime() / DAY_MS) * DAY_MS;
+      if (day >= today) {
+        return true;
+      }
+      if (daily.has(day)) {
+        return false;
+      }
+      fallback = true;
+      return true;
+    });
+    const result = merge([...days, ...kept], input.now);
+    return fallback ? { ...result, provisional: true } : result;
   }
   const range = input.range;
   const stored = await db.execute<{ body: unknown; data_through: string | Date }>(sql`

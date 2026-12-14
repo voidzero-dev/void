@@ -854,6 +854,39 @@ describe('POST /projects/:id/deploy', () => {
     ]);
   });
 
+  it('does not wait more than 2 s on an Insights scheduler that never answers', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    const insightsScheduler = {
+      idFromName: (name: string) => name,
+      get: () => ({
+        fetch: (_url: string, init: RequestInit) => {
+          signals.push(init.signal ?? undefined);
+          return new Promise<Response>(() => {});
+        },
+      }),
+    };
+    const paid = await createTestUser(env.db, 'stalled-owner', 'github', undefined, 'pro');
+    const project = await createTestProject(env.db, paid.id, 'stalled-boost');
+    mockCfApi();
+
+    const started = Date.now();
+    const res = await app.fetch(await buildDeployRequest(env, project.id, paid.jwt), {
+      ...env,
+      INSIGHTS_SCHEDULER: insightsScheduler,
+    });
+    expect(res.status).toBe(200);
+    const done = requireEvent<DoneEvent>(await readAllEvents(res), 'done');
+
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    const [dpl] = await env.db
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, done.deployment));
+    expect(dpl?.status).toBe('live');
+  });
+
   it('still deploys while every capped Cloudflare read is refused', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'drained-app');

@@ -101,7 +101,7 @@ repeats checks 1-4, 6 and 7 read-only on staging (about 25 reads).
 | Item                   | Decision                                                                                                                                                                          |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shard key              | blob1 string range (`blob1 >= 'lo' AND blob1 < 'hi'`). First shard has no lower bound, last none upper, so every value is covered.                                                |
-| Starting shard size    | 1 shard (no project predicate). Split on the 3 query-limit 429s (memory, time, too large), an answer over 16 MiB, or `x-abr-multiplier` > 1.                                      |
+| Starting shard size    | 1 shard (no project predicate). Split on the 3 query-limit 429s (memory, time, too large), an answer over 16 MiB, or `x-abr-multiplier` > 1 on an answer with 2+ projects.        |
 | Histogram              | Ratio 1.25 from 1 ms to 30 s: 48 cumulative bounds. CORE has about 68 aggregate columns.                                                                                          |
 | Queue                  | No queue. The DO runs the jobs.                                                                                                                                                   |
 | Tier 2 string rule     | String literals may not hold `'` or `\`, for good: AE refuses them. LIKE patterns cannot escape `%` or `_`.                                                                       |
@@ -311,10 +311,18 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - Boost: `requestInsightsDeployBoost` runs after each production go-live (static, worker and
   recovered cutovers). Hosted free plans get none; self-hosted installs boost every plan. The
   scheduler admits 2 boosts per owner per hour and spends at most `boostCap` calls per window.
+  The call is bounded at 2 s, like the Tier 2 poke, so a slow DO never holds up a deploy.
+  An admitted boost waits under its own DO storage key (`insights:boost-queue`) until the
+  next tick takes it, so a tick in flight, which writes the state when it ends, cannot drop it.
 - Days: the first tick of a shard queues the last 90 closed days for the backfill lane (CORE
-  grouped by hour + D1-D5 per day, 6 calls; newest first, after hourly catch-up). A daily pass
-  missed in hour 0 also moves to that lane. Catch-up of a SETTLE hour inside an already
-  compacted day compacts the day again.
+  grouped by hour + D1-D5 per day, 6 calls; newest first, after hourly catch-up), and the
+  hours of today before its first bundle for hourly catch-up, so the launch day's 1d row sums
+  every hour. A daily pass missed in hour 0 also moves to that lane. Catch-up of a SETTLE hour
+  inside an already compacted day compacts the day again.
+- `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
+  busy project is sampled however small its shard, so splitting it would only add shards.
+- 7d lists: a closed day without its 1d row yet (before its daily pass, or while the pass
+  waits in the backfill lane) is read from its 1h rows (kept 25 h), marked provisional.
 - A shard of one prefix that is still too large raises a HAVING floor for that DIMS family and
   scale (×4 from 2); the list is then marked incomplete with that floor.
 - Degrade ladder, on the planned peak of an ordinary hour (the daily pass is not part of it and
@@ -360,8 +368,11 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
   Native Cloudflare targets refuse `--report` before any request; their overview output is
   unchanged.
 - Not built in v1: hit vs miss latency split, an AI-referrals series, a crawler operator
-  map, and a pre-v2 deploy time split. Change values compare whole hours or UTC days; 90d
-  change is null unless retention covers 181 days.
+  map, and a pre-v2 deploy time split. Change values compare whole hours (24h) or whole UTC
+  days (7d, 30d, 90d); 90d change is null unless retention covers 181 days.
+- The project list's 5m window ends at the scheduler's CORE watermark (clamped to 20 min, or
+  the CORE tier + 10 min when the ladder slowed it). Without the DO it ends on the newest
+  boundary CORE has written by now (boundary + 2 min).
 
 ## Phase 8 as built (API, scheduler, CLI)
 
@@ -468,6 +479,20 @@ admin /admin/projects/:id      ─▶ `insights` (data through, rows, reports, o
   page post `back=project` and return to `/admin/projects/:id#insights`.
 - The Plans caps form always posts `boostField=yes`, so unticking "deploy boost" saves
   `false` (an unticked checkbox sends nothing).
+
+## Staging checks still to run
+
+Some phase exit criteria need live Analytics Engine data or a released CLI build, so no
+automated test covers them. Run them on staging before release:
+
+- Phase 1: `/analytics`, usage and `/requests` numbers unchanged before and after row v2.
+- Phase 3: `insight_core` matches a per-project AE query within sampling error; previews absent.
+- Phase 4: lists match AE on staging.
+- Phase 5: the current released CLI renders the overview and prints "platform is busy" only
+  while held back (the tests check the `stale` field on the API, not a released build).
+- Phase 7: a coworker's custom report matches a hand-written AE query.
+- Phase 8: one owner with 100 projects cannot pass the per-owner runs/day (tests cover
+  previews, submits and admission of a third free report).
 
 ## Risks still open
 

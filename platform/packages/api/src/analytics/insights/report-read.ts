@@ -717,8 +717,10 @@ async function periodChange(
 ): Promise<{ current: Array<CoreBucketRow>; previous: Array<CoreBucketRow> } | null> {
   const { input, freshness } = loaded;
   const range = VISIT_RANGES[input.range];
-  const size = range.bucketSeconds * 1000 >= DAY_MS ? DAY_MS : HOUR_MS;
   const span = range.buckets * range.bucketSeconds * 1000;
+  // 24h compares whole hours (1h rows); 7d and longer compare whole UTC days (1d rows,
+  // with 1h rows for days not compacted yet).
+  const size = span > DAY_MS ? DAY_MS : HOUR_MS;
   const end = floorTo(input.now, size);
   const start = end - 2 * span;
   const retentionDays = size === DAY_MS ? freshness.capacity.coreDailyRetentionDays : 8;

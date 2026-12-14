@@ -19,7 +19,7 @@ import {
 } from '../../src/analytics/insights/freshness.ts';
 import type { InsightsFreshness } from '../../src/analytics/insights/freshness.ts';
 import { buildDims } from '../../src/analytics/insights/lists.ts';
-import { HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
+import { DAY_MS, HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
 import { referrerGroup } from '../../src/analytics/insights/report-read.ts';
 import type {
@@ -583,6 +583,72 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
     const res = await get(project.id, owner.jwt, query);
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error });
+  });
+});
+
+describe('7d bodies', () => {
+  const TODAY = Date.UTC(2026, 11, 14);
+
+  async function seedPages(
+    projectId: string,
+    grain: '1h' | '1d',
+    bucketStart: number,
+    path: string,
+    views: number,
+  ) {
+    const records = buildDims(
+      'd1',
+      [{ projectId, key: ['shop.void.app', path, 'document'], measures: [views, 1] }],
+      { scale: grain === '1d' ? 'daily' : 'hourly', minimal: false },
+    );
+    await writeDimsRecords(
+      env.db,
+      {
+        grain,
+        bucketStart,
+        provisional: false,
+        source: grain === '1d' ? 'daily_pass' : 'hourly',
+      },
+      records.values(),
+    );
+  }
+
+  it('counts a closed day from its hourly lists until its daily pass has run', async () => {
+    const owner = await createTestUser(env.db, 'insights-owner');
+    const project = await createTestProject(env.db, owner.id, 'shop');
+    // Today 00:05: yesterday has 24 hourly rows and no 1d row yet.
+    vi.setSystemTime(TODAY + 5 * MINUTE_MS);
+    for (let hour = 0; hour < 24; hour++) {
+      await seedPages(project.id, '1h', TODAY - DAY_MS + hour * HOUR_MS, '/yesterday', 10);
+    }
+    // A day with its 1d row: the 1d row wins, its hourly row does not count again.
+    await seedPages(project.id, '1d', TODAY - 2 * DAY_MS, '/older', 5);
+    await seedPages(project.id, '1h', TODAY - 2 * DAY_MS + HOUR_MS, '/older', 99);
+
+    const body = await json<Bodies['overview']>(await get(project.id, owner.jwt, '?range=7d'));
+
+    expect(body.topPages).toEqual([
+      { path: '/yesterday', views: 240 },
+      { path: '/older', views: 5 },
+    ]);
+    // Yesterday's list is not final until its daily pass.
+    expect(body.lists).toMatchObject({ provisional: true });
+  });
+
+  it('compares 7 whole UTC days with the 7 before them', async () => {
+    const owner = await createTestUser(env.db, 'insights-owner');
+    const project = await createTestProject(env.db, owner.id, 'shop');
+    const days: Array<CoreSeed> = [];
+    for (let day = 1; day <= 14; day++) {
+      days.push({ grain: '1d', at: TODAY - day * DAY_MS, requests: day <= 7 ? 20 : 10 });
+    }
+    await seedCore(project.id, days);
+
+    const traffic = await json<Bodies['traffic']>(
+      await get(project.id, owner.jwt, '?range=7d&report=traffic'),
+    );
+
+    expect(traffic.totals.change.requests).toBe(1);
   });
 });
 

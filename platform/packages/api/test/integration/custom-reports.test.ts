@@ -718,6 +718,49 @@ describe('per-owner caps', () => {
     expect(refused.status).toBe(422);
   });
 
+  it('resumes a report without waiting on a scheduler that never answers the Tier 2 poke', async () => {
+    fakeAnalytics();
+    const h = harness();
+    const { user, project } = await owner('pro');
+    const { id } = await seedActive(project.id);
+    const paused = await call(h, user.jwt, 'POST', `/projects/${project.id}/reports/${id}/pause`);
+    expect(paused.status).toBe(200);
+    const signals: Array<AbortSignal | undefined> = [];
+    const forward = h.bindings.INSIGHTS_SCHEDULER as {
+      get: () => { fetch: (url: string, init?: RequestInit) => Promise<Response> };
+    };
+    const stalled = {
+      ...h,
+      bindings: {
+        ...h.bindings,
+        INSIGHTS_SCHEDULER: {
+          idFromName: (name: string) => ({ name }),
+          get: () => ({
+            fetch: (url: string, init?: RequestInit) => {
+              if (!url.endsWith('/tier2')) {
+                return forward.get().fetch(url, init);
+              }
+              signals.push(init?.signal ?? undefined);
+              return new Promise<Response>(() => {});
+            },
+          }),
+        },
+      },
+    };
+
+    const resumed = await call(
+      stalled,
+      user.jwt,
+      'POST',
+      `/projects/${project.id}/reports/${id}/resume`,
+    );
+
+    expect(resumed.status).toBe(200);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    expect((await reportRow(id)).state).toBe('active');
+  });
+
   it('pauses the newest reports after a plan downgrade', async () => {
     fakeAnalytics();
     const h = harness();

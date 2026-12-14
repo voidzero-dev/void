@@ -128,6 +128,11 @@ const STATE_KEY = 'insights:state';
 const CAPACITY_KEY = 'insights:capacity';
 /** The last Tier 2 poke (epoch ms), kept apart from the state so a tick never overwrites it. */
 const TIER2_POKE_KEY = 'insights:tier2-poke';
+/**
+ * Admitted boosts the next tick has not taken yet. Kept apart from the state for the same
+ * reason: a boost admitted while a tick waits on Analytics Engine must survive that tick.
+ */
+const BOOST_QUEUE_KEY = 'insights:boost-queue';
 
 export type InsightsGap = Readonly<{
   family: 'core' | 'settle' | 'dims';
@@ -384,7 +389,8 @@ function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number)
  * Before any call: spans a lane should have covered but did not (a killed
  * alarm, a failed call) become catch-up work. The watermark then counts them
  * as handled, so they are recorded once. A shard seen for the first time
- * queues the launch backfill of the last 90 closed days.
+ * queues the launch backfill of the last 90 closed days and the hourly
+ * catch-up of today's earlier hours.
  */
 function markMissed(
   state: InsightsState,
@@ -402,6 +408,13 @@ function markMissed(
   state.shards.forEach((shard, index) => {
     const ownSlot = bundleSlot(index, count, capacity.bundleSlots);
     const bundleTarget = ownSlot < slot ? hourEnd : closedHour;
+    if (shard.dailyThrough === null) {
+      // First sight: the launch backfill covers closed days, and the catch-up lane the
+      // hours of today before the first bundle, so today's 1d row sums every hour.
+      const firstHour = Math.min(today, closedHour);
+      shard.settleThrough ??= firstHour;
+      shard.dimsThrough ??= firstHour;
+    }
     for (const [family, through, missing] of [
       ['settle', 'settleThrough', 'missingSettle'],
       ['dims', 'dimsThrough', 'missingDims'],
@@ -502,6 +515,23 @@ function dimsJobs(
 
 function laneCount(): LaneCount {
   return { ok: 0, failed: 0 };
+}
+
+/** Whether an answer has rows of more than one project (its `c_project` column). */
+function holdsSeveralProjects(data: ReadonlyArray<unknown>): boolean {
+  let first: unknown;
+  for (const row of data) {
+    const project = (row as { c_project?: unknown } | null)?.c_project;
+    if (typeof project !== 'string') {
+      continue;
+    }
+    if (first === undefined) {
+      first = project;
+    } else if (project !== first) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -817,8 +847,14 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     // Committed: only now may a watermark move.
     onCommit(job.range, rows);
     counter.ok++;
-    if (job.range && answer.abrMultiplier !== null && answer.abrMultiplier > 1) {
+    if (
+      job.range &&
+      answer.abrMultiplier !== null &&
+      answer.abrMultiplier > 1 &&
+      holdsSeveralProjects(answer.data)
+    ) {
       // Read-time sampling blurs small projects; a smaller shard reads them exactly next time.
+      // One busy project alone is sampled however small its shard, so it is not split.
       split(job.range);
     }
   };
@@ -1285,6 +1321,8 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
 }
 
 export type BoostRequest = Readonly<{ projectId: string; ownerId: string }>;
+/** An admitted boost waiting for the next tick. */
+export type QueuedBoost = Readonly<{ projectId: string; ownerId: string; at: number }>;
 export type BoostDecision = Readonly<
   { ok: true } | { ok: false; reason: 'off' | 'owner_limit' | 'invalid' }
 >;
@@ -1311,12 +1349,42 @@ export function admitBoost(
   if (started >= BOOSTS_PER_OWNER_PER_HOUR) {
     return { ok: false, reason: 'owner_limit' };
   }
-  state.boostLog.push([request.ownerId, now]);
-  state.boosts = [
-    ...state.boosts.filter((boost) => boost.projectId !== request.projectId),
-    { projectId: request.projectId, ownerId: request.ownerId, startedAt: now, lastRunAt: null },
-  ].slice(-MAX_BOOSTS);
+  startBoost(state, { ...request, at: now });
   return { ok: true };
+}
+
+function startBoost(state: InsightsState, boost: QueuedBoost): void {
+  state.boostLog.push([boost.ownerId, boost.at]);
+  state.boosts = [
+    ...state.boosts.filter((entry) => entry.projectId !== boost.projectId),
+    { projectId: boost.projectId, ownerId: boost.ownerId, startedAt: boost.at, lastRunAt: null },
+  ].slice(-MAX_BOOSTS);
+}
+
+/**
+ * Moves queued boosts into the state, oldest first. Boosts over 2 h old, and boosts of a
+ * project the state already started later, are skipped. The alarm writes the state and the
+ * trimmed queue with no other I/O between them, so Durable Object storage commits both together.
+ */
+function takeQueuedBoosts(
+  state: InsightsState,
+  queue: ReadonlyArray<QueuedBoost>,
+  now: number,
+): void {
+  for (const boost of [...queue].sort((left, right) => left.at - right.at)) {
+    const held = state.boosts.some(
+      (entry) => entry.projectId === boost.projectId && entry.startedAt > boost.at,
+    );
+    if (!held && boost.at + BOOST_WINDOW_MS > now) {
+      startBoost(state, boost);
+    }
+  }
+}
+
+function sameBoost(left: QueuedBoost, right: QueuedBoost): boolean {
+  return (
+    left.projectId === right.projectId && left.ownerId === right.ownerId && left.at === right.at
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1439,6 +1507,11 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     return stored?.version === 1 ? normalizeInsightsState(stored) : emptyInsightsState();
   }
 
+  private async boostQueue(): Promise<Array<QueuedBoost>> {
+    const stored = await this.ctx.storage.get<Array<QueuedBoost>>(BOOST_QUEUE_KEY);
+    return Array.isArray(stored) ? stored : [];
+  }
+
   private async armSoon(): Promise<void> {
     // A missing alarm (a tick that failed every retry) runs now; a planned one is kept.
     if ((await this.ctx.storage.getAlarm()) === null) {
@@ -1469,18 +1542,18 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     }
     if (request.method === 'POST' && url.pathname === '/boost') {
       const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+      const now = Date.now();
+      // Admission counts the stored log and the queue; only the queue is written, so a
+      // tick in flight (which writes the state when it ends) cannot drop this boost.
       const state = await this.state();
-      const decision = admitBoost(
-        state,
-        await this.capacity(),
-        {
-          projectId: typeof body?.projectId === 'string' ? body.projectId : '',
-          ownerId: typeof body?.ownerId === 'string' ? body.ownerId : '',
-        },
-        Date.now(),
-      );
+      const queue = (await this.boostQueue()).filter((boost) => boost.at + BOOST_WINDOW_MS > now);
+      takeQueuedBoosts(state, queue, now);
+      const projectId = typeof body?.projectId === 'string' ? body.projectId : '';
+      const ownerId = typeof body?.ownerId === 'string' ? body.ownerId : '';
+      const decision = admitBoost(state, await this.capacity(), { projectId, ownerId }, now);
       if (decision.ok) {
-        await this.ctx.storage.put(STATE_KEY, state);
+        queue.push({ projectId, ownerId, at: now });
+        await this.ctx.storage.put(BOOST_QUEUE_KEY, queue.slice(-MAX_BOOSTS));
         await this.armSoon();
       }
       return Response.json(decision);
@@ -1488,6 +1561,7 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     if (request.method === 'GET' && url.pathname === '/status') {
       // The admin status page (/admin/insights): counts, the last tick and the watermarks.
       const state = await this.state();
+      takeQueuedBoosts(state, await this.boostQueue(), Date.now());
       const capacity = await this.capacity();
       const alarmLagMs = insightsAlarmLag(state);
       return Response.json({
@@ -1551,6 +1625,8 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       return;
     }
     const budget = readBudget(this.env);
+    const queued = await this.boostQueue();
+    takeQueuedBoosts(state, queued, now);
     try {
       const result = await runInsightsTick({
         now,
@@ -1565,6 +1641,13 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
         selfHosted: this.selfHosted(),
       });
       await this.ctx.storage.put(STATE_KEY, result.state);
+      if (queued.length > 0) {
+        // Keep what /boost queued while the tick ran; the rest is in the state now.
+        const left = (await this.boostQueue()).filter(
+          (boost) => !queued.some((taken) => sameBoost(taken, boost)),
+        );
+        await this.ctx.storage.put(BOOST_QUEUE_KEY, left);
+      }
       await this.ctx.storage.setAlarm(result.nextAlarm);
     } catch (error) {
       console.error('[insights] scheduler tick failed', error);

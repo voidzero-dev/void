@@ -264,7 +264,7 @@ function answer(events: ReadonlyArray<Event>, query: string): Array<Record<strin
 
 type Fake = { events: Array<Event>; queries: Array<string> };
 
-function fakeAnalytics(): Fake {
+function fakeAnalytics(options: { abr?: string } = {}): Fake {
   const fake: Fake = { events: [], queries: [] };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -275,7 +275,9 @@ function fakeAnalytics(): Fake {
     fake.queries.push(query);
     return Response.json(
       { data: answer(fake.events, query) },
-      { headers: { ratelimit: '"default";r=1199;t=1', 'x-abr-multiplier': '1' } },
+      {
+        headers: { ratelimit: '"default";r=1199;t=1', 'x-abr-multiplier': options.abr ?? '1' },
+      },
     );
   });
   return fake;
@@ -799,16 +801,29 @@ describe('launch backfill and the 7d long tail', () => {
       },
     );
     const h = harness({ state: stateFor({ dailyThrough: null }) });
-    await tickAt(h, HOUR + 2 * MINUTE_MS);
+    let at = HOUR + 2 * MINUTE_MS;
+    await tickAt(h, at);
     let shard = h.state().shards[0];
     expect(shard.dailyThrough).toBe(TODAY);
-    // CORE + bundle (7) and three backfilled days of 6 calls inside the 20-call lane.
-    expect(h.state().lastTick).toMatchObject({ calls: 7 + 18, catchUp: { ok: 18, failed: 0 } });
-    expect(shard.missingDays).toEqual([[TODAY - 90 * DAY_MS, TODAY - 3 * DAY_MS]]);
-    await tickAt(h, HOUR + 7 * MINUTE_MS);
-    shard = h.state().shards[0];
-    expect(shard.missingDays).toEqual([[TODAY - 90 * DAY_MS, TODAY - 6 * DAY_MS]]);
+    // Today's hours before the first bundle go first: they leave the 24 h horizon soonest.
+    expect(shard.missingSettle).toEqual([]);
+    expect(shard.missingDays).toEqual([[TODAY - 90 * DAY_MS, TODAY]]);
+    while (h.state().shards[0].missingDims.length > 0) {
+      at += 5 * MINUTE_MS;
+      await tickAt(h, at);
+    }
+    // Then three backfilled days of 6 calls per tick inside the 20-call lane.
+    const before = h.state().shards[0].missingDays[0][1];
+    at += 5 * MINUTE_MS;
+    await tickAt(h, at);
     expect(h.state().lastTick?.catchUp).toEqual({ ok: 18, failed: 0 });
+    expect(h.state().shards[0].missingDays[0][1]).toBe(before - 3 * DAY_MS);
+    while (h.state().shards[0].missingDays[0][1] > TODAY - 6 * DAY_MS) {
+      at += 5 * MINUTE_MS;
+      await tickAt(h, at);
+    }
+    shard = h.state().shards[0];
+    expect(shard.missingDays[0][0]).toBe(TODAY - 90 * DAY_MS);
     // The backfill's CORE wrote 1d rows (and 1h rows inside the 8-day retention).
     const days = await env.db
       .select({ bucket: insightCore.bucket_start, requests: insightCore.requests })
@@ -821,7 +836,7 @@ describe('launch backfill and the 7d long tail', () => {
       projectId: id,
       list: 'agent_files',
       range: '7d',
-      now: HOUR + 7 * MINUTE_MS,
+      now: at,
       host: 'docs.example.com',
       minimal: false,
       limit: { kind: 'all' },
@@ -906,7 +921,9 @@ describe('new projects and deploy boosts', () => {
       ok: false,
       reason: 'owner_limit',
     });
-    expect(h.state().boosts.map((boost) => boost.projectId)).toEqual([paid.id]);
+    // Admitted boosts wait in their own queue until the next tick takes them.
+    const status = await h.scheduler.fetch(new Request('https://insights-scheduler/status'));
+    expect(await status.json()).toMatchObject({ boosts: 1 });
     // Self-hosted installs boost every plan.
     expect(
       await requestInsightsDeployBoost(
@@ -945,6 +962,110 @@ describe('new projects and deploy boosts', () => {
     expect(fake.queries.filter((query) => query.includes(`AND blob1 = '${paid.id}'`))).toHaveLength(
       1,
     );
+  });
+});
+
+describe('launch day, boosts during a tick, sampling splits', () => {
+  it('a mid-day launch reads the hours of today before its first bundle, so the day row adds up', async () => {
+    const { id } = await project();
+    const fake = fakeAnalytics();
+    for (const at of [
+      TODAY + 3 * HOUR_MS + 10 * MINUTE_MS,
+      TODAY + 9 * HOUR_MS + 20 * MINUTE_MS,
+      // The closed hour at launch: the first bundle settles it.
+      TODAY + 13 * HOUR_MS + 30 * MINUTE_MS,
+    ]) {
+      fake.events.push({ project: id, at, path: '/', view: true });
+    }
+    const h = harness({ state: stateFor({ dailyThrough: null }) });
+    let at = TODAY + 14 * HOUR_MS + 17 * MINUTE_MS;
+    await tickAt(h, at);
+    for (let tick = 0; tick < 10; tick++) {
+      const shard = h.state().shards[0];
+      if (shard.missingSettle.length === 0 && shard.missingDims.length === 0) {
+        break;
+      }
+      at += 5 * MINUTE_MS;
+      await tickAt(h, at);
+    }
+    expect(h.state().shards[0]).toMatchObject({ missingSettle: [], missingDims: [] });
+    // Hourly lists of the early hours exist too (the 24h and 7d lists read them).
+    expect(setOf(await dimsRow(id, '1h', TODAY + 3 * HOUR_MS, 'pages'), 'pages')?.rows).toEqual([
+      ['example.com', '/', 'document', 1, 0],
+    ]);
+
+    // The daily pass in hour 0 compacts the day's 1h rows into its 1d row.
+    await tickAt(h, TODAY + DAY_MS + 12 * MINUTE_MS);
+    const day = await env.db
+      .select({ requests: insightCore.requests })
+      .from(insightCore)
+      .where(
+        and(
+          eq(insightCore.project_id, id),
+          eq(insightCore.grain, '1d'),
+          sql`${insightCore.bucket_start} = ${new Date(TODAY).toISOString()}::timestamptz`,
+        ),
+      );
+    expect(day.reduce((total, row) => total + row.requests, 0)).toBe(3);
+  });
+
+  it('keeps a deploy boost admitted while a tick waits on Analytics Engine', async () => {
+    const paid = await project('pro');
+    // Older history, so the new-project pass stays out of this test.
+    await writeCoreRows(env.db, '1d', [coreRow(paid.id, TODAY - 3 * DAY_MS, 1)]);
+    const fake = fakeAnalytics();
+    const spy = vi.mocked(globalThis.fetch);
+    const answer = spy.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    spy.mockImplementation(async (input, init) => {
+      reached();
+      await gate;
+      return answer(input, init);
+    });
+    const h = harness();
+    const bindings = { ...h.bindings, INSIGHTS_SCHEDULER: namespaceOf(h) } as never;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(HOUR + 12 * MINUTE_MS);
+
+    const tick = h.scheduler.alarm();
+    await waiting;
+    expect(await requestInsightsDeployBoost(bindings, env.db, paid.id)).toEqual({ ok: true });
+    release();
+    await tick;
+
+    fake.queries.length = 0;
+    await tickAt(h, HOUR + 17 * MINUTE_MS);
+    expect(h.state().boosts.map((boost) => boost.projectId)).toEqual([paid.id]);
+    expect(h.state().boostLog.map(([owner]) => owner)).toEqual([paid.owner]);
+    expect(h.state().lastTick?.boost).toEqual({ ok: 1, failed: 0 });
+    expect(fake.queries.filter((query) => query.includes(`AND blob1 = '${paid.id}'`))).toHaveLength(
+      1,
+    );
+    expect(h.storage.get('insights:boost-queue')).toEqual([]);
+  });
+
+  it('splits a shard on read-time sampling only when its answer holds more than one project', async () => {
+    const one = await project();
+    const fake = fakeAnalytics({ abr: '4' });
+    fake.events.push({ project: one.id, at: HOUR + 3 * MINUTE_MS });
+    const h = harness();
+    // One busy project is sampled however small its shard: no split.
+    await tickAt(h, HOUR + 7 * MINUTE_MS);
+    expect(h.state().lastTick?.core).toEqual({ ok: 1, failed: 0 });
+    expect(h.state().shards).toHaveLength(1);
+
+    const two = await project();
+    fake.events.push({ project: two.id, at: HOUR + 8 * MINUTE_MS });
+    await tickAt(h, HOUR + 12 * MINUTE_MS);
+    expect(h.state().lastTick?.splits).toBeGreaterThan(0);
+    expect(h.state().shards.length).toBeGreaterThan(1);
   });
 });
 
