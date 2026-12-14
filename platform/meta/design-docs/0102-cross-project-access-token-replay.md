@@ -1,13 +1,15 @@
 ---
 title: Cross-project Access token replay
-status: proposed
+status: accepted
 created: 2026-12-12
 ---
 
 # Cross-project Access token replay
 
 Background: [project Zero Trust](./0083-project-zero-trust.md). This record compares fixes and
-recommends one. No code has changed.
+chooses (b), dispatch keeping the token from the tenant Worker. (a) stays a later installation
+option. Code: `platform/packages/dispatch/src/access.ts` (`forwardProjectAccess`),
+`packages/edge/src/access.ts` (header names), `packages/void/src/runtime/auth/cloudflare-access-identity.ts`.
 
 ## Problem
 
@@ -122,14 +124,22 @@ hostnames.
 
 On a protected route, after verification, dispatch:
 
-- removes `Cf-Access-Jwt-Assertion`, `cf-access-token`, the Access identity headers, the
-  `CF_Authorization` cookie (and drops `Cookie` if nothing is left), and any client-sent
-  `Void-Access-*` header;
-- adds `Void-Access-Email` and `Void-Access-Sub`, taken from the verified token.
+- replaces `Cf-Access-Jwt-Assertion` with the placeholder `void-stripped`, and removes
+  `Cf-Access-Token` and the `CF_Authorization` cookie (dropping `Cookie` if nothing is left);
+- sets `Void-Access-Email` and `Void-Access-Sub` from the verified token, when they are
+  printable ASCII, `Void-Access-Name` (percent-encoded) when the token carries a name, and
+  `Void-Access-Project` with the project ID it verified the token for.
 
-The `void` SDK adds `getAccessIdentity(request)`, which reads those headers. Void's managed Access
-applications also set `http_only_cookie_attribute: true`, and drift detection checks it. Without
-that, a project's client-side JavaScript could still read the cookie.
+On every route it deletes client-sent `Void-Access-*` headers, so a public project never sees a
+forged identity. `Cf-Access-Authenticated-User-Email` passes through: it is not a credential, and
+apps already treat it as unsigned.
+
+The `void` SDK adds `getAccessIdentity(request)`, which reads those headers and returns
+`null` unless `Void-Access-Project` matches the Worker's `__PROJECT_ID`. `cloudflareAccess()`
+signs visitors in from them on the platform. On the dev server, `VOID_DEV_ACCESS_EMAIL` supplies
+the identity; the dev routing module sets it, so production builds never contain it. Void's managed Access applications also set
+`http_only_cookie_attribute: true`. Without that, a project's client-side JavaScript could still
+read the cookie.
 
 The headers need no signature. Workers for Platforms Workers cannot be reached except through
 dispatch, and dispatch already owns `X-Void-Original-URL` the same way: it deletes the client's
@@ -137,6 +147,13 @@ copy and sets its own. A signed token only matters when an app forwards the iden
 services. If that need comes up, dispatch can add a short-lived signed header later
 (`{ aud: "project:<projectId>", host, sub, email, exp }`), at the cost of a signing key in the
 platform keyring, its rotation, and published verification keys.
+
+The SDK trusts the headers only on a Worker that has the `__VOID_ACCESS_IDENTITY` binding. An
+older dispatch passes client headers through, so a Worker built with the new SDK but deployed to an
+older platform would otherwise accept a forged identity. The API deploys the binding with every
+project Worker, and the installer switches the platform Workers as one set, so a Worker with the
+binding runs behind a dispatch that owns the headers. Downgrading the platform breaks that: redeploy
+protected projects after a downgrade.
 
 - **Security:** closes the leak at the only place a tenant can observe it. A project only ever
   sees identity headers, which are worthless to send anywhere else because dispatch overwrites
@@ -146,8 +163,10 @@ platform keyring, its rotation, and published verification keys.
   12 hours); (3) the fix depends on dispatch being the only path to tenant Workers, which holds for
   Workers for Platforms; (4) a sibling project can still plant its own cookie on the parent domain.
 - **Footprint:** unchanged.
-- **Migration:** no Access migration. `HttpOnly` is an in-place application update during the
-  next reconcile. The tenant runtime treats the presence of `Cf-Access-Jwt-Assertion` as a
+- **Migration:** no Access migration. Cloudflare's API turns `HttpOnly` on by default and Void
+  never set it, so existing applications already have it unless someone turned it off. Void now
+  sets it explicitly and reports an explicit `false` as drift, which
+  `void platform zero-trust reconcile` repairs. An upgrade does not reconcile on its own. The tenant runtime treats the presence of `Cf-Access-Jwt-Assertion` as a
   credential: `@void/isr` `shouldBypassIsr` and the Better Auth `credentialed` check. Workers built
   with an older SDK lose that cache bypass if the header disappears. Dispatch must therefore keep a
   non-secret placeholder (`Cf-Access-Jwt-Assertion: void-stripped`) until those Workers are
@@ -174,17 +193,17 @@ platform keyring, its rotation, and published verification keys.
   host claim. A dispatch-side map of identities to projects would not help either: under
   installation-wide policies, the replayed visitor really is allowed into the other project.
 
-## Recommendation
+## Decision
 
 **(b), with `HttpOnly` on Void's applications and plain `Void-Access-*` headers set by
 dispatch.** It closes the practical leak for every installation without spending the Access
-application budget, migrating Access applications, or adding a signing key, and it is about half
-the work of (a). A signed header can be added later if an app needs to forward the identity.
+application budget, migrating Access applications, or adding a signing key. A signed header can be
+added later if an app needs to forward the identity.
 
 (a) is the stronger fix, because a token stops working outside its own project even if it leaks
-another way. It is not recommended now because it costs one Access application per project against
-the 500-application default limit and needs a large migration. It could become an installation
-option if the residual risks of (b) matter, or once Cloudflare raises the limit by default.
+another way. It costs one Access application per project against the 500-application default
+limit and needs a large migration, so it stays a later installation option for when the residual
+risks of (b) matter, or once Cloudflare raises the limit by default.
 
 ## `__VOID_PROXY_TOKEN` as `plain_text`
 
@@ -218,13 +237,20 @@ the token from KV queue entries, and then switches the binding to `secret_text` 
 Until then, document that Workers read access on the platform account amounts to acting as any
 project at the proxy.
 
-## Recommended details for (b)
+## Details
 
-- Apps that verify the raw Access token themselves (Test App G) move to `getAccessIdentity`. A
-  per-project exemption would put the risk back on that project's visitors.
-- Dispatch sends the `Cf-Access-Jwt-Assertion` placeholder until every live deployment of a
-  protected project was built with an SDK that knows the `Void-Access-*` headers.
-- Leave out the binding cookie. It breaks `cloudflared` clients, and it is unverified for tokens
+- Rollout is two releases. The first adds the identity headers, the binding, the SDK helper and
+  the dev identity, and keeps forwarding the token and cookie, so apps can move to
+  `getAccessIdentity` while their token checks still work. The second strips the token, cookie
+  and `Cf-Access-Token`, adds the placeholder and sets `HttpOnly`. The replay stays open until
+  the second release.
+- Apps that verify the raw Access token themselves (Test App G) move to `getAccessIdentity`.
+  There is no per-project exemption, because it would put the risk back on that project's
+  visitors.
+- The placeholder can go once no live deployment of a protected project was built with an SDK
+  older than the release that added `hasAccessIdentityHeaders` to `shouldBypassIsr`.
+  `shouldBypassIsr` keeps checking `Cf-Access-Jwt-Assertion` for native deploys behind Access.
+- The binding cookie is not used. It breaks `cloudflared` clients, and it is unverified for tokens
   sent in `cf-access-token`.
-- For `__VOID_PROXY_TOKEN`, document the exposure in the operator docs. Moving per-deployment
-  tokens into PostgreSQL and switching to `secret_text` is separate work.
+- Moving per-deployment `__VOID_PROXY_TOKEN` values into PostgreSQL and switching to
+  `secret_text` is separate work.
