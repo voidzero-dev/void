@@ -316,6 +316,23 @@ describe('Cloudflare static deployment', () => {
     }
   });
 
+  it('refuses alternating production and preview deploys of a project root', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
+    const targets = ['cloudflare', 'cloudflare-preview', 'cloudflare'];
+
+    for (const target of targets) {
+      const destinationDirectory = join(root, '.void/deploy', target, 'assets');
+      expect(() =>
+        stageCloudflareStaticAssets({ sourceDirectory: root, destinationDirectory }),
+      ).toThrow(/overlaps the staging directory/);
+    }
+    for (const target of targets) {
+      expect(existsSync(join(root, '.void/deploy', target, 'assets'))).toBe(false);
+    }
+    expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+  });
+
   it.each([
     ['C:/site', 'C:/site', true],
     ['C:/site', 'C:/site/public', true],
