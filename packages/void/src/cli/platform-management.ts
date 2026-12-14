@@ -1709,22 +1709,6 @@ export async function uninstallPlatform(
     const completed = transitionInstallation(next, 'uninstalled', new Date().toISOString());
     await saveRemoteManifest(completed);
     next = completed;
-    writeInstallationManifest(completed);
-    if (!retainData) {
-      removeInstallationRecoverySecrets(next);
-    }
-    removePlatformConnectionForInstallation(next.id);
-    const kept = describeKeptResources(
-      next,
-      next.resources.filter((resource) => resource.state === 'retained'),
-      'Cloudflare resources:',
-      'Access resources:',
-      purgeResources && purgeResourcesHandlesEmailRouting(next),
-    );
-    if (kept.length) {
-      note(kept.join('\n'), pc.bold('Kept resources'));
-    }
-    printSuccess(`Uninstalled ${next.deployment.displayName}.`);
   } catch (error) {
     await stopProjectZeroTrustHold().catch(() => {});
     next = transitionInstallation(next, 'failed', new Date().toISOString());
@@ -1732,6 +1716,23 @@ export async function uninstallPlatform(
     await saveRemoteManifest(next).catch(() => {});
     throw error;
   }
+  // The uninstall is recorded and final, so local cleanup errors surface as themselves.
+  writeInstallationManifest(next);
+  if (!retainData) {
+    removeInstallationRecoverySecrets(next);
+  }
+  removePlatformConnectionForInstallation(next.id);
+  const kept = describeKeptResources(
+    next,
+    next.resources.filter((resource) => resource.state === 'retained'),
+    'Cloudflare resources:',
+    'Access resources:',
+    purgeResources && purgeResourcesHandlesEmailRouting(next),
+  );
+  if (kept.length) {
+    note(kept.join('\n'), pc.bold('Kept resources'));
+  }
+  printSuccess(`Uninstalled ${next.deployment.displayName}.`);
 }
 
 export async function recoverDurablyMarkedProvisionIntents(
