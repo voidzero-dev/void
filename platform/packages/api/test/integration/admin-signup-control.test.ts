@@ -399,9 +399,8 @@ describe('company signup policy', () => {
     expect((await accessPage()).notice).toBeNull();
   });
 
-  it('names the login to fix when an unrestricted policy blocks disabling another login', async () => {
-    await saveUnrestrictedPolicy();
-    // Disabling Google requires a freshly verified alternative, here the administrator's GitHub login.
+  /** Changing an enabled login requires a freshly verified alternative: the administrator's GitHub login. */
+  async function verifyGitHubAlternative() {
     const [admin] = await env.db.select().from(users);
     const [github] = await env.db
       .select()
@@ -416,6 +415,56 @@ describe('company signup policy', () => {
       subject: github.subject,
       expires_at: new Date(Date.now() + 600_000).toISOString(),
     });
+    return admin;
+  }
+
+  it('names the login when enabling a revision that drops the group company signup relies on', async () => {
+    await enableOidc(['employees']);
+    expect((await savePolicy()).status).toBe(302);
+    const admin = await verifyGitHubAlternative();
+    // Stage and test a revision without the group, then try to enable it.
+    await stageLoginConfiguration(
+      env.db,
+      env,
+      {
+        id: 'company',
+        kind: 'oidc',
+        label: 'Company SSO',
+        clientId: 'client',
+        issuer: 'https://accounts.google.com',
+      },
+      'secret',
+      1,
+    );
+    const testId = crypto.randomUUID();
+    await env.db.insert(platformLoginTests).values({
+      id: testId,
+      user_id: admin.id,
+      connection_id: 'company',
+      revision: 2,
+      issuer: 'https://accounts.google.com',
+      subject: 'administrator',
+      expires_at: new Date(Date.now() + 600_000).toISOString(),
+    });
+
+    const response = await request('/admin/config/auth/connections/company/enable', {
+      revision: '2',
+      testId,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain(
+      'Company admission through OIDC login company requires a required group. Without one, any account at its issuer could join.',
+    );
+    const [unchanged] = await env.db
+      .select()
+      .from(platformLoginConnections)
+      .where(eq(platformLoginConnections.id, 'company'));
+    expect(unchanged).toMatchObject({ enabled: true, active_revision: 1, revision: 2 });
+  });
+
+  it('names the login to fix when an unrestricted policy blocks disabling another login', async () => {
+    await saveUnrestrictedPolicy();
+    await verifyGitHubAlternative();
     const [google] = await env.db
       .select()
       .from(platformLoginConnections)
