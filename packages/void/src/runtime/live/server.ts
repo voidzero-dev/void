@@ -123,6 +123,11 @@ type PartState = {
   lastAdded: number;
 };
 
+type PartRoomNotice = { part: number };
+
+/** A topic removed these subscriptions with `live.revoke()`. */
+type RevokedNotice = { subscriptions: Array<SubscriberRow> };
+
 type TopicParts = {
   /**
    * Parts in the directory, the root included. Parts never move subscribers, so this only grows
@@ -180,6 +185,7 @@ export type LiveDurableObjectClass = {
 const GENERATION_KEY = 'connection:generation';
 const REVOKE_PREFIX = 'revoke:';
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
+const RECLAIM_INTERVAL_MS = 60_000;
 /** How long a topic refuses subscriptions an owner had authorized before it was revoked. */
 const REVOKE_MEMORY_MS = 5 * 60_000;
 const LIVE_FANOUT_CONCURRENCY = 6;
@@ -197,6 +203,16 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     private readonly partStates = new Map<number, PartState>();
     private revokes: Map<string, number> | null = null;
     private tick = 0;
+    /** When the root last looked for stale rows while placing a subscriber. */
+    private lastReclaimAt = 0;
+    /** In a part: where it sits and whether it last refused or filled up. */
+    private partSlot: {
+      streamId: string;
+      topicKey: string;
+      part: number;
+      capacity: number;
+      full: boolean;
+    } | null = null;
 
     constructor(
       public readonly state: DurableObjectState,
@@ -221,7 +237,12 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         return this.check(await request.json<StaleCheckRequest>());
       }
       if (pathname === '/revoked') {
-        return this.revoked(await request.json<StaleCheckRequest>());
+        return this.revoked(await request.json<RevokedNotice>());
+      }
+      if (pathname === '/part-room') {
+        const { part } = await request.json<PartRoomNotice>();
+        this.partState(part).full = false;
+        return Response.json({ ok: true });
       }
       if (pathname === '/register') {
         return this.register(await request.json<RegisterRequest>());
@@ -358,10 +379,11 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           owner: connection.owner,
         };
         const registration = { revoked: false };
+        // The topic may deliver to the row or revoke it as soon as it's stored, so it counts as
+        // live until the subscription below is active.
         connection.registering.set(revision, registration);
-        let response: Response;
         try {
-          response = await this.topicStub(message.streamId, topicKey).fetch(
+          const response = await this.topicStub(message.streamId, topicKey).fetch(
             internalUrl('/register'),
             {
               method: 'POST',
@@ -373,55 +395,49 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
               } satisfies RegisterRequest),
             },
           );
+          if (!response.ok && !registration.revoked) {
+            results.push({
+              ok: false,
+              kind: 'subscribe',
+              id: operation.id,
+              error:
+                response.status === 409
+                  ? { code: 'TOPIC_FULL', message: 'live: topic subscription limit reached.' }
+                  : response.status === 403
+                    ? revokedError()
+                    : { code: 'INTERNAL_ERROR', message: await response.text() },
+            });
+            continue;
+          }
+          const registered = registration.revoked ? null : await response.json<RegisterResponse>();
+          if (existing && registered) {
+            existing.active = false;
+            await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          }
+          if (!registered || registration.revoked) {
+            results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
+            continue;
+          }
+          connection.subscriptions.set(operation.id, {
+            id: operation.id,
+            topic: operation.topic,
+            topicKey,
+            part: registered.part,
+            generation: connection.generation,
+            revision,
+            active: true,
+          });
+          results.push({
+            ok: true,
+            kind: 'subscribe',
+            id: operation.id,
+            topic: operation.topic,
+            ...(registered.cursor !== undefined && { cursor: registered.cursor }),
+            ...(registered.missed !== undefined && { missed: registered.missed }),
+          });
         } finally {
           connection.registering.delete(revision);
         }
-        if (registration.revoked) {
-          results.push({
-            ok: false,
-            kind: 'subscribe',
-            id: operation.id,
-            error: { code: 'REVOKED', message: 'live: access to this topic was revoked.' },
-          });
-          continue;
-        }
-        if (!response.ok) {
-          results.push({
-            ok: false,
-            kind: 'subscribe',
-            id: operation.id,
-            error:
-              response.status === 409
-                ? { code: 'TOPIC_FULL', message: 'live: topic subscription limit reached.' }
-                : response.status === 403
-                  ? { code: 'REVOKED', message: 'live: access to this topic was revoked.' }
-                  : { code: 'INTERNAL_ERROR', message: await response.text() },
-          });
-          continue;
-        }
-        const registered = await response.json<RegisterResponse>();
-
-        if (existing) {
-          existing.active = false;
-          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
-        }
-        connection.subscriptions.set(operation.id, {
-          id: operation.id,
-          topic: operation.topic,
-          topicKey,
-          part: registered.part,
-          generation: connection.generation,
-          revision,
-          active: true,
-        });
-        results.push({
-          ok: true,
-          kind: 'subscribe',
-          id: operation.id,
-          topic: operation.topic,
-          ...(registered.cursor !== undefined && { cursor: registered.cursor }),
-          ...(registered.missed !== undefined && { missed: registered.missed }),
-        });
       }
 
       return Response.json({
@@ -462,7 +478,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     }
 
     /** A topic removed these subscriptions with `live.revoke()`. Tell the client and forget them. */
-    private revoked(message: StaleCheckRequest): Response {
+    private revoked(message: RevokedNotice): Response {
       const connection = this.connection;
       if (!connection) {
         return new Response('connection missing', { status: 410 });
@@ -528,13 +544,23 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     /**
      * The root keeps the first subscriptions itself (part 0, the only part a small topic has) and
      * places the rest in the lowest part with room, opening a new part when every part is full.
-     * Each part's own count decides; the root's view of its parts only saves requests. Looking for
-     * stale rows costs a request per connection, so the root does it only once every part is full.
+     * Each part's own count decides. The root remembers which parts were full, and a part tells it
+     * when it has room again, so a refusal asks no part twice. Looking for stale rows costs a
+     * request per connection, so only the root does it while placing, at most once a minute;
+     * parts lose stale rows when a publish or their prune alarm finds them.
      */
     private async register(request: RegisterRequest): Promise<Response> {
       const max = request.limits.maxSubscriptionsPerTopic;
       if (request.part !== undefined) {
-        const result = await this.registerLocal(request, partCapacity(max, request.part), true);
+        const capacity = partCapacity(max, request.part);
+        const result = await this.registerLocal(request, capacity, false);
+        this.partSlot = {
+          streamId: request.streamId,
+          topicKey: request.topicKey,
+          part: request.part,
+          capacity,
+          full: result === 'full' || (typeof result === 'number' && result >= capacity),
+        };
         return typeof result === 'number'
           ? Response.json({
               ok: true,
@@ -559,16 +585,14 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
 
       const parts = await this.loadParts(request.streamId, request.topicKey);
       const partLimit = Math.min(LIVE_TOPIC_MAX_PARTS, Math.ceil(max / LIVE_TOPIC_PART_SIZE));
-      let result = await this.registerLocal(request, partCapacity(max, 0), partLimit === 1);
+      let result = await this.registerLocal(request, partCapacity(max, 0), false);
       if (typeof result === 'number') {
         return accepted(0, result);
       }
       if (result === 'revoked') {
         return registerRefusal(result);
       }
-      const tried = new Set<number>();
       const tryPart = async (part: number): Promise<Response | null> => {
-        tried.add(part);
         // A revoke that finished while this request waited must still hold.
         if (await this.isRevoked(request)) {
           return registerRefusal('revoked');
@@ -600,23 +624,35 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           return response;
         }
       }
-      // The root hears about departures only when it publishes, so a part it thinks is full may
-      // have room by now. Ask before refusing.
-      for (let part = 1; part < Math.min(parts.count, partLimit); part++) {
-        if (!tried.has(part)) {
-          const response = await tryPart(part);
-          if (response) {
-            return response;
-          }
-        }
-      }
-      if (partLimit > 1) {
+      if (Date.now() - this.lastReclaimAt >= RECLAIM_INTERVAL_MS) {
+        this.lastReclaimAt = Date.now();
         result = await this.registerLocal(request, partCapacity(max, 0), true);
         if (typeof result === 'number') {
           return accepted(0, result);
         }
       }
       return registerRefusal(result);
+    }
+
+    /** Called after this part removes rows. Tells the root once when a full part has room again. */
+    private async notePartRoom(): Promise<void> {
+      const slot = this.partSlot;
+      if (!slot?.full) {
+        return;
+      }
+      const rows = await this.state.storage.list({
+        prefix: subscriberPrefix(slot.streamId, slot.topicKey),
+      });
+      if (rows.size >= slot.capacity) {
+        return;
+      }
+      slot.full = false;
+      await this.topicStub(slot.streamId, slot.topicKey)
+        .fetch(internalUrl('/part-room'), {
+          method: 'POST',
+          body: JSON.stringify({ part: slot.part } satisfies PartRoomNotice),
+        })
+        .catch(() => {});
     }
 
     private async forwardRegister(request: RegisterRequest, part: number): Promise<Response> {
@@ -708,6 +744,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           : undefined;
       if (key) {
         await this.state.storage.delete(key);
+        await this.notePartRoom();
       }
       return Response.json({ ok: true });
     }
@@ -794,7 +831,11 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       return response;
     }
 
-    /** Parts at the end of the directory that hold nothing are dropped; publishes skip them. */
+    /**
+     * Parts at the end of the directory that hold nothing are dropped; publishes skip them. A part
+     * a register is opening is never dropped: its state is new (not empty) or has a forward in
+     * flight, and this runs without awaiting between reading and shrinking the directory.
+     */
     private async dropEmptyParts(streamId: string, topicKey: string): Promise<void> {
       const parts = await this.loadParts(streamId, topicKey);
       const before = parts.count;
@@ -818,68 +859,59 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         prefix: subscriberPrefix(message.streamId, message.topicKey),
       });
       let count = rows.size;
-      const grouped = groupByConnection(rows);
-      for (const { row } of [...grouped.values()].flat()) {
+      for (const row of rows.values()) {
         const event = liveEvent(row.subscriptionId, message);
         if (encodedLiveEventSize(event) > message.limits.maxEncodedEventSize) {
           return { response: payloadTooLargeResponse(message.limits.maxEncodedEventSize), count };
         }
       }
-      const groups = [...grouped];
-      for (let offset = 0; offset < groups.length; offset += LIVE_FANOUT_CONCURRENCY) {
-        const batch = groups.slice(offset, offset + LIVE_FANOUT_CONCURRENCY);
-        const responses = await Promise.allSettled(
-          batch.map(([connectionId, items]) =>
-            fetchWithTimeout(
-              this.connectionStub(message.streamId, connectionId),
-              internalUrl('/deliver'),
-              {
-                method: 'POST',
-                body: JSON.stringify({
-                  streamId: message.streamId,
-                  topic: message.topic,
-                  data: message.data,
-                  type: message.type,
-                  eventId: message.eventId,
-                  cursor: message.cursor,
-                  subscriptions: items.map((item) => item.row),
-                } satisfies DeliveryRequest),
-              },
-              message.limits.deliveryAttemptTimeoutMs,
-            ),
-          ),
-        );
-        for (const [index, outcome] of responses.entries()) {
-          if (outcome.status === 'rejected') {
-            throw outcome.reason;
-          }
-          const response = outcome.value;
-          const items = batch[index][1];
+      let refused: Response | null = null;
+      const removed: Array<string> = [];
+      await this.fanOutToConnections(
+        rows,
+        '/deliver',
+        (subscriptions) =>
+          ({
+            streamId: message.streamId,
+            topic: message.topic,
+            data: message.data,
+            type: message.type,
+            eventId: message.eventId,
+            cursor: message.cursor,
+            subscriptions,
+          }) satisfies DeliveryRequest,
+        message.limits.deliveryAttemptTimeoutMs,
+        async (response, items) => {
           // A missed delivery does not prove the still-open SSE connection is gone.
           if (!response) {
-            continue;
+            return false;
           }
           if (response.status === 410 || response.status === 404) {
-            await this.state.storage.delete(items.map((item) => item.key));
-            count -= items.length;
-            continue;
+            removed.push(...items.map((item) => item.key));
+            return false;
           }
           if (response.status === 413) {
-            return { response, count };
+            refused = response;
+            return true;
           }
           if (response.ok) {
             const result = (await response.json().catch(() => null)) as DeliveryResponse | null;
-            const staleKeys = result?.stale
-              .map((staleIndex) => items[staleIndex]?.key)
-              .filter((key): key is string => typeof key === 'string');
-            if (staleKeys?.length) {
-              await this.state.storage.delete(staleKeys);
-              count -= staleKeys.length;
+            for (const staleIndex of result?.stale ?? []) {
+              const key = items[staleIndex]?.key;
+              if (key) {
+                removed.push(key);
+              }
             }
           }
-        }
+          return false;
+        },
+      );
+      if (removed.length > 0) {
+        await this.state.storage.delete(removed);
+        count -= removed.length;
+        await this.notePartRoom();
       }
-      return { response: Response.json({ ok: true }), count };
+      return { response: refused ?? Response.json({ ok: true }), count };
     }
 
     /**
@@ -899,27 +931,15 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       const revoked = [...rows].filter(([, row]) => row.owner === request.owner);
       if (revoked.length > 0) {
         await this.state.storage.delete(revoked.map(([key]) => key));
+        await this.notePartRoom();
       }
-      const notify = async (): Promise<void> => {
-        const groups = [...groupByConnection(revoked)];
-        for (let offset = 0; offset < groups.length; offset += LIVE_FANOUT_CONCURRENCY) {
-          await Promise.allSettled(
-            groups.slice(offset, offset + LIVE_FANOUT_CONCURRENCY).map(([connectionId, items]) =>
-              fetchWithTimeout(
-                this.connectionStub(request.streamId, connectionId),
-                internalUrl('/revoked'),
-                {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    subscriptions: items.map((item) => item.row),
-                  } satisfies StaleCheckRequest),
-                },
-                1500,
-              ),
-            ),
-          );
-        }
-      };
+      const notify = (): Promise<void> =>
+        this.fanOutToConnections(
+          revoked,
+          '/revoked',
+          (subscriptions) => ({ subscriptions }) satisfies RevokedNotice,
+          1500,
+        );
 
       if (request.part !== undefined) {
         await notify();
@@ -950,6 +970,8 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
         return false;
       }
       const revokedAt = (await this.loadRevokes()).get(row.owner);
+      // Both times come from Workers' clocks, possibly on different machines. Cloudflare keeps
+      // them synchronized, so the race this closes is only as tight as that synchronization.
       return (
         revokedAt !== undefined &&
         revokedAt > Date.now() - REVOKE_MEMORY_MS &&
@@ -1003,6 +1025,7 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       });
       if (staleKeys.length > 0) {
         await this.state.storage.delete(staleKeys);
+        await this.notePartRoom();
       }
       const revokes = await this.loadRevokes();
       const expired = [...revokes].filter(
@@ -1023,39 +1046,19 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
       entries: Array<[string, SubscriberRow]>,
       limits: Pick<LiveLimits, 'deliveryAttemptTimeoutMs'>,
     ): Promise<Array<string>> {
-      const grouped = groupByConnection(entries);
-
       const staleKeys: Array<string> = [];
-      const groups = [...grouped];
-      for (let offset = 0; offset < groups.length; offset += LIVE_FANOUT_CONCURRENCY) {
-        const batch = groups.slice(offset, offset + LIVE_FANOUT_CONCURRENCY);
-        const responses = await Promise.allSettled(
-          batch.map(([connectionId, items]) =>
-            fetchWithTimeout(
-              this.connectionStub(items[0].row.streamId, connectionId),
-              internalUrl('/check'),
-              {
-                method: 'POST',
-                body: JSON.stringify({
-                  subscriptions: items.map((item) => item.row),
-                } satisfies StaleCheckRequest),
-              },
-              limits.deliveryAttemptTimeoutMs,
-            ),
-          ),
-        );
-        for (const [index, outcome] of responses.entries()) {
-          if (outcome.status === 'rejected') {
-            throw outcome.reason;
-          }
-          const response = outcome.value;
-          const items = batch[index][1];
+      await this.fanOutToConnections(
+        entries,
+        '/check',
+        (subscriptions) => ({ subscriptions }) satisfies StaleCheckRequest,
+        limits.deliveryAttemptTimeoutMs,
+        async (response, items) => {
           if (!response) {
-            continue;
+            return false;
           }
           if (response.status === 410 || response.status === 404) {
             staleKeys.push(...items.map((item) => item.key));
-            continue;
+            return false;
           }
           if (response.ok) {
             const result = (await response.json().catch(() => null)) as StaleCheckResponse | null;
@@ -1066,9 +1069,46 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
               }
             }
           }
+          return false;
+        },
+      );
+      return staleKeys;
+    }
+
+    /**
+     * Sends one request to each connection holding `entries`, six connections at a time, each
+     * bounded by `timeoutMs`. `handle` sees each answer in order (null when it timed out or
+     * failed) and returns true to stop.
+     */
+    private async fanOutToConnections(
+      entries: Iterable<[string, SubscriberRow]>,
+      path: string,
+      body: (subscriptions: Array<SubscriberRow>) => unknown,
+      timeoutMs: number,
+      handle?: (response: Response | null, items: ConnectionRows) => Promise<boolean>,
+    ): Promise<void> {
+      const groups = [...groupByConnection(entries)];
+      for (let offset = 0; offset < groups.length; offset += LIVE_FANOUT_CONCURRENCY) {
+        const batch = groups.slice(offset, offset + LIVE_FANOUT_CONCURRENCY);
+        const responses = await Promise.all(
+          batch.map(([connectionId, items]) =>
+            fetchWithTimeout(
+              this.connectionStub(items[0].row.streamId, connectionId),
+              internalUrl(path),
+              { method: 'POST', body: JSON.stringify(body(items.map((item) => item.row))) },
+              timeoutMs,
+            ),
+          ),
+        );
+        if (!handle) {
+          continue;
+        }
+        for (const [index, response] of responses.entries()) {
+          if (await handle(response, batch[index][1])) {
+            return;
+          }
         }
       }
-      return staleKeys;
     }
 
     private async schedulePruneAlarm(): Promise<void> {
@@ -1120,13 +1160,20 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
   return VoidLiveStreamDurableObject;
 }
 
-/** How many subscriptions part `part` may hold under the topic's limit. */
+function revokedError() {
+  return {
+    code: 'REVOKED',
+    message: 'live: access to this topic was revoked.',
+  } satisfies { code: LiveControlErrorCode; message: string };
+}
+
 function registerRefusal(reason: 'full' | 'revoked'): Response {
   return reason === 'revoked'
     ? new Response('revoked', { status: 403 })
     : new Response('topic full', { status: 409 });
 }
 
+/** How many subscriptions part `part` may hold under the topic's limit. */
 function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
   return Math.max(
     0,
@@ -1191,10 +1238,12 @@ function liveEvent(
   };
 }
 
+type ConnectionRows = Array<{ key: string; row: SubscriberRow }>;
+
 function groupByConnection(
   entries: Iterable<[string, SubscriberRow]>,
-): Map<string, Array<{ key: string; row: SubscriberRow }>> {
-  const grouped = new Map<string, Array<{ key: string; row: SubscriberRow }>>();
+): Map<string, ConnectionRows> {
+  const grouped = new Map<string, ConnectionRows>();
   for (const [key, row] of entries) {
     const list = grouped.get(row.connectionId) ?? [];
     list.push({ key, row });

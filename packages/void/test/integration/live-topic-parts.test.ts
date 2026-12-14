@@ -35,7 +35,7 @@ import { live } from '../../src/live.ts';
 export const GET = defineHandler((c) => live.connect(c, { owner: c.req.query('owner') ?? null }));
 export const POST = defineHandler((c) => live.control(c, { owner: c.req.query('owner') ?? null }));
 export const PUT = defineHandler(async (c) => {
-  await live.publish('news', { n: Number(c.req.query('n')) });
+  await live.publish(c.req.query('topic') ?? 'news', { n: Number(c.req.query('n')) });
   return c.text('published');
 });
 export const DELETE = defineHandler(async (c) => {
@@ -100,7 +100,52 @@ export const DELETE = defineHandler(async (c) => {
   expect(await (await fetch(`${url}?n=2`, { method: 'PUT' })).text()).toBe('published');
   expect((await subscribers[0].next()).value).toContain('"n":2');
   expect((await subscribers[SUBSCRIBERS - 2].next()).value).toContain('"n":2');
+
+  // Resubscribing the same id while publishes to its topic are in flight must leave it live.
+  // A topic with one subscriber publishes quickly enough to land inside the replacement.
+  const resubscribe = () =>
+    fetch(`${url}?owner=user:0`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        connectionId: 'connection-00000000',
+        operations: [{ kind: 'subscribe', id: 'solo', topic: 'solo' }],
+      }),
+    }).then((response) => response.json<{ results: Array<{ ok: boolean }> }>());
+  expect((await resubscribe()).results[0].ok).toBe(true);
+  for (let round = 0; round < 5; round++) {
+    const [{ results }] = await Promise.all([
+      resubscribe(),
+      ...Array.from({ length: 5 }, (_, index) =>
+        fetch(`${url}?topic=solo&n=${round * 10 + index}`, { method: 'PUT' }),
+      ),
+    ]);
+    expect(results[0].ok).toBe(true);
+    const marker = 1000 + round;
+    await fetch(`${url}?topic=solo&n=${marker}`, { method: 'PUT' });
+    expect(await nextMatching(subscribers[0], `"n":${marker}`), `round ${round}`).toBe(true);
+  }
 }, 180_000);
+
+/** Reads frames until one contains `text`, or gives up after a few seconds. */
+async function nextMatching(frames: AsyncGenerator<string, void>, text: string): Promise<boolean> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const next = await Promise.race([
+      frames.next(),
+      new Promise<null>((resolve) => {
+        setTimeout(() => resolve(null), Math.max(1, deadline - Date.now()));
+      }),
+    ]);
+    if (!next || next.done) {
+      return false;
+    }
+    if (next.value.includes(text)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Yields event frames, skipping the connected and keep-alive comments. */
 async function* readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<string, void> {
