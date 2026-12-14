@@ -136,6 +136,21 @@ describe('reportPageError', () => {
     expect(reported.pageErrorId).toBe(pageError.id);
   });
 
+  it('reports a frozen error as the cause of an Error that carries the id', () => {
+    const report = vi.fn();
+    vi.stubGlobal('reportError', report);
+    const frozen = Object.freeze(new Error('oops'));
+    const pageError = reportPageError(frozen);
+    expect(reportPageError(frozen)).toBe(pageError);
+    expect(report).toHaveBeenCalledOnce();
+    const reported = report.mock.calls[0][0] as Error & { pageErrorId: string };
+    expect([reported.message, reported.cause, reported.pageErrorId]).toEqual([
+      'oops',
+      frozen,
+      pageError.id,
+    ]);
+  });
+
   it.each([
     [401, 'Unauthorized', 'Please sign in', 'Please sign in'],
     [403, 'Forbidden', 'Access denied', 'Access denied'],

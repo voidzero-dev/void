@@ -64,22 +64,42 @@ function clientPageError(error: unknown, dev: boolean): PageError {
 const reportedErrors = new WeakMap<object, PageError>();
 
 /**
+ * The value `reportError()` receives: the failure with `pageErrorId` on it, or an Error that
+ * carries the id with the failure as its `cause` when the failure can't take the property,
+ * such as a primitive or a frozen error.
+ */
+function withPageErrorId(error: unknown, id: string): object {
+  if (typeof error === 'object' && error !== null) {
+    try {
+      (error as { pageErrorId?: string }).pageErrorId = id;
+      return error;
+    } catch {
+      // Frozen, sealed, or a proxy that refuses the property.
+    }
+  }
+  let message: string;
+  try {
+    message = error instanceof Error ? error.message : String(error);
+  } catch {
+    message = 'A value that is not an Error was thrown';
+  }
+  return Object.assign(new Error(message, { cause: error }), { pageErrorId: id });
+}
+
+/**
  * Builds the `PageError` for a failure caught in the browser and passes the failure to
  * `reportError()`, with the id on it as `pageErrorId`, so the reference on the error page
  * matches what the app's reporting sees. Reports each error object once.
  */
 export function reportPageError(error: unknown, dev = false): PageError {
-  // A thrown primitive cannot carry the id, so it is reported as the cause of an Error.
-  const reported: object =
-    typeof error === 'object' && error !== null
-      ? error
-      : new Error(String(error), { cause: error });
-  let pageError = reportedErrors.get(reported);
+  const key = typeof error === 'object' && error !== null ? error : undefined;
+  let pageError = key && reportedErrors.get(key);
   if (!pageError) {
     pageError = clientPageError(error, dev);
-    reportedErrors.set(reported, pageError);
-    (reported as { pageErrorId?: string }).pageErrorId = pageError.id;
-    reportError(reported);
+    if (key) {
+      reportedErrors.set(key, pageError);
+    }
+    reportError(withPageErrorId(error, pageError.id));
   }
   return pageError;
 }
