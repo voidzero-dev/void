@@ -132,6 +132,8 @@ When multiple layers provide head data, they merge with this precedence:
 | `htmlAttrs` | Shallow merge, page wins conflicts.                                                                                                                                 |
 | `bodyAttrs` | Shallow merge, page wins conflicts.                                                                                                                                 |
 
+A default `title` from config or middleware used to be wrapped by the template too. If you relied on that, write the full title in the default, such as `title: 'Dashboard | My Site'`.
+
 ## Social Preview URLs {#absolute-crawler-urls}
 
 Use a relative path for a social preview image. Void turns it into an absolute URL using the incoming request:
@@ -342,25 +344,73 @@ A `useHead()` override lasts until its component unmounts. Put it in a shared la
 - `meta` entries replace the ones with the same `name` or `property`.
 - An `icon` link replaces every icon from config, middleware, or `head()`, so the icon above replaces both a `.ico` and an `.svg`. It leaves `apple-touch-icon` alone. An `apple-touch-icon`, `mask-icon`, `canonical`, or `manifest` link replaces the one with the same `rel`, and an `alternate` link replaces the one with the same `hreflang`, `type`, and `media`. Any other link, such as a `stylesheet` or `preconnect`, is added alongside the page's links.
 
-If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
+If several components call `useHead()`, a child wins over its parent, and a component that mounts later wins over those already on the page. Calls with only a `titleTemplate` nest instead: a child's or later call's template wraps outside the others. In Vue, a component cached by `<KeepAlive>` removes its changes while it is inactive.
 
 ### Prefixing every title {#title-prefix}
 
 To show an unread count in the browser tab, call `useHead()` with only a `titleTemplate` in a layout. It wraps whatever title the current page has:
 
-```tsx
+::: code-group
+
+```tsx [React]
+import { useHead } from '@void/react';
 // pages/layout.tsx
-import { useHead } from '@void/react'; // or @void/vue, @void/svelte, @void/solid
+import type { ReactNode } from 'react';
 
-export default function Layout({ children }: { children: React.ReactNode }) {
-  const unread = useUnreadCount(); // from your client-side state
+export default function Layout({ children }: { children: ReactNode }) {
+  const unread = useUnreadCount(); // a number from your client-side state
 
-  // In Vue, Svelte, and Solid, pass a function so the count stays current.
   useHead({ titleTemplate: unread > 0 ? `(${unread}) %s` : undefined });
 
   return <main>{children}</main>;
 }
 ```
+
+```vue [Vue]
+<!-- pages/layout.vue -->
+<script setup lang="ts">
+import { useHead } from '@void/vue';
+
+const unread = useUnreadCount(); // a ref to a number from your client-side state
+
+useHead(() => ({ titleTemplate: unread.value > 0 ? `(${unread.value}) %s` : undefined }));
+</script>
+
+<template>
+  <main><slot /></main>
+</template>
+```
+
+```svelte [Svelte]
+<!-- pages/layout.svelte -->
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import { useHead } from '@void/svelte';
+
+  let { children }: { children: Snippet } = $props();
+  const inbox = useUnreadCount(); // inbox.unread is a number from your client-side state
+
+  useHead(() => ({ titleTemplate: inbox.unread > 0 ? `(${inbox.unread}) %s` : undefined }));
+</script>
+
+<main>{@render children()}</main>
+```
+
+```tsx [Solid]
+import { useHead } from '@void/solid';
+// pages/layout.tsx
+import type { JSX } from 'solid-js';
+
+export default function Layout(props: { children: JSX.Element }) {
+  const unread = useUnreadCount(); // an accessor for a number from your client-side state
+
+  useHead(() => ({ titleTemplate: unread() > 0 ? `(${unread()}) %s` : undefined }));
+
+  return <main>{props.children}</main>;
+}
+```
+
+:::
 
 With the [site defaults](#site-defaults) above and 3 unread messages, the About page reads `(3) About | My Site`, and a page without a title reads `(3) My Site`. The prefix follows you as you navigate between the layout's pages and disappears when the count drops to zero.
 
