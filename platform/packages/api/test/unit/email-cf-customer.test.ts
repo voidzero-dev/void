@@ -55,11 +55,45 @@ describe('cf-customer client', () => {
       expect(seen).toEqual([{ status: 429, retryAfter: '120', used: false }]);
     });
 
-    it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+    it('reports a plain-text 429 without a hook as an API error with its status', async () => {
       fetchMock.mockResolvedValueOnce(plainTextLimit());
       const client = createCfCustomerClient(CREDENTIAL);
 
-      await expect(client.listRoutingRules(ZONE)).rejects.toBeInstanceOf(SyntaxError);
+      await expect(client.listRoutingRules(ZONE)).rejects.toMatchObject({
+        name: 'CloudflareApiError',
+        status: 429,
+      });
+    });
+  });
+
+  describe('response envelopes', () => {
+    it('reports an HTML 502 from the edge with its status, request and body', async () => {
+      fetchMock.mockResolvedValueOnce(
+        new Response('<html><title>502 Bad Gateway</title></html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      );
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      const error = await client.onboardSending(ZONE, 'acme.com').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CloudflareApiError);
+      expect(error).toMatchObject({ status: 502 });
+      expect((error as Error).message).toBe(
+        `Cloudflare API error: HTTP 502 from POST /client/v4/zones/${ZONE}/email/sending/subdomains: <html><title>502 Bad Gateway</title></html>`,
+      );
+    });
+
+    it('reports a failed JSON body without an errors list as an API error', async () => {
+      fetchMock.mockResolvedValueOnce(Response.json({ success: false }, { status: 403 }));
+      const client = createCfCustomerClient(CREDENTIAL);
+
+      const error = await client.findZone('acme.com').catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(CloudflareApiError);
+      expect(error).toMatchObject({ status: 403 });
+      expect((error as Error).message).toBe(
+        'Cloudflare API error: HTTP 403 from GET /client/v4/zones: {"success":false}',
+      );
     });
   });
 

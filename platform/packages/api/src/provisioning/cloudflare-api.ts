@@ -1,3 +1,4 @@
+import { isRecord } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
 
 export const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
@@ -34,6 +35,50 @@ export class CloudflareApiError extends Error {
     this.status = status;
     this.codes = codes;
   }
+}
+
+const BODY_SNIPPET_LENGTH = 200;
+
+/**
+ * Reads a Cloudflare v4 envelope, the one place every client parses one. A body that
+ * is not an envelope (an HTML page from Cloudflare's edge, a plain-text 429) or a
+ * failure without error messages becomes a `CloudflareApiError` naming the status,
+ * the request and the start of the body, so the operator can see what failed.
+ */
+export async function readCloudflareEnvelope<T>(
+  response: Response,
+  method: string,
+  url: string,
+): Promise<CfApiResult<T>> {
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    // Not JSON; reported below with the start of the body.
+  }
+  const envelope = isRecord(body) && typeof body.success === 'boolean' ? body : null;
+  const errors = (Array.isArray(envelope?.errors) ? envelope.errors : []).filter(
+    (error): error is { code?: unknown; message: string } =>
+      isRecord(error) && typeof error.message === 'string',
+  );
+  if (envelope?.success === true && response.ok) {
+    return envelope as CfApiResult<T>;
+  }
+  const codes = errors.flatMap((error) => (typeof error.code === 'number' ? [error.code] : []));
+  if (errors.length > 0) {
+    const message = errors.map((error) => error.message).join(', ');
+    throw new CloudflareApiError(`Cloudflare API error: ${message}`, response.status, codes);
+  }
+  const snippet = text.replaceAll(/\s+/g, ' ').trim();
+  const shortened =
+    snippet.length > BODY_SNIPPET_LENGTH ? `${snippet.slice(0, BODY_SNIPPET_LENGTH)}…` : snippet;
+  throw new CloudflareApiError(
+    `Cloudflare API error: HTTP ${response.status} from ${method} ${new URL(url).pathname}` +
+      (shortened ? `: ${shortened}` : ''),
+    response.status,
+    codes,
+  );
 }
 
 export class InvalidHyperdriveConnectionStringError extends Error {
@@ -99,16 +144,7 @@ async function cfFetchEnvelope<T>(
     await options.checkResponse?.(response);
     // Keep the same deadline through the body read: receiving headers does
     // not prove a stalled provider response has completed. Never replay writes.
-    const json = await response.json<CfApiResult<T>>();
-    if (!json.success) {
-      const message = json.errors.map((error) => error.message).join(', ');
-      throw new CloudflareApiError(
-        `Cloudflare API error: ${message}`,
-        response.status,
-        json.errors.map((error) => error.code),
-      );
-    }
-    return json;
+    return await readCloudflareEnvelope<T>(response, method, url);
   } catch (error) {
     if (deadline.signal.aborted && !init?.signal?.aborted) {
       throw deadline.signal.reason;

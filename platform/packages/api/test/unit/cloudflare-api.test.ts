@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test'
 import {
   addQueueConsumer,
   cfFetch,
+  CloudflareApiError,
   createD1Database,
   createR2Bucket,
   ensureFlagshipApp,
@@ -642,9 +643,59 @@ describe('cfFetch response hook', () => {
     expect(checkResponse).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps today’s behaviour without a hook: a plain-text 429 fails to parse', async () => {
+  it('reports a plain-text 429 without a hook as an API error with its status', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(plainTextLimit()));
 
-    await expect(cfFetch(url, TOKEN)).rejects.toBeInstanceOf(SyntaxError);
+    await expect(cfFetch(url, TOKEN)).rejects.toMatchObject({
+      name: 'CloudflareApiError',
+      status: 429,
+    });
+  });
+});
+
+describe('Cloudflare response envelopes', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reports an HTML 502 from the edge with its status, request and body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response('<html>\n<head><title>502 Bad Gateway</title></head></html>', {
+          status: 502,
+          headers: { 'Content-Type': 'text/html' },
+        }),
+      ),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error).toMatchObject({ status: 502, codes: [] });
+    expect((error as Error).message).toBe(
+      `Cloudflare API error: HTTP 502 from POST /client/v4/accounts/${ACCOUNT}/r2/buckets: <html> <head><title>502 Bad Gateway</title></head></html>`,
+    );
+  });
+
+  it('reports a failed JSON body without an errors list with its status and request', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(Response.json({ success: false }, { status: 500 })),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error).toMatchObject({ status: 500, codes: [] });
+    expect((error as Error).message).toBe(
+      `Cloudflare API error: HTTP 500 from POST /client/v4/accounts/${ACCOUNT}/r2/buckets: {"success":false}`,
+    );
+  });
+
+  it('shortens a long body in the error message', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('x'.repeat(1000), { status: 503 })),
+    );
+
+    const error = await createR2Bucket(ACCOUNT, TOKEN, 'app-storage').catch((e: unknown) => e);
+    expect((error as Error).message).toMatch(/: x{200}…$/);
   });
 });

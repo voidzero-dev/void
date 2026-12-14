@@ -1,7 +1,7 @@
 /** Customer Cloudflare API client for email routing and sending. */
 
 import { isRecord } from '@void/deploy-core';
-import { CloudflareApiError } from '../provisioning/cloudflare-api.ts';
+import { CloudflareApiError, readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
 import {
   RELAY_ACCOUNT_BINDING,
   RELAY_GATEWAY_ORIGIN_BINDING,
@@ -11,12 +11,6 @@ import {
 } from './relay-worker.ts';
 
 export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
-
-type CfCustomerResult<T> = Readonly<{
-  success: boolean;
-  errors: ReadonlyArray<{ code: number; message: string }>;
-  result: T;
-}>;
 
 /**
  * cfFetch with a customer credential: same envelope handling and typed error,
@@ -41,16 +35,8 @@ async function cfCustomerFetch<T>(
     headers,
   });
   await checkResponse?.(response);
-  const json = await response.json<CfCustomerResult<T>>();
-  if (!json.success) {
-    const message = json.errors.map((error) => error.message).join(', ');
-    throw new CloudflareApiError(
-      `Cloudflare API error: ${message}`,
-      response.status,
-      json.errors.map((error) => error.code),
-    );
-  }
-  return json.result;
+  const { result } = await readCloudflareEnvelope<T>(response, init?.method ?? 'GET', url);
+  return result;
 }
 
 export type CfTokenVerification = Readonly<{
