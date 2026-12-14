@@ -447,6 +447,7 @@ function sameAdmissionPolicy(a: PlatformAdmissionPolicy, b: PlatformAdmissionPol
   if (a.mode !== 'company' || b.mode !== 'company') {
     return a.mode === b.mode;
   }
+  // Parsing refuses duplicate connection IDs, so equal length and membership mean the same set.
   return (
     a.access === b.access &&
     a.connections.length === b.connections.length &&
@@ -465,7 +466,7 @@ export function validatePlatformAdmissionPolicy(
   policy: PlatformAdmissionPolicy,
   enabledConnections: ReadonlyArray<PlatformLoginConfiguration>,
   protection: PlatformAccessProtection | null,
-  stored: PlatformAdmissionSettings | null,
+  stored: PlatformAdmissionSettings | null = null,
 ): void {
   if (policy.mode !== 'company') {
     return;

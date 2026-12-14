@@ -10,6 +10,7 @@ import {
   isPlatformSignupAllowed,
   validatePlatformAdmissionPolicy,
 } from '../../src/authentication.ts';
+import { validatePlatformAdmissionPolicy as validateFromEntryPoint } from '../../src/index.ts';
 
 const google = { id: 'google', kind: 'google', label: 'Google', clientId: 'client' };
 const company = {
@@ -140,13 +141,24 @@ describe('platform authentication configuration', () => {
     ).toThrow('exactly one');
   });
 
+  it('keeps the three-argument call from the package entry point', () => {
+    const policy = parsePlatformAdmissionPolicy({
+      mode: 'company',
+      access: false,
+      connections: ['company'],
+    });
+    expect(() =>
+      validateFromEntryPoint(policy, [parsePlatformLoginConfiguration(company)], null),
+    ).toThrow('requires a required group');
+  });
+
   it('does not allow company signup to become public by removing its gate', () => {
     const policy = parsePlatformAdmissionPolicy({ mode: 'company', access: true, connections: [] });
-    expect(() => validatePlatformAdmissionPolicy(policy, [], null, null)).toThrow(
+    expect(() => validatePlatformAdmissionPolicy(policy, [], null)).toThrow(
       'requires enabled protection',
     );
     expect(() =>
-      validatePlatformAdmissionPolicy(policy, [], parsePlatformAccessProtection(protection), null),
+      validatePlatformAdmissionPolicy(policy, [], parsePlatformAccessProtection(protection)),
     ).not.toThrow();
     expect(() =>
       parsePlatformAdmissionPolicy({ mode: 'company', access: false, connections: [] }),
@@ -159,14 +171,11 @@ describe('platform authentication configuration', () => {
       access: false,
       connections: ['company'],
     });
-    expect(() => validatePlatformAdmissionPolicy(policy, [], null, null)).toThrow(
-      'enabled connection',
-    );
+    expect(() => validatePlatformAdmissionPolicy(policy, [], null)).toThrow('enabled connection');
     expect(() =>
       validatePlatformAdmissionPolicy(
         policy,
         [parsePlatformLoginConfiguration({ ...company, requiredGroups: ['employees'] })],
-        null,
         null,
       ),
     ).not.toThrow();
@@ -176,18 +185,12 @@ describe('platform authentication configuration', () => {
       connections: ['google'],
     });
     expect(() =>
-      validatePlatformAdmissionPolicy(
-        social,
-        [parsePlatformLoginConfiguration(google)],
-        null,
-        null,
-      ),
+      validatePlatformAdmissionPolicy(social, [parsePlatformLoginConfiguration(google)], null),
     ).toThrow('company membership');
     expect(() =>
       validatePlatformAdmissionPolicy(
         social,
         [parsePlatformLoginConfiguration({ ...google, allowedDomains: ['example.com'] })],
-        null,
         null,
       ),
     ).not.toThrow();
@@ -217,7 +220,6 @@ describe('platform authentication configuration', () => {
           validatePlatformAdmissionPolicy(
             policy,
             [parsePlatformLoginConfiguration(configuration)],
-            null,
             null,
           ),
         ).toThrow(new Error(unrestricted));
@@ -269,7 +271,6 @@ describe('platform authentication configuration', () => {
           policy,
           [parsePlatformLoginConfiguration(restricted)],
           null,
-          null,
         ),
       ).not.toThrow();
       expect(parsePlatformAuthenticationSetup(setup(restricted)).admission).toEqual(policy);
@@ -301,7 +302,7 @@ describe('platform authentication configuration', () => {
       });
       const enabled = parsePlatformAccessProtection(protection);
       expect(companyLoginsWithoutMembership(covered, [login], enabled)).toEqual([]);
-      expect(() => validatePlatformAdmissionPolicy(covered, [login], enabled, null)).not.toThrow();
+      expect(() => validatePlatformAdmissionPolicy(covered, [login], enabled)).not.toThrow();
     });
 
     it('leaves OIDC usable for invited signup and Access logins trusted without groups', () => {
@@ -310,7 +311,6 @@ describe('platform authentication configuration', () => {
           { mode: 'restricted' },
           [parsePlatformLoginConfiguration(publicIssuer)],
           null,
-          null,
         ),
       ).not.toThrow();
       const access = parsePlatformLoginConfiguration({
@@ -318,7 +318,7 @@ describe('platform authentication configuration', () => {
         kind: 'cloudflare-access',
         issuer: 'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/client',
       });
-      expect(() => validatePlatformAdmissionPolicy(policy, [access], null, null)).not.toThrow();
+      expect(() => validatePlatformAdmissionPolicy(policy, [access], null)).not.toThrow();
     });
   });
 
