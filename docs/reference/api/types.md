@@ -61,6 +61,9 @@ The context variables type used by `c.set()` / `c.get()`. Augment this interface
 interface CloudContextVariables {
   user: AuthUser | null;
   session: AuthSession | null;
+  headDefaults?: HeadConfig;
+  /** This request's policy when `csp` is set in void.config.ts. Set another, or false for none. */
+  csp?: CspConfig | false;
   [key: string]: unknown;
 }
 ```
