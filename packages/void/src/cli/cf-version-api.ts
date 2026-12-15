@@ -11,9 +11,9 @@ import {
 import { convertToWranglerConfig } from '@cloudflare/config';
 import type { ParsedCloudflareConfig, ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
 import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
-import ignore from 'ignore';
 import mime from 'mime';
 import { extname, join, relative } from 'pathslash';
+import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record as object } from './cf-config-migrate.ts';
 import { cloudflareUploadBinding } from './cf-upload-binding.ts';
@@ -882,16 +882,7 @@ async function uploadAssets(options: {
   const directory = getWorkerAssetsDir(options.output.directory);
   const manifest: Record<string, { hash: string; size: number }> = {};
   const byHash = new Map<string, string>();
-  const ignored = ignore().add(['.DS_Store', '.env', '.env.*', '.dev.vars', '.dev.vars.*']);
-  const ignorePath = join(directory, '.assetsignore');
-  try {
-    ignored.add(readFileSync(ignorePath, 'utf8'));
-  } catch (cause) {
-    if (!(cause instanceof Error && 'code' in cause && cause.code === 'ENOENT')) {
-      throw cause;
-    }
-  }
-  ignored.add(['/.assetsignore', '/_headers', '/_redirects']);
+  const ignored = cloudflareAssetIgnore(directory);
   for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
     if (entry.isDirectory()) {
       continue;
