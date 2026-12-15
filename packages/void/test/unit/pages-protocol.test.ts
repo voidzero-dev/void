@@ -670,7 +670,7 @@ describe('handlePageGet', () => {
   });
 
   it.each([
-    [{ defaultHead: true }, { title: 'Site | Site', titleTemplate: '%s | Site' }],
+    [{ defaultHead: true }, { title: 'Site', titleTemplate: '%s | Site' }],
     [{}, undefined],
   ])('sends the head without the page head() when asked (%o)', async (options, defaultHead) => {
     const request = async (head?: () => { title: string }) =>

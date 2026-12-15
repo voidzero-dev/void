@@ -72,6 +72,7 @@ export async function prewarmPages(input: {
   const runSignal =
     deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const timedOut: Array<string> = [];
+  // "path: reason" for each page that failed.
   const failed: Array<string> = [];
   const unstarted: Array<string> = [];
   let completed = 0;
@@ -93,7 +94,7 @@ export async function prewarmPages(input: {
         (pageSignal.aborted ? timedOut : unstarted).push(target.pathname);
         input.onSkip?.(target.pathname, pageSignal.aborted ? 'timeout' : 'deadline', err);
       } else {
-        failed.push(target.pathname);
+        failed.push(`${target.pathname}: ${err instanceof Error ? err.message : String(err)}`);
         input.onSkip?.(target.pathname, 'error', err);
       }
     }
