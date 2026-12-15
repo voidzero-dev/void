@@ -204,7 +204,7 @@ export class LiveConnection {
             } satisfies RegisterRequest),
           },
         );
-        if (!response.ok && !registration.revoked) {
+        if (!registration.revoked && !response.ok) {
           results.push({
             ok: false,
             kind: 'subscribe',
@@ -218,19 +218,19 @@ export class LiveConnection {
           });
           continue;
         }
-        const registered = registration.revoked ? null : await response.json<RegisterResponse>();
-        if (existing && registered) {
+        if (existing && !registration.revoked) {
           existing.active = false;
           await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
         }
-        if (!registered || registration.revoked) {
-          if (existing && registered) {
-            // The old subscription was unregistered above, so it's gone too.
+        // A revoke that reached the row while it was placed, or while the old one was removed, wins.
+        if (registration.revoked) {
+          if (existing && !existing.active) {
             connection.subscriptions.delete(operation.id);
           }
           results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
           continue;
         }
+        const registered = await response.json<RegisterResponse>();
         connection.subscriptions.set(operation.id, {
           id: operation.id,
           topic: operation.topic,

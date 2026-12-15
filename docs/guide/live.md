@@ -400,9 +400,11 @@ By default, a stream allows:
 
 Each topic name has its own limit. For example, `post:${postId}` gives each post up to 16,384 subscribers. A user with two open tabs counts twice.
 
+The event envelope includes the topic's `cursor`, about 25 bytes. Past 256 subscribers, Void checks an event against the longest subscription ID it could carry, 1,536 bytes once encoded, so events to a large topic must leave that much room under the limit.
+
 ### Large Topics
 
-A topic's first 256 subscriptions share one Durable Object. Past 256, Void adds a Durable Object for each further 256 subscriptions, up to 64, and keeps the topic name. Your code doesn't change: `publish()` still makes one request, and Void forwards the event to each part. A new subscriber takes the first part with room. A place freed in a part is reused once the root learns of it, at the next publish or within a minute, so Void may add a part meanwhile.
+A topic's first 256 subscriptions share one Durable Object. Past 256, Void adds a Durable Object for each further 256 subscriptions, up to 64, and keeps the topic name. Your code doesn't change: `publish()` still makes one request, and Void forwards the event to each part. A new subscriber takes the first part with room. A place freed in a part is reused once the root learns of it, at the next publish or within a minute, so Void may add a part meanwhile. Once a topic has as many parts as its limit allows, a new subscriber tries each of them before it's refused.
 
 Each publish costs one Durable Object request, plus one for each extra part, plus one for each connection that receives it. A post with 1,000 subscribers uses 4 parts, so one publish costs 1 + 3 + 1,000 = 1,004 requests. A topic under 256 subscribers costs the same as before. Workers Free includes 100,000 Durable Object requests a day, so check the cost of publishing often to a large topic.
 
@@ -419,7 +421,7 @@ export const live = defineLiveStream({
 
 `maxSubscriptionsPerTopic` can be at most `16,384`. Past the limit, a subscribe gets `TOPIC_FULL`, and the browser client [retries it](#subscription-status) until a place frees up. For larger broadcasts, use a dedicated realtime system.
 
-A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, so does a check each topic runs every minute, and so does a full topic before it refuses a subscriber.
+A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. Before a full topic refuses a subscriber, it also checks the 256 subscribers in its first Durable Object.
 
 ## Delivery Semantics
 
