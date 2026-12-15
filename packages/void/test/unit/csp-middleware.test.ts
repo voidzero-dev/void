@@ -11,6 +11,7 @@ import type { CloudEnv } from '../../src/runtime/handler/index.ts';
 import { openRequest } from '../../src/runtime/request-scope.ts';
 import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import type { RoutingContext } from '../../src/runtime/routing/index.ts';
+import { markStaticAsset } from '../../src/runtime/routing/static-asset-marker.ts';
 
 const HTML = '<!doctype html><title>page</title>';
 
@@ -197,6 +198,47 @@ describe('CSP step', () => {
     await request(production, '/');
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain('Middleware replaced secureHeadersNonce');
+  });
+
+  it('sends no policy with a static file, even after later steps change its headers', async () => {
+    const app = createApp();
+    // As auth does for a request with any cookie, and a Set-Cookie rule or middleware may.
+    app.use(async (c, next) => {
+      await next();
+      c.header('Cache-Control', 'private, no-store');
+      c.header('Set-Cookie', 'seen=1', { append: true });
+    });
+    app.get('/static.html', (c) =>
+      markStaticAsset(
+        c,
+        new Response('<!doctype html><script>document.title = "ran"</script>', {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'public, max-age=60',
+          },
+        }),
+      ),
+    );
+    const response = await request(app, '/static.html');
+    expect(response.headers.get('set-cookie')).toBe('seen=1');
+    expect(response.headers.get('content-security-policy')).toBeNull();
+  });
+
+  it('allows an app nonce on a path that sends csp: false', async () => {
+    const app = createApp({ dev: true });
+    app.use(async (c, next) => {
+      if (c.req.path.startsWith('/legacy')) {
+        c.set('csp', false);
+        c.set('secureHeadersNonce', 'YXBwLW5vbmNl');
+        c.header('Content-Security-Policy', "script-src 'nonce-YXBwLW5vbmNl'");
+      }
+      await next();
+    });
+    app.get('/legacy', (c) => c.html(HTML));
+    app.onError((error) => new Response(error.message, { status: 500 }));
+    const response = await request(app, '/legacy');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-security-policy')).toBe("script-src 'nonce-YXBwLW5vbmNl'");
   });
 
   it('answers reports before app middleware, and only when report is true', async () => {

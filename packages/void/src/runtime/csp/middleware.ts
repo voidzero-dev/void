@@ -7,7 +7,7 @@ import { matchPage } from '../../pages/match.ts';
 import type { CloudEnv } from '../handler/index.ts';
 import { requestLocal } from '../request-local.ts';
 import type { RequestLocal } from '../request-local.ts';
-import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
+import { sendsStaticAssetBody } from '../routing/static-asset-marker.ts';
 import { CSP_REPORT_PATH, cspHeader, resolveCspConfig } from './policy.ts';
 import type { CspConfig } from './policy.ts';
 import { createCspReportHandler } from './report.ts';
@@ -101,10 +101,10 @@ export function createCspMiddleware({
     c.set('csp', structuredClone(resolved));
     await next();
 
-    // A file served unchanged from assets, such as public/*.html or a prerendered page, holds
-    // no nonce, so a policy would only block its inline tags. It gets none, as it would
-    // when assets answer before the Worker.
-    if (isUnchangedStaticAsset(c)) {
+    // A file served from assets, such as public/*.html, holds no nonce, so a policy would only
+    // block its inline tags. It gets none, as it would when assets answer before the Worker,
+    // even if auth or a rule changed its headers.
+    if (sendsStaticAssetBody(c)) {
       return;
     }
     const sent = sentPolicies.get();
@@ -113,6 +113,11 @@ export function createCspMiddleware({
     );
     // A rewrite's destination already sent its policy for this response. Sources never hold ", ".
     if (existing.some((value) => sent.has(value))) {
+      return;
+    }
+    const policy = c.get('csp');
+    // A path that sends `csp: false` gets no Void policy, so another source can't conflict.
+    if (!policy || !isHtml(c.res)) {
       return;
     }
     // Middleware that makes its own nonce, as apps did before `csp`, leaves Void's tags with a
@@ -124,10 +129,6 @@ export function createCspMiddleware({
     // request's nonce in a policy; a routing.headers rule can't know it.
     if (existing.some((value) => value.includes(`'nonce-${nonce}'`))) {
       conflict('secure-headers', SECURE_HEADERS_CONFLICT);
-    }
-    const policy = c.get('csp');
-    if (!policy || !isHtml(c.res)) {
-      return;
     }
     const [name, value] = cspHeader(policy, {
       nonce,
