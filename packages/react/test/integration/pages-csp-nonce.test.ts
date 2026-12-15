@@ -41,5 +41,21 @@ export default function Home() {
   );
 }
 `,
+  // Nothing resolves the promise on the server, as with data only the browser has.
+  islandPendingPage: `import { Suspense, use } from 'react';
+const never = new Promise<string>(() => {});
+function Never() {
+  return <p>{use(never)}</p>;
+}
+export default function Pending() {
+  return (
+    <main>
+      <Suspense fallback={<p>Pending fallback</p>}>
+        <Never />
+      </Suspense>
+    </main>
+  );
+}
+`,
   frameworkScript: '$RX(',
 });

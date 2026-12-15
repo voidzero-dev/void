@@ -174,20 +174,31 @@ export async function renderReactPage({
   ]);
 }
 
+const ISLAND_SHELL_DONE = 'Void island shell complete';
+
 /**
- * @internal The generated island renderer's HTML for a page. Islands render to a string,
- * but React's legacy `renderToString` ignores `nonce`, so hoisted `<style precedence>`
- * tags would ship without it. The stream API takes it; waiting for `allReady` keeps the
- * output a complete string.
+ * @internal The generated island renderer's HTML for a page. It renders like `renderToString`,
+ * which ignores `nonce` and so would ship hoisted `<style precedence>` tags without it: a
+ * boundary still pending once the shell is ready sends its fallback, and its island renders
+ * in the browser. Aborting there keeps slow or browser-only work from holding the response.
  */
 export async function renderReactIslandHtml(
   element: ReactElement,
   nonce: string | undefined,
 ): Promise<string> {
+  const shellDone = new AbortController();
   const stream = await renderToReadableStream(
     React.createElement(NonceContext.Provider, { value: nonce }, element),
-    { nonce: reactNonceOption(nonce) },
+    {
+      nonce: reactNonceOption(nonce),
+      signal: shellDone.signal,
+      onError(error) {
+        if (error !== ISLAND_SHELL_DONE) {
+          console.error(error);
+        }
+      },
+    },
   );
-  await stream.allReady;
+  shellDone.abort(ISLAND_SHELL_DONE);
   return new Response(stream).text();
 }

@@ -85,6 +85,11 @@ export type PagesCspFramework = {
   islandsPlugin: (pagesDir: string) => Array<PluginOption> | ReadonlyArray<PluginOption>;
   /** `pages/index.island.<extension>`: a `<style>` with `useNonce()` holding {@link USE_NONCE_CSS}. */
   islandPage: string;
+  /**
+   * `pages/pending.island.<extension>`: a boundary that never resolves on the server, with the
+   * fallback text `Pending fallback`. The page must arrive with the fallback without waiting.
+   */
+  islandPendingPage?: string;
   /** Text of an inline script the framework emits itself, to show it was covered. */
   frameworkScript?: string;
 };
@@ -205,6 +210,12 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       const pagesDir = join(root, 'pages');
       mkdirSync(pagesDir, { recursive: true });
       writeFileSync(join(pagesDir, `index.island.${framework.extension}`), framework.islandPage);
+      if (framework.islandPendingPage) {
+        writeFileSync(
+          join(pagesDir, `pending.island.${framework.extension}`),
+          framework.islandPendingPage,
+        );
+      }
       const server = await createServer({
         root,
         configFile: false,
@@ -235,5 +246,32 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
       );
       expectUseNonceStyle(html, nonce);
     });
+
+    it.skipIf(!framework.islandPendingPage).each([undefined, 'cGVuZGluZy1pc2xhbmQ='])(
+      "sends a pending boundary's fallback without waiting for it (nonce: %s)",
+      async (nonce) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const html = await Promise.race([
+          renderIslandPage(
+            { component: 'pending', props: {}, params: {}, shared: {}, errors: {} },
+            { css: '', preloads: '', body: '', nonce },
+          ),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('The island page waited for a pending boundary.')),
+              1000,
+            );
+          }),
+        ]).finally(() => clearTimeout(timer));
+        expect(html).toContain('Pending fallback');
+        for (const [tag] of html.matchAll(/<script\b[^>]*>/g)) {
+          if (nonce) {
+            expect(tag).toContain(`nonce="${nonce}"`);
+          } else {
+            expect(tag).not.toContain('nonce=');
+          }
+        }
+      },
+    );
   });
 }
