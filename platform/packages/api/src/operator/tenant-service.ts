@@ -46,7 +46,7 @@ import {
   unsuspendUser,
   updateUserPlan,
 } from '../db.ts';
-import type { Db } from '../db.ts';
+import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
 import { generateId } from '../id.ts';
@@ -413,6 +413,36 @@ async function getOwnershipTransferBlockers(
   ];
 }
 
+/**
+ * Refuses a transfer that would put the new owner over the limit this project counts
+ * against. The dry run and the transfer share it, so they agree.
+ */
+async function assertTransferProjectLimit(
+  tx: DbOrTx,
+  project: Pick<Project, 'user_id' | 'preview_client_id'>,
+  newOwner: Pick<User, 'id' | 'login'>,
+): Promise<void> {
+  if (project.user_id === newOwner.id) {
+    return;
+  }
+  await assertProjectLimit(
+    tx,
+    newOwner.id,
+    project.preview_client_id ? 'preview' : 'project',
+  ).catch((error: unknown) => {
+    if (!(error instanceof ProjectLimitError)) {
+      throw error;
+    }
+    throw new OperatorError(
+      409,
+      error.kind === 'preview'
+        ? `${newOwner.login} already has ${error.limit} private previews, the most an account can have. Ask them to remove one first.`
+        : `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
+      'project_limit',
+    );
+  });
+}
+
 async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId: string) {
   const project = await requireProject(db, projectId);
   const [currentOwner, newOwner, activeWork, targetMembership, github, domains] = await Promise.all(
@@ -448,6 +478,7 @@ async function inspectOwnershipTransfer(db: Db, projectId: string, targetUserId:
       : []),
     ...activeWork,
   ];
+  await assertTransferProjectLimit(db, project, newOwner);
   const previousTransfer =
     currentOwner.id === newOwner.id ? await getPreviousOwnershipTransfer(db, projectId) : null;
   return {
@@ -596,15 +627,7 @@ async function commitOwnershipTransfer(
         { blockers },
       );
     }
-    await assertProjectLimit(tx, newOwner.id).catch((error: unknown) => {
-      throw error instanceof ProjectLimitError
-        ? new OperatorError(
-            409,
-            `${newOwner.login}'s plan allows ${error.limit} projects, and they already own that many. Move them to a plan with a higher limit first.`,
-            'project_limit',
-          )
-        : error;
-    });
+    await assertTransferProjectLimit(tx, lockedProject, newOwner);
 
     if (openPeriod && openPeriod.owner_user_id !== lockedProject.user_id) {
       throw new OperatorError(

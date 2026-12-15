@@ -3641,7 +3641,7 @@ export async function createUserProject(
     const project = await context.get('db').transaction(async (tx) => {
       await lockZeroTrustConfiguration(tx, 'shared');
       await lockNewProjectAiLoggingInputs(tx);
-      await assertProjectLimit(tx, userId);
+      await assertProjectLimit(tx, userId, 'project');
       const created = await createProject(tx, userId, body.slug);
       // A plan AI logging default applies from the first request. A KV failure
       // rolls the create back, so a retry starts clean.
