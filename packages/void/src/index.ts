@@ -86,6 +86,7 @@ import {
   createWranglerCompatPersistPlugin,
   createDefaultWorkerEnvironmentPlugin,
   createHonoCompressionPlugin,
+  createUnresolvedImportRecoveryPlugin,
   DEFAULT_WORKER_ENVIRONMENT_NAME,
   createSandboxSdkResolvePlugin,
 } from './plugin-worker-environment.ts';
@@ -979,6 +980,7 @@ export function voidPlugin(options?: {
     return [
       createCloudflareBuiltinsExternalPlugin(),
       createBareVoidRedirectPlugin(),
+      createUnresolvedImportRecoveryPlugin(),
       createWorkerEnvironmentSanitizerPlugin([
         viteEnvironment.name,
         ...(viteEnvironment.childEnvironments ?? []),
@@ -1260,6 +1262,7 @@ export function voidPlugin(options?: {
     createCloudflareBuiltinsExternalPlugin(),
     createDefaultWorkerEnvironmentPlugin(),
     createHonoCompressionPlugin(),
+    createUnresolvedImportRecoveryPlugin(),
     createWorkerEnvironmentSanitizerPlugin([DEFAULT_WORKER_ENVIRONMENT_NAME]),
     createWranglerCompatPersistPlugin(root, config),
     devTriggerSecretGuardPlugin(),
