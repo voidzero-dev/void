@@ -308,7 +308,36 @@ The platform verifies the Access token for your project before your app runs. Vo
 
 A platform administrator can make a protected project public. Void's email and password sign-in then applies, so anyone can sign up. To keep a public project closed, sign visitors in with [`cloudflareAccess()`](#cloudflare-access) instead. It turns other sign-in off on every request, so a public project signs nobody in.
 
-Sessions that Access started continue until they expire or the person signs out. Users that Access created, and users whose account Access took over, have no password. They can set one with a password reset.
+Sessions that Access started continue until they expire or the person signs out. Users that Access created, and users whose account Access took over, have no password, and Void's default sign-in has no way to set one. Before the project goes public, give them a way back in:
+
+- **Password reset.** Send the reset link from `sendResetPassword`. Keep `...defaults.emailAndPassword`, which holds Void's password hashing.
+
+  ```ts
+  // auth.ts
+  import { defineAuth } from 'void/auth';
+  import { sendEmail } from 'void/email';
+
+  export default defineAuth(({ defaults }) => ({
+    ...defaults,
+    emailAndPassword: {
+      ...defaults.emailAndPassword,
+      enabled: true,
+      sendResetPassword: async ({ user, url }) => {
+        await sendEmail({
+          to: user.email,
+          subject: 'Set your password',
+          text: `Set a password for your account: ${url}`,
+        });
+      },
+    },
+  }));
+  ```
+
+  The person requests the link with `auth.requestPasswordReset({ email, redirectTo: '/reset-password' })`, and the page at `redirectTo` sets the password with `auth.resetPassword({ newPassword, token })`. See Better Auth's [password reset](https://www.better-auth.com/docs/authentication/email-password#request-password-reset). A platform's shared sender only reaches [verified recipients](./email/sending.md#adding-recipients), so for more than a few people use a sender of your own or a social provider.
+
+- **A social provider**, such as `auth: { providers: ['email', 'github'] }` in `void.config.ts`. Signing in with it finds the existing user by email, under Better Auth's [account linking](https://www.better-auth.com/docs/concepts/users-accounts#account-linking) rules.
+
+Either one gives the app auth of its own, so Access sign-in stops when you deploy it, not when the project goes public. Until then, visitors still pass Access to reach the app, then sign in with its methods.
 
 If the project becomes protected again, Access decides on the next request: a session for the same email continues, and a session for anyone else ends.
 

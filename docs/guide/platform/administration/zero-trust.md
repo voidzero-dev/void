@@ -68,6 +68,8 @@ void project zero-trust reconcile
 
 `status` also tells you whether protection can be changed right now. Making a project public does not change the default for new projects.
 
+Before making a project public, check that the people Access signed in can get back in. If the app has no auth of its own, they have no password. See [When a project becomes public](/guide/auth#when-a-project-becomes-public).
+
 Installation administrators can do the same from the project page in the administrator UI or with `void platform zero-trust project-status|project-protect|project-public|project-reconcile <project-id>`.
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
