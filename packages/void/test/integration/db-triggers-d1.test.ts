@@ -411,6 +411,60 @@ export const postsInserted = sqliteTrigger('posts_inserted', {
   });
 });
 
+describe('triggers across schema files', { timeout: 120_000 }, () => {
+  const POSTS_MODULE = `import { sql } from 'void/db';
+import { integer, sqliteTable, sqliteTrigger, text } from 'void/schema-d1';
+
+export const posts = sqliteTable('posts', {
+  id: integer('id').primaryKey(),
+  title: text('title'),
+});
+
+export const audit = sqliteTable('audit', {
+  postId: integer('post_id').notNull(),
+  action: text('action').notNull(),
+});
+
+export const postsAudit = sqliteTrigger('posts_audit', {
+  on: posts,
+  timing: 'after',
+  event: 'insert',
+  run: ({ NEW }) => sql\`INSERT INTO \${audit} (post_id, action) VALUES (\${NEW.id}, 'created')\`,
+});
+`;
+
+  it('counts a re-exported trigger once', () => {
+    mkdirSync(join(root, 'db/schema'));
+    writeFileSync(join(root, 'db/schema/posts.ts'), POSTS_MODULE);
+    writeFileSync(join(root, 'db/schema/index.ts'), "export * from './posts';\n");
+
+    expect(generate()).toContain('CREATE TRIGGER `posts_audit` -- void:managed');
+  });
+
+  it('rejects two different triggers with the same name', () => {
+    mkdirSync(join(root, 'db/schema'));
+    writeFileSync(join(root, 'db/schema/posts.ts'), POSTS_MODULE);
+    writeFileSync(
+      join(root, 'db/schema/again.ts'),
+      `import { sql } from 'void/db';
+import { sqliteTrigger } from 'void/schema-d1';
+import { posts } from './posts';
+
+export const postsAuditAgain = sqliteTrigger('posts_audit', {
+  on: posts,
+  timing: 'after',
+  event: 'delete',
+  run: () => sql\`SELECT 1\`,
+});
+`,
+    );
+
+    const { status, output } = runVoid('db', 'generate');
+    expect(status).not.toBe(0);
+    expect(output).toContain('Two triggers are named posts_audit. Trigger names must be unique.');
+  });
+});
+
 describe('deploy drift with SQLite triggers', { timeout: 120_000 }, () => {
   it('reports a declared trigger the migrations do not create', () => {
     writeSchema({ trigger: false });
