@@ -274,6 +274,42 @@ describe('InsightsScheduler', () => {
     expect(h.state().pausedUntil).toBe(0);
   });
 
+  it('on its first run fills 5m rows from the start of the open hour', async () => {
+    const [first] = await twoProjects();
+    const fake = fakeAnalytics();
+    // 10:01 is older than the first CORE pass (10:30 minus 15 + 10 minutes).
+    fake.events.push(
+      { project: first, at: HOUR + MINUTE_MS },
+      { project: first, at: HOUR + 21 * MINUTE_MS },
+    );
+    const h = schedulerHarness(env, {
+      state: backfilledState({ dailyThrough: null }),
+      capacity: { coreTier: '15m' },
+    });
+    // 10:20 is no CORE boundary; 10:30 is, and the catch-up lane runs after CORE.
+    await h.tick(HOUR + 22 * MINUTE_MS);
+    await h.tick(HOUR + 32 * MINUTE_MS);
+    expect(h.state().shards[0].missingCore).toEqual([]);
+    const fiveMinute = await coreRows('5m');
+    expect(fiveMinute.map((entry) => [entry.bucket_start, entry.requests])).toEqual([
+      ['2026-12-14 10:00:00+00', 1],
+      ['2026-12-14 10:20:00+00', 1],
+    ]);
+  });
+
+  it('a freshness read arms a scheduler that no alarm has started yet', async () => {
+    const h = harness();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(HOUR + 20 * MINUTE_MS);
+    const read = () => h.scheduler.fetch(new Request('https://insights-scheduler/freshness'));
+    expect((await read()).status).toBe(200);
+    expect(h.alarm.at).toBe(HOUR + 20 * MINUTE_MS + 50);
+    // A planned alarm is kept.
+    h.alarm.at = HOUR + 27 * MINUTE_MS;
+    await read();
+    expect(h.alarm.at).toBe(HOUR + 27 * MINUTE_MS);
+  });
+
   it('recovers a killed alarm on the hourly poke and catches up inside the lane cap', async () => {
     const [first] = await twoProjects();
     const fake = fakeAnalytics();

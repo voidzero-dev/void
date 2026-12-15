@@ -405,9 +405,11 @@ function markMissed(
     if (shard.dailyThrough === null) {
       // First sight: the launch backfill covers closed days, and the catch-up lane the
       // hours of today before the first bundle, so today's 1d row sums every hour.
+      // CORE starts at the open hour, so its 5m rows cover the hour SETTLE closes next.
       const firstHour = Math.min(today, closedHour);
       shard.settleThrough ??= firstHour;
       shard.dimsThrough ??= firstHour;
+      shard.coreThrough ??= hourStart(boundary - 1);
     }
     const lanes = [
       ['settle', 'settleThrough', 'missingSettle', bundleTarget],
@@ -1502,6 +1504,8 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     }
     if (request.method === 'GET' && url.pathname === '/freshness') {
       // The read path's meta fields: one shard's watermarks, tiers and next runs.
+      // A read also starts a scheduler nothing has woken yet (a new install or upgrade).
+      await this.armSoon();
       const project = url.searchParams.get('project');
       const state = await this.state();
       return Response.json(
