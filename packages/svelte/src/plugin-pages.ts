@@ -115,6 +115,8 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
 
   const { html, head } = render(App, {
     csp: { nonce: assetTags.nonce },
+    // useNonce() reads it on the server.
+    context: new Map([["__void_nonce", assetTags.nonce]]),
     props: {
       page: PageComponent,
       pageId: pageObj.component, boundaryManifest, components, server: true,
